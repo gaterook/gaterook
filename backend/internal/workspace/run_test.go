@@ -676,29 +676,9 @@ func TestTranscriptKeepsTheDevelopersWords(t *testing.T) {
 	}
 }
 
-func TestRunRecordsReportedContextAndPlan(t *testing.T) {
+func TestRunRecordsPlanAndWords(t *testing.T) {
 	at := time.Date(2026, 12, 22, 9, 30, 0, 0, time.UTC)
 	r := &run{summary: summary{Agent: "codex"}}
-	if strings.Contains(string(encodeRun(t, r.summary)), "usage") {
-		t.Fatal("invented a context reading")
-	}
-	wrote := int64(40)
-	r.record(agents.Event{Kind: "usage", InputTokens: 800, OutputTokens: 100, CachedTokens: 600, CacheWrites: &wrote, TotalTokens: 900, ContextUsed: 120, ContextWindow: 400}, at)
-	if r.Tokens != 900 || r.Usage == nil || *r.Usage != (usage{ContextLeft: 280, ContextSize: 400}) {
-		t.Fatal(r.Tokens, r.Usage)
-	}
-	if r.Counts == nil || *r.Counts != (counts{800, 100, 600, &wrote}) {
-		t.Fatal(r.Counts)
-	}
-	// A total without a window, or an impossible reading, keeps the last one.
-	r.record(agents.Event{Kind: "usage", TotalTokens: 950}, at)
-	r.record(agents.Event{Kind: "usage", TotalTokens: 960, ContextUsed: 500, ContextWindow: 400}, at)
-	if r.Tokens != 960 || *r.Usage != (usage{ContextLeft: 280, ContextSize: 400}) {
-		t.Fatal(r.Tokens, r.Usage)
-	}
-	if r.Counts != nil {
-		t.Fatal("split of an earlier total", r.Counts)
-	}
 	r.record(agents.Event{Kind: "plan", Plan: []agents.PlanStep{{Text: "Read", State: "done"}, {Text: "Test", State: "pending"}}}, at)
 	r.record(agents.Event{Kind: "plan", Plan: []agents.PlanStep{{Text: "Test", State: "done"}}}, at)
 	if len(r.Plan) != 1 || r.Plan[0].Text != "Test" {
@@ -811,18 +791,18 @@ func TestRunSettingsNeedTheAccountOfTheRun(t *testing.T) {
 	}
 	before := probes
 	result, err := set(`{"id":"run","revision":3,"mode":"auto"}`)
-	if r, ok := result.(summary); err != nil || !ok || r.Mode != "auto" || r.Model != "one" || r.Effort != "low" || r.Revision != 4 || r.Usage == nil || probes != before {
+	if r, ok := result.(runView); err != nil || !ok || r.Mode != "auto" || r.Model != "one" || r.Effort != "low" || r.Revision != 4 || r.Usage == nil || probes != before {
 		t.Fatal(result, err)
 	}
 	if _, err := set(`{"id":"run","revision":3,"mode":"auto"}`); !errors.Is(err, stale) {
 		t.Fatal("repeated an old command", err)
 	}
 	result, err = set(`{"id":"run","revision":4,"model":"two","effort":"high","fast":true}`)
-	if r, ok := result.(summary); err != nil || !ok || r.Mode != "auto" || r.Model != "two" || r.Effort != "high" || !r.Fast || r.Ultra || r.Revision != 5 || r.Usage != nil {
+	if r, ok := result.(runView); err != nil || !ok || r.Mode != "auto" || r.Model != "two" || r.Effort != "high" || !r.Fast || r.Ultra || r.Revision != 5 || r.Usage != nil || r.Previous == nil || r.Previous.Model != "one" {
 		t.Fatal("kept the context of another model", result, err)
 	}
 	// An empty choice returns the run to the app's defaults.
-	if result, err = set(`{"id":"run","revision":5,"model":"","effort":""}`); err != nil || result.(summary).Model != "" || result.(summary).Effort != "" || result.(summary).Fast {
+	if result, err = set(`{"id":"run","revision":5,"model":"","effort":""}`); err != nil || result.(runView).Model != "" || result.(runView).Effort != "" || result.(runView).Fast {
 		t.Fatal(result, err)
 	}
 	app.Binding = "another profile"

@@ -65,28 +65,16 @@ type summary struct {
 	Revision   int64      `json:"revision"`
 	Tokens     int64      `json:"tokens"`
 	Counts     *counts    `json:"counts,omitempty"`
+	Cost       *cost      `json:"cost,omitempty"`
 	Usage      *usage     `json:"usage,omitempty"`
+	Previous   *reading   `json:"previous,omitempty"`
 	Branch     string     `json:"branch"`
 	Base       string     `json:"base"`
 	Repository string     `json:"repository"`
+	// When the agent last said what it used.
+	Used time.Time `json:"used,omitzero"`
 	// Another app that was picked during a turn. It gets the next message.
 	Next *choice `json:"next,omitempty"`
-	// The tokens of the apps that worked in this run before.
-	Earlier map[string]int64 `json:"earlier,omitempty"`
-}
-
-// counts splits the reported tokens. Input includes cache reads and writes.
-type counts struct {
-	Input       int64  `json:"input"`
-	Output      int64  `json:"output"`
-	CacheReads  int64  `json:"cacheReads"`
-	CacheWrites *int64 `json:"cacheWrites,omitempty"`
-}
-
-// usage is the last context reading that the agent reported for this model.
-type usage struct {
-	ContextLeft int64 `json:"contextLeft"`
-	ContextSize int64 `json:"contextSize"`
 }
 
 // Context holds the task text sent with the developer's own words. Files holds
@@ -116,6 +104,15 @@ type run struct {
 	Subagents                                 []agents.Subagent
 	Questions                                 []agents.Question
 	Checks                                    map[string]checklist
+	// What subagents used, where the app leaves them out of its totals.
+	Helped agents.Tokens `json:",omitzero"`
+	// What this session had used by the end of each earlier day.
+	Past []amount
+	// When the provider was last asked what this session costs.
+	Priced time.Time
+	// The sessions of the apps and accounts that worked in the run before.
+	Parts   []part
+	Earlier map[string]int64 `json:"earlier,omitempty"`
 }
 type turn struct {
 	personal  personalTurn
@@ -362,17 +359,32 @@ func (r *run) place(step agents.Step) agents.Step {
 	return step
 }
 
-// record applies one agent event to the stored run.
+// said counts what the developer and the agent wrote to each other. A report
+// that a turn failed is not part of that, nor is work without a word yet.
+func (r *run) said() int {
+	n := 0
+	for _, m := range r.Messages {
+		if m.Role != "Status" && (m.Text != "" || len(m.Files) != 0) {
+			n++
+		}
+	}
+	return n
+}
+
+// asked tells when the developer started the run, or last wrote or answered in
+// it. Messages of earlier versions have no time.
+func (r *run) asked() time.Time {
+	for _, m := range slices.Backward(r.Messages) {
+		if m.Role == "You" {
+			return m.Time
+		}
+	}
+	return time.Time{}
+}
+
+// record applies one event of the conversation to the stored run.
 func (r *run) record(ev agents.Event, at time.Time) {
 	switch ev.Kind {
-	case "usage":
-		r.Tokens, r.Counts = ev.TotalTokens, nil
-		if ev.InputTokens > 0 || ev.OutputTokens > 0 {
-			r.Counts = &counts{ev.InputTokens, ev.OutputTokens, ev.CachedTokens, ev.CacheWrites}
-		}
-		if ev.ContextUsed > 0 && ev.ContextUsed <= ev.ContextWindow {
-			r.Usage = &usage{ev.ContextWindow - ev.ContextUsed, ev.ContextWindow}
-		}
 	case "plan":
 		r.Plan = ev.Plan
 	case "message", "status", "delta":
@@ -501,26 +513,32 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		if r.Agent == "codex" {
 			req.Browser = s.browser(ctx, r.ID, t)
 		}
+		req.Sites = s.useSites(ctx, r, t)
+		before := r.spent()
 		var err error
 		if req.Session == "" && r.Agent != "codex" {
 			err = agents.LaunchDesktop(ctx, r.Agent)
 		}
 		if err == nil {
 			err = start(ctx, req, func(ev agents.Event) {
-				if ctx.Err() != nil {
+				// A stopped turn can still say what it used, and nothing else.
+				if ctx.Err() != nil && ev.Kind != "usage" {
+					return
+				}
+				if ev.Kind == "limits" {
+					s.reported(r.Agent, r.Binding, ev.Limits)
 					return
 				}
 				edit(func(entry *run) {
-					if ev.Kind == "session" {
+					switch ev.Kind {
+					case "session":
 						t.personal.bind(ctx, ev.Recipient, ev.Current)
 						t.halt = ev.Stop
 						entry.Session = ev.Session
-						return
-					}
-					entry.record(ev, time.Now().UTC())
-					if entry.Model != req.Model {
-						// The model chosen since then has not reported its context yet.
-						entry.Usage = nil
+					case "usage":
+						entry.use(ev, before)
+					default:
+						entry.record(ev, time.Now().UTC())
 					}
 				})
 			})
@@ -551,7 +569,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			default:
 				entry.Status = result
 			}
-			entry.change()
+			s.change(entry)
 		})
 		break
 	}
@@ -820,7 +838,7 @@ func (s *Service) advance(ctx context.Context, id string, t *turn) (*run, string
 	if r == nil || r.Status != "Running" || r.Session == "" || len(r.Queued) == 0 || s.turns[id] != t || ctx.Err() != nil {
 		return nil, ""
 	}
-	r.change()
+	s.change(r)
 	if !st.Connected[r.Agent] || r.Binding == "" || st.Bindings[r.Agent] != r.Binding || s.resume(ctx, st, r) != nil {
 		return nil, ""
 	}

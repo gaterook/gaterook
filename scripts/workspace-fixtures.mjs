@@ -1,3 +1,6 @@
+// Every weekday on which a plan of the kit's samples starts again is still ahead.
+const TUESDAY = new Date("2026-12-22T10:00:00");
+
 // Visual tests only. Read the kit's public synthetic records on the reference
 // origin and pass plain values to the app's simulated desktop API. Neither page
 // reads the other page's output, layout, screenshots or styles.
@@ -73,6 +76,13 @@ const views = {
     opens: "dialog[open] #files",
   },
   "run-populated": { task: "PAY-318", query: "", ready: ".studio-answer" },
+  "allow-site-populated": {
+    task: "PAY-318",
+    query: "browser=open",
+    ready: ".studio-answer",
+    press: "Allow agent access to https://dev.acme.example",
+    opens: "dialog[open] .gw-btn--primary",
+  },
   // The desktop draws the page itself, so the app leaves its place empty here.
   "browser-populated": {
     task: "PAY-318",
@@ -88,23 +98,178 @@ const views = {
     opens: "#signin-profile",
     profile: "Chrome · Work",
   },
+  "home-populated": {
+    route: "home",
+    query: "",
+    ready: "#work-list .studio-row",
+  },
+  "new-populated": { route: "new", query: "", ready: ".studio-suggestions" },
+  "chats-populated": {
+    route: "chats",
+    query: "",
+    ready: "#work-list .studio-row",
+  },
+  "project-populated": {
+    route: "project/orders-service",
+    query: "",
+    ready: "#work-list .studio-row",
+  },
+  "project-sources-populated": {
+    route: "project/orders-service",
+    query: "",
+    ready: "#work-list .studio-row",
+    press: "Manage task sources",
+    opens: "dialog[open] #project-sources",
+  },
+  "add-task-populated": {
+    route: "project/orders-service",
+    query: "",
+    ready: "#work-list .studio-row",
+    press: "Add task",
+    opens: "dialog[open] #match-count",
+  },
+  "edit-project-populated": {
+    route: "project/orders-service",
+    query: "",
+    ready: "#work-list .studio-row",
+    press: "Edit project and repositories",
+    opens: "dialog[open] #repo-choose",
+  },
+  "new-project-populated": {
+    route: "home",
+    query: "",
+    ready: "#work-list .studio-row",
+    press: "New project",
+    opens: "dialog[open] #repo-choose",
+  },
+  "usage-populated": {
+    route: "usage",
+    query: "",
+    ready: ".studio-usage-row",
+    now: TUESDAY,
+  },
+  "usage-runs-populated": {
+    route: "usage/runs",
+    query: "",
+    ready: ".studio-usage-row",
+    now: TUESDAY,
+  },
+  // The same window opens from the list and from the conversation.
+  "usage-window-populated": {
+    route: "usage/runs",
+    query: "",
+    ready: ".studio-usage-row",
+    now: TUESDAY,
+    press: /^Show the refund reason/,
+    opens: "dialog[open] .studio-usage-windows",
+  },
+  "run-usage-populated": {
+    task: "PAY-318",
+    query: "",
+    ready: ".studio-answer",
+    now: TUESDAY,
+    press: /^Run usage/,
+    opens: "dialog[open] .studio-usage-windows",
+  },
+  // The kit's sample apps: some are connected, some have a second account.
+  "apps-populated": {
+    route: "settings/apps",
+    query: "",
+    ready: "[data-ai-app]",
+    sample: true,
+  },
+  "browser-settings-populated": {
+    route: "settings/browser",
+    query: "",
+    ready: "#web-settings",
+  },
+  "grai-populated": {
+    route: "settings/grai",
+    query: "",
+    ready: "#preferences .gw-status--success",
+  },
+  "index-populated": {
+    route: "settings/grai",
+    query: "",
+    ready: "#preferences .gw-status--success",
+    press: /^Manage/,
+    opens: "dialog[open] .gw-kv",
+  },
+  "disconnect-populated": {
+    route: "settings/apps",
+    query: "",
+    ready: "[data-ai-app]",
+    sample: true,
+    press: "Disconnect Codex",
+    opens: "dialog[open] .gw-btn--primary",
+  },
+  "search-populated": {
+    route: "home",
+    query: "",
+    ready: ".studio-row",
+    click: "#workspace-search",
+    opens: "dialog[open] [role=option]",
+  },
+  "search-results-populated": {
+    route: "home",
+    query: "",
+    ready: ".studio-row",
+    click: "#workspace-search",
+    opens: "dialog[open] [role=option]",
+    type: "refund",
+  },
+  "notifications-populated": {
+    route: "home",
+    query: "",
+    ready: ".studio-row",
+    click: "[data-action=inbox]",
+    opens: "dialog[open] .gw-link",
+  },
+  "account-populated": {
+    route: "home",
+    query: "",
+    ready: ".studio-row",
+    click: "[data-action=account]",
+    opens: "dialog[open] .gw-kv",
+  },
   "question-populated": { task: "PAY-311", query: "", ready: "#questions" },
   "review-populated": { task: "ORD-482", query: "", ready: "#review-actions" },
 };
 export const populatedRoutes = Object.keys(views);
 
 // Provider reports for the kit's fictional workspace. All values are independent
-// of the machine's account state. Amounts are in USD cents.
+// of the machine's account state. Input, output, cache reads and writes, the cost
+// in USD cents, the context left, its size, and whether the cost is an estimate.
 const usage = {
-  "PAY-311": [175000, 58000, 200000, 274],
-  "PAY-318": [52840, 152000, 200000, 38],
-  "SUP-1182": [25480, 176000, 200000, 12, true],
-  "ORD-482": [383000, 118000, 200000, 147, true],
-  "WEB-97": [99580, 20480, 256000, 104],
-  "ORD-470": [237040, 72000, 200000, 174],
-  "WEB-99": [52400, 146000, 200000, 58],
-  "PAY-305": [430500, 129000, 200000, 168, true],
-  "web#412": [83800],
+  "PAY-311": [162500, 12500, 97500, 16000, 274, 58000, 200000],
+  "PAY-318": [48720, 4120, 34120, 3200, 38, 152000, 200000],
+  "SUP-1182": [23700, 1780, 18500, null, 12, 176000, 200000, true],
+  "ORD-482": [368400, 14600, 279400, null, 147, 118000, 200000, true],
+  "ORD-482/2": [61400, 3900, 52000, 3200, 45, 139000, 200000],
+  "WEB-97": [92230, 7350, null, null, 104, 20480, 256000],
+  "ORD-470": [218840, 18200, 138710, 18000, 174, 72000, 200000],
+  "WEB-99": [45300, 7100, 12300, 4000, 58, 146000, 200000],
+  "PAY-305": [418100, 12400, 353500, null, 168, 129000, 200000, true],
+  "web#412": [74900, 8900],
+  trace: [46900, 4320, 25000, null, 27, 158000, 200000, true],
+  tests: [48500, 3980, 16200, 4000, 42, 161000, 200000],
+  webhook: [27300, 2010, 12800, null, 16, 173000, 200000, true],
+};
+// What each plan has left in five hours and in a week, and when it starts again.
+const limits = {
+  "Claude Desktop · Work": [
+    [64, "in 2h 12m"],
+    [42, "Fri, 09:00"],
+  ],
+  "Claude Desktop · Personal": [
+    [12, "in 38m"],
+    [71, "Mon, 14:00"],
+  ],
+  "Codex · Work": [
+    [81, "in 3h 10m"],
+    [56, "Sun, 18:00"],
+  ],
+  "Cursor · Work": [null, [24, "Thu, 12:00"]],
 };
 
 // What the agent says about its suggested answers. The kit keeps this apart from its records.
@@ -118,7 +283,18 @@ const answers = {
   },
 };
 
-function snapshot({ usage: reports, answers, ask }) {
+// The order of the kit's recent work. The kit keeps this apart from its records.
+const recent = [
+  "PAY-311",
+  "PAY-318",
+  "web#412",
+  "trace",
+  "ORD-482",
+  "SUP-1182",
+  "WEB-97",
+];
+
+function snapshot({ usage: reports, limits, answers, ask, recent }) {
   const {
     issues,
     systems,
@@ -142,13 +318,54 @@ function snapshot({ usage: reports, answers, ask }) {
     if (Number.isInteger(h) && Number.isInteger(m)) date.setHours(h, m, 0, 0);
     return date.toISOString();
   }
+  function reset(text) {
+    const date = new Date(now);
+    if (text.startsWith("in ")) {
+      const [minutes, hours = 0] = text.match(/\d+/g).map(Number).reverse();
+      date.setMinutes(date.getMinutes() + hours * 60 + minutes);
+      return date.toISOString();
+    }
+    const [day, time] = text.split(", ");
+    const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const ahead = (days.indexOf(day) - date.getDay() + 7) % 7 || 7;
+    date.setDate(date.getDate() + ahead);
+    date.setHours(...time.split(":").map(Number), 0, 0);
+    return date.toISOString();
+  }
+  const agentIDs = {
+    "Claude Desktop": "claude-desktop",
+    Codex: "codex",
+    Antigravity: "antigravity",
+    Cursor: "cursor",
+    "GitHub Copilot": "copilot",
+  };
+  const picker = window.gwStudioPicker;
+  const accounts = picker.apps.flatMap((app) =>
+    app.accounts.map((key) => {
+      const name = key.split(" · ")[1];
+      const connected = picker.enabled(app.name, name);
+      const [fiveHour, weekly] = ((connected && limits[key]) || []).map(
+        (limit) =>
+          limit
+            ? { left: limit[0], reset: reset(limit[1]), checked: revision("now") }
+            : undefined,
+      );
+      return {
+        id: agentIDs[app.name] + "-" + name,
+        agent: agentIDs[app.name],
+        name,
+        connected,
+        limits: { fiveHour, weekly },
+      };
+    }),
+  );
   const owner = member("alex-acme");
   const bindings = systems.map(({ name, scopes }) => {
     const jira = name === "Jira";
     return {
       id: name.toLowerCase(),
       provider: name.toLowerCase(),
-      account: jira ? owner.name : "@" + owner.login,
+      account: jira ? owner.name : owner.login,
       host: jira ? "acme.atlassian.net" : "github.com/acme",
       method: jira ? "signin" : "token",
       pending: false,
@@ -169,6 +386,8 @@ function snapshot({ usage: reports, answers, ask }) {
         ...jira.keys.map((key) => "jira:" + key),
         ...github.map((repo) => "github:" + repo),
       ],
+      assignee: member(jira.assignee ?? "").me ? "You" : jira.assignee || "",
+      status: jira.status || "",
       keyword: jira.keyword || "",
       memory: "",
       revision: 1,
@@ -186,7 +405,9 @@ function snapshot({ usage: reports, answers, ask }) {
     const id = source + "." + i.key;
     const sprint = sprints[i.sprint];
     const phase = ticketPhase(i.status);
-    const project = projects.find((p) => p.id === i.repo);
+    const project =
+      projects.find((p) => p.folders[0] === folder(i.repo)) ??
+      projects.find((p) => p.sources.includes("jira:" + i.key.split("-")[0]));
     if (project && i.messages.length) assignments[id] = project.id;
     const criteria = i.criteria?.length
       ? "\nAcceptance criteria\n- " + i.criteria.join("\n- ")
@@ -236,13 +457,6 @@ function snapshot({ usage: reports, answers, ask }) {
       })),
     };
   });
-  const agentIDs = {
-    "Claude Desktop": "claude-desktop",
-    Codex: "codex",
-    Antigravity: "antigravity",
-    Cursor: "cursor",
-    "GitHub Copilot": "copilot",
-  };
   // A patch with the kit's line counts. Its samples hold only the changed lines.
   function patch({ path, before, after, added, removed }) {
     const lines = (text, size, mark) =>
@@ -286,8 +500,9 @@ function snapshot({ usage: reports, answers, ask }) {
   const threads = {};
   const changes = {};
   function run(i, n, ticket = "", more = false) {
-    const [tokens = 0, contextLeft, contextSize, cents, estimated] =
-      (!more && reports[i.key]) || [];
+    const report = reports[i.key + (more ? "/2" : "")] ?? [];
+    const [input, output, cacheReads, cacheWrites, cents] = report;
+    const [contextLeft, contextSize, estimated] = report.slice(5);
     const id = (ticket ? "run-" : "chat-") + n + (more ? "-more" : "");
     const agent = agentIDs[i.agent];
     const repos = i.repos?.length ? i.repos : [];
@@ -323,8 +538,12 @@ function snapshot({ usage: reports, answers, ask }) {
       title: ticket ? i.key + " · " + i.title : i.title,
       ticket,
       linked: "",
-      project: assignments[ticket] || "",
+      project: ticket
+        ? assignments[ticket] || ""
+        : (projects.find((p) => p.id === i.repo)?.id ?? ""),
       agent,
+      account: agent + "-" + i.account,
+      messages: i.messages.length,
       checkouts: repos.map((name) => ({
         id: folder(name),
         name,
@@ -333,7 +552,7 @@ function snapshot({ usage: reports, answers, ask }) {
         direct: false,
         merged: false,
       })),
-      model: i.model || "",
+      model: i.model || picker.defaults(i.agent, i.account).model,
       status: i.stateLabel,
       mode: "manual",
       effort: i.effort?.toLowerCase() || "",
@@ -341,15 +560,19 @@ function snapshot({ usage: reports, answers, ask }) {
       branch: i.branch || "",
       base: "main",
       repository: i.repo || "",
-      tokens,
-      ...(contextSize
-        ? { usage: { contextLeft, contextSize, cents, estimated } }
+      tokens: input ? input + output : 0,
+      ...(input
+        ? { counts: { input, output, cacheReads, cacheWrites } }
         : {}),
+      ...(contextSize ? { usage: { contextLeft, contextSize } } : {}),
+      ...(cents ? { cost: { micros: cents * 10000, estimated } } : {}),
       updated: revision(i.ago),
+      asked: revision((recent.indexOf(i.key) + 1 || 99) + "m"),
     };
   }
+  // The core lists the runs in the order they were started. The kit's latest chat comes first.
   const runs = [
-    ...chats.map((i, n) => run(i, n)),
+    ...chats.map((i, n) => run(i, n)).reverse(),
     ...issues.flatMap((i, n) =>
       i.messages.length
         ? [
@@ -404,13 +627,11 @@ function snapshot({ usage: reports, answers, ask }) {
       capabilities: { browserAuth: true, simulated: true, serviceCount: 100 },
       identity: {
         name: owner.name,
-        initials: owner.name
-          .split(" ")
-          .map((w) => w[0])
-          .join(""),
         workspace: "Acme",
+        account: "alex@acme.example",
       },
       runs,
+      accounts,
       projects,
       assignments,
       folders,
@@ -433,6 +654,7 @@ function install({
   threads,
   changes,
   connected,
+  sample,
   waiting,
   launch,
   profile,
@@ -522,10 +744,30 @@ function install({
     cursor: ["Composer 2"],
     copilot: ["GPT-5.5"],
   };
+  // The same accounts and connections as in the kit's list of apps.
+  const accounts = sample && {
+    "claude-desktop": { account: "Personal", connected: true },
+    codex: { account: "Work", connected: true, local: true },
+    antigravity: { account: "Work", connected: false, local: true },
+    cursor: { account: "Work", connected: true },
+    copilot: { account: "Work", connected: false },
+  };
+  // Only an app that uses the account of this computer offers a separate sign-in.
+  const row = (id, name) => {
+    const app = { id, name, installed: true, runner: "1.0.0" };
+    app.desktop = id !== "codex";
+    const alternate = { ...app, ready: false, canSignIn: true };
+    return { ...accounts[id], ...(accounts[id].local ? { alternate } : {}) };
+  };
   const fast = ["Opus 5.5", "gpt-6.2-sol"];
   const ultra = [...samples["claude-desktop"], "gpt-6.2-sol"];
   if (connected) {
-    state.connected = Object.fromEntries(ids.map((id) => [id, true]));
+    state.connected = Object.fromEntries(
+      ids.map((id) => [id, accounts ? accounts[id].connected : true]),
+    );
+    state.indexed = Object.fromEntries(
+      Object.keys(state.folders).map((id) => [id, true]),
+    );
     // The settings of the last chat, which a first run on a task starts with.
     state.drafts.launch = {
       text: "",
@@ -578,6 +820,7 @@ function install({
     "pull.merge": alter({ state: "merged" }),
     "pull.draft": alter({ draft: true }),
     "workspace.snapshot": ok(state),
+    "usage.refresh": ok(true),
     "run.items": async ({ id }) => ({
       value: { run: state.runs.find((r) => r.id === id), ...threads[id] },
     }),
@@ -624,6 +867,11 @@ function install({
         },
       };
     },
+    "repository.origins": async ({ ids }) => ({
+      value: Object.fromEntries(
+        ids.map((id) => [id, "acme/" + state.folders[id]]),
+      ),
+    }),
     "draft.save": async ({ revision = 0 }) => ({ value: revision + 1 }),
     "issue.workProject.set": async ({ ticket, project }) => {
       if (project) state.assignments[ticket] = project;
@@ -650,6 +898,7 @@ function install({
               modelsCheckedAt: Date.now(),
             }
           : {}),
+        ...(accounts ? row(ids[i], name) : {}),
       })),
     ),
     // The kit's list starts with everyone's tasks.
@@ -735,6 +984,7 @@ function install({
     back: false,
     forward: false,
     selecting: false,
+    sites: [],
   });
   const opened = state.runs.find((r) => r.title.startsWith("PAY-318"))?.id;
   const pages = new Map([
@@ -776,7 +1026,14 @@ function install({
     if (action === "show" && !pages.has(input.runId))
       pages.set(input.runId, page("New tab", ""));
     if (action === "end") pages.delete(input.runId);
-    return { value: pages.get(input.runId) ?? { closed: true } };
+    const open = pages.get(input.runId);
+    if (!open) return { value: { closed: true } };
+    if (action === "site") return { value: { connected: true } };
+    const others = open.sites.filter((site) => site !== input.origin);
+    if (action === "siteAllow")
+      return { value: (open.sites = [...others, input.origin]) };
+    if (action === "siteRevoke") return { value: (open.sites = others) };
+    return { value: open };
   };
 }
 
@@ -795,6 +1052,11 @@ export async function openPopulated(
   const path = (key) =>
     view.route ??
     "task/" + encodeURIComponent(key) + (view.tab ? "/" + view.tab : "");
+  if (view.now) {
+    await Promise.all(
+      [reference, app].map((page) => page.clock.setFixedTime(view.now)),
+    );
+  }
   await reference.goto(
     referenceURL +
       "/pages/workspace.html?" +
@@ -804,10 +1066,12 @@ export async function openPopulated(
   );
   const data = await reference.evaluate(snapshot, {
     usage,
+    limits,
     answers,
     ask: view.ask,
+    recent,
   });
-  if (view.route === "tasks") {
+  if (view.route && !view.ask && !view.now) {
     // Until a person opens another run, the kit lists the first run of a task and the app the latest.
     const { runs } = data.state;
     const first = (run) =>
@@ -825,6 +1089,7 @@ export async function openPopulated(
   await app.addInitScript(install, {
     ...data,
     connected,
+    sample: view.sample,
     waiting,
     launch,
     profile: view.profile,
@@ -853,8 +1118,19 @@ export async function openPopulated(
       [reference, app].map(async (page) => {
         await page
           .getByRole("button", { name: view.press, exact: true })
+          .first()
           .click({ timeout: 5000 });
         await page.waitForSelector(view.opens, { timeout: 5000 });
+      }),
+    );
+  }
+  // The name of a button can be out of sight in a narrow window.
+  if (view.click) {
+    await Promise.all(
+      [reference, app].map(async (page) => {
+        await page.locator(view.click).click({ timeout: 5000 });
+        await page.waitForSelector(view.opens, { timeout: 5000 });
+        if (view.type) await page.keyboard.type(view.type);
       }),
     );
   }

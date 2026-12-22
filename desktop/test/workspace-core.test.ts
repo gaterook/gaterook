@@ -47,6 +47,17 @@ test(
       await assert.rejects(active.call('draft.save', update), /STALE/);
       await assert.rejects(active.call('workspace.snapshot', { unexpected: true }), /INVALID_INPUT/);
       await assert.rejects(active.call('repository.branches', { id: 'unknown' }), /DENIED/);
+      // Nobody has access to a site at first, and an unknown run cannot get any.
+      const site = { id: 'unknown', origin: 'http://localhost:4200' };
+      await assert.rejects(active.call('private.sites.inspect', site), /DENIED/);
+      await assert.rejects(active.call('private.sites.allow', { ...site, generation: 'invented' }), /DENIED/);
+      await assert.rejects(active.call('private.sites.inspect', { ...site, origin: 'file:///' }), /INVALID_INPUT/);
+      assert.deepEqual(await active.call('private.sites.next', { version: -1 }), {
+        version: 0,
+        grants: {},
+        commands: [],
+        running: [],
+      });
       await active.stop();
       await assert.rejects(launch(randomUUID()), /INTEGRITY/);
       active = await launch(profile);

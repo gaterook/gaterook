@@ -40,6 +40,15 @@ func storedRun(t *testing.T, s *Service) run {
 	return st.Runs[0]
 }
 
+// left is what each app used in a run before the present one.
+func (r run) left() map[string]int64 {
+	list := map[string]int64{}
+	for _, p := range r.Parts {
+		list[p.Agent] += p.Tokens
+	}
+	return list
+}
+
 func alterState(t *testing.T, s *Service, change func(*state)) {
 	t.Helper()
 	st, n, err := s.read()
@@ -115,14 +124,18 @@ func TestAnotherAppGoesOnWithTheRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wire := encodeRun(t, result); bytes.Contains(wire, []byte("account")) || bytes.Contains(wire, []byte("opaque")) {
+	if wire := encodeRun(t, result); bytes.Contains(wire, []byte("cursor account")) || bytes.Contains(wire, []byte("codex account")) || bytes.Contains(wire, []byte("opaque")) {
 		t.Fatal("exposed an account or a session", string(wire))
+	}
+	// The window gets the whole run at once, with what the earlier app used.
+	if v := result.(runView); v.Account == "" || v.NextAccount != "" || v.Messages != 2 || v.Tokens != 900 || len(v.Shares) != 1 || v.Shares[0].Agent != "cursor" || v.Shares[0].Account == v.Account {
+		t.Fatal("an incomplete view", v)
 	}
 	r := storedRun(t, s)
 	if r.Agent != "codex" || r.Binding != "codex account" || r.Model != "gpt" || r.Effort != "high" || !r.Fast || r.Mode != "auto" || r.Session != "" || r.Next != nil || r.NextBinding != "" {
 		t.Fatal(r)
 	}
-	if r.Tokens != 0 || r.Counts != nil || r.Usage != nil || !maps.Equal(r.Earlier, map[string]int64{"cursor": 900}) || r.Revision != 6 {
+	if r.Tokens != 0 || r.Counts != nil || r.Usage != nil || !maps.Equal(r.left(), map[string]int64{"cursor": 900}) || r.Parts[0].Counts.Input != 900 || r.Revision != 6 {
 		t.Fatal("the figures of another app", r.summary)
 	}
 	// The same app can be another account.
@@ -136,7 +149,7 @@ func TestAnotherAppGoesOnWithTheRun(t *testing.T) {
 	if err := set(`{"id":"run","agent":"codex","model":"gpt","effort":""}`, oneModel("second account")); err != nil {
 		t.Fatal(err)
 	}
-	if r := storedRun(t, s); r.Binding != "second account" || r.Session != "" || r.Earlier["codex"] != 50 || r.Earlier["cursor"] != 900 {
+	if r := storedRun(t, s); r.Binding != "second account" || r.Session != "" || !maps.Equal(r.left(), map[string]int64{"cursor": 900, "codex": 50}) {
 		t.Fatal(r)
 	}
 }
@@ -154,7 +167,7 @@ func TestPickedAppTakesTheNextMessage(t *testing.T) {
 			t.Error(err)
 			return summary{}
 		}
-		return result.(summary)
+		return result.(runView).summary
 	}
 	var sent []agents.Request
 	s.jobs.Add(1)
@@ -201,7 +214,7 @@ func TestPickedAppTakesTheNextMessage(t *testing.T) {
 	for _, m := range r.Messages {
 		roles = append(roles, m.Role)
 	}
-	if r.Agent != "codex" || r.Session != "second" || r.Next != nil || r.Earlier["cursor"] != 70 || !slices.Equal(roles, []string{"You", "cursor", "You", "codex"}) {
+	if r.Agent != "codex" || r.Session != "second" || r.Next != nil || r.left()["cursor"] != 70 || !slices.Equal(roles, []string{"You", "cursor", "You", "codex"}) {
 		t.Fatal(r.summary, roles)
 	}
 }

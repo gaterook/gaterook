@@ -34,6 +34,9 @@ export interface Binding {
   scopeNames?: Record<string, string>;
   truncated?: boolean;
 }
+/** An account as its ticket system writes it. */
+export const accountName = ({ provider, account }: Pick<Binding, 'provider' | 'account'>) =>
+  provider === 'github' ? '@' + account.replace(/^@/, '') : account;
 export interface Option {
   id: string;
   name: string;
@@ -134,6 +137,7 @@ export class TicketsStore {
   readonly preferred = signal<Provider>('jira');
   readonly pending = signal<Binding[]>([]);
   readonly issues = computed(() => this.sources().flatMap((s) => s.page?.issues ?? []));
+  private readonly listed = computed(() => new Map(this.issues().map((i) => [i.id, i])));
   readonly more = computed(() =>
     this.sources()
       .filter((s) => s.page?.next)
@@ -318,6 +322,10 @@ export class TicketsStore {
     this.changes.update((all) => new Map(all).set(id, { ...this.change(id), ...change }));
   }
 
+  /** A ticket from the lists, or one that was opened. */
+  known(id: string) {
+    return this.listed().get(id) ?? this.detail(id);
+  }
   /** The last full version of a ticket, while its connection still allows it. */
   detail(id: string) {
     const issue = this.opened().get(id);
@@ -348,13 +356,35 @@ export class TicketsStore {
   }
 
   source(issue: Issue) {
-    return this.bindings().find((b) => issue.id.startsWith(b.id + '.'));
+    return this.binding(issue.id);
+  }
+  /** The connection that a ticket belongs to. */
+  binding(ticket: string) {
+    return this.bindings().find((b) => ticket.startsWith(b.id + '.'));
+  }
+  /** Whether this computer may still name a ticket. Nothing is hidden before the connections are known. */
+  allows(ticket: string) {
+    if (!ticket || !this.ready()) return true;
+    const binding = this.binding(ticket);
+    return !!binding && !this.denied().includes(binding.id);
   }
   scopeName(issue: Issue) {
     return issue.project || this.source(issue)?.scopeNames?.[issue.scope] || issue.scope;
   }
+  /** The name that the ticket system of an issue has for somebody. */
   person(issue: Issue, name: string) {
     return name === 'You' ? this.source(issue)?.account || name : name;
+  }
+  /** The name of the person at this computer. Jira has the full one, GitHub only a login. */
+  readonly me = computed(() => {
+    const names = this.bindings()
+      .filter((b) => !b.pending && b.account)
+      .map((b) => b.account);
+    return names.find((name) => name.trim().includes(' ')) ?? names[0] ?? '';
+  });
+  /** The name that gives an avatar its letters. The person has the same ones everywhere. */
+  avatar(name: string) {
+    return name === 'You' ? this.me() || name : name;
   }
 
   draft(id: string) {

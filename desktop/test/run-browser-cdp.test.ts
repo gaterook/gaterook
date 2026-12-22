@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  findElements, formatSnapshot, parseKeys, secretField, storageEvent, ToolError, type AXNode, type FrameTrees,
+  fieldRule, findElements, formatSnapshot, parseKeys, storageEvent, ToolError, type AXNode, type FrameTrees,
 } from '../src/main/run-browser-cdp.ts';
 
 const node = (nodeId: string, role: string, name?: string, extra: Partial<AXNode> = {}): AXNode =>
@@ -61,12 +61,20 @@ test('a password field never shows its value', () => {
 });
 
 test('nor does a card\'s number or a one-time code, by the field\'s autocomplete tokens', () => {
-  assert.equal(secretField(['type', 'text', 'autocomplete', 'billing cc-number']), true);
-  assert.equal(secretField(['AUTOCOMPLETE', 'one-time-code']), true);
-  assert.equal(secretField(['autocomplete', 'cc-exp-month']), true);
-  assert.equal(secretField(['autocomplete', 'email', 'name', 'cc-number']), false);
-  assert.equal(secretField(['autocomplete', 'acc-number']), false);
-  assert.equal(secretField(['autocomplete']), false);
+  const kinds = (...attributes: string[]) => {
+    const rule = fieldRule(attributes);
+    return (['password', 'guarded', 'secret'] as const).filter((kind) => rule[kind]).join(' ');
+  };
+  assert.equal(kinds('type', 'text', 'autocomplete', 'billing cc-number'), 'guarded secret');
+  assert.equal(kinds('AUTOCOMPLETE', 'one-time-code'), 'guarded secret');
+  assert.equal(kinds('autocomplete', 'cc-exp-month'), 'guarded secret');
+  assert.equal(kinds('type', 'text', 'autocomplete', 'current-password'), 'guarded secret', 'also as plain text');
+  assert.equal(kinds('TYPE', 'Password'), 'password guarded secret');
+  assert.equal(kinds('type', 'text', 'name', 'user[passwd]'), 'secret', 'its value stays out, but the agent may write it');
+  assert.equal(kinds('autocomplete', 'email', 'name', 'cc-number'), '');
+  assert.equal(kinds('autocomplete', 'acc-number'), '');
+  assert.equal(kinds('autocomplete'), '');
+  assert.equal(kinds('class', 'password', 'value', 'password'), '');
   const secret = new Set([12]);
   const text = formatSnapshot(PAGE, FRAMES, refs(), { secret }).text;
   assert.match(text, /^- textbox "Email" \[active\] \[ref=e3\]$/m);

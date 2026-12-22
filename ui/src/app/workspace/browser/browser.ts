@@ -4,6 +4,7 @@ import {
   DestroyRef,
   ElementRef,
   Injectable,
+  Injector,
   type OnChanges,
   type OnInit,
   afterNextRender,
@@ -22,8 +23,11 @@ import {
 import { FormsModule } from '@angular/forms';
 import { NgTemplateOutlet } from '@angular/common';
 import { workspaceIcons } from '../icons';
+import { AgentMark, agentName } from '../parts';
+import { Announcer } from '../../kit/announcer';
 import { GwIcon } from '../../kit/icons';
 import { GwDialog } from '../../kit/dialog';
+import { Toasts } from '../../kit/toast';
 
 type Bridge = (action: string, payload: object) => Promise<{ error?: string; value?: unknown }>;
 const errors: Record<string, string> = {
@@ -251,6 +255,8 @@ interface Page {
   loading: boolean;
   failed: boolean;
   selecting: boolean;
+  /** The origins that the agent of this run can use. */
+  sites: string[];
   /** Where the sign-in for this page was imported from. */
   imported: string;
   mention?: string;
@@ -316,6 +322,36 @@ export class WebPeek {
   }
 }
 
+/** What the window about site access says. */
+type SiteQuestion = 'allow' | 'connect' | 'expired' | 'refused' | 'approvals' | 'limit' | 'failed';
+const siteQuestions: Record<string, SiteQuestion> = {
+  STALE: 'expired',
+  DENIED: 'refused',
+  APPROVALS: 'approvals',
+  LIMIT: 'limit',
+};
+const siteAnswers: Record<SiteQuestion, { title: string; text: string }> = {
+  allow: { title: 'Allow access to this site?', text: '' },
+  connect: { title: 'Connect an AI app first', text: '' },
+  expired: {
+    title: 'Site access expired',
+    text: 'Check the current tab and connected AI account before allowing access.',
+  },
+  refused: {
+    title: 'Site access unavailable',
+    text: 'Open the page in this run and choose Allow agent again.',
+  },
+  approvals: {
+    title: 'Site access unavailable',
+    text: 'You approve what agents do in GRAI on this page, so no agent can use it.',
+  },
+  limit: {
+    title: 'Too many allowed sites',
+    text: 'Remove a site under Browser options, then allow this one.',
+  },
+  failed: { title: 'Site access unavailable', text: 'Nothing was allowed. Try again.' },
+};
+
 /** The size of the pane and of its page stay as the person left them. */
 @Injectable({ providedIn: 'root' })
 class BrowserLayout {
@@ -325,7 +361,7 @@ class BrowserLayout {
 
 @Component({
   selector: 'gw-workspace-browser',
-  imports: [GwIcon, GwDialog, AccessBanner, forwardRef(() => BrowserSettings)],
+  imports: [AgentMark, GwIcon, GwDialog, AccessBanner, forwardRef(() => BrowserSettings)],
   providers: [workspaceIcons()],
   host: {
     '[style.display]': '"contents"',
@@ -337,6 +373,11 @@ class BrowserLayout {
 })
 export class WorkspaceBrowser {
   readonly runId = input.required<string>();
+  readonly agent = input('');
+  /** The app of this run is connected with the account that the run belongs to. */
+  readonly connected = input(false);
+  /** The name of that account. Not every app tells it. */
+  readonly account = input('');
   readonly requested = input(false);
   readonly answered = output<void>();
   readonly dismiss = output<void>();
@@ -352,6 +393,20 @@ export class WorkspaceBrowser {
   readonly split = this.layout.split;
   readonly address = viewChild.required<ElementRef<HTMLInputElement>>('address');
   readonly options = viewChild.required<GwDialog>('options');
+  readonly access = viewChild.required<GwDialog>('access');
+  readonly question = signal<{ kind: SiteQuestion; origin: string }>({ kind: 'allow', origin: '' });
+  readonly answer = computed(() => siteAnswers[this.question().kind]);
+  readonly allowing = signal(false);
+  /** Counts the questions, so that a late answer never counts for the next one. */
+  private asking = 0;
+  readonly name = computed(() => agentName(this.agent()));
+  readonly origin = computed(() => {
+    const address = this.state()?.address;
+    return address ? new URL(address).origin : '';
+  });
+  readonly allowed = computed(() => !!this.state()?.sites?.includes(this.origin()));
+  private readonly announcer = inject(Announcer);
+  private readonly injector = inject(Injector);
   readonly banner = viewChild.required(AccessBanner);
   readonly importer = viewChild.required(BrowserSettings);
   readonly viewport = viewChild.required<ElementRef<HTMLElement>>('viewport');
@@ -369,7 +424,11 @@ export class WorkspaceBrowser {
       const observer = new ResizeObserver(() => void this.position());
       observer.observe(this.viewport().nativeElement);
       const modal = new MutationObserver(() => void this.position());
-      modal.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open', 'aria-modal'] });
+      modal.observe(document.body, {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['open', 'aria-modal'],
+      });
       const timer = window.setInterval(() => void this.position(), 500);
       this.cleanup = () => {
         window.clearInterval(timer);
@@ -409,7 +468,10 @@ export class WorkspaceBrowser {
     this.pending = true;
     if (name !== 'show') this.error.set('');
     try {
-      const page = await browser<Page | { closed: true } | { off: true }>(name, { runId: this.runId(), ...data });
+      const page = await browser<Page | { closed: true } | { off: true }>(name, {
+        runId: this.runId(),
+        ...data,
+      });
       if (!this.alive) return;
       if ('closed' in page) {
         this.alive = false;
@@ -455,6 +517,72 @@ export class WorkspaceBrowser {
   showOptions() {
     this.park();
     this.options().open();
+  }
+
+  // The desktop checks every answer again. It knows the page in front, and the core knows the account.
+  async askAccess() {
+    const origin = this.origin();
+    const asked = ++this.asking;
+    this.park();
+    this.question.set({ kind: this.connected() ? 'allow' : 'connect', origin });
+    this.access().openAfterRender();
+    if (!this.connected()) return;
+    try {
+      const { connected } = await browser<{ connected: boolean }>('site', {
+        runId: this.runId(),
+        origin,
+      });
+      if (!connected) this.answerAccess(asked, 'connect');
+    } catch (e) {
+      this.refuseAccess(asked, e);
+    }
+  }
+  async allowAccess() {
+    if (this.allowing()) return;
+    const asked = this.asking;
+    const { origin } = this.question();
+    // Only the click itself can allow the site. Nothing may come before this call.
+    const answer = browser<string[]>('siteAllow', { runId: this.runId(), origin });
+    this.allowing.set(true);
+    try {
+      const sites = await answer;
+      // Closing the question before the answer means no.
+      if (asked !== this.asking || !this.access().element.open) return await this.revokeAccess(origin);
+      this.access().close();
+      this.settleAccess(origin, sites);
+    } catch (e) {
+      this.refuseAccess(asked, e);
+    } finally {
+      this.allowing.set(false);
+    }
+  }
+  async revokeAccess(origin: string) {
+    const answer = browser<string[]>('siteRevoke', { runId: this.runId(), origin });
+    this.options().close();
+    try {
+      this.settleAccess(origin, await answer);
+    } catch (e) {
+      this.error.set((e as Error).message);
+    }
+  }
+  private settleAccess(origin: string, sites: string[]) {
+    if (!this.alive) return;
+    this.state.update((page) => page && { ...page, sites });
+    this.announcer.announce(
+      sites.includes(origin)
+        ? `${this.name()} can use ${origin} for this run.`
+        : `${this.name()} can no longer use ${origin}.`,
+    );
+    if (this.origin() !== origin) return;
+    afterNextRender(() => this.pane.querySelector<HTMLElement>('#web-site-access')?.focus({ preventScroll: true }), {
+      injector: this.injector,
+    });
+  }
+  private refuseAccess(asked: number, error: unknown) {
+    this.answerAccess(asked, siteQuestions[(error as { code?: string }).code ?? ''] ?? 'failed');
+  }
+  private answerAccess(asked: number, kind: SiteQuestion) {
+    if (this.alive && asked === this.asking) this.question.update(({ origin }) => ({ kind, origin }));
   }
   startImport() {
     this.options().close();
@@ -553,8 +681,13 @@ export class BrowserSettings implements OnInit {
   readonly review = signal(false);
   readonly error = signal('');
   readonly notice = signal('');
+  /** Why the domain in the field cannot be excluded. */
+  readonly problem = signal('');
   readonly files = errors['FILES'];
   readonly dialog = viewChild.required(GwDialog);
+  private readonly toasts = inject(Toasts);
+  private readonly injector = inject(Injector);
+  private readonly lifetime = inject(DestroyRef);
   /** The site of the page in front. Its sign-in comes first in the list. */
   private readonly site = signal('');
   current(site: string) {
@@ -600,9 +733,12 @@ export class BrowserSettings implements OnInit {
   }
   async act(name: string, data: object = {}) {
     if (this.busy()) return;
+    const from = document.activeElement;
+    const ruleChange = name === 'excludeSite' || name === 'exclude' || name === 'include';
     this.busy.set(true);
     this.error.set('');
     this.notice.set('');
+    this.problem.set('');
     try {
       if (name === 'sites') {
         this.rows.set([]);
@@ -613,21 +749,21 @@ export class BrowserSettings implements OnInit {
       }
       if (name === 'import') {
         const r = await browser<ImportResult>('import', { profile: this.profile() });
-        this.notice.set(
-          'Imported ' +
-            r.sites +
-            ' sites, ' +
-            r.cookies +
-            ' cookies and ' +
-            r.storage +
-            ' storage items.' +
-            (r.unreadable ? ' Skipped ' + r.unreadable + ' unreadable cookies.' : '') +
-            (r.storageError ? ' Some local storage was unavailable.' : ''),
-        );
+        if (r.sites) this.toasts.report('Imported sign-ins for ' + (r.sites === 1 ? '1 site' : r.sites + ' sites'));
+        // What is missing has to stay on screen.
+        const missing = [
+          r.sites ? '' : 'No sign-ins were imported.',
+          r.unreadable
+            ? 'Skipped ' + r.unreadable + ' unreadable ' + (r.unreadable === 1 ? 'cookie.' : 'cookies.')
+            : '',
+          r.storageError ? 'Some local storage was unavailable.' : '',
+        ];
+        this.notice.set(missing.filter(Boolean).join(' '));
         this.dialog().close();
+        // Beside a conversation no list of imported sites has to follow.
+        if (this.bare()) return;
         name = 'settings';
       }
-      const ruleChange = name === 'excludeSite' || name === 'exclude' || name === 'include';
       const profile = ruleChange && this.dialog().isOpen() && this.profile();
       const { profileSites, ...state } = await browser<Settings & { profileSites?: Site[] }>(
         name,
@@ -639,6 +775,7 @@ export class BrowserSettings implements OnInit {
         this.query.set('');
         this.review.set(false);
         this.profile.set('');
+        this.clear();
         this.dialog().openAfterRender();
       }
       if (ruleChange) {
@@ -657,18 +794,34 @@ export class BrowserSettings implements OnInit {
       }
     } finally {
       this.busy.set(false);
+      this.resume(from, ruleChange);
     }
   }
-  exclude(domain: string) {
+  /** The controls rest while the desktop works, and a row can leave with its button. The keyboard goes on close to it. */
+  private resume(from: Element | null, ruleChange: boolean) {
+    if (!from || from === document.body || this.lifetime.destroyed) return;
+    afterNextRender(
+      () => {
+        const near = this.dialog().isOpen() ? '#signin-domain' : ruleChange ? '#web-domain' : '#web-settings [data-web=import]';
+        for (const target of [from, document.querySelector(near)])
+          if (document.activeElement === document.body) (target as HTMLElement | null)?.focus({ preventScroll: true });
+      },
+      { injector: this.injector },
+    );
+  }
+  /** The window and the page share the field, never what was left in it. */
+  clear() {
+    this.domain = '';
+    this.problem.set('');
+    if (this.bare()) this.error.set('');
+  }
+  exclude(domain: string, field: HTMLElement) {
     const d = domain.trim().toLowerCase().replace(/\.$/, '');
-    if (!d || /[\s/:?#@]/.test(d)) {
-      this.error.set('Enter a domain without protocol, port or path.');
-      return;
-    }
-    if (this.state()?.excluded.some((x) => x === d || d.endsWith('.' + x))) {
-      this.error.set('This domain is already excluded.');
-      return;
-    }
-    void this.act('exclude', { domain: d });
+    const rule = this.state()?.excluded.find((x) => x === d || d.endsWith('.' + x));
+    // A name without a dot would cover every site under a top-level domain.
+    const whole = d.includes('.') || d === 'localhost';
+    if (whole && !rule && !/[\s/:?#@]/.test(d)) return void this.act('exclude', { domain: d });
+    this.problem.set(rule ? `Already excluded by ${rule}.` : 'Enter a domain without a protocol or path.');
+    field.focus();
   }
 }

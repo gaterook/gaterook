@@ -1,0 +1,36 @@
+<header class="gw-page-header">
+  <div class="gw-toolbar">
+    <h1 class="gw-page-header__title">Chats</h1>
+    <div class="gw-toolbar__end">
+      <button type="button" class="gw-btn gw-btn--primary" (click)="create.emit()">
+        <svg class="gw-icon gw-icon--sm" lucideIcon="square-pen"></svg>New chat
+      </button>
+    </div>
+  </div>
+  <div class="gw-toolbar">
+    <div gwWorkSearch label="Search Chats" placeholder="Search chats…" [(query)]="query"></div>
+  </div>
+</header>
+<section aria-label="Work">
+  <div id="work-list">
+    @for (run of rows(); track run.id) {
+      <a
+        gwWorkRow
+        [href]="'#' + path(run)"
+        [run]="run"
+        [status]="run.status"
+        [place]="place(run)"
+      ></a>
+    } @empty {
+      <div class="gw-empty gw-empty--compact">
+        @if (chats().length) {
+          <p class="gw-empty__title">No matching work</p>
+          <button type="button" class="gw-btn gw-btn--sm" (click)="clear()">Clear filters</button>
+        } @else {
+          <p class="gw-empty__title">No chats yet</p>
+          <a class="gw-link" href="#new">Start a quick chat</a>
+        }
+      </div>
+    }
+  </div>
+</section>

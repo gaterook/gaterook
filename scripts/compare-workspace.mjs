@@ -74,33 +74,40 @@ const variants = [
 if (!variants.length) throw new Error('Unknown variant: ' + names);
 
 const reports = [];
-const pages = populatedOnly
-  ? populatedRoutes
-  : [
-      'welcome',
-      'home',
-      'new',
-      'tasks',
-      'chats',
-      'settings',
-      'settings/apps',
-      'settings/general',
-      'settings/grai',
-      'settings/browser',
-      'usage',
-      'usage/runs',
-      'new-project',
-      'search',
-      'account',
-      'notifications',
-      'grai',
-    ];
+// --view=tasks,chats compares only these views.
+const only = process.argv
+  .find((arg) => arg.startsWith('--view='))
+  ?.slice(7)
+  .split(',');
+const pages = (
+  populatedOnly
+    ? populatedRoutes
+    : [
+        'welcome',
+        'home',
+        'new',
+        'tasks',
+        'chats',
+        'settings',
+        'settings/apps',
+        'settings/general',
+        'settings/grai',
+        'settings/browser',
+        'usage',
+        'usage/runs',
+        'new-project',
+        'search',
+        'account',
+        'notifications',
+        'grai',
+      ]
+).filter((page) => !only || only.includes(page));
+if (!pages.length) throw new Error('Unknown view: ' + only);
 const triggers = {
   'new-project': '[aria-label="New project"]',
   search: '#workspace-search',
   account: '[data-action=account]',
   notifications: '[data-action=inbox]',
-  grai: '#grai',
 };
 try {
   const compare = async (route, [variant, width, colorScheme, contrast]) => {
@@ -141,7 +148,6 @@ try {
             migration: { present: false },
             identity: {
               name: 'Alex Morgan',
-              initials: 'AM',
               workspace: 'Acme',
               account: 'alex@acme.example',
             },
@@ -182,7 +188,7 @@ try {
           [a, b].map(async (p) => {
             await p.waitForSelector('h1.gw-text-stat');
             await p.locator(triggers[route]).click({ timeout: 4000 });
-            await p.waitForSelector(route === 'grai' && p === b ? 'gw-grai-console' : 'dialog[open]');
+            await p.waitForSelector('dialog[open]');
           }),
         );
     }

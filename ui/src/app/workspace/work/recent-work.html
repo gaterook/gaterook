@@ -1,0 +1,47 @@
+<div class="studio-filters">
+  <div class="studio-tabs gw-tabs__list" role="tablist" aria-label="Agent status">
+    @for (name of tabs; track name) {
+      <button
+        type="button"
+        class="gw-tabs__tab"
+        role="tab"
+        aria-controls="work-list"
+        [attr.tabindex]="tab() === name ? 0 : -1"
+        [attr.aria-selected]="tab() === name"
+        (click)="tab.set(name)"
+      >
+        {{ name === 'All' ? 'Recent work' : name }}
+        @if (name === 'Needs you' && waiting()) {
+          <span id="attention-count" class="gw-counter">{{ waiting() }}</span>
+        }
+      </button>
+    }
+  </div>
+  <a class="gw-btn gw-btn--sm gw-btn--ghost" href="#tasks"
+    >All tasks <svg class="gw-icon gw-icon--sm" lucideIcon="arrow-right"></svg
+  ></a>
+</div>
+<div id="work-list" role="tabpanel" aria-label="Work items">
+  @for (row of rows(); track row.id) {
+    <a
+      gwWorkRow
+      [href]="'#' + path(row.run)"
+      [issue]="row.issue"
+      [run]="row.run"
+      [status]="row.run.status"
+      [place]="row.place"
+    ></a>
+  } @empty {
+    <div class="gw-empty gw-empty--compact">
+      @if (tab() === 'All') {
+        <p class="gw-empty__title">No recent work</p>
+        <p>Chats and tasks you start will appear here.</p>
+      } @else {
+        <p class="gw-empty__title">No matching work</p>
+        <button type="button" class="gw-btn gw-btn--sm" (click)="tab.set('All')">
+          Clear filters
+        </button>
+      }
+    </div>
+  }
+</div>

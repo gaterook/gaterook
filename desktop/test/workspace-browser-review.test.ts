@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { activeReview, applySiteRules, canExcludeSite, type SiteReview } from '../src/workspace/browser-review.ts';
+import { normalizeDomain } from '../src/main/browser-cookies.ts';
+import { activeReview, applySiteRules, canExcludeDomain, canExcludeSite, type SiteReview } from '../src/workspace/browser-review.ts';
 
 const profile = { id: 'test', browser: 'Browser', profile: 'Work' };
 const state = { profiles: [profile], unavailable: null, sites: [], excluded: [] };
@@ -29,6 +30,12 @@ test('only a current review of the selected profile can authorize a row exclusio
   for (const domain of ['example.org', 'sub.mail.example.org', '127.0.0.1', 'unknown.example', null]) {
     assert(!canExcludeSite(review, domain));
   }
+});
+
+test('an exclusion names a site, never a top-level domain', () => {
+  for (const domain of ['bank.example', 'localhost', '127.0.0.1', '[::1]', 'b\u00fccher.example'])
+    assert(canExcludeDomain(normalizeDomain(domain)), domain);
+  for (const domain of ['com', 'Com.', 'example', 'localhosts']) assert(!canExcludeDomain(normalizeDomain(domain)), domain);
 });
 
 test('rule changes update the reviewed rows without changing their counts, order or source data', () => {

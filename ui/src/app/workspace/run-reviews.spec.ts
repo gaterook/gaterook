@@ -329,11 +329,11 @@ describe('RunReviews', () => {
     await reviews.load(run());
     const [api, web] = reviews.repos(run());
     const text = { title: 'Retry refunds', body: '', draft: false };
-    await reviews.publish(run(), api, text);
+    expect(await reviews.publish(run(), api, text)).toMatchObject({ number: 7 });
     expect(actions()).toEqual(['preview api', 'create api p1']);
     expect(reviews.pull(run(), 'api')?.number).toBe(7);
     found = { ...pull, number: 3, url: 'https://github.example/3' };
-    await reviews.publish(run(), web, text);
+    expect(await reviews.publish(run(), web, text)).toBeUndefined();
     expect(actions().at(-1)).toBe('preview web');
     expect(reviews.pull(run(), 'web')?.number).toBe(3);
     failing = { 'preview web': 'DENIED' };

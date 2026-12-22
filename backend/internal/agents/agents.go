@@ -53,6 +53,8 @@ type App struct {
 	Local       bool   `json:"local,omitempty"`
 	Extra       bool   `json:"extra,omitempty"`
 	Alternate   *App   `json:"alternate,omitempty"`
+	// Identity is the same for every profile that is signed in to the account.
+	Identity string `json:"-"`
 }
 
 // Offers reports whether the app lists a model with these settings. An empty
@@ -87,17 +89,43 @@ type Event struct {
 	Current             func() bool `json:"-"`
 	Recipient           string
 	Kind, Text, Session string
+	// Turn is true when a usage report covers the present turn up to now. Any
+	// other report covers the whole conversation.
+	Turn bool
 	// Input includes everything read from and written to the cache.
 	InputTokens, OutputTokens, TotalTokens, CachedTokens int64
 	// Nil when the agent does not report what it wrote to the cache.
 	CacheWrites *int64
+	// The part of these totals that subagents used in the present turn, when the
+	// agent leaves it out of its next report on the whole conversation.
+	Helped Tokens
+	// Nil when the agent gives no price.
+	Cost *Cost
 	// The size of the model's context and the part of it that the last request filled.
 	ContextUsed, ContextWindow int64
-	Plan                       []PlanStep
-	Step                       *Step
-	Subagent                   *Subagent
+	// What the account may still use. It belongs to no conversation.
+	Limits   Limits
+	Plan     []PlanStep
+	Step     *Step
+	Subagent *Subagent
 	// Session-only as well: ends one working subagent by its ID.
 	Stop func(id string) error `json:"-"`
+}
+
+// Sensible refuses a usage report that no agent can mean.
+func (ev Event) Sensible() bool {
+	numbers := []int64{ev.InputTokens, ev.OutputTokens, ev.TotalTokens, ev.CachedTokens, ev.ContextUsed, ev.ContextWindow, ev.Helped.Input, ev.Helped.Output, ev.Helped.Total, ev.Helped.Cached}
+	for _, writes := range []*int64{ev.CacheWrites, ev.Helped.CacheWrites} {
+		if writes != nil {
+			numbers = append(numbers, *writes)
+		}
+	}
+	for _, n := range numbers {
+		if n < 0 || n > maxTokens {
+			return false
+		}
+	}
+	return ev.Cost == nil || ev.Cost.Micros >= 0 && ev.Cost.Micros <= maxDollars*1e6
 }
 
 // Step names one thing that an agent did with a tool GateRook runs for it. It
@@ -146,8 +174,9 @@ type Services interface {
 	Call(context.Context, string, json.RawMessage) (string, error)
 }
 
-// BrowserResult carries a single approved result. Only the managed Codex
-// session can turn a JPEG into an image, never a text tool or workspace event.
+// BrowserResult carries a single approved result. A picture of a personal
+// window reaches only the managed Codex session. A picture of an allowed site
+// reaches the app that the developer allowed. Neither becomes a workspace event.
 type BrowserResult struct {
 	Text string
 	JPEG string
@@ -155,6 +184,7 @@ type BrowserResult struct {
 type Request struct {
 	Binding                                                   string
 	Browser                                                   func(context.Context, string, []byte) (BrowserResult, error)
+	Sites                                                     func(context.Context, SiteAction) (BrowserResult, error)
 	current                                                   func() bool
 	did                                                       func(Step)
 	team                                                      *team
@@ -176,7 +206,7 @@ func (r Request) offered(folders int) []fields {
 	if r.Once {
 		return []fields{}
 	}
-	return tools(folders, r.Browser != nil)
+	return tools(folders, r.Browser != nil, r.Sites != nil)
 }
 
 var (
@@ -369,7 +399,7 @@ func inspectCodexSession(app App, profile string, p *session, cache CachedModels
 		app.Reason = err.Error()
 		return app
 	}
-	app.Binding = sessionKey(Request{Agent: "codex", Profile: profile}, account)
+	app.Binding, app.Identity = sessionKey(Request{Agent: "codex", Profile: profile}, account), identity("codex", account)
 	if !cache.attach(&app) {
 		if err = p.models(&app); err != nil {
 			app.Binding = ""
@@ -524,7 +554,7 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if req.Model != "" && !validModel(req.Agent, req.Model) {
 		return invalid
 	}
-	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil) {
+	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil) {
 		return invalid
 	}
 	if req.Effort != "" && !validEffort(req.Effort) || (req.Fast || req.Ultra) && req.Agent != "codex" && req.Agent != claudeID {

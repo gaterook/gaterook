@@ -105,14 +105,18 @@ func (s *Service) configure(ctx context.Context, raw []byte, inspect func(contex
 	} else if c != checked || binding != account {
 		return nil, stale
 	} else {
-		r.pick(c, binding, s.turns[r.ID] != nil)
+		r.pick(c, binding)
+		if s.turns[r.ID] == nil {
+			s.change(r)
+		}
 	}
 	r.Revision++
 	r.Since = r.Revision
 	if err := s.DB.Put("state", n, st); err != nil {
 		return nil, err
 	}
-	return r.summary, nil
+	_, accounts := s.accountViews(st)
+	return st.view(r, s.turns, accounts), nil
 }
 
 // next names the app and account that get the next message.
@@ -125,38 +129,29 @@ func (r *run) next() (choice, string) {
 
 // pick sets who answers the next message. An app that works finishes its turn
 // before another one takes over.
-func (r *run) pick(c choice, binding string, working bool) {
+func (r *run) pick(c choice, binding string) {
 	if c.Agent == r.Agent && binding == r.Binding {
 		r.Next, r.NextBinding = nil, ""
-		if r.Model != c.Model {
-			r.Usage = nil
-		}
-		r.Model, r.Effort, r.Fast, r.Ultra = c.Model, c.Effort, c.Fast, c.Ultra
+		r.choose(c.Model)
+		r.Effort, r.Fast, r.Ultra = c.Effort, c.Fast, c.Ultra
 		return
 	}
 	r.Next, r.NextBinding = &c, binding
-	if !working {
-		r.change()
-	}
 }
 
 // change hands the run to the app that was picked for it. The new app has no
 // session here, so it reads the conversation with its first message. What the
-// earlier one used stays counted for it.
-func (r *run) change() {
+// earlier one used stays counted for it. The sites in the browser were allowed
+// to the earlier one alone, and stay closed when the developer returns to it.
+func (s *Service) change(r *run) {
 	if r.Next == nil {
 		return
 	}
-	if r.Tokens > 0 {
-		if r.Earlier == nil {
-			r.Earlier = map[string]int64{}
-		}
-		r.Earlier[r.Agent] += r.Tokens
-	}
-	c := *r.Next
-	r.Agent, r.Model, r.Effort, r.Fast, r.Ultra, r.Binding = c.Agent, c.Model, c.Effort, c.Fast, c.Ultra, r.NextBinding
-	r.Next, r.NextBinding, r.Session = nil, "", ""
-	r.Tokens, r.Counts, r.Usage = 0, nil, nil
+	s.sites.drop(r.ID)
+	c, binding := r.next()
+	r.leave()
+	r.Agent, r.Model, r.Effort, r.Fast, r.Ultra, r.Binding = c.Agent, c.Model, c.Effort, c.Fast, c.Ultra, binding
+	r.Next, r.NextBinding = nil, ""
 }
 
 // surroundings tells a new session where it works.

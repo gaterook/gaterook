@@ -54,17 +54,24 @@
       <div class="studio-web-start">
         <span class="gw-icon-tile gw-icon-tile--brand"><svg lucideIcon="globe" class="gw-icon"></svg></span>
         <h2 class="gw-text-h2">Open a page</h2>
-        <p class="gw-text-small gw-fg-muted">Use the address bar to open a development preview.</p>
+        <p class="gw-text-small gw-fg-muted">Use the address bar or try a development preview.</p>
         <div class="gw-toolbar">
           <button type="button" class="gw-btn gw-btn--sm" (click)="address.focus()"><svg lucideIcon="globe" class="gw-icon gw-icon--sm"></svg><span>Enter address</span></button>
           <button type="button" class="gw-btn gw-btn--sm" (click)="showOptions()"><svg lucideIcon="settings-2" class="gw-icon gw-icon--sm"></svg><span>Options</span></button>
         </div>
-        <p class="gw-text-caption gw-fg-muted">Only you can interact with pages in this browser.</p>
+        <p class="gw-text-caption gw-fg-muted">An agent can use a page only after you allow its site.</p>
       </div>
     }
   </div>
 </div>
 <div class="studio-web-bottom">
+  @if(origin();as site){
+    @if(allowed()){
+      <button type="button" id="web-site-access" data-web="revoke" class="gw-btn gw-btn--sm gw-btn--ghost" [title]="'Revoke access for '+name()+' to '+site" [attr.aria-label]="'Revoke access for '+name()+' to '+site" (click)="revokeAccess(site)"><svg lucideIcon="shield-off" class="gw-icon gw-icon--sm"></svg><span>Revoke access</span></button>
+    }@else{
+      <button type="button" id="web-site-access" data-web="grant" class="gw-btn gw-btn--sm gw-btn--ghost" [title]="'Allow agent access to '+site" [attr.aria-label]="'Allow agent access to '+site" aria-haspopup="dialog" (click)="askAccess()"><svg lucideIcon="shield" class="gw-icon gw-icon--sm"></svg><span>Allow agent</span></button>
+    }
+  }
   <span class="studio-web-spacer"></span>
   <button type="button" data-web="import" class="gw-btn gw-btn--sm gw-btn--ghost" title="Import cookies" aria-label="Import cookies" (click)="startImport()"><svg lucideIcon="cookie" class="gw-icon gw-icon--sm"></svg><span>Import cookies</span></button>
   <button type="button" data-web="connect" class="gw-btn gw-btn--sm" title="Connect browser" aria-label="Connect browser" aria-haspopup="dialog" [disabled]="!!banner().share() || requested()" (click)="park();banner().open()"><svg lucideIcon="monitor" class="gw-icon gw-icon--sm"></svg><span>Connect browser</span></button>
@@ -77,7 +84,14 @@
   </header>
   <div class="gw-dialog__body"><div class="studio-form">
     <h3 class="gw-text-h3">Allowed sites for this run</h3>
-    <p class="gw-text-small gw-fg-muted">No sites allowed. Agent access to the browser is unavailable.</p>
+    @for(site of state()?.sites;track site){
+      <div class="gw-toolbar"><span class="gw-text-code-sm gw-wrap-anywhere">{{site}}</span>
+        <div class="gw-toolbar__end"><button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" data-web="revoke" [title]="'Remove access to '+site" [attr.aria-label]="'Remove access to '+site" (click)="revokeAccess(site)"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg><span>Remove</span></button></div>
+      </div>
+    }@empty{
+      <p class="gw-text-small gw-fg-muted">No sites allowed. Open a page and choose Allow agent to grant access.</p>
+    }
+    <p class="gw-text-caption gw-fg-muted">Removing access stops the agent on that site. Your tabs stay open.</p>
     <div class="gw-divider"></div>
     <p class="studio-meta gw-text-small"><svg lucideIcon="key-round" class="gw-icon gw-icon--sm"></svg>{{state()?.imported?'Imported sign-in · '+state()?.imported:'No imported sign-in for this page'}}</p>
     <div class="gw-toolbar">
@@ -88,4 +102,26 @@
     <div class="gw-toolbar"><button type="button" class="gw-btn gw-btn--sm gw-btn--danger-ghost" data-web="end" (click)="options.close();action('end')"><svg lucideIcon="power" class="gw-icon gw-icon--sm"></svg>Close browser</button></div>
   </div></div>
   <footer class="gw-dialog__footer"><button type="button" class="gw-btn" autofocus (click)="options.close()">Close</button></footer>
+</dialog>
+<dialog gwDialog gwDialogInShell #access="gwDialog" id="site-access" class="gw-dialog gw-dialog--md" aria-labelledby="site-access-title" (keydown.escape)="$event.stopPropagation()">
+  <header class="gw-dialog__header">
+    @if(question().kind==='allow'){<gw-agent-mark [agent]="agent()"/>}
+    @else{<span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"><svg [lucideIcon]="question().kind==='connect'?'bot':'shield'" class="gw-icon"></svg></span>}
+    <h2 class="gw-dialog__title" id="site-access-title">{{answer().title}}</h2>
+    <button type="button" class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close" aria-label="Close" (click)="access.close()"><svg lucideIcon="x" class="gw-icon"></svg></button>
+  </header>
+  <div class="gw-dialog__body"><div class="studio-form">
+    @switch(question().kind){
+      @case('allow'){
+        <p class="gw-text-code-sm gw-wrap-anywhere">{{question().origin}}</p>
+        <p class="gw-text-small">{{account()?name()+' · '+account():name()}} can use this site and its imported sign-in for this run. You can keep browsing and revoke access at any time.</p>
+      }
+      @case('connect'){<div><a href="#settings/apps" class="gw-btn">Manage AI apps</a></div>}
+      @default{<p class="gw-text-small" role="status">{{answer().text}}</p>}
+    }
+  </div></div>
+  <footer class="gw-dialog__footer">
+    <button type="button" class="gw-btn" autofocus (click)="access.close()">{{question().kind==='allow'?'Cancel':'Close'}}</button>
+    @if(question().kind==='allow'){<button type="button" class="gw-btn gw-btn--primary" [attr.data-allow-site]="question().origin" [attr.data-run-id]="runId()" [attr.aria-busy]="allowing()||null" (click)="allowAccess()">Allow for run</button>}
+  </footer>
 </dialog>

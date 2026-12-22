@@ -55,6 +55,11 @@
   "private.repository.path": "read",
   "private.services.console": "write",
   "private.services.start": "write",
+  "private.sites.allow": "write",
+  "private.sites.finish": "write",
+  "private.sites.inspect": "read",
+  "private.sites.next": "read",
+  "private.sites.revoke": "write",
   "project.save": "write",
   "pull.create": "write",
   "pull.draft": "write",
@@ -63,6 +68,7 @@
   "pull.read": "read",
   "repository.branches": "read",
   "repository.index": "write",
+  "repository.origins": "read",
   "repository.pick": "write",
   "repository.search": "read",
   "review.commit": "write",
@@ -77,6 +83,7 @@
   "run.subagent.stop": "write",
   "services.refresh": "read",
   "services.status": "read",
+  "usage.refresh": "read",
   "workspace.snapshot": "read",
   "workspace.welcome": "write"
 }

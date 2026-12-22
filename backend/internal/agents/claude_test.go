@@ -71,7 +71,7 @@ func TestIsolatedClaudeHandshake(t *testing.T) {
 	if _, err = once.initialize(); err != nil {
 		t.Fatal(err)
 	}
-	if err = once.control("mcp_status", &status); err != nil || len(status.MCPServers) != 0 {
+	if err = once.control(fields{"subtype": "mcp_status"}, &status); err != nil || len(status.MCPServers) != 0 {
 		t.Fatal("a single answer has tools", status, err)
 	}
 	if err = claudeProfile(profile); err != nil {
@@ -135,6 +135,13 @@ func claudeModelStub(w http.ResponseWriter, r *http.Request, start fields) {
 // so this needs no account and nothing leaves the computer.
 func signedClaudeTurn(t *testing.T, profile string, req Request, emit func(Event), model http.HandlerFunc) (*claudeStream, chan error) {
 	t.Helper()
+	p, req := signedClaude(t, profile, req, model)
+	turn := make(chan error, 1)
+	go func() { turn <- p.turn(t.Context(), req, 0, emit) }()
+	return p, turn
+}
+func signedClaude(t *testing.T, profile string, req Request, model http.HandlerFunc) (*claudeStream, Request) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	t.Cleanup(cancel)
 	exe, err := claudeBinary(ctx)
@@ -172,9 +179,51 @@ func signedClaudeTurn(t *testing.T, profile string, req Request, emit func(Event
 	if err = p.bridge(ctx, front.URL+b.path); err != nil {
 		t.Fatal(err)
 	}
+	return p, req
+}
+
+// The signed CLI says what a stopped turn used before it ends.
+func TestClaudeStopsWithItsUsage(t *testing.T) {
+	if os.Getenv("GATEROOK_TEST_CLAUDE") != "1" {
+		t.Skip("requires a signed Claude Code installation")
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	writes, closed := make(chan struct{}), make(chan struct{})
+	var log report
+	p, req := signedClaude(t, temp(t), log.request(nil), func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `event: message_start
+data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[],"usage":{"input_tokens":100,"output_tokens":1}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+`)
+		for range 50 {
+			fmt.Fprint(w, `event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Some words of a long answer. "}}
+
+`)
+		}
+		w.(http.Flusher).Flush()
+		close(writes)
+		<-r.Context().Done()
+		close(closed)
+	})
 	turn := make(chan error, 1)
-	go func() { turn <- p.turn(ctx, req, 0, emit) }()
-	return p, turn
+	go func() { turn <- p.turn(ctx, req, 0, log.emit) }()
+	<-writes
+	time.Sleep(200 * time.Millisecond)
+	stop()
+	began := time.Now()
+	if err := ends(t, turn); err != context.Canceled || time.Since(began) > 900*time.Millisecond {
+		t.Fatal("the turn had to be killed", err, time.Since(began))
+	}
+	<-closed
+	if u := log.usage; u.InputTokens != 100 || u.OutputTokens < 50 || u.Cost == nil || u.Cost.Partial || u.Cost.Micros == 0 || len(log.main) != 0 {
+		t.Fatal(u, u.Cost, log.main)
+	}
 }
 
 // The signed CLI starts subagents under GateRook's own policy.
@@ -507,8 +556,10 @@ func TestClaudeSessionIsolation(t *testing.T) {
 		var events []Event
 		req := Request{Session: id, Prompt: "test", current: func() bool { return test.active }}
 		err := p.turn(t.Context(), req, 0, func(e Event) { events = append(events, e) })
-		if (err == nil) != test.ok || !test.ok && len(events) > 0 || !test.active && input.Len() != 0 {
-			t.Fatal("invalid session result")
+		// A turn that failed says what it used, never what it answered.
+		used := test.active && strings.Contains(test.response, id)
+		if (err == nil) != test.ok || !test.ok && (len(events) > 0 != used || used && (len(events) != 1 || events[0].Kind != "usage")) || !test.active && input.Len() != 0 {
+			t.Fatal("invalid session result", events)
 		}
 		if test.ok && (len(events) != 2 || events[0].TotalTokens != 12 || events[1].Text != "Done") {
 			t.Fatal("invalid usage or message")

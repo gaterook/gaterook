@@ -247,7 +247,7 @@ func TestCodexSubagentsWorkSideBySide(t *testing.T) {
 	if got := log.summary(); got != want || !slices.Equal(log.main, []string{"Started three readers."}) {
 		t.Fatalf("%s\n%q", got, log.main)
 	}
-	if u := log.usage; u.TotalTokens != 150 || u.InputTokens != 150 || u.ContextUsed != 100 || u.ContextWindow != 1000 {
+	if u := log.usage; u.TotalTokens != 150 || u.InputTokens != 150 || u.Helped.Total != 50 || u.Helped.Input != 50 || u.ContextUsed != 100 || u.ContextWindow != 1000 {
 		t.Fatalf("%+v", u)
 	}
 }
@@ -320,6 +320,7 @@ func claudeTurn(t *testing.T, log *report) (*wire, *claudeStream, Request, chan 
 	turn := make(chan error, 1)
 	go func() { turn <- p.turn(t.Context(), req, 0, log.emit) }()
 	w.hears(`"content":"Go"`)
+	w.hears(`"subtype":"get_usage"`)
 	return w, p, req, turn
 }
 

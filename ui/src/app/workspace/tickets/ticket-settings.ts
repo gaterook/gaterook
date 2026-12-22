@@ -1,18 +1,40 @@
 import { DatePipe } from '@angular/common';
-import { Component, DestroyRef, inject, input, output, signal, viewChild } from '@angular/core';
+import {
+  ChangeDetectorRef,
+  Component,
+  DestroyRef,
+  booleanAttribute,
+  inject,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { Announcer } from '../../kit/announcer';
 import { GwDialog } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
-import { Binding, Provider, TicketsStore, failure, hasError, providers } from './tickets-store';
+import {
+  Binding,
+  Provider,
+  TicketsStore,
+  accountName,
+  failure,
+  hasError,
+  providers,
+} from './tickets-store';
 
 @Component({
   selector: 'gw-ticket-settings',
   imports: [DatePipe, FormsModule, GwDialog, GwIcon],
   templateUrl: './ticket-settings.html',
+  host: { '[style.display]': "bare() ? 'contents' : null" },
 })
 export class TicketSettings {
   readonly store = inject(TicketsStore);
   readonly compact = input(false);
+  /** Only the window. The page that it belongs to opens it. */
+  readonly bare = input(false, { transform: booleanAttribute });
   readonly simulated = input(false);
   readonly browserAuth = input(false);
   readonly unavailable = 'Browser sign-in is unavailable. Use a token instead.';
@@ -23,6 +45,8 @@ export class TicketSettings {
   };
   readonly waiting = signal(false);
   private readonly lifetime = inject(DestroyRef);
+  private readonly announcer = inject(Announcer);
+  private readonly change = inject(ChangeDetectorRef);
   private attempt = 0;
   checked(date: string) {
     const minutes = Math.floor((Date.now() - Date.parse(date)) / 60000);
@@ -70,7 +94,10 @@ export class TicketSettings {
   }
   readonly browse = output<void>();
   readonly settings = output<void>();
+  /** The window has closed, with or without a change. */
+  readonly closed = output<void>();
   readonly providers = providers;
+  protected readonly accountName = accountName;
   readonly busy = signal(false);
   readonly error = signal('');
   readonly dialog = viewChild.required(GwDialog);
@@ -83,7 +110,8 @@ export class TicketSettings {
   selectedScopes: string[] = [];
 
   ngOnInit() {
-    if (!this.store.ready()) void this.store.refresh();
+    // A page that only borrows the window reads the store itself.
+    if (!this.bare() && !this.store.ready()) void this.store.refresh();
   }
 
   ngOnDestroy() {
@@ -107,6 +135,10 @@ export class TicketSettings {
     if (site && !this.busy()) this.open('jira', 'review', site);
   }
 
+  /** Lets the person choose how to connect, where there is a choice. */
+  connect(provider: Provider) {
+    this.open(provider, this.browserAuth() ? 'choose' : 'connect');
+  }
   open(
     provider: Provider,
     mode: 'choose' | 'connect' | 'review' | 'disconnect',
@@ -123,6 +155,8 @@ export class TicketSettings {
       binding?.pending && binding.method === 'signin' && !this.simulated()
         ? []
         : (binding?.scopes.slice() ?? []);
+    // The page around it can open the window too.
+    this.change.markForCheck();
     this.dialog().open();
   }
 
@@ -156,6 +190,7 @@ export class TicketSettings {
         this.selectedScopes = this.current.scopes.slice();
         this.mode = 'review';
       } else if (this.current) {
+        const news = this.news(this.current);
         if (this.mode === 'disconnect')
           await this.store.configure('integration.disconnect', { id: this.current.id });
         else
@@ -164,13 +199,25 @@ export class TicketSettings {
             scopes: this.current.scopes.filter((scope) => this.selectedScopes.includes(scope)),
           });
         this.current = undefined;
-        if (!this.lifetime.destroyed) this.dialog().close();
+        if (this.lifetime.destroyed) return;
+        this.dialog().close();
+        this.announcer.announce(news);
       }
     } catch (e) {
       this.error.set(failure(e));
     } finally {
       this.busy.set(false);
     }
+  }
+
+  /** What a person hears when the window closes. The page behind it shows the same. */
+  private news({ provider, pending, method }: Binding) {
+    const { label, name, noun } = this.selected;
+    if (this.mode === 'disconnect') return label + ' disconnected';
+    if (!pending) return `${name} ${noun} updated`;
+    const before = this.find(provider);
+    const replaced = method !== 'signin' && before && before.method !== 'signin';
+    return replaced ? name + ' token replaced' : label + ' connected';
   }
 
   dismiss() {

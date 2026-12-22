@@ -1,0 +1,474 @@
+import { TestBed } from '@angular/core/testing';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { workspaceIcons } from './icons';
+import { type Agent, blank, type Project, type Run, type Snapshot } from './model';
+import type { Binding, Issue } from './tickets/tickets-store';
+import { Workspace } from './workspace';
+
+type Reply = { value: unknown } | { error: string };
+
+const run = (id: string, over: Partial<Run> = {}): Run => ({
+  id,
+  title: 'Explain the parser',
+  ticket: '',
+  linked: '',
+  project: '',
+  agent: 'codex',
+  model: '',
+  effort: '',
+  mode: 'manual',
+  status: 'In review',
+  revision: 1,
+  branch: '',
+  base: '',
+  repository: '',
+  tokens: 0,
+  updated: '2026-01-01T00:00:00Z',
+  ...over,
+});
+const app = (id: string, name: string, over: Partial<Agent> = {}): Agent => ({
+  id,
+  name,
+  installed: true,
+  ready: true,
+  canSignIn: false,
+  desktop: true,
+  runner: name + ' CLI',
+  account: id + '@example.com',
+  ...over,
+});
+const project: Project = {
+  id: 'web',
+  name: 'Web shop',
+  folders: ['f'],
+  sources: [],
+  assignee: '',
+  status: '',
+  keyword: '',
+  memory: '',
+  revision: 1,
+};
+const binding = {
+  id: 'b',
+  provider: 'jira',
+  host: 'acme.atlassian.net',
+  account: 'Alex Morgan',
+  scopes: ['PAY'],
+  checked: 'today',
+  pending: false,
+} as unknown as Binding;
+const older: Issue = {
+  id: 'b.7',
+  source: 'jira',
+  scope: 'PAY',
+  key: 'PAY-7',
+  title: 'An older ticket',
+  status: 'Done',
+  type: 'Task',
+  phase: 'done',
+  revision: '1',
+};
+
+describe('The window around the pages', () => {
+  const previous = location.href;
+  let snapshot: Snapshot;
+  let apps: Agent[];
+  let recent: Reply;
+  const save = vi.fn(async (_input: object): Promise<Reply> => ({ value: true }));
+  const read = vi.fn(async (_input: object): Promise<Reply> => ({ value: older }));
+
+  beforeEach(() => {
+    apps = [app('codex', 'Codex')];
+    recent = { value: null };
+    const nothing = { present: false, code: 'NONE', schema: 0, services: 0, disabled: 0 };
+    snapshot = {
+      started: true,
+      connected: { codex: true },
+      folders: { f: 'web-shop' },
+      runs: [run('r1'), run('r2', { title: 'Compare two caches' })],
+      projects: [project],
+      assignments: {},
+      drafts: {},
+      migration: { ...nothing, trackers: 0, accounts: 0, runs: 0 },
+    };
+    const ok = (value: unknown) => async () => ({ value });
+    window.workspace = {
+      'workspace.snapshot': async () => ({ value: snapshot }),
+      'agent.list': async () => ({ value: apps }),
+      'preferences.get': async (input) =>
+        'id' in input && input.id === 'recent' ? recent : { value: null },
+      'preferences.save': save,
+      'services.status': ok({ state: 'offline', count: 0, message: 'Offline' }),
+      'integration.status': ok([binding]),
+      'issue.list': ok({ issues: [], partial: false }),
+      'issue.get': read,
+      'draft.save': ok(1),
+      'repository.branches': ok({
+        branch: 'main',
+        head: 'aaa',
+        branches: ['main'],
+        heads: { main: 'aaa' },
+        dirty: false,
+      }),
+      'run.items': async (input) => ({
+        value: {
+          run: snapshot.runs.find((r) => 'id' in input && r.id === input.id),
+          messages: [],
+          questions: null,
+          plan: null,
+        },
+      }),
+    };
+    TestBed.configureTestingModule({ imports: [Workspace], providers: [workspaceIcons()] });
+  });
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+    delete window.workspace;
+    history.replaceState(null, '', previous);
+    save.mockClear();
+    read.mockClear();
+  });
+
+  async function open(hash = '#home') {
+    history.replaceState(null, '', hash);
+    const fixture = TestBed.createComponent(Workspace);
+    const root = fixture.componentInstance;
+    const host: HTMLElement = fixture.nativeElement;
+    document.body.append(host);
+    const settled = (check: () => void) =>
+      vi.waitFor(() => {
+        fixture.detectChanges();
+        check();
+      });
+    const get = <T extends HTMLElement = HTMLButtonElement>(selector: string) =>
+      host.querySelector<T>(selector)!;
+    const text = (selector: string) => get(selector)?.textContent?.replace(/\s+/g, ' ').trim();
+    const to = async (path: string) => {
+      root.go(path);
+      await settled(() => expect(root.path).toBe(path));
+    };
+    const sheet = get<HTMLDialogElement>('dialog.gw-dialog:not([gwDialog])');
+    await settled(() => {
+      expect(root.scanning).toBe(false);
+      expect(root.tickets.ready()).toBe(true);
+    });
+    return { fixture, root, host, settled, get, text, to, sheet };
+  }
+  const press = (target: Element, key: string, init: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+
+  it('answers nothing with an Enter key that is still held', async () => {
+    const { fixture, root, get, sheet } = await open();
+    root.open('Account');
+    const button = sheet.querySelector('button')!;
+    expect(press(button, 'Enter')).toBe(false);
+    expect(press(button, 'Enter', { repeat: true })).toBe(true);
+    expect(press(button, 'ArrowDown', { repeat: true })).toBe(false);
+    // In a text the key goes on adding lines. The message box looks after itself.
+    const note = document.body.appendChild(document.createElement('textarea'));
+    expect(press(note, 'Enter', { repeat: true })).toBe(false);
+    expect(get('#prompt')).toBeTruthy();
+    document.body.append(button);
+    fixture.destroy();
+    expect(press(button, 'Enter', { repeat: true })).toBe(false);
+  });
+
+  describe('searches', () => {
+    const search = async () => {
+      const page = await open();
+      const field = () => page.sheet.querySelector('input')!;
+      const type = (value: string) => {
+        field().value = value;
+        field().dispatchEvent(new Event('input'));
+        page.fixture.detectChanges();
+      };
+      const names = () =>
+        Array.from(page.sheet.querySelectorAll('[role=option]'), (o) =>
+          o.querySelector('.gw-truncate, span')?.textContent?.trim(),
+        );
+      page.root.open('Search workspace');
+      page.fixture.detectChanges();
+      return { ...page, field, type, names };
+    };
+
+    it('in what the person sees of a page, a chat or a project', async () => {
+      const { field, type, sheet, text, root } = await search();
+      const list = () => sheet.querySelector<HTMLElement>('#matches')!;
+      const count = () => sheet.querySelector('[role=status]')!.textContent!.trim();
+      expect(field().getAttribute('aria-label')).toBe('Find a task, chat or project');
+      expect(count()).toBe('');
+      type('  COMPARE two ');
+      expect(root.results.map((row) => row[1])).toEqual(['Compare two caches']);
+      expect(count()).toBe('1 result');
+      type('cookies');
+      expect(root.results.map((row) => row[1])).toEqual(['Browser']);
+      // An address or the name of an icon is not on screen.
+      for (const hidden of ['settings/', 'folder', 'r1']) {
+        type(hidden);
+        expect(root.results).toEqual([]);
+      }
+      type('web shop');
+      expect(root.results.map((row) => [row[1], row[3]])).toEqual([['Web shop', '1 repo']]);
+      expect(field().getAttribute('aria-expanded')).toBe('true');
+      type(' nowhere ');
+      expect([list().hidden, list().children.length]).toEqual([true, 0]);
+      expect(field().getAttribute('aria-expanded')).toBe('false');
+      expect(field().getAttribute('aria-activedescendant')).toBeNull();
+      expect(text('dialog[open] .gw-empty__title')).toBe('No matches for “nowhere”');
+      expect(count()).toBe('No results');
+    });
+
+    it('and closes with its shortcut or the first Escape', async () => {
+      const { field, type, sheet, root, fixture } = await search();
+      type('caches');
+      expect(press(field(), 'Escape')).toBe(true);
+      expect([root.dialog, sheet.open]).toEqual(['', false]);
+      expect(press(document.body, 'k', { metaKey: true })).toBe(true);
+      expect(sheet.open).toBe(true);
+      expect(root.query).toBe('');
+      fixture.detectChanges();
+      expect(press(field(), 'k', { metaKey: true })).toBe(true);
+      expect(sheet.open).toBe(false);
+      expect(press(document.body, 'k', { metaKey: true, shiftKey: true })).toBe(false);
+      // Another window keeps its place.
+      root.open('Account');
+      press(document.body, 'k', { ctrlKey: true });
+      expect(root.dialog).toBe('Account');
+    });
+
+    it('and follows the pointer only while it moves', async () => {
+      const { sheet, root, fixture } = await search();
+      const move = (index: number, clientY: number) => {
+        sheet
+          .querySelector('#result-' + index)!
+          .dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 9, clientY }));
+        fixture.detectChanges();
+        return root.index;
+      };
+      expect(move(2, 40)).toBe(2);
+      press(sheet.querySelector('input')!, 'ArrowDown');
+      expect(root.index).toBe(3);
+      // The list has scrolled under a pointer that rests.
+      expect(move(5, 40)).toBe(3);
+      expect(move(5, 41)).toBe(5);
+    });
+  });
+
+  it('closes its shared window with a click beside it', async () => {
+    const { root, sheet } = await open();
+    root.open('Account');
+    vi.spyOn(sheet, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 100, 300, 200));
+    const click = (target: Element, clientX: number, clientY: number) =>
+      target.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX, clientY }));
+    click(sheet, 150, 150);
+    click(sheet.querySelector('p, h2')!, 5, 5);
+    expect(sheet.open).toBe(true);
+    click(sheet, 5, 5);
+    expect([root.dialog, sheet.open]).toEqual(['', false]);
+  });
+
+  it('keeps an error only where it happened', async () => {
+    const { root, to } = await open();
+    root.error = 'The folder is gone.';
+    root.open('Search workspace');
+    root.close();
+    expect(root.error).toBe('The folder is gone.');
+    root.open('Account');
+    expect(root.error).toBe('');
+    root.error = 'Not now.';
+    root.close();
+    expect(root.error).toBe('');
+    root.error = 'The folder is gone.';
+    await to('chats');
+    expect(root.error).toBe('');
+    // What a failed reading says goes with the next one that works, and nothing else does.
+    const list = window.workspace!['workspace.snapshot'];
+    window.workspace!['workspace.snapshot'] = async () => ({ error: 'BUSY' });
+    await root.poll();
+    expect(root.error).toContain('busy');
+    window.workspace!['workspace.snapshot'] = list;
+    await root.poll();
+    expect(root.error).toBe('');
+    root.error = 'Not sent.';
+    await root.poll();
+    expect(root.error).toBe('Not sent.');
+  });
+
+  it('leads from Settings back to a conversation, and only to the one before', async () => {
+    const { get, to } = await open('#chat/r1');
+    const back = () => get<HTMLAnchorElement>('main a[href^="#chat/"], main a[href="#home"]');
+    await to('settings/apps');
+    expect(back()?.getAttribute('href')).toBe('#chat/r1');
+    await to('settings/browser');
+    expect(back()?.getAttribute('href')).toBe('#chat/r1');
+    await to('tasks');
+    await to('settings/apps');
+    expect(back()).toBeNull();
+  });
+
+  describe('keeps under Recent', () => {
+    const shown = (host: HTMLElement) =>
+      Array.from(
+        host.querySelectorAll('#gw-sidebar a[href^="#chat/"], #gw-sidebar a[href^="#task/"]'),
+        (a) => a.getAttribute('href'),
+      );
+
+    it('what was open before a restart, with tickets that the lists leave out', async () => {
+      recent = { value: ['r2', 'task/b.7', 'task/x.1', 'gone', 'r1'] };
+      const { host, settled, to } = await open();
+      await settled(() => expect(shown(host)).toEqual(['#chat/r2', '#task/b.7', '#chat/r1']));
+      expect(host.querySelector('#gw-sidebar a[href="#task/b.7"]')!.textContent).toContain(
+        'An older ticket',
+      );
+      // A ticket of a connection that is gone is not asked for.
+      expect(read).toHaveBeenCalledExactlyOnceWith({ id: 'b.7' });
+      expect(save).not.toHaveBeenCalled();
+      await to('chat/r1');
+      const value = ['r1', 'r2', 'task/b.7', 'task/x.1', 'gone'];
+      await settled(() => expect(save).toHaveBeenCalledExactlyOnceWith({ id: 'recent', value }));
+      await to('chats');
+      await to('chat/r1');
+      expect(save).toHaveBeenCalledOnce();
+    });
+
+    it('what the person opens now when nothing was kept', async () => {
+      recent = { error: 'INTEGRITY' };
+      save.mockResolvedValueOnce({ error: 'BUSY' });
+      const { root, host, settled, to } = await open('#chat/r2');
+      // The other chats follow.
+      await settled(() => expect(shown(host)).toEqual(['#chat/r2', '#chat/r1']));
+      await to('chat/r1');
+      await settled(() =>
+        expect(save).toHaveBeenLastCalledWith({ id: 'recent', value: ['r1', 'r2'] }),
+      );
+      expect(shown(host)).toEqual(['#chat/r1', '#chat/r2']);
+      expect(root.error).toBe('');
+    });
+  });
+
+  describe('starts a chat', () => {
+    /** Sends a message that the core takes its time for. */
+    async function sending() {
+      const page = await open('#new');
+      let answer!: (reply: Reply) => void;
+      const start = vi.fn((_input: object) => new Promise<Reply>((resolve) => (answer = resolve)));
+      window.workspace!['run.start'] = start;
+      const { root } = page;
+      await page.settled(() => expect(root.selections).toHaveLength(1));
+      root.append('Compare the two parsers');
+      Object.assign(root.draft, { mode: 'plan', ticket: '' });
+      void root.send();
+      if (root.choosing) void root.send();
+      await page.settled(() => expect(start).toHaveBeenCalledOnce());
+      snapshot = {
+        ...snapshot,
+        runs: [run('r9', { title: 'Compare the two parsers' }), ...snapshot.runs],
+      };
+      return { ...page, answer: () => answer({ value: { id: 'r9' } }) };
+    }
+
+    it('and opens it where the person waited', async () => {
+      const { root, answer, settled, to } = await sending();
+      answer();
+      await settled(() => expect(root.path).toBe('chat/r9'));
+      await settled(() => expect(root.busy).toBe(false));
+      await to('new');
+      expect(root.draft).toMatchObject({ text: '', project: 'web', agent: 'codex', mode: 'plan' });
+    });
+
+    it('and leaves the person on the page they went to meanwhile', async () => {
+      const { root, answer, settled, to } = await sending();
+      await to('chats');
+      answer();
+      await settled(() => expect(root.busy).toBe(false));
+      expect(root.path).toBe('chats');
+      expect(root.list[0].id).toBe('r9');
+      await to('new');
+      expect(root.draft).toMatchObject({ text: '', project: 'web', agent: 'codex', mode: 'plan' });
+    });
+
+    it('and does not close a window for it', async () => {
+      const { root, answer, settled, sheet } = await sending();
+      root.open('Search workspace');
+      answer();
+      await settled(() => expect(root.busy).toBe(false));
+      expect([root.path, sheet.open, root.draft.text]).toEqual(['new', true, '']);
+    });
+  });
+
+  describe('has an app for the next message', () => {
+    it('that says so when it is gone from this computer', async () => {
+      snapshot.drafts = {
+        launch: { ...blank(), text: 'Look at this', agent: 'cursor', project: 'web' },
+      };
+      const { root, settled, text } = await open();
+      await settled(() => expect(text('#app-needed')).toBe('Cursor was not foundFind AI apps'));
+      apps = [];
+      snapshot.connected = {};
+      root.draft.agent = '';
+      await root.scan();
+      await settled(() => expect(text('#app-needed')).toBe('No AI apps foundFind AI apps'));
+    });
+
+    it('that no other app takes over once it is connected in Settings', async () => {
+      apps.push(app('cursor', 'Cursor'));
+      window.workspace!['agent.connect'] = async () => {
+        snapshot.connected['cursor'] = true;
+        return { value: apps[1] };
+      };
+      const { root, to } = await open();
+      const disconnected = async () => {
+        snapshot.connected = {};
+        await root.reload();
+      };
+      const connect = () =>
+        root.manageApp(
+          root.apps.find((a) => a.id === 'cursor')!,
+          'connect',
+        );
+      root.append('Look at this');
+      root.draft.agent = 'codex';
+      await to('settings/apps');
+      await connect();
+      expect(root.available.map((a) => a.id)).toEqual(['codex', 'cursor']);
+      expect(root.app?.id).toBe('codex');
+      // Without its app the message waits for it.
+      await disconnected();
+      await connect();
+      expect([root.app, root.disconnected?.id]).toEqual([undefined, 'codex']);
+      // An empty message has nothing to lose.
+      root.draft.text = '';
+      await disconnected();
+      await connect();
+      expect(root.app?.id).toBe('cursor');
+    });
+  });
+
+  it('says why a file is not the app that was missing, unless its window was closed', async () => {
+    apps.push(app('cursor', 'Cursor', { installed: false, ready: false }));
+    const locate = vi.fn(async (): Promise<Reply> => ({ error: 'CANCELLED' }));
+    window.workspace!['agent.locate'] = locate;
+    const { root, settled, text, get } = await open('#settings/apps');
+    const cursor = () => root.apps.find((a) => a.id === 'cursor')!;
+    await settled(() => expect(get('[data-ai-app=cursor]')).toBeTruthy());
+    await root.manageApp(cursor(), 'locate');
+    await settled(() => expect(root.appActions.size).toBe(0));
+    expect(text('[data-ai-app=cursor] [role=alert]')).toBeUndefined();
+    locate.mockResolvedValueOnce({ error: 'DENIED' });
+    await root.manageApp(cursor(), 'locate');
+    await settled(() => expect(text('[data-ai-app=cursor] [role=alert]')).toBeTruthy());
+  });
+
+  it('takes the name of a project that has just changed', async () => {
+    const { root } = await open('#project/web');
+    expect(document.title).toBe('Web shop · GateRook');
+    snapshot = { ...snapshot, projects: [{ ...project, name: 'Store' }] };
+    await root.reload();
+    expect(document.title).toBe('Store · GateRook');
+  });
+});

@@ -220,6 +220,7 @@ func claudeDiscover(ctx context.Context, dir string, cache CachedModels) App {
 		return app
 	}
 	binding := sessionKey(Request{Agent: claudeID, Profile: dir}, account.key())
+	app.Identity = identity(claudeID, account.key())
 	if cache.matches(binding, time.Now()) {
 		app.modelCatalog = cache.modelCatalog
 		if claudeVersion.MatchString(cache.ClaudeVersion) {

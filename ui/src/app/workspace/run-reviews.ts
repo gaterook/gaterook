@@ -245,7 +245,7 @@ export class RunReviews {
       await this.reread(run, writes);
     }
   }
-  /** Opens a pull request, or finds the one that is open for this commit already. */
+  /** Opens a pull request and returns it. Finds nothing new when one is open for this commit already. */
   async publish(
     run: Run,
     repo: RepoChanges,
@@ -266,6 +266,7 @@ export class RunReviews {
       ? found.pull
       : await request<Pull>('pull.create', { ...target, preview: found.preview });
     this.keepPull(run.id + '/' + repo.id, pull);
+    return found.pull.number ? undefined : pull;
   }
   async check(run: Run, environment: Environment, done: readonly string[]) {
     const reading = this.readings().get(run.id);

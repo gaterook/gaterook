@@ -1,0 +1,111 @@
+import { TestBed } from '@angular/core/testing';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { workspaceIcons } from '../icons';
+import type { Run } from '../model';
+import { TicketsStore } from '../tickets/tickets-store';
+import { Chats } from './chats';
+import { RecentWork } from './recent-work';
+
+const run = (id: string, minute: number, over: Partial<Run> = {}): Run => ({
+  id,
+  title: 'Chat ' + id,
+  ticket: '',
+  linked: '',
+  project: '',
+  agent: 'codex',
+  model: '',
+  effort: '',
+  mode: 'manual',
+  status: 'Done',
+  revision: 1,
+  branch: '',
+  base: '',
+  repository: 'api',
+  tokens: 0,
+  updated: `2026-01-01T00:${String(minute).padStart(2, '0')}:00Z`,
+  messages: 1,
+  ...over,
+});
+
+describe('Lists of work', () => {
+  const titles = (host: HTMLElement) =>
+    Array.from(host.querySelectorAll('.studio-row .gw-text-h3'), (t) => t.textContent.trim());
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({ providers: [workspaceIcons()] });
+    TestBed.inject(TicketsStore);
+  });
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    document.body.replaceChildren();
+  });
+
+  it('shows the newest chat first and says how much was said', () => {
+    const fixture = TestBed.createComponent(Chats);
+    const host: HTMLElement = fixture.nativeElement;
+    document.body.append(host);
+    const create = vi.fn<() => void>();
+    fixture.componentInstance.create.subscribe(create);
+    const list = [
+      run('a', 40, { messages: 3 }),
+      run('b', 10, { repository: '' }),
+      run('PAY-1', 50, { ticket: 'b.PAY-1' }),
+    ];
+    fixture.componentRef.setInput('runs', list);
+    fixture.detectChanges();
+    expect(titles(host)).toEqual(['Chat b', 'Chat a']);
+    const [first, second] = host.querySelectorAll('.studio-row');
+    expect(first.getAttribute('href')).toBe('#chat/b');
+    expect(first.textContent).toMatch(/Quick chat ·\s+No project[^]*1 message\b/);
+    expect(second.textContent).toMatch(/Quick chat ·\s+api[^]*3 messages/);
+    // The list of the caller stays as it is.
+    expect(list.map(({ id }) => id)).toEqual(['a', 'b', 'PAY-1']);
+    const field = host.querySelector<HTMLInputElement>('#query')!;
+    field.value = 'nothing';
+    field.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(host.querySelector('.gw-empty')?.textContent).toContain('No matching work');
+    host.querySelector<HTMLButtonElement>('.gw-empty button')!.click();
+    fixture.detectChanges();
+    expect(titles(host)).toHaveLength(2);
+    host.querySelector<HTMLButtonElement>('.gw-btn--primary')!.click();
+    expect(create).toHaveBeenCalledOnce();
+    fixture.componentRef.setInput('runs', []);
+    fixture.detectChanges();
+    expect(host.querySelector('.gw-empty a')?.getAttribute('href')).toBe('#new');
+  });
+  it('shows five entries of recent work and all of them with a status', () => {
+    const fixture = TestBed.createComponent(RecentWork);
+    const host: HTMLElement = fixture.nativeElement;
+    document.body.append(host);
+    const tab = (name: string) => {
+      const found = Array.from(host.querySelectorAll<HTMLElement>('[role=tab]')).find((t) =>
+        t.textContent.includes(name),
+      )!;
+      found.click();
+      fixture.detectChanges();
+      return found;
+    };
+    fixture.componentRef.setInput('runs', []);
+    fixture.detectChanges();
+    expect(host.textContent).toContain('No recent work');
+    expect(host.querySelector('#attention-count')).toBeNull();
+    const asked = (minute: number) => ({ asked: run('', minute).updated });
+    fixture.componentRef.setInput('runs', [
+      ...Array.from({ length: 6 }, (_, n) =>
+        run('w' + n, 59, { ...asked(n), status: 'Needs you' }),
+      ),
+      run('done', 1, asked(30)),
+    ]);
+    fixture.detectChanges();
+    expect(titles(host)).toEqual(['Chat done', 'Chat w5', 'Chat w4', 'Chat w3', 'Chat w2']);
+    expect(host.querySelector('#attention-count')?.textContent).toBe('6');
+    expect(tab('Needs you').getAttribute('aria-selected')).toBe('true');
+    expect(titles(host)).toHaveLength(6);
+    tab('Running');
+    expect(host.querySelector('.gw-empty')?.textContent).toContain('No matching work');
+    host.querySelector<HTMLButtonElement>('.gw-empty button')!.click();
+    fixture.detectChanges();
+    expect(titles(host)).toHaveLength(5);
+  });
+});

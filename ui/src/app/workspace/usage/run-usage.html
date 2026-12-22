@@ -1,0 +1,55 @@
+@let r = run();
+@let context = left();
+<button
+  type="button"
+  id="run-usage"
+  class="gw-btn gw-btn--sm gw-btn--ghost gw-tabular"
+  aria-haspopup="dialog"
+  [title]="label()"
+  [attr.aria-label]="label()"
+  (click)="open.emit()"
+>
+  <span class="studio-balance">
+    @if (r.usage && context !== undefined) {
+      <span
+        class="gw-progress"
+        [class]="'gw-progress--' + toneOf(context)"
+        aria-hidden="true"
+        [style.--gw-progress]="context / 100"
+        ><span class="gw-progress__bar"></span></span
+      >{{ short(r.usage.contextLeft) }} left
+    } @else {
+      <svg class="gw-icon gw-icon--sm" lucideIcon="circle-dashed"></svg>Context —
+    }
+  </span>
+  @for (window of windows(); track window.label) {
+    @let tone = 'gw-fg-' + toneOf(window.left);
+    <span class="studio-short-quota" [class]="window.left <= 20 ? tone : ''"
+      ><svg
+        class="gw-icon gw-icon--sm"
+        [class]="tone"
+        viewBox="0 0 16 16"
+        aria-hidden="true"
+        stroke="currentColor"
+        fill="none"
+      >
+        <circle cx="8" cy="8" r="6" stroke-opacity=".2" />
+        <circle
+          cx="8"
+          cy="8"
+          r="6"
+          pathLength="100"
+          [attr.stroke-dasharray]="window.left + ' 100'"
+          transform="rotate(-90 8 8)"
+        /></svg
+      >{{ window.short }} {{ window.left }}%</span
+    >
+  }
+  @if (r.tokens) {
+    <span class="studio-short-tokens">{{ short(r.tokens) }} tokens</span>
+  }
+  @if (price()) {
+    <span>{{ price() }}</span>
+  }
+  <svg class="gw-icon gw-icon--sm" lucideIcon="chevron-up"></svg>
+</button>

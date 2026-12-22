@@ -1,0 +1,1022 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { WebContents } from 'electron';
+import type { RunBrowserLoad } from '../src/main/run-browser-load.ts';
+import { leads, note, SiteAgent, touch, type AgentRun, type AgentTab } from '../src/workspace/site-agent.ts';
+import { cover, originOf, shown, type Box } from '../src/workspace/site-tab.ts';
+import { SiteDesk, type SiteCommand, type SiteResult } from '../src/workspace/sites.ts';
+
+const [A, B] = ['http://localhost:4200', 'http://localhost:4300'];
+const place = { run: 'run', tab: 'tab', origin: A };
+type Input = Record<string, unknown>;
+
+/** The core with its grants. It answers `next` only when something has changed. */
+function setup() {
+  const state = {
+    version: 0,
+    grants: {} as Record<string, string[]>,
+    commands: [] as SiteCommand[],
+    running: [] as string[],
+    lost: false,
+    /** Requests that fail, and requests that arrive although their answer is lost. */
+    fails: [] as string[],
+    silent: [] as string[],
+    held: undefined as Promise<void> | undefined,
+    calls: [] as string[],
+    finished: [] as Input[],
+    ended: [] as string[],
+    worked: [] as string[],
+    perform: async (_command: SiteCommand, _signal: AbortSignal): Promise<SiteResult> => ({ text: 'Done.', origins: [A] }),
+  };
+  let wake = Promise.withResolvers<void>();
+  const change = () => {
+    state.version++;
+    wake.resolve();
+    wake = Promise.withResolvers();
+  };
+  const reply = (run: string) => ({ version: state.version, origins: [...(state.grants[run] ?? [])] });
+  const answers: Record<string, (input: Input) => unknown> = {
+    inspect: () => ({ agent: 'codex', connected: true, generation: 'account' }),
+    allow({ id, generation, origin }) {
+      assert.equal(generation, 'account');
+      state.grants[String(id)] = [...new Set([...(state.grants[String(id)] ?? []), String(origin)])];
+      change();
+      return reply(String(id));
+    },
+    revoke({ id, origin }) {
+      state.grants[String(id)] = (state.grants[String(id)] ?? []).filter((site) => origin && site !== origin);
+      change();
+      return reply(String(id));
+    },
+    async next({ version }) {
+      while (version === state.version && !state.lost) await wake.promise;
+      if (state.lost) throw new Error('UNAVAILABLE');
+      const { grants, running } = structuredClone({ grants: state.grants, running: state.running });
+      return { version: state.version, grants, running, commands: state.commands.splice(0) };
+    },
+    finish(input) {
+      state.finished.push(input);
+      return true;
+    },
+  };
+  const core = {
+    async call(method: string, input: unknown) {
+      const name = method.replace('private.sites.', '');
+      state.calls.push(name);
+      await state.held;
+      if (state.lost || state.fails.includes(name)) throw new Error('UNAVAILABLE');
+      const answer = answers[name]!(input as Input);
+      if (state.silent.includes(name)) throw new Error('UNAVAILABLE');
+      return answer;
+    },
+  };
+  const desk = new SiteDesk(
+    core,
+    (command, signal) => {
+      state.worked.push(command.id);
+      return state.perform(command, signal);
+    },
+    (run) => state.ended.push(run),
+  );
+  const allow = async (where = place) => {
+    await desk.ask(where);
+    await desk.allow(where.origin, () => where);
+  };
+  const send = (command: Partial<SiteCommand> = {}) => {
+    const next = { id: 'command', run: 'run', action: 'text', deadline: Date.now() + 45_000, ...command };
+    state.commands.push(next);
+    state.running = [next.id];
+    change();
+  };
+  return { state, desk, allow, send, change };
+}
+
+test('an approval counts once, for the page that the person was asked about', async () => {
+  const { state, desk } = setup();
+  await assert.rejects(desk.allow(A, () => place), /STALE/);
+  await desk.ask(place);
+  await assert.rejects(desk.allow(B, () => place), /STALE/);
+  await assert.rejects(desk.allow(A, () => place), /STALE/, 'the question is over');
+  for (const now of [undefined, { ...place, run: 'other' }, { ...place, tab: 'other' }, { ...place, origin: B }]) {
+    await desk.ask(place);
+    await assert.rejects(desk.allow(A, () => now), /STALE/);
+  }
+  assert(!state.calls.includes('allow'));
+  await desk.ask(place);
+  await desk.allow(A, () => place);
+  assert.deepEqual([desk.of('run'), desk.of('other')], [[A], []]);
+  desk.revoke('run');
+});
+
+test('a later question replaces the earlier one, and a revocation ends it', async () => {
+  const { state, desk } = setup();
+  await desk.ask(place);
+  await desk.ask({ ...place, origin: B });
+  await assert.rejects(desk.allow(A, () => place), /STALE/);
+  await desk.ask(place);
+  desk.revoke('run', A);
+  await assert.rejects(desk.allow(A, () => place), /STALE/);
+  assert(!state.calls.includes('allow'));
+  // The same while the core still says who would get it.
+  const held = Promise.withResolvers<void>();
+  state.held = held.promise;
+  const asking = desk.ask(place);
+  const allowing = desk.allow(A, () => place);
+  desk.revoke('run', A);
+  held.resolve();
+  await asking;
+  await assert.rejects(allowing, /STALE/);
+  assert(!state.calls.includes('allow'));
+});
+
+test('a page that changes while the core answers gets no access', async () => {
+  const { state, desk } = setup();
+  let now = place;
+  const held = Promise.withResolvers<void>();
+  await desk.ask(place);
+  state.held = held.promise;
+  const allowing = desk.allow(A, () => now);
+  await delay(1);
+  now = { ...place, origin: B };
+  held.resolve();
+  await assert.rejects(allowing, /STALE/);
+  assert.deepEqual(desk.of('run'), []);
+  await delay(5);
+  assert.deepEqual(state.grants['run'], [], 'the core hears of it');
+});
+
+test('a revocation while the core answers is the last word', async () => {
+  const { state, desk } = setup();
+  await desk.ask(place);
+  const held = Promise.withResolvers<void>();
+  state.held = held.promise;
+  const allowing = desk.allow(A, () => place);
+  await delay(1);
+  desk.revoke('run', A);
+  held.resolve();
+  await assert.rejects(allowing, /STALE/);
+  await delay(5);
+  assert.deepEqual([desk.of('run'), state.grants['run']], [[], []]);
+});
+
+test('an approval whose answer was lost gives no access', async () => {
+  const { state, desk, allow } = setup();
+  state.silent = ['allow'];
+  await assert.rejects(allow(), /UNAVAILABLE/);
+  assert.deepEqual(desk.of('run'), []);
+  await delay(5);
+  assert.deepEqual(state.grants['run'], [], 'the core gave it, and takes it back');
+  state.silent = [];
+  await allow();
+  assert.deepEqual(desk.of('run'), [A]);
+});
+
+test('no account means no approval', async () => {
+  const { state, desk } = setup();
+  const core = { call: async () => ({ agent: 'codex', connected: false }) };
+  const signedOut = new SiteDesk(core, state.perform, () => undefined);
+  assert.deepEqual(await signedOut.ask(place), { agent: 'codex', connected: false });
+  await assert.rejects(signedOut.allow(A, () => place), /STALE/);
+  assert.deepEqual(desk.of('run'), []);
+});
+
+test('revoked access ends at once and no late answer brings it back', async () => {
+  const { state, desk, allow, change } = setup();
+  await allow();
+  await allow({ ...place, origin: B });
+  const held = Promise.withResolvers<void>();
+  state.held = held.promise;
+  desk.revoke('run', A);
+  assert.deepEqual(desk.of('run'), [B], 'before the core knows');
+  assert.deepEqual(state.ended, ['run']);
+  change();
+  await delay(5);
+  assert.deepEqual(desk.of('run'), [B]);
+  held.resolve();
+  await delay(5);
+  assert.deepEqual([desk.of('run'), state.grants['run']], [[B], [B]]);
+  await allow();
+  assert.deepEqual(desk.of('run'), [B, A], 'the person can allow it again');
+  desk.revoke('run');
+  assert.deepEqual(desk.of('run'), []);
+  await delay(5);
+  assert.deepEqual(state.grants['run'], []);
+});
+
+test('a revocation that did not reach the core is repeated until it does', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const wait = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    for (let n = 0; n < 20; n++) await new Promise(setImmediate);
+  };
+  const { state, desk, allow } = setup();
+  const told = () => state.calls.filter((name) => name === 'revoke').length;
+  await allow();
+  state.fails = ['revoke'];
+  desk.revoke('run', A);
+  await wait(0);
+  assert.deepEqual([desk.of('run'), state.grants['run'], told()], [[], [A], 1]);
+  await wait(300);
+  await wait(300);
+  assert.equal(told(), 2, 'it waits longer each time');
+  state.fails = [];
+  await wait(300);
+  assert.deepEqual([desk.of('run'), state.grants['run'], told()], [[], [], 3]);
+  await wait(60_000);
+  assert.equal(told(), 3);
+  // Once the person allows the site again, the earlier revocation must not end that.
+  await allow();
+  state.fails = ['revoke'];
+  desk.revoke('run', A);
+  await wait(0);
+  await allow();
+  state.fails = [];
+  await wait(60_000);
+  assert.deepEqual([desk.of('run'), told()], [[A], 4]);
+});
+
+test('access ends when the core drops it', async () => {
+  const { state, desk, allow, change } = setup();
+  await allow();
+  state.grants = {};
+  change();
+  await delay(5);
+  assert.deepEqual([desk.of('run'), state.ended], [[], ['run']]);
+});
+
+test('without the core nobody keeps access', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settle = async () => {
+    for (let n = 0; n < 40; n++) {
+      await new Promise(setImmediate);
+      t.mock.timers.tick(100);
+    }
+  };
+  const { state, desk, allow, send, change } = setup();
+  await allow();
+  let reason: unknown;
+  state.perform = (_command, signal) =>
+    new Promise((done) =>
+      signal.addEventListener('abort', () => {
+        reason = signal.reason;
+        done({ error: 'Stopped.', origins: [] });
+      }),
+    );
+  send();
+  await settle();
+  state.lost = true;
+  change();
+  await settle();
+  assert.deepEqual([desk.of('run'), state.ended], [[], ['run']]);
+  assert.equal(reason, 'Access to this site ended.');
+});
+
+test('a command runs once and its answer names the run', async () => {
+  const { state, desk, allow, send, change } = setup();
+  await allow();
+  send();
+  await delay(5);
+  change();
+  await delay(5);
+  assert.deepEqual(state.worked, ['command']);
+  assert.deepEqual(state.finished, [{ id: 'run', command: 'command', text: 'Done.', origins: [A] }]);
+  state.perform = async () => {
+    throw new Error('/private/path');
+  };
+  send({ id: 'second' });
+  await delay(5);
+  assert.match(JSON.stringify(state.finished), /could not do this/);
+  assert.doesNotMatch(JSON.stringify(state.finished), /private/);
+  desk.revoke('run');
+});
+
+test('an answer that the core does not accept still ends the command', async () => {
+  const { state, desk, allow, send } = setup();
+  await allow();
+  state.fails = ['finish'];
+  send();
+  await delay(5);
+  assert.equal(state.calls.filter((name) => name === 'finish').length, 2, 'the second one only says that it failed');
+  desk.revoke('run');
+});
+
+test('a command stops when nobody waits for it and before its time is over', async () => {
+  const { state, desk, allow, send, change } = setup();
+  await allow();
+  const reasons: unknown[] = [];
+  state.perform = (_command, signal) =>
+    new Promise((done) =>
+      signal.addEventListener('abort', () => {
+        reasons.push(signal.reason);
+        done({ error: 'Stopped.', origins: [] });
+      }),
+    );
+  send();
+  await delay(5);
+  state.running = [];
+  change();
+  await delay(5);
+  send({ id: 'late', deadline: Date.now() + 2010 });
+  await delay(40);
+  assert.match(String(reasons[0]), /cancelled/);
+  assert.match(String(reasons[1]), /did not answer in time/);
+  desk.revoke('run');
+});
+
+test('a site is an exact origin of a web page', () => {
+  assert.equal(originOf('http://LOCALHOST:4200/a?b#c'), A);
+  assert.equal(originOf('https://shop.example:443/'), 'https://shop.example');
+  assert.notEqual(originOf('https://localhost:4200'), A);
+  for (const other of ['', 'about:blank', 'file:///etc/hosts', 'data:text/html,x', 'javascript:0', 'blob:' + A + '/x'])
+    assert.equal(originOf(other), '', other);
+});
+
+test('an address for the agent leaves out what could open a session', () => {
+  assert.equal(shown(A + '/orders?page=2&status=open#top'), A + '/orders?page=2&status=open#top');
+  assert.equal(shown(A + '/cb?code=verysecret&state=1#access_token=abcdefgh'), A + '/cb?code=…&state=1#access_token=…');
+  assert.equal(shown(A + '/x?q=' + 'a'.repeat(25)), A + '/x?q=…');
+  assert.equal(shown('http://user:word@localhost:4200/'), A + '/');
+  assert.equal(shown('nonsense'), '');
+  const [hex, web, jwt] = ['9f8e7d6c5b4a39281706f5e4d3c2b1a0', 'q3-Zk_9aLw1Tn4-Vb7xR2', 'eyJhbGciOiJIUzI1NiJ9'];
+  for (const [address, wanted] of [
+    [`/reset/${hex}/confirm`, '/reset/…/confirm'],
+    [`/invite/${web}`, '/invite/…'],
+    [`/#${jwt}.${jwt}.abc`, '/#…'],
+    [`/?${jwt}==`, '/?…=='],
+    [`/#/join/${hex}?otp=123456`, '/#/join/…?otp=…'],
+    ['/?code=123456&t=12345678901234567890', '/?code=…&t=…'],
+    [`/?to=${encodeURIComponent('/reset/' + hex)}`, '/?to=…'],
+  ])
+    assert.equal(shown(A + address), A + wanted);
+  // Everything that tells the agent where it is stays readable.
+  for (const address of [
+    '/blog/how-to-write-a-good-commit-message-in-2026',
+    '/orders/a09948e4-4709-4f83-8810-77aedb25fa18/edit?author=ada&keyword=blue+shoes',
+    '/orders/507f1f77bcf86cd799439011#/lines/12',
+    '/catalog/' + encodeURIComponent('красные-кроссовки-42'),
+    '/tasks/1f3b9c2e-fix-the-login-form?design=compact&state=open',
+    '/phones/iphone15promax-256gb-blue-titanium',
+  ])
+    assert.equal(shown(A + address), A + address);
+  assert.equal(shown(A + '/%ff/' + hex), A + '/%ff/…');
+  // A page can give itself an address of two million characters.
+  assert.equal(shown(A + '/#' + 'a'.repeat(2e6)).length, 2000);
+});
+
+test('hidden parts of a picture are painted over, also at its edges', () => {
+  const pixels = Buffer.alloc(6 * 4 * 4, 1);
+  cover(pixels, { width: 6, height: 4 }, [{ x: 3, y: 1, width: 1, height: 1 }, { x: -5, y: 3.5, width: 5, height: 9 }]);
+  const gray = Array.from({ length: 24 }, (_, i) => (pixels.readUInt32BE(i * 4) === 0x808080ff ? '#' : '.')).join('');
+  assert.equal(gray.match(/.{6}/g)!.join('\n'), '..###.\n..###.\n#.###.\n#.....');
+});
+
+/**
+ * A page as the debugger shows it: a button (1), a frame of the same site (2) with a button (11), one of another site
+ * (3) with a button (21), a field for a card number (5) and one for a password (6). `under` is what a click would
+ * reach, `focus` what has the keyboard.
+ */
+function fakePage(first = A + '/orders') {
+  const target = new EventEmitter();
+  const page = {
+    url: first,
+    sent: [] as string[],
+    under: { backendNodeId: 1, frameId: 'main' },
+    focus: 1,
+    box: { x: 10, y: 20 },
+    kind: 'button',
+    /** The type of the password field. A page can show what it holds. */
+    password: 'password',
+    /** What the page answers to typed text, and the text that it got. */
+    write: null as string | number | null,
+    written: [] as unknown[],
+    set: null as string | null,
+    choice: '',
+    /** What lies over the element that is clicked. */
+    cover: '',
+    words: 'Words',
+    /** Holds this command until the promise ends. */
+    hold: undefined as { method: string; until: Promise<unknown> } | undefined,
+    /** Runs before this command is answered. */
+    before: undefined as { method: string; run: () => void } | undefined,
+    history: [first] as string[],
+    index: 0,
+    waiting: false,
+    other: B,
+    inner: undefined as string | undefined,
+  };
+  const frames: Record<string, { origin: () => string; url: () => string }> = {
+    main: { origin: () => originOf(page.url), url: () => page.url },
+    own: { origin: () => originOf(page.inner ?? page.url), url: () => page.inner ?? 'about:srcdoc' },
+    other: { origin: () => page.other, url: () => page.other + '/ad' },
+  };
+  const line = (id: number, role: string, name: string, childIds: string[] = [], value?: string) => ({
+    nodeId: String(id),
+    backendDOMNodeId: id,
+    role: { value: role },
+    name: { value: name },
+    childIds,
+    ...(value ? { value: { value } } : {}),
+  });
+  const nodes: Record<string, () => unknown[]> = {
+    main: () => [
+      line(9, 'RootWebArea', '', ['1', '5', '6', '2', '3']),
+      line(1, 'button', 'Save'),
+      line(2, 'Iframe', ''),
+      line(3, 'Iframe', ''),
+      line(5, 'textbox', 'Card', [], '4111 1111'),
+      line(6, 'textbox', 'Password', [], page.password === 'password' ? '••••' : 'hunter2'),
+    ],
+    own: () => [line(19, 'RootWebArea', '', ['11']), line(11, 'button', page.inner ? 'Elsewhere' : 'Inner')],
+    other: () => [line(29, 'RootWebArea', '', ['21']), line(21, 'button', 'Secret')],
+  };
+  const inFrame: Record<number, string> = { 2: 'own', 3: 'other' };
+  const element = (id: number, localName: string, attributes: string[] = [], rest = {}) => ({
+    backendNodeId: id,
+    localName,
+    attributes,
+    ...rest,
+  });
+  const dom = () =>
+    element(100, '', [], {
+      children: [
+        element(1, 'button'),
+        element(5, 'input', ['autocomplete', 'cc-number']),
+        // A component keeps its field to itself.
+        element(4, 'my-field', [], { shadowRoots: [element(40, '', [], { children: [element(6, 'input', ['type', page.password])] })] }),
+        element(2, 'iframe', [], { frameId: 'own', contentDocument: element(110, '', [], { children: [element(11, 'button')] }) }),
+        element(3, 'iframe', [], { frameId: 'other' }),
+      ],
+    });
+  const call = (script: string, node: number, args: unknown[]) => {
+    if (script.includes('elementFromPoint')) return page.cover;
+    if (script.includes('probe')) return page.set;
+    if (script.includes('execCommand')) {
+      if (typeof page.write !== 'string') page.written.push(args);
+      return page.write;
+    }
+    if (script.includes('this.options')) return page.choice;
+    if (script.includes('!!this.value')) return node !== 6 || page.password !== 'password';
+    if (script.includes('innerText')) return { total: page.words.length, part: page.words, from: '' };
+    if (script.includes('this.localName')) return node === 6 ? page.password : node === 5 ? 'text' : page.kind;
+    return undefined;
+  };
+  const evaluate = (script: string, frame: string) => {
+    if (script === 'self.origin') return frames[frame]!.origin();
+    if (script.startsWith('[self.origin')) return [frames[frame]!.origin(), frames[frame]!.url()];
+    if (script.startsWith('[innerWidth')) return [800, 600, 1];
+    return call(script, 0, []);
+  };
+  const numbered = (p: Input) => Number(p['backendNodeId'] ?? String(p['objectId']).replace('node ', ''));
+  const quad = (node: number) => {
+    const { x, y } = node === 1 ? page.box : { x: 100 * node, y: 50 };
+    return [x, y, x + 60, y, x + 60, y + 30, x, y + 30];
+  };
+  const answer = (method: string, p: Input): unknown => {
+    switch (method) {
+      case 'Page.getFrameTree':
+        return {
+          frameTree: {
+            frame: { id: 'main', url: page.url, loaderId: page.url },
+            childFrames: [
+              { frame: { id: 'own', url: '', loaderId: page.inner ?? 'first' } },
+              { frame: { id: 'other', url: page.other, loaderId: page.other } },
+            ],
+          },
+        };
+      case 'Page.createIsolatedWorld':
+        return { executionContextId: p['frameId'] };
+      case 'Runtime.evaluate': {
+        const script = String(p['expression']);
+        if (script.includes('gaterookSelected')) return { result: script.includes('"chosen"') ? { objectId: 'node 1' } : {} };
+        if (script === 'document') return { result: { objectId: 'document' } };
+        if (script.includes('activeElement')) return { result: { objectId: 'node ' + page.focus } };
+        return { result: { value: evaluate(script, String(p['contextId'])) } };
+      }
+      case 'Runtime.enable':
+        target.emit('message', {}, 'Runtime.executionContextCreated', {
+          context: { id: 'main', auxData: { type: 'isolated', frameId: 'main' } },
+        });
+        return {};
+      case 'Accessibility.getFullAXTree':
+        return { nodes: nodes[String(p['frameId'])]!() };
+      case 'DOM.describeNode':
+        if (p['objectId'] === 'document') return { node: dom() };
+        return { node: { backendNodeId: numbered(p), attributes: [], frameId: inFrame[numbered(p)] } };
+      case 'DOM.getFrameOwner':
+        return { backendNodeId: p['frameId'] === 'own' ? 2 : 3 };
+      case 'DOM.getBoxModel':
+        return { model: { border: quad(numbered(p)) } };
+      case 'DOM.getContentQuads':
+        return { quads: [quad(numbered(p))] };
+      case 'DOM.resolveNode':
+        return { object: { objectId: 'node ' + numbered(p) } };
+      case 'Runtime.callFunctionOn': {
+        const args = ((p['arguments'] ?? []) as { value: unknown }[]).map(({ value }) => value);
+        return { result: { value: call(String(p['functionDeclaration']), numbered(p), args) } };
+      }
+      case 'Page.getLayoutMetrics':
+        return { cssVisualViewport: { pageX: 0, pageY: 0 } };
+      case 'DOM.getNodeForLocation':
+        return page.under;
+      case 'Page.captureScreenshot':
+        return { data: Buffer.from('picture').toString('base64') };
+    }
+    return {};
+  };
+  const contents = Object.assign(new EventEmitter(), {
+    debugger: Object.assign(target, {
+      attach: () => undefined,
+      detach: () => target.emit('detach'),
+      async sendCommand(method: string, params: Input) {
+        page.sent.push(method + (params['type'] ? ' ' + String(params['type']) : '') + (params['userGesture'] ? ' as a user' : ''));
+        if (page.before?.method === method) page.before.run();
+        if (page.hold?.method === method) await page.hold.until;
+        return answer(method, params);
+      },
+    }),
+    navigationHistory: {
+      getActiveIndex: () => page.index,
+      getEntryAtIndex: (at: number) => (page.history[at] ? { url: page.history[at] } : null),
+      goToOffset: (step: number) => (page.url = page.history[(page.index += step)]!),
+    },
+    getURL: () => page.url,
+    getTitle: () => 'Orders',
+    isDestroyed: () => false,
+    isLoadingMainFrame: () => false,
+    isWaitingForResponse: () => page.waiting,
+    stop: () => void page.sent.push('stop'),
+    setBackgroundThrottling: () => undefined,
+  });
+  const frame = (event: string, params: Input) => target.emit('message', {}, event, params, '');
+  return { page, contents: contents as unknown as WebContents, frame };
+}
+
+function browser() {
+  const allowed = new Set([A]);
+  const pages: Record<string, ReturnType<typeof fakePage>['page']> = {};
+  const frames: Record<string, ReturnType<typeof fakePage>['frame']> = {};
+  const tabs = new Map<string, AgentTab>();
+  const run = { tabs, current: 'one' } as { tabs: typeof tabs; current: string; used?: string } satisfies AgentRun;
+  const drawn: { hidden: readonly Box[]; part: Box | undefined }[] = [];
+  const closed: string[] = [];
+  /** How the next address loads. */
+  const loads = { open: async (page: { url: string }, url: string) => void (page.url = url) };
+  const add = (id: string, url?: string) => {
+    const { page, contents, frame } = fakePage(url);
+    pages[id] = page;
+    frames[id] = frame;
+    const load = { error: undefined, open: (url: string) => loads.open(page, url), reload: () => undefined };
+    const tab: AgentTab = { id, view: { webContents: contents }, load: load as unknown as RunBrowserLoad, failed: false, notes: [] };
+    tabs.set(id, tab);
+    return tab;
+  };
+  const agent = new SiteAgent({
+    run: (id) => (id === 'run' ? run : undefined),
+    allowed: (id) => (id === 'run' ? [...allowed] : []),
+    add: () => (tabs.size < 8 ? add('new' + tabs.size, 'about:blank') : undefined),
+    close: (_run, tab) => {
+      closed.push(tab.id);
+      tabs.delete(tab.id);
+    },
+    place: () => undefined,
+    draw: (_jpeg, _view, hidden, part) => {
+      drawn.push({ hidden, part });
+      return 'jpeg';
+    },
+  });
+  const stop = new AbortController();
+  const act = (action: string, input: Partial<SiteCommand> = {}) =>
+    agent.perform({ id: 'command', run: 'run', deadline: 0, action, ...input }, stop.signal);
+  const ref = async (name: string) =>
+    new RegExp(`"${name}" \\[ref=(\\w+)\\]`).exec((await act('snapshot')).text ?? '')?.[1] ?? '';
+  add('one');
+  return { agent, act, ref, add, run, tabs, pages, frames, allowed, drawn, closed, loads, stop };
+}
+
+test('the agent sees the tabs of allowed sites and only learns that there are others', async () => {
+  const { act, add } = browser();
+  add('two', B + '/secret');
+  const { text, origins } = await act('tabs');
+  assert.match(text!, /- one \(the developer sees this one\): "Orders" http:\/\/localhost:4200\/orders\n1 more/);
+  assert.doesNotMatch(text!, /two|secret|4300/);
+  assert.deepEqual(origins, [A]);
+  assert.match((await act('tabs', { run: 'other' })).error!, /browser of this run is closed/);
+});
+
+test('an action never reaches a tab of another site', async () => {
+  const { act, add, pages, allowed, run } = browser();
+  add('two', B + '/secret');
+  run.used = 'two';
+  for (const action of ['snapshot', 'text', 'screenshot', 'reload']) {
+    const refused = await act(action, { tab: 'two' });
+    assert.match(refused.error!, /shows another site/);
+    assert.deepEqual(refused.origins, []);
+  }
+  assert.match((await act('text', { tab: 'three' })).error!, /no such tab/);
+  assert.equal((await act('text')).text, 'Words', 'it takes the allowed tab instead');
+  assert.deepEqual(pages['two']!.sent, []);
+  allowed.clear();
+  assert.match((await act('text')).error!, /No tab shows an allowed site/);
+});
+
+test('a snapshot leaves out a frame of another site', async () => {
+  const { text } = await browser().act('snapshot');
+  assert.match(text!, /button "Save"/);
+  assert.match(text!, /button "Inner"/);
+  assert.match(text!, /another site, which is not available here/);
+  assert.doesNotMatch(text!, /Secret/);
+});
+
+test('a click is refused where a frame of another site lies on top', async () => {
+  const { act, ref, pages } = browser();
+  const save = await ref('Save');
+  assert.match((await act('click', { ref: save })).text!, /^Clicked button "Save"\./);
+  const page = pages['one']!;
+  page.under = { backendNodeId: 21, frameId: 'other' };
+  page.sent = [];
+  assert.match((await act('click', { ref: save })).error!, /belongs to a site that is not allowed/);
+  assert(!page.sent.includes('Input.dispatchMouseEvent mousePressed'));
+  assert.match((await act('click', { ref: 'e99' })).error!, /no element "e99"/);
+});
+
+const secure = 'This field is for a password, card details or a one-time code. Ask the developer to fill it in.';
+
+/** The same page on this computer and on another one, both allowed. */
+function signIn() {
+  const given = browser();
+  const site = 'https://shop.example';
+  given.allowed.add(site);
+  given.add('shop', site + '/login');
+  given.run.used = 'shop';
+  return { ...given, page: given.pages['shop']!, site };
+}
+
+test('a password, a card number and a code go only to a page of this computer', async () => {
+  const { act, ref, add, allowed, pages, run } = signIn();
+  const near = 'http://192.168.1.20:4200';
+  allowed.add(near);
+  add('near', near + '/');
+  for (const tab of ['one', 'shop', 'near'])
+    for (const field of ['Password', 'Card']) {
+      run.used = tab;
+      const { error } = await act('type', { ref: await ref(field), text: 'word' });
+      assert.equal(error, tab === 'one' ? undefined : secure);
+      assert.deepEqual(pages[tab]!.written.splice(0), tab === 'one' ? [['word', true]] : []);
+    }
+  // The page can make it a password at the last moment.
+  pages['shop']!.write = 'secret';
+  run.used = 'shop';
+  assert.equal((await act('type', { ref: await ref('Save'), text: 'word' })).error, secure);
+  assert.equal((await act('select', { ref: await ref('Card'), option: '01' })).error, 'textbox "Card" is not a native list. Click it, then click an option.');
+});
+
+test('a password that the page shows as plain text stays a password', async () => {
+  const { act, ref, page, drawn, run } = signIn();
+  const field = await ref('Password');
+  page.password = 'text';
+  const { text } = await act('snapshot');
+  assert.match(text!, /^- textbox "Password" \[ref=\w+\]$/m);
+  assert.match(text!, /^- textbox "Card" \[ref=\w+\]$/m);
+  assert.match((await act('find', { text: 'hunter2' })).text!, /^Nothing on the page/);
+  assert.equal((await act('type', { ref: field, text: 'word' })).error, secure);
+  page.focus = 6;
+  assert.equal((await act('press', { key: 'Backspace' })).error, secure);
+  await act('screenshot');
+  assert.deepEqual(drawn[0]!.hidden.map(({ x }) => x), [300, 600, 500], 'the other site, the password and the card');
+  // Without a password before, this is an ordinary field.
+  run.used = 'one';
+  const other = browser();
+  other.pages['one']!.password = 'text';
+  assert.match((await other.act('snapshot')).text!, /"hunter2"/);
+});
+
+test('a key goes to a field that the agent may fill in, on an allowed site', async () => {
+  const { act, page, pages, run } = signIn();
+  const pressed = () => page.sent.splice(0).filter((sent) => sent.startsWith('Input.')).length;
+  page.focus = 6;
+  for (const key of ['End', 'Space', 'a', 'Control+A']) assert.equal((await act('press', { key })).error, secure);
+  assert.equal(pressed(), 0);
+  for (const key of ['Tab', 'Shift+Tab', 'Escape', 'Enter']) assert.match((await act('press', { key })).text!, /^Pressed/);
+  assert(pressed() > 0);
+  // A frame of another site has the keyboard.
+  page.focus = 3;
+  assert.match((await act('press', { key: 'Enter' })).error!, /belongs to a site that is not allowed/);
+  assert.equal(pressed(), 0);
+  page.focus = 1;
+  page.kind = 'select';
+  assert.match((await act('press', { key: 'Space' })).error!, /is a select field/);
+  run.used = 'one';
+  pages['one']!.focus = 6;
+  assert.match((await act('press', { key: 'a' })).text!, /^Pressed a\./);
+});
+
+test('the agent hears what became of its text and its choice', async () => {
+  const { act, ref, pages } = browser();
+  const page = pages['one']!;
+  const save = await ref('Save');
+  const type = async (write: typeof page.write) => {
+    page.write = write;
+    const { text, error } = await act('type', { ref: save, text: 'x👍é' });
+    return error ?? text!.split('\n')[0];
+  };
+  page.kind = 'text';
+  assert.equal(await type(3), 'Typed 3 characters into button "Save".');
+  assert.equal(await type(null), 'Typed 3 characters into button "Save".');
+  assert.equal(await type(2), 'Typed 3 characters into button "Save". The field holds 2 now.');
+  assert.equal(await type('locked'), 'button "Save" cannot be edited now.');
+  assert.equal(await type('fixed'), 'button "Save" takes no text. Nothing changed.');
+  assert.match(String(await type('moved')), /^The page moved the keyboard away from button "Save"\./);
+  page.set = 'date';
+  assert.equal(await type(null), 'This text does not fit a date field. Nothing changed.');
+  page.set = '';
+  assert.equal(await type(null), 'Set button "Save".');
+  page.kind = 'select';
+  for (const [choice, expected] of [
+    ['', 'Chose "Paid" in button "Save".'],
+    ['locked', 'button "Save" cannot be changed now.'],
+    ['off', 'The option "Paid" of button "Save" is disabled.'],
+    ['missing', 'button "Save" has no option "Paid".'],
+  ]) {
+    page.choice = choice!;
+    const { text, error } = await act('select', { ref: save, option: 'Paid' });
+    assert.equal(error ?? text!.split('\n')[0], expected);
+  }
+  page.kind = 'button';
+  page.cover = '\u4e2d'.repeat(1500);
+  const { error } = await act('click', { ref: save });
+  assert(Buffer.byteLength(error!) <= 2000, 'the core takes no more');
+  page.words = 'Half of a smile \ud83d';
+  assert.equal((await act('text')).text, 'Half of a smile \ufffd', 'the core refuses half a character');
+  page.words = '\u4e2d'.repeat(40_000);
+  assert.match((await act('text')).text!, /^\u4e2d+\n… Cut here\.$/);
+});
+
+test('a page can keep what the agent typed or chose', async () => {
+  const { act, ref, pages } = browser();
+  const page = pages['one']!;
+  const save = await ref('Save');
+  // Without an action of a user, Chromium leaves a page and its unsaved changes at once.
+  const asUser = () => page.sent.splice(0).filter((sent) => sent.endsWith(' as a user')).length;
+  page.kind = 'text';
+  page.set = '';
+  await act('type', { ref: save, text: '2026-12-22' });
+  assert.equal(asUser(), 1);
+  page.set = null;
+  await act('type', { ref: save, text: 'Draft' });
+  assert(asUser() > 0);
+  page.kind = 'select';
+  await act('select', { ref: save, option: 'Paid' });
+  assert.equal(asUser(), 1);
+  await act('text');
+  await act('snapshot');
+  assert.equal(asUser(), 0);
+});
+
+test('a frame that goes to another site while it is read is read again', async () => {
+  const { act, pages } = browser();
+  const page = pages['one']!;
+  page.before = { method: 'Accessibility.getFullAXTree', run: () => (page.inner = B) };
+  const { text } = await act('snapshot');
+  assert.match(text!, /button "Save"/);
+  assert.doesNotMatch(text!, /Inner|Elsewhere/);
+  assert.equal(text!.match(/another site, which is not available here/g)!.length, 2);
+  let n = 0;
+  page.before = { method: 'Accessibility.getFullAXTree', run: () => (page.inner = A + '/' + n++) };
+  assert.match((await act('snapshot')).error!, /Parts of the page keep changing/);
+});
+
+test('words of a frame of another site never reach the agent', async () => {
+  const { act, ref, frames, pages, agent, tabs } = browser();
+  const save = await ref('Save');
+  const page = pages['one']!;
+  const opens = (url: string, message: string) => frames['one']!('Page.javascriptDialogOpening', { url, message });
+  page.before = {
+    method: 'DOM.scrollIntoViewIfNeeded',
+    run: () => {
+      opens(B + '/ad', 'balance 4711');
+      opens(A + '/orders', 'Really delete?');
+    },
+  };
+  const { text } = await act('click', { ref: save });
+  assert.match(text!, /The page showed a dialog\. It was dismissed/);
+  assert.match(text!, /The page showed a dialog: "Really delete\?"\. It was dismissed/);
+  assert.doesNotMatch(text!, /4711/);
+  // What the page does a moment later comes with the next answer, once.
+  page.before = undefined;
+  opens(A + '/orders', 'Deleted');
+  assert.match((await act('text')).text!, /^The page showed a dialog: "Deleted"\..*\nWords$/);
+  assert.equal((await act('text')).text, 'Words');
+  // Access that ended takes them away.
+  await act('click', { ref: save });
+  opens(A + '/orders', 'Late');
+  agent.release(tabs.get('one')!, 'Access to this site ended.');
+  assert.equal((await act('text')).text, 'Words');
+});
+
+test('what a page does soon after an action is the agent\'s, unless the person used the page since', () => {
+  const tab = browser().tabs.get('one')!;
+  assert(!leads(tab));
+  note(tab, 'before any action');
+  tab.led = Date.now();
+  assert(leads(tab));
+  for (let n = 0; n < 12; n++) note(tab, 'note ' + Math.floor(n / 2));
+  assert.deepEqual(tab.notes, ['note 0', 'note 1', 'note 2', 'note 3', 'note 4', 'note 5']);
+  touch(tab, 'The developer used the page just now.');
+  assert(!leads(tab));
+  tab.touched = undefined;
+  tab.led = Date.now() - 5001;
+  assert(!leads(tab));
+  let reason = '';
+  tab.interrupt = (why) => (reason = why);
+  assert(leads(tab), 'during an action');
+  touch(tab, 'The developer used the page just now.');
+  assert.equal(reason, 'The developer used the page just now.');
+});
+
+test('nothing leaves a page that moved to another site during the action', async () => {
+  const { act, pages } = browser();
+  const page = pages['one']!;
+  for (const [action, method] of [['snapshot', 'Accessibility.getFullAXTree'], ['screenshot', 'Page.captureScreenshot']]) {
+    page.url = A + '/orders';
+    page.before = { method: method!, run: () => (page.url = B + '/secret') };
+    const { text, jpeg, error } = await act(action!);
+    assert.deepEqual([text, jpeg], [undefined, undefined]);
+    assert.match(error!, /not allowed|another site/);
+  }
+});
+
+test('the person ends an action at once, and nothing more of it reaches the page', async () => {
+  const { act, ref, tabs, pages } = browser();
+  const save = await ref('Save');
+  const held = Promise.withResolvers<void>();
+  const page = pages['one']!;
+  page.hold = { method: 'DOM.scrollIntoViewIfNeeded', until: held.promise };
+  const clicking = act('click', { ref: save });
+  await delay(5);
+  tabs.get('one')!.interrupt!('The developer used the page just now.');
+  assert.equal((await clicking).error, 'The developer used the page just now.');
+  page.sent = [];
+  held.resolve();
+  await delay(5);
+  assert(!page.sent.some((sent) => /mouse(Moved|Pressed)/.test(sent)), page.sent.join());
+  page.hold = undefined;
+  assert.match((await act('click', { ref: save })).text!, /^Clicked/, 'the next action works again');
+});
+
+test('a page that an ended action was on its way to does not come', async () => {
+  for (const [starts, waiting, stops] of [[true, true, 1], [true, false, 0], [false, true, 0]] as const) {
+    const { act, ref, tabs, pages } = browser();
+    const save = await ref('Save');
+    const page = pages['one']!;
+    const tab = tabs.get('one')!;
+    page.waiting = waiting;
+    page.before = {
+      method: 'Input.dispatchMouseEvent',
+      run: () => {
+        page.before = undefined;
+        const start = { isMainFrame: true, isSameDocument: !starts };
+        (tab.view.webContents as unknown as EventEmitter).emit('did-start-navigation', start);
+        touch(tab, 'The developer used the page just now.');
+      },
+    };
+    assert.equal((await act('click', { ref: save })).error, 'The developer used the page just now.');
+    assert.equal(page.sent.filter((sent) => sent === 'stop').length, stops);
+  }
+});
+
+test('an action waits for the last step of the one before it, or until it is cancelled', async () => {
+  const { act, ref, tabs, pages, stop } = browser();
+  const save = await ref('Save');
+  const held = Promise.withResolvers<void>();
+  const page = pages['one']!;
+  page.hold = { method: 'DOM.scrollIntoViewIfNeeded', until: held.promise };
+  const first = act('click', { ref: save });
+  await delay(5);
+  touch(tabs.get('one')!, 'The developer used the page just now.');
+  await first;
+  page.sent = [];
+  const second = act('click', { ref: save });
+  await delay(5);
+  assert.equal(page.sent.length, 0);
+  stop.abort('The action was cancelled.');
+  assert.equal((await second).error, 'The action was cancelled.');
+  held.resolve();
+  await delay(5);
+  assert(!page.sent.includes('Input.dispatchMouseEvent mousePressed'), page.sent.join());
+});
+
+test('the core ends an action, and access that ended takes the tab away', async () => {
+  const { act, agent, tabs, pages, stop, allowed } = browser();
+  const held = Promise.withResolvers<void>();
+  pages['one']!.hold = { method: 'Accessibility.getFullAXTree', until: held.promise };
+  const reading = act('snapshot');
+  await delay(5);
+  allowed.clear();
+  agent.release(tabs.get('one')!, 'Access to this site ended.');
+  assert.equal((await reading).error, 'Access to this site ended.');
+  assert.equal(tabs.get('one')!.site, undefined);
+  allowed.add(A);
+  const again = act('snapshot');
+  await delay(5);
+  stop.abort('The action was cancelled.');
+  assert.equal((await again).error, 'The action was cancelled.');
+  held.resolve();
+});
+
+test('while the person selects an element the agent only reads', async () => {
+  const { act, ref, tabs } = browser();
+  const save = await ref('Save');
+  tabs.get('one')!.selection = 'token';
+  assert.match((await act('click', { ref: save })).error!, /selecting an element/);
+  assert.equal((await act('text')).text, 'Words');
+});
+
+test('the reference of a selected element works while its page is open', async () => {
+  const { act, tabs } = browser();
+  tabs.get('one')!.selected = { token: 'chosen', label: 'button Save' };
+  assert.match((await act('click', { ref: 'chosen' })).text!, /^Clicked button Save\./);
+  const { act: later, tabs: others } = browser();
+  others.get('one')!.selected = { token: 'gone', label: 'button Save' };
+  assert.match((await later('click', { ref: 'gone' })).error!, /no element "gone"/);
+});
+
+test('open stays on allowed sites and keeps no new tab that did not load', async () => {
+  const { act, add, tabs, closed, loads, pages } = browser();
+  assert.match((await act('open', { url: B + '/' })).error!, /another site/);
+  assert.match((await act('open', { url: 'https://localhost:4200/' })).error!, /another site/, 'another scheme');
+  assert.equal(tabs.size, 1);
+  assert.match((await act('open', { url: A + '/new' })).text!, /^Opened the page\.\nThe tab new1 shows "Orders" http:\/\/localhost:4200\/new$/);
+  loads.open = async (page) => void (page.url = B + '/login');
+  const moved = await act('open', { url: A + '/leaves' });
+  assert.match(moved.error!, /now shows another site/);
+  loads.open = async () => {
+    throw Object.assign(new Error('refused'), { code: 'ERR_CONNECTION_REFUSED' });
+  };
+  assert.match((await act('open', { url: A + '/down' })).error!, /did not load: ERR_CONNECTION_REFUSED/);
+  assert.equal(closed.length, 2);
+  await act('open', { url: A + '/down', tab: 'one' });
+  assert(tabs.has('one'), 'a tab of the person stays');
+  assert.equal(pages['one']!.url, A + '/orders');
+  while (tabs.size < 8) add('more' + tabs.size);
+  assert.match((await act('open', { url: A + '/' })).error!, /most tabs/);
+});
+
+test('a new tab that the person already uses stays, also when the agent\'s page did not come', async () => {
+  for (const takes of ['front', 'touch', 'nothing']) {
+    const { act, tabs, run, loads } = browser();
+    loads.open = async () => {
+      if (takes === 'front') run.current = 'new1';
+      if (takes === 'touch') tabs.get('new1')!.touched = Date.now();
+      throw Object.assign(new Error('refused'), { code: 'ERR_CONNECTION_REFUSED' });
+    };
+    assert.match((await act('open', { url: A + '/down' })).error!, /did not load: ERR_CONNECTION_REFUSED\./);
+    assert.equal(tabs.has('new1'), takes !== 'nothing', takes);
+  }
+});
+
+test('a page that did not load has nothing to read', async () => {
+  const { act, tabs, pages } = browser();
+  Object.assign(tabs.get('one')!.load, { error: -102, reason: 'ERR_CONNECTION_REFUSED' });
+  for (const action of ['snapshot', 'text', 'screenshot', 'click'])
+    assert.equal((await act(action, { ref: 'e1' })).error, 'The page did not load: ERR_CONNECTION_REFUSED. Use open or reload.');
+  assert.deepEqual(pages['one']!.sent, []);
+  tabs.get('one')!.load.reload = () => void Object.assign(tabs.get('one')!.load, { error: -102 });
+  assert.equal((await act('reload')).text, 'Reloaded the page.\nThe page did not load: ERR_CONNECTION_REFUSED.');
+  tabs.get('one')!.load.reload = () => undefined;
+  assert.match((await act('reload')).text!, /^Reloaded the page\.\nThe tab one shows/);
+  assert.equal((await act('text')).text, 'Words');
+});
+
+test('the history leads only to allowed sites', async () => {
+  const { act, pages } = browser();
+  const page = pages['one']!;
+  Object.assign(page, { history: [B + '/login', A + '/orders', A + '/next'], index: 1 });
+  assert.match((await act('back')).error!, /on another site/);
+  assert.match((await act('forward')).text!, /Went forward\.\n.*\/next/);
+  assert.match((await act('forward')).error!, /no page to go forward to/);
+});
+
+test('a crashed page can only be loaded again', async () => {
+  const { act, tabs, pages } = browser();
+  tabs.get('one')!.failed = true;
+  assert.match((await act('text')).error!, /crashed/);
+  assert.deepEqual(pages['one']!.sent, []);
+  assert.match((await act('reload')).text!, /Reloaded/);
+  assert.equal((await act('text')).text, 'Words');
+});
+
+test('a picture hides card details and other sites, or there is none', async () => {
+  const { act, ref, drawn, pages } = browser();
+  const { text, jpeg } = await act('screenshot');
+  assert.deepEqual([jpeg, /Gray areas/.test(text!)], ['jpeg', true]);
+  assert.deepEqual(drawn[0]!.hidden, [{ x: 300, y: 50, width: 60, height: 30 }, { x: 500, y: 50, width: 60, height: 30 }]);
+  const save = await ref('Save');
+  await act('screenshot', { ref: save });
+  assert.deepEqual(drawn[1]!.part, { x: 10, y: 20, width: 60, height: 30 });
+  const page = pages['one']!;
+  page.before = { method: 'Page.captureScreenshot', run: () => page.box.x++ };
+  assert.match((await act('screenshot', { ref: save })).error!, /keeps moving/);
+  assert.equal(drawn.length, 2);
+});

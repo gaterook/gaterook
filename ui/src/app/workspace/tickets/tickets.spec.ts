@@ -5,6 +5,7 @@ import { workspaceIcons } from '../icons';
 import { TaskView, empty, groupTasks, taskPage, taskUsage, toggle } from './task-view';
 import { NewTicket, type TicketOrigin } from './new-ticket';
 import { Binding, Issue, Tasks, Ticket, TicketSettings, TicketsStore } from './tickets';
+import { accountName } from './tickets-store';
 
 const binding: Binding = {
   id: 'b',
@@ -60,14 +61,20 @@ describe('Workspace task filters', () => {
     const run = { id: 'one', ticket: issue.id, agent: 'agent', status: 'Running', tokens: 83500 };
     expect(taskUsage(run)).toMatchObject({ text: '83.5K tokens', percent: null });
     expect(
-      taskUsage({ ...run, usage: { contextLeft: 60, contextSize: 50, cents: -1 } }),
+      taskUsage({ ...run, usage: { contextLeft: 60, contextSize: 50 }, cost: { micros: -1 } }),
     ).toMatchObject({ text: '83.5K tokens', percent: null });
     expect(
       taskUsage({
         ...run,
-        usage: { contextLeft: 20000, contextSize: 200000, cents: 79, estimated: true },
+        usage: { contextLeft: 20000, contextSize: 200000 },
+        cost: { micros: 790_000, estimated: true, partial: true },
       }),
-    ).toMatchObject({ text: '20K left · ≈$0.79', percent: 10, tone: 'danger' });
+    ).toMatchObject({
+      ...{ text: '20K left · ≈$0.79', percent: 10, tone: 'danger' },
+      label: expect.stringMatching(
+        /^20,000 of 200,000 tokens left · .* tokens used · ≈\$0\.79 \(partial\)$/,
+      ),
+    });
     expect(taskUsage({ ...run, tokens: 0 })).toBeNull();
   });
   it('groups a ticket only once and separates unplanned projects from the backlog', () => {
@@ -201,12 +208,36 @@ describe('Direct tracker workflows', () => {
   afterEach(() => {
     delete window.workspace;
   });
+  it('names the person after a connected account, with the letters of a full name', () => {
+    const store = TestBed.inject(TicketsStore);
+    expect(store.avatar('You')).toBe('You');
+    const jira = { ...binding, id: 'j', provider: 'jira', account: 'Sam Lee' } as const;
+    store.bindings.set([{ ...binding, account: 'sam-lee-dev' }]);
+    expect([store.me(), store.avatar('You'), store.avatar('Kim')]).toEqual([
+      'sam-lee-dev',
+      'sam-lee-dev',
+      'Kim',
+    ]);
+    store.bindings.set([{ ...binding, account: 'sam-lee-dev' }, jira]);
+    expect(store.me()).toBe('Sam Lee');
+    store.bindings.set([
+      { ...binding, account: 'sam-lee-dev' },
+      { ...jira, pending: true },
+    ]);
+    expect(store.me()).toBe('sam-lee-dev');
+    expect([accountName({ ...binding, account: 'sam' }), accountName(jira)]).toEqual([
+      '@sam',
+      'Sam Lee',
+    ]);
+  });
   it('prefers explicit project assignment to suggested projects and names every match', async () => {
     const f = TestBed.createComponent(Tasks);
     f.componentInstance.clear();
     const project = {
       folders: [],
       sources: ['github:example/api'],
+      assignee: '',
+      status: '',
       keyword: '',
       memory: '',
       revision: 1,

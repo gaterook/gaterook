@@ -62,6 +62,7 @@ async function exercise() {
       <select id="signin-profile"><option value="example">Example</option></select>
       <div id="signin-sites"><button data-exclude-site="mail.example">Exclude</button></div>
     </dialog>
+    <dialog><button data-allow-site="https://shop.example" data-run-id="run">Allow for run</button></dialog>
     <script nonce="fixture">
       const button=document.querySelector('button');
       const review=document.querySelector('dialog');
@@ -75,6 +76,13 @@ async function exercise() {
       const selection={profile:'example',domain:'mail.example'};
       exclude.onclick=()=>{
         const submit=()=>window.workspaceBrowser('excludeSite',selection).then(r=>replies.push(r.error??r.value));
+        if(mode==='delayed')setTimeout(submit,0);
+        else { submit();submit(); }
+      };
+      const allow=document.querySelector('[data-allow-site]');
+      const site={origin:'https://shop.example',runId:'run'};
+      allow.onclick=()=>{
+        const submit=()=>window.workspaceBrowser('siteAllow',site).then(r=>replies.push(r.error??r.value));
         if(mode==='delayed')setTimeout(submit,0);
         else { submit();submit(); }
       };
@@ -155,7 +163,30 @@ async function exercise() {
     await waitFor('replies.length===' + expected.length);
     assert.deepEqual(await evaluate('replies.sort()'), expected);
   }
-  assert.deepEqual(browserCalls, [['excludeSite', { profile: 'example', domain: 'mail.example' }]]);
+  // Only a real click on the button that names this site and this run allows it, and only once.
+  await evaluate("exclude.closest('dialog').close(); allow.closest('dialog').showModal(); allow.focus()");
+  await evaluate('replies=[]; allow.click()');
+  await waitFor('replies.length===2');
+  assert.deepEqual(await evaluate('replies'), ['DENIED', 'DENIED']);
+  for (const [setup, expected] of [
+    ["site.origin='https://other.example'", ['DENIED', 'DENIED']],
+    ["site.origin='https://shop.example'; site.runId='other'", ['DENIED', 'DENIED']],
+    ["site.runId='run'; mode='delayed'", ['DENIED']],
+    ["mode='direct'; allow.closest('dialog').close(); allow.closest('dialog').show(); allow.focus()", ['DENIED', true]],
+  ]) {
+    await evaluate('replies=[];' + setup);
+    space();
+    await waitFor('replies.length===' + expected.length);
+    assert.deepEqual(await evaluate('replies.sort()'), expected);
+  }
+  await evaluate("replies=[]; document.body.append(allow); allow.focus()");
+  space();
+  await waitFor('replies.length===2');
+  assert.deepEqual(await evaluate('replies'), ['DENIED', 'DENIED'], 'outside of its question');
+  assert.deepEqual(browserCalls, [
+    ['excludeSite', { profile: 'example', domain: 'mail.example' }],
+    ['siteAllow', { origin: 'https://shop.example', runId: 'run' }],
+  ]);
   win.close();
 }
 

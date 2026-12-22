@@ -17,7 +17,7 @@ import (
 type acpUpdate struct {
 	SessionUpdate, ToolCallID, MessageID string
 	Title, Name, Status                  string
-	Content, Entries, RawInput           json.RawMessage
+	Content, Entries, Cost, RawInput     json.RawMessage
 	Used, Size                           int64
 	// Cursor gives each subagent a session.
 	SubagentSessionID, Task, State string

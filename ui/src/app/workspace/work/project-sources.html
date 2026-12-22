@@ -1,0 +1,218 @@
+<dialog
+  class="gw-dialog gw-dialog--md"
+  gwDialog
+  gwDialogInShell
+  aria-label="Task sources"
+  (closed)="dismiss.emit()"
+>
+  <header class="gw-dialog__header">
+    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
+      ><svg class="gw-icon" lucideIcon="list-filter"></svg
+    ></span>
+    <h2 class="gw-dialog__title">Task sources</h2>
+    <p class="gw-dialog__description">
+      Choose which tasks to suggest in {{ project().name }}. Tasks already linked to a project stay
+      there.
+    </p>
+    <button
+      type="button"
+      class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close"
+      aria-label="Close"
+      (click)="close()"
+    >
+      <svg class="gw-icon" lucideIcon="x"></svg>
+    </button>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      <div class="gw-stack" id="project-sources">
+        <section class="gw-stack gw-stack--sm" aria-labelledby="project-jira-title">
+          <div class="gw-toolbar">
+            <h3 class="gw-card__title" id="project-jira-title">
+              <span class="studio-meta gw-fg-info"
+                ><svg class="gw-icon gw-icon--sm" lucideIcon="layers"></svg></span
+              >Jira projects
+            </h3>
+            @if (jira().length) {
+              <div class="gw-toolbar__end">
+                <button
+                  type="button"
+                  class="gw-btn gw-btn--sm gw-btn--ghost"
+                  id="project-jira-clear"
+                  [disabled]="!codes().length"
+                  (click)="clearJira()"
+                >
+                  Clear selection
+                </button>
+              </div>
+            }
+          </div>
+          @if (jira().length) {
+            <div class="gw-grid gw-grid--2" role="group" aria-label="Jira projects">
+              @for (scope of jira(); track scope.id) {
+                <label class="gw-checkbox"
+                  ><input
+                    #box
+                    class="gw-checkbox__input"
+                    type="checkbox"
+                    [attr.autofocus]="$first ? '' : null"
+                    [attr.data-jira-key]="scope.id"
+                    [checked]="has('jira', scope.id)"
+                    (change)="toggle('jira', scope.id, box.checked)"
+                  /><span class="gw-checkbox__control" aria-hidden="true"></span
+                  ><span class="gw-checkbox__label"
+                    >{{ scope.name }}
+                    <span class="gw-mono gw-text-caption gw-fg-muted">{{ scope.id }}</span></span
+                  ></label
+                >
+              }
+            </div>
+            @if (pausedJira().length) {
+              <p id="jira-paused" class="gw-text-small gw-fg-muted">
+                Paused · {{ pausedJira().join(', ') }}.
+                <a href="#settings" class="gw-link">Manage access</a>
+              </p>
+            }
+            <details
+              class="studio-disclosure"
+              id="project-jira-filters"
+              [open]="filtered()"
+              [hidden]="!codes().length"
+            >
+              <summary>
+                Jira filters
+                <span id="jira-filter-count" class="gw-counter" [hidden]="!filters()">{{
+                  filters() || ''
+                }}</span>
+              </summary>
+              <div class="gw-stack gw-stack--sm">
+                <div class="gw-grid gw-grid--2">
+                  <label
+                    >Assignee<select
+                      #owner
+                      class="gw-select"
+                      id="jira-assignee"
+                      (change)="assignee.set(owner.value)"
+                    >
+                      <option value="">Anyone</option>
+                      @for (person of assignees(); track person.id) {
+                        <option [value]="person.id" [selected]="person.id === assignee()">
+                          {{ person.name }}
+                        </option>
+                      }
+                    </select></label
+                  ><label
+                    >Status<select
+                      #phase
+                      class="gw-select"
+                      id="jira-status"
+                      (change)="status.set(phase.value)"
+                    >
+                      <option value="">Any status</option>
+                      @for (name of statuses(); track name) {
+                        <option [value]="name" [selected]="name === status()">{{ name }}</option>
+                      }
+                    </select></label
+                  >
+                </div>
+                <label
+                  >Keyword<input
+                    #word
+                    id="jira-keyword"
+                    class="gw-input"
+                    type="search"
+                    autocomplete="off"
+                    maxlength="100"
+                    placeholder="Match a title, issue key, label or component"
+                    [value]="keyword()"
+                    (input)="keyword.set(word.value)"
+                /></label>
+              </div>
+            </details>
+          } @else {
+            <p class="gw-text-small gw-fg-muted">
+              <a href="#settings" class="gw-link">Connect Jira</a> to choose projects and filters.
+            </p>
+          }
+        </section>
+        <hr class="gw-divider" />
+        <section class="gw-stack gw-stack--sm" aria-labelledby="project-github-title">
+          <div class="gw-toolbar">
+            <h3 class="gw-card__title" id="project-github-title">
+              <svg class="gw-icon gw-icon--sm" lucideIcon="circle-dot"></svg>GitHub Issues
+            </h3>
+            @if (github().length > 1) {
+              <div class="gw-toolbar__end">
+                <label class="gw-checkbox"
+                  ><input
+                    #all
+                    class="gw-checkbox__input"
+                    type="checkbox"
+                    id="project-github"
+                    [checked]="every()"
+                    [indeterminate]="some() && !every()"
+                    (change)="toggleAll(all.checked)"
+                  /><span class="gw-checkbox__control" aria-hidden="true"></span
+                  ><span class="gw-checkbox__label">All repositories</span></label
+                >
+              </div>
+            }
+          </div>
+          @if (!connected('github')) {
+            <p class="gw-text-small gw-fg-muted">
+              <a href="#settings" class="gw-link">Connect GitHub</a> to include issues from project
+              repositories.
+            </p>
+          } @else if (!github().length) {
+            <p class="gw-text-small gw-fg-muted">
+              No connected repositories match these folders.
+              <a href="#settings" class="gw-link">Manage access</a>
+            </p>
+          } @else {
+            <div class="gw-grid gw-grid--2" role="group" aria-label="GitHub repositories">
+              @for (scope of github(); track scope) {
+                <label class="gw-checkbox"
+                  ><input
+                    #box
+                    class="gw-checkbox__input"
+                    type="checkbox"
+                    [attr.id]="github().length === 1 ? 'project-github' : null"
+                    [attr.autofocus]="!jira().length && $first ? '' : null"
+                    [attr.data-github-repo]="scope"
+                    [checked]="has('github', scope)"
+                    (change)="toggle('github', scope, box.checked)"
+                  /><span class="gw-checkbox__control" aria-hidden="true"></span
+                  ><span class="gw-checkbox__label">{{ scope }}</span></label
+                >
+              }
+            </div>
+            @if (pausedGithub().length) {
+              <p class="gw-text-small gw-fg-muted">
+                Paused · {{ pausedGithub().join(', ') }}.
+                <a href="#settings" class="gw-link">Manage access</a>
+              </p>
+            }
+          }
+        </section>
+      </div>
+      @if (error()) {
+        <p class="gw-field__error" role="alert">{{ error() }}</p>
+      }
+    </div>
+  </div>
+  <footer class="gw-dialog__footer">
+    @if (editable()) {
+      <span
+        class="studio-ticket-extra gw-text-small gw-fg-muted"
+        id="project-source-count"
+        role="status"
+        >{{ matches() }}</span
+      ><button type="button" class="gw-btn" (click)="close()">Cancel</button
+      ><button type="button" class="gw-btn gw-btn--primary" [disabled]="saving()" (click)="save()">
+        Save changes
+      </button>
+    } @else {
+      <button type="button" class="gw-btn" autofocus (click)="close()">Close</button>
+    }
+  </footer>
+</dialog>

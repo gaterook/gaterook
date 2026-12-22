@@ -18,6 +18,7 @@ import {
 import { FormsModule } from '@angular/forms';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
+import { Toasts } from '../../kit/toast';
 import { request } from '../client';
 import { Formatted } from '../formatted';
 import type { Project } from '../model';
@@ -64,6 +65,7 @@ export class Ticket {
   readonly store = inject(TicketsStore);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   private readonly injector = inject(Injector);
+  private readonly toasts = inject(Toasts);
 
   readonly ticketId = input.required<string>();
   /** The open tab: the issue, the run being prepared, or the id of a started run. */
@@ -362,7 +364,10 @@ export class Ticket {
     const { visit } = this;
     const edit = draft.issue;
     if (!edit || !this.form()?.validate()) return;
-    if (edit.changes() && !(await this.write(id, 'fields', () => this.saveEdit(edit)))) return;
+    if (edit.changes()) {
+      if (!(await this.write(id, 'fields', () => this.saveEdit(edit)))) return;
+      this.toasts.report('Updated ' + edit.original().key);
+    }
     if (draft.issue === edit) delete draft.issue;
     this.focus('#edit-issue', visit);
   }
@@ -402,6 +407,7 @@ export class Ticket {
     if (!comment) {
       const add = () => this.send(i, 'comment.create', { body });
       if (!(await this.write(i.id, 'comment', add))) return;
+      this.toasts.report('Comment added');
       if (draft.comment === body) draft.comment = '';
       this.focus('#comment', visit);
       return;
@@ -410,8 +416,11 @@ export class Ticket {
     const input = { comment: id, commentRevision: revision, body };
     const same = (now: Issue) => now.comments?.find((c) => c.id === id)?.revision === revision;
     const change = () => this.send(i, 'comment.edit', input, same);
-    if (body === comment.body || (await this.write(i.id, 'comment', change)))
-      this.closeComment(i, visit);
+    if (body !== comment.body) {
+      if (!(await this.write(i.id, 'comment', change))) return;
+      this.toasts.report('Comment saved');
+    }
+    this.closeComment(i, visit);
   }
   async transition(i: Issue, status: string) {
     const name = i.transitions?.find((t) => t.id === status)?.name;

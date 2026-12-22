@@ -1,6 +1,6 @@
 # Managed AI apps
 
-When the [v3 workspace](workspace.md) starts, each verified runner becomes available as soon as its account check finishes. Open **Choose app** while the scan runs to see the results so far. GateRook automatically connects a verified default account the first time it finds one at startup. **Disconnect** preserves the runner's login and prevents automatic reconnection. Choose **Use account** to reconnect a local CLI profile.
+When the [v3 workspace](workspace.md) starts, each verified runner becomes available as soon as its account check finishes. Open **Choose app** while the scan runs to see the results so far. GateRook automatically connects a verified default account the first time it finds one at startup. **Disconnect** asks first and names the runs that would stop. It preserves the runner's login, your chats and your drafts, and prevents automatic reconnection. Choose **Use account** to reconnect a local CLI profile.
 
 In **Settings → AI apps**, check the account beside each runner. Choose **Sign in with another account** for a second profile. **Switch to** selects a previously verified account without a new browser visit. A completed switch stops active work for that app. To continue an existing conversation, return to its original account or [let another one take over](#change-the-agent-of-a-conversation). Cancelling sign-in keeps the current account.
 
@@ -46,11 +46,30 @@ GateRook saves the list of models and their settings in the encrypted workspace 
 
 The hour starts when the runner reports the models. Restarting the app keeps the original expiry time. Opening the list in the last five minutes shows the cached choices immediately and triggers a background refresh once the account is verified. If the catalog expires before a refresh succeeds, reopen the picker to retry.
 
+## Check usage and limits
+
+The line under the message field of a run shows how much of the context is free, what is left of the account's 5-hour and weekly limits, and the tokens and the cost so far. Select it for the full report. **Usage & limits** in the sidebar adds up today, the last 3 or the last 7 days for each account and lists the runs behind the totals.
+
+| App | Reported values |
+| --- | --- |
+| Codex | Tokens, context, plan limits and the price of a conversation. The provider names the price after a turn |
+| Claude Desktop | Tokens, context, plan limits and a cost that Claude Code estimates |
+| GitHub Copilot, Cursor and Antigravity | Context, and a cost if the runner reports one |
+
+- **—** and **Not reported** mean that the app gave no value. A reported zero appears as zero. **≈** marks an estimate, and **Partial** marks a cost that leaves out some of the tokens.
+- Numbers belong to the account that used them. A conversation that changed its agent or account shows each of them on its own. Limits appear only for connected accounts.
+- A day begins at midnight on this computer. A conversation of several days counts on the usage page with the chosen days alone, and its own report covers all of them. A provider can name one price for the whole conversation after a later day. What each of its days cost then stays **—**.
+- A turn that you stop counts too. Claude Code gets up to a second to report what it used, and nothing else that it sends after **Stop** has an effect.
+- After a change of model or agent, the context stays empty until the new one reports it. The totals of the run stay.
+- GateRook asks a connected Codex or Claude account for its limits when you open the usage page, a run or its report, and at the end of a turn without a price. It asks at most once a minute unless a turn has ended since. This starts the runner briefly in the background without a conversation or a prompt. If the provider does not answer, the last values stay and show their age.
+- The price of a Codex conversation can leave out its subagents, and for some minutes its last turn. It is then marked **Partial**.
+- The core checks the account before and after each reading and keeps the values in the encrypted workspace database. The window receives a display name and the numbers. Counters from GateRook 2 stay in their original database and are not part of the totals.
+
 ## Change the agent of a conversation
 
 Open the agent below the message of a chat or a task run and choose another connected app or account. GateRook asks before it changes anything, because the new agent receives the conversation. An app that is not connected yet can be connected in the same step. An app at work finishes its turn, and the new one answers the next message.
 
-The new agent starts its own session. With your next message it receives the task, the conversation up to a limited length, the names of attached and changed files, the working folders and the project instructions. It treats everything that you did not write as untrusted context. GateRook does not keep the contents of attached files, so attach a file again if the new agent needs it. Earlier replies stay with the name of the agent that wrote them, and tokens stay counted for the app that used them. The approval mode stays as it is.
+The new agent starts its own session. With your next message it receives the task, the conversation up to a limited length, the names of attached and changed files, the working folders and the project instructions. It treats everything that you did not write as untrusted context. GateRook does not keep the contents of attached files, so attach a file again if the new agent needs it. Earlier replies stay with the name of the agent that wrote them, and tokens stay counted for the account that used them. The approval mode stays as it is. Sites that the earlier agent was [allowed to use](#let-an-agent-use-a-site) stay closed to the new one.
 
 If the account of a conversation is no longer in use, switch back to it or choose the agent that goes on. Without a choice GateRook sends nothing.
 
@@ -92,6 +111,24 @@ The app receives only the words of your request and your answer. It gets no proj
 - GateRook checks the selected model and effort against the current ACP session before sending the prompt. A missing option or rejected configuration stops the request. A successful protocol handshake alone does not establish an authenticated account. If an identity probe omits the required account details, check the runner's sign-in and scan again.
 - Each managed turn has a separate service channel. GRAI applies its current discovery, authorization and approval rules on the default endpoint. File tools use the selected project folders and enforce text and revision limits. A chat without a project has no project file tools. When a runner asks for permission to call one of these tools, GateRook allows that single call, and the approval rules of GRAI and of project files still apply. Claude Code can also start subagents. GateRook declines every other permission request, such as one for the runner's own commands. The ACP client exposes no general terminal or filesystem callbacks. Personal browser and window controls remain limited to Codex with an explicit live grant.
 - **Stop** cancels the active turn. Check its transcript and working files before continuing. Confirm any uncertain service outcome in GRAI before issuing another request.
+
+## Let an agent use a site
+
+The agent of a run can test a page in the browser of that run, for example your development preview. It starts without access to any page.
+
+1. Choose **Browser** in the conversation and open the page. If the agent asks for a site, open that site.
+2. Choose **Allow agent** at the bottom of the browser. Check the site, the app and the account, then choose **Allow for run**.
+3. Ask the agent to test the page. It can read it, take pictures of it, click, type, choose from lists, scroll and open other addresses of the site. It works in its own tabs or in the tab that you see, and each action appears in the conversation.
+4. Choose **Revoke access** to end the access at once. **Browser options** lists the allowed sites of the run, also those of other pages. Your tabs, their history and what you typed stay.
+
+- An approval covers one origin in one run: the scheme, the host name and the port. A page on another port needs its own approval. When a link or a redirect leads the agent to another site, the page stays where it is.
+- An agent that may use a site can also use your sign-in there, including an imported one. Allow a site only if the agent and its model provider may see what you see on it.
+- You always come first. A click, a key or a new address from you ends the action of the agent on that page. What the page does up to five seconds after an action still counts as the agent's, unless you use the page before that. During this time it cannot leave for a site that is not allowed or open a new tab.
+- The agent does not see frames of other sites, passwords, card details, one-time codes and the parts of an address that look like a key or a token. Such frames and fields are gray in its pictures. GateRook knows these fields by what the page says about them, and a password stays one when the page shows it as plain text.
+- The agent can fill in a password, card details or a one-time code only on a site of this computer. For a site of any other computer, also one in your network, fill them in yourself. The agent cannot choose a file or answer a dialog, and it has no tool that runs scripts.
+- Access also ends when you close the browser of the run, disconnect the app, switch its account, hand the conversation to another agent or restart GateRook. A page on which you approve requests in GRAI cannot be allowed.
+- GateRook records that the agent used the browser and which action it took, also when the action failed. It does not record addresses, page content or pictures. The AI app and its provider keep their own history.
+- Older Codex conversations keep the tool list that they started with. Start a new run to give Codex this tool.
 
 ## Share a Mac window with Codex
 

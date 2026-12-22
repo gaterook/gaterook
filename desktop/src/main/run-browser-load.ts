@@ -6,16 +6,21 @@ export class RunBrowserLoad {
   private pending?: { url: string };
   private readonly imports: Array<(url: URL) => boolean> = [];
   error?: number;
+  /** The name of a failure without any answer, such as ERR_CONNECTION_REFUSED. */
+  reason = '';
 
   constructor(contents: WebContents) {
     this.contents = contents;
     // did-navigate covers the main frame only, including HTTP errors with an empty body.
     contents.on('did-navigate', (_event, _url, status) => {
       this.error = status >= 400 && status < 600 ? status : undefined;
+      this.reason = '';
     });
-    contents.on('did-fail-load', (_event, code, _description, _url, main) => {
+    contents.on('did-fail-load', (_event, code, description, _url, main) => {
       // ERR_ABORTED is normal when a second navigation supersedes the first.
-      if (main && code !== -3) this.error = code;
+      if (!main || code === -3) return;
+      this.error = code;
+      this.reason = /^ERR_\w{1,60}$/.test(description) ? description : 'ERR_FAILED';
     });
     contents.on('did-stop-loading', () => this.refreshIfReady());
   }

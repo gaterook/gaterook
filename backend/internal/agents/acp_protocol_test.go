@@ -102,14 +102,23 @@ func TestACPPlanAndContext(t *testing.T) {
 		`{"sessionUpdate":"plan","entries":[{"content":"Read the worker","priority":"high","status":"completed"},{"content":"Add the test","status":"in_progress"},{"content":"","status":"pending"}]}`,
 		`{"sessionUpdate":"usage_update","used":40,"size":200}`,
 		`{"sessionUpdate":"usage_update","used":400,"size":200}`,
+		`{"sessionUpdate":"usage_update","used":50,"size":200,"cost":{"amount":0.125,"currency":"USD"}}`,
+		`{"sessionUpdate":"usage_update","used":60,"size":200,"cost":{"amount":3,"currency":"EUR"}}`,
+		`{"sessionUpdate":"usage_update","used":70,"size":200,"cost":"free"}`,
 	} {
 		if err := s.update([]byte(`{"sessionId":"scope","update":` + update + `}`)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(events) != 2 || events[0].Kind != "plan" || !slices.Equal(events[0].Plan, []PlanStep{{"Read the worker", "done"}, {"Add the test", "current"}}) ||
+	if len(events) != 5 || events[0].Kind != "plan" || !slices.Equal(events[0].Plan, []PlanStep{{"Read the worker", "done"}, {"Add the test", "current"}}) ||
 		events[1].Kind != "usage" || events[1].ContextUsed != 40 || events[1].ContextWindow != 200 {
 		t.Fatal(events)
+	}
+	for i, e := range events[1:] {
+		// The context is no total, and only dollars are a price here.
+		if e.TotalTokens != 0 || e.Turn || (e.Cost != nil) != (i == 1) || i == 1 && *e.Cost != (Cost{Micros: 125000}) {
+			t.Fatal(i, e)
+		}
 	}
 	// The run record keeps a limited list.
 	long := strings.Repeat("é", 500)

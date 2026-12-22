@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  judge, localAddress, localName, needsAddress, seedOrigin, siteOf, storageAllowed, typedAddress, usable,
+  judge, localAddress, localName, loopbackName, needsAddress, seedOrigin, siteOf, storageAllowed, typedAddress, usable,
   type BrowserPolicy,
 } from '../src/main/run-browser-policy.ts';
 
@@ -29,6 +29,12 @@ test('this computer and private networks are local, by address and by name', () 
   }
   for (const host of ['localhost', 'LOCALHOST.', 'app.localhost', '127.0.0.1', '[::1]']) assert.equal(localName(host), true, host);
   for (const host of ['example.com', 'localhost.example.com', 'mylocalhost']) assert.equal(localName(host), false, host);
+});
+
+test('only this computer is a loopback name, never another one of a private network', () => {
+  for (const host of ['localhost', 'LOCALHOST.', 'app.localhost', '127.0.0.1', '127.8.9.10', '[::1]']) assert(loopbackName(host), host);
+  for (const host of ['192.168.1.1', '10.0.0.1', '0.0.0.0', '[fd00::1]', '[::ffff:7f00:1]', 'mylocalhost', 'localhost.example.com', '127.example', ''])
+    assert(!loopbackName(host), host);
 });
 
 test('a tab opens only an allowed site, and never one of GateRook\'s ports', () => {

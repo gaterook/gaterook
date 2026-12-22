@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runOnPage } from '../src/workspace/run-route.ts';
+import { mayConfigure, runOnPage } from '../src/workspace/run-route.ts';
 
 const page = (hash: string) => 'app://gaterook/workspace.html' + hash;
 
@@ -25,6 +25,23 @@ test('no other page can stand for a conversation', () => {
   ])
     assert.equal(runOnPage(page(hash)), '', hash);
   assert.equal(runOnPage('not an address'), '');
+});
+
+test('a conversation imports sign-ins, and only Settings changes the rest', () => {
+  const known = (id: string) => id === 'run-1';
+  const allowed = (hash: string, action: string) => mayConfigure(page(hash), action, known);
+  for (const action of ['profiles', 'sites', 'import', 'exclude', 'excludeSite', 'include', 'files']) {
+    assert(allowed('#settings/browser', action), action);
+    assert(allowed('#chat/run-1', action), action);
+    assert(allowed('#task/jira.PAY-318/run-1', action), action);
+    // Neither the ticket, a run that is being prepared nor a run of another profile is a conversation.
+    for (const hash of ['#home', '#settings', '#settings/apps', '#chat/run-2', '#task/jira.PAY-318/issue', '#task/run-1'])
+      assert(!allowed(hash, action), hash + ' ' + action);
+  }
+  for (const action of ['settings', 'toggle', 'remove', 'computer', 'unknown']) {
+    assert(allowed('#settings/browser', action), action);
+    assert(!allowed('#chat/run-1', action), action);
+  }
 });
 
 test('the ticket and the run that is still being prepared are not runs', () => {

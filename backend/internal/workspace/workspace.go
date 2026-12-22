@@ -7,11 +7,13 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"maps"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
@@ -37,6 +39,7 @@ type Service struct {
 	indexing     map[string]*indexJob
 	modelProbes  sync.Map
 	models       modelCache
+	usageRead    map[string]time.Time
 	publishing   map[string]bool
 	trackersMu   sync.Mutex
 	pending      publication
@@ -47,16 +50,22 @@ type Service struct {
 	mu           sync.Mutex
 	turns        map[string]*turn
 	files        map[string]attachment
+	sites        siteDesk
+	serves       func(context.Context, int) (bool, error)
 	jobs         sync.WaitGroup
 }
 type Project struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Folders  []string `json:"folders"`
-	Sources  []string `json:"sources"`
-	Keyword  string   `json:"keyword"`
-	Memory   string   `json:"memory"`
-	Revision int64    `json:"revision"`
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Folders []string `json:"folders"`
+	Sources []string `json:"sources"`
+	// The next three narrow which Jira tickets are suggested. An empty one lets
+	// every ticket through. None of them gives access to a ticket.
+	Assignee string `json:"assignee"`
+	Status   string `json:"status"`
+	Keyword  string `json:"keyword"`
+	Memory   string `json:"memory"`
+	Revision int64  `json:"revision"`
 }
 type folder struct{ Path, Name, Identity string }
 type draft struct {
@@ -95,6 +104,7 @@ func (s *Service) read() (*state, int64, error) {
 func (s *Service) Recover() error {
 	s.turns = make(map[string]*turn)
 	s.files = make(map[string]attachment)
+	s.sites = newSiteDesk()
 	st, n, e := s.read()
 	if e != nil {
 		return e
@@ -103,10 +113,19 @@ func (s *Service) Recover() error {
 	dirty := false
 	for i := range st.Runs {
 		r := &st.Runs[i]
+		// Version 3 began with one number for each app that a run had left.
+		for _, agent := range slices.Sorted(maps.Keys(r.Earlier)) {
+			r.Parts = append(r.Parts, part{Agent: agent, amount: amount{Tokens: r.Earlier[agent], Updated: r.Updated}})
+			dirty = true
+		}
+		r.Earlier = nil
+		if r.correct() {
+			dirty = true
+		}
 		if r.Status == "Running" || r.Status == "Needs you" {
 			r.Status = "Interrupted"
 			r.Questions = nil
-			r.change()
+			s.change(r)
 			r.Revision++
 			dirty = true
 		}
@@ -142,27 +161,58 @@ func (st *state) granted(id string) (folder, bool) {
 	}
 	return f, true
 }
-func (st *state) snapshot(legacy string, turns map[string]*turn) map[string]any {
+
+// runView is a run as the window sees it. The flags exist only here. The
+// request handle of a shared app stays on the authenticated desktop channel and
+// never enters the run record.
+type runView struct {
+	summary
+	Account     string  `json:"account,omitempty"`
+	NextAccount string  `json:"nextAccount,omitempty"`
+	Shares      []share `json:"shares,omitempty"`
+	// Since tells what was used from each of the last days on, once there are
+	// several. The shares say it for themselves.
+	Since []amount `json:"since,omitempty"`
+	// Unmeasured is true until the choice that goes on has reported its usage.
+	Unmeasured         bool      `json:"unmeasured,omitempty"`
+	Messages           int       `json:"messages"`
+	Asked              time.Time `json:"asked,omitzero"`
+	AppAccessRequested bool      `json:"appAccessRequested,omitempty"`
+	AccountMismatch    bool      `json:"accountMismatch,omitempty"`
+}
+
+func (st *state) view(r *run, turns map[string]*turn, accounts map[string]string) runView {
+	t := turns[r.ID]
+	answers, binding := r.next()
+	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(),
+		AppAccessRequested: t != nil && t.personal.waiting() && t.personal.matches(st, r),
+		AccountMismatch:    st.Connected[answers.Agent] && binding != "" && binding != st.Bindings[answers.Agent],
+		Unmeasured:         r.Next != nil || r.Previous != nil || len(r.Parts) > 0 && r.Tokens == 0 && r.Cost == nil && r.Usage == nil}
+	if len(v.Shares) > 0 {
+		var all spent
+		for _, s := range v.Shares {
+			all = all.plus(s.spent())
+		}
+		v.Tokens, v.Counts, v.Cost = all.tokens, all.counts, all.cost
+	} else if len(r.Past) > 0 {
+		v.Since = since([]part{r.session()})
+	}
+	if r.Next != nil {
+		// The context that is left belongs to the app that goes.
+		v.Usage = nil
+	}
+	return v
+}
+func (st *state) snapshot(legacy string, turns map[string]*turn, accounts map[string]string) map[string]any {
 	folders := map[string]string{}
 	for _, p := range st.Projects {
 		for _, id := range p.Folders {
 			folders[id] = st.Roots[id].Name
 		}
 	}
-	// These flags exist only in the live snapshot. The request handle stays
-	// on the authenticated desktop channel and never enters the run record.
-	type liveSummary struct {
-		summary
-		AppAccessRequested bool `json:"appAccessRequested,omitempty"`
-		AccountMismatch    bool `json:"accountMismatch,omitempty"`
-	}
-	list := []liveSummary{}
-	for _, r := range st.Runs {
-		t := turns[r.ID]
-		requested := t != nil && t.personal.waiting() && t.personal.matches(st, &r)
-		answers, binding := r.next()
-		mismatch := st.Connected[answers.Agent] && binding != "" && binding != st.Bindings[answers.Agent]
-		list = append(list, liveSummary{summary: r.summary, AppAccessRequested: requested, AccountMismatch: mismatch})
+	list := []runView{}
+	for i := range st.Runs {
+		list = append(list, st.view(&st.Runs[i], turns, accounts))
 	}
 	return map[string]any{"appVersion": appversion.Version, "started": st.Started, "projects": st.Projects, "folders": folders, "drafts": st.Drafts, "assignments": st.Assignments, "connected": st.Connected, "runs": list, "migration": migration.Detect(legacy)}
 }
@@ -273,6 +323,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		return s.agentModels(ctx, req.ID, agents.RefreshModels)
+	case "usage.refresh":
+		return s.refreshUsage(ctx, b, agents.ReadUsage)
 	case "private.agent.inspect":
 		var req struct{ ID string }
 		if ipc.Decode(b, &req) != nil || !agents.Supported(req.ID) {
@@ -316,8 +368,12 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return f.Path, nil
 	case "repository.index", "repository.search":
 		return s.index(ctx, m, b)
+	case "repository.origins":
+		return s.origins(ctx, b)
 	case "private.access.inspect", "private.access.arm", "private.access.decline", "private.access.poll", "private.access.finish", "private.access.stop":
 		return s.personal(m, b)
+	case "private.sites.inspect", "private.sites.allow", "private.sites.revoke", "private.sites.next", "private.sites.finish":
+		return s.site(ctx, m, b)
 	case "agent.locate":
 		var req struct{ ID, Path string }
 		if ipc.Decode(b, &req) != nil || req.ID == "" || !filepath.IsAbs(req.Path) {
@@ -336,7 +392,11 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			ID    string
 			Value json.RawMessage
 		}
-		if ipc.Decode(b, &p) != nil || (p.ID != "filters" && p.ID != "tasksMine") || len(b) > 128<<10 {
+		if ipc.Decode(b, &p) != nil || len(b) > 128<<10 {
+			return nil, invalid
+		}
+		valid, known := preferences[p.ID]
+		if !known {
 			return nil, invalid
 		}
 		var value json.RawMessage
@@ -347,11 +407,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if m == "preferences.get" {
 			return value, nil
 		}
-		if p.ID == "tasksMine" {
-			if string(p.Value) != "true" && string(p.Value) != "false" {
-				return nil, invalid
-			}
-		} else if len(p.Value) == 0 || p.Value[0] != '[' {
+		if !valid(p.Value) {
 			return nil, invalid
 		}
 		return true, s.DB.Put(p.ID, n, p.Value)
@@ -514,7 +570,9 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if ipc.Decode(b, &req) != nil {
 			return nil, invalid
 		}
-		snap := st.snapshot(s.Legacy, s.turns)
+		accounts, ids := s.accountViews(st)
+		snap := st.snapshot(s.Legacy, s.turns, ids)
+		snap["accounts"] = accounts
 		snap["capabilities"] = map[string]bool{"browserAuth": runtime.GOOS == "darwin"}
 		result, err := migration.WithResults(s.DB, migration.Detect(s.Legacy))
 		if err != nil {
@@ -523,6 +581,13 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		snap["migration"] = result
 		snap["indexed"] = s.indexStatus(st)
 		snap["savedEfforts"] = s.savedEfforts(st)
+		var bindings []trackers.Binding
+		// The workspace opens without a name as well.
+		if _, err := s.DB.Get("bindings", &bindings); err == nil {
+			if person := trackers.Owner(bindings); person != nil {
+				snap["identity"] = person
+			}
+		}
 		if req.IncludeModels {
 			s.addModelPreviews(snap, st)
 		}
@@ -548,9 +613,11 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			st.Bindings[app] = binding
 			target.Connected = true
 			result = target
+			s.noteAccount(st, target)
 		}
 		if !st.Connected[app] || old != binding {
 			s.drafts.cancel(app)
+			s.sites.forget(app)
 			for _, r := range st.Runs {
 				if r.Agent == app && s.turns[r.ID] != nil {
 					s.turns[r.ID].cancel()
@@ -611,7 +678,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		p.Name = strings.TrimSpace(p.Name)
-		if p.Name == "" || utf8.RuneCountInString(p.Name) > 80 || len(p.Folders) < 1 || len(p.Folders) > maxFolders || len(p.Memory) > 16000 || len(p.Keyword) > 200 || len(p.Sources) > 100 {
+		if p.Name == "" || utf8.RuneCountInString(p.Name) > 80 || len(p.Folders) < 1 || len(p.Folders) > maxFolders || len(p.Memory) > 16000 || len(p.Keyword) > 200 || len(p.Assignee) > 200 || len(p.Status) > 200 || len(p.Sources) > 100 {
 			return nil, invalid
 		}
 		for i, f := range p.Folders {

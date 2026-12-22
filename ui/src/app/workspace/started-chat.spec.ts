@@ -380,7 +380,7 @@ describe('A started chat', () => {
       return { value: apps[0] };
     };
     const { host, settled, click, text, sheet } = await open();
-    expect(text('#app-needed')).toBe('Codex · work@example.com is disconnected Connect');
+    expect(text('#app-needed')).toBe('Codex · work@example.com is disconnected Reconnect');
     click('#app-needed button');
     await settled(() => expect(host.querySelector('#app-needed')).toBeNull());
     expect(sheet().open).toBe(false);
@@ -500,15 +500,53 @@ describe('A started chat', () => {
     });
   });
 
-  it('counts tokens for the agent that used them', async () => {
-    snapshot.runs = [
-      started({ agent: 'claude-desktop', tokens: 30, earlier: { codex: 400 } }),
-      started({ id: 'r2', tokens: 5 }),
+  it('shows the limits of the account that answers next and what the run used', async () => {
+    const { limits, ...plan } = { limits: { weekly: { left: 40, checked: '' } }, connected: true };
+    snapshot.accounts = [
+      {
+        id: 'one',
+        agent: 'codex',
+        name: 'Work',
+        ...plan,
+        limits: { weekly: { left: 90, checked: '' } },
+      },
+      { id: 'two', agent: 'claude-desktop', name: 'Sam', ...plan, limits },
     ];
+    const usage = { contextLeft: 50, contextSize: 100 };
+    snapshot.runs = [started({ account: 'one', tokens: 400, usage })];
+    const refresh = vi.fn(async (_input: { id?: string }) => ({ value: false }));
+    window.workspace!['usage.refresh'] = refresh;
+    const { root, settled, text } = await open();
+    await settled(() => expect(text('#run-usage')).toBe('50 left 7d 90% 400 tokens'));
+    expect(refresh).toHaveBeenLastCalledWith({ id: 'codex' });
+    const next = { agent: 'claude-desktop', model: '', effort: '' };
+    snapshot.runs = [
+      started({ account: 'one', tokens: 400, next, nextAccount: 'two', unmeasured: true }),
+    ];
+    await root.reload();
+    await settled(() => expect(text('#run-usage')).toBe('Context — 7d 40% 400 tokens'));
+    root.showUsage(snapshot.runs[0]);
+    await settled(() => expect(refresh).toHaveBeenLastCalledWith({ id: 'claude-desktop' }));
+    const share = { agent: 'codex', account: 'one', model: '', tokens: 400, updated: '' };
+    root.showUsage({ ...snapshot.runs[0], shares: [share] });
+    await settled(() => expect(refresh).toHaveBeenLastCalledWith({}));
+  });
+
+  it('gives a site to the app at work, whichever answers next', async () => {
+    const account = { id: 'one', agent: 'codex', name: 'Work', connected: true, limits: {} };
+    snapshot.accounts = [account];
+    apps[0] = app('codex', 'Codex', { ...catalog, account: 'codex@example.com' });
+    snapshot.runs = [started({ account: 'one', status: 'Running' })];
     const { root } = await open();
-    expect([root.total('codex'), root.total('claude-desktop'), root.total('cursor')]).toEqual([
-      405, 30, 0,
-    ]);
+    expect(root.worker?.account).toBe('codex@example.com');
+    const next = { agent: 'claude-desktop', model: '', effort: '' };
+    snapshot.runs = [started({ account: 'one', status: 'Running', next })];
+    await root.reload();
+    expect([root.app?.id, root.worker?.account]).toEqual(['claude-desktop', 'codex@example.com']);
+    // Its account has been disconnected, or another one took its place.
+    snapshot.accounts = [{ ...account, connected: false }];
+    await root.reload();
+    expect(root.worker).toBeUndefined();
   });
 
   it('passes the modes on to a new chat and leaves out what its model lost', async () => {

@@ -81,7 +81,7 @@
                   @if (person === 'Unassigned') {
                     <svg lucideIcon="user-round" class="gw-icon gw-icon--sm"></svg>
                   } @else {
-                    {{ initials(person === 'You' ? quick().account : person) }}
+                    {{ initials(store.avatar(person)) }}
                   }
                 </button>
               }
@@ -297,133 +297,20 @@
             </h2>
             <div [id]="'group-' + n" [hidden]="collapsed().has(g.id)">
               @for (row of g.rows; track row.issue.id) {
-                @let issue = row.issue;
                 <a
-                  class="studio-row"
-                  [attr.href]="'#task/' + issue.id"
-                  [attr.aria-describedby]="'people-' + issue.id"
+                  gwWorkRow
+                  detailed
+                  [attr.href]="'#task/' + row.issue.id"
+                  [issue]="row.issue"
+                  [run]="row.run"
+                  [status]="row.status"
+                  [usage]="row.usage"
+                  [place]="locations().get(row.issue.id)!"
                   (click)="
                     $event.preventDefault();
-                    row.run ? openRun.emit(row.run.id) : openTicket.emit(issue.id)
+                    row.run ? openRun.emit(row.run.id) : openTicket.emit(row.issue.id)
                   "
-                  [attr.data-hide-people]="hiddenTooltip() === issue.id ? '' : null"
-                  (keydown.escape)="hiddenTooltip.set(issue.id)"
-                  (blur)="hiddenTooltip.set('')"
-                  (mouseleave)="hiddenTooltip.set('')"
-                >
-                  <span
-                    class="studio-meta"
-                    [title]="issue.source === 'jira' ? 'Jira' : 'GitHub'"
-                    [class.gw-fg-primary]="issue.source === 'github'"
-                    [class.gw-fg-info]="issue.source === 'jira'"
-                    ><svg
-                      [lucideIcon]="issue.source === 'jira' ? 'layers' : 'circle-dot'"
-                      class="gw-icon"
-                    ></svg
-                    ><span class="gw-sr-only">{{
-                      issue.source === 'jira' ? 'Jira' : 'GitHub'
-                    }}</span></span
-                  >
-                  <span class="studio-subject">
-                    <span class="gw-text-h3 gw-truncate">{{ issue.title }}</span>
-                    <span class="studio-meta gw-text-caption gw-fg-muted">
-                      {{ issue.source === 'jira' ? 'Jira' : 'GitHub' }} ·
-                      <span class="gw-mono">{{ issue.key }}</span> · {{ issue.status }} ·
-                      @if (locations().get(issue.id); as location) {
-                        <span class="gw-truncate" [title]="location.title">{{
-                          location.text
-                        }}</span>
-                      }
-                      @if (row.usage; as usage) {
-                        <span
-                          class="studio-task-usage gw-text-caption gw-tabular gw-fg-muted"
-                          [title]="usage.label"
-                          [attr.aria-label]="usage.label"
-                          role="img"
-                        >
-                          @if (usage.percent !== null) {
-                            <span
-                              class="gw-progress"
-                              [class]="'gw-progress--' + usage.tone"
-                              aria-hidden="true"
-                              [style.--gw-progress]="usage.percent / 100"
-                              ><span class="gw-progress__bar"></span
-                            ></span>
-                          }
-                          {{ usage.text }}
-                        </span>
-                      }
-                    </span>
-                  </span>
-                  <span class="studio-activity">
-                    <span class="studio-people gw-tooltip">
-                      <span
-                        class="studio-owner studio-meta gw-text-small"
-                        [class.gw-fg-muted]="!issue.assignees?.length"
-                        [class.gw-fg-secondary]="issue.assignees?.length"
-                      >
-                        <span
-                          class="gw-avatar"
-                          [class]="issue.assignees?.length ? personTone(issue.assignees![0]) : ''"
-                          aria-hidden="true"
-                        >
-                          @if (issue.assignees?.length) {
-                            {{ initials(store.person(issue, issue.assignees![0])) }}
-                          } @else {
-                            <svg lucideIcon="user-round" class="gw-icon gw-icon--sm"></svg>
-                          }
-                        </span>
-                        <span class="gw-truncate">{{ issue.assignees?.[0] || 'Unassigned' }}</span>
-                        @if ((issue.assignees?.length || 0) > 1) {
-                          <span class="gw-counter">+{{ issue.assignees!.length - 1 }}</span>
-                        }
-                      </span>
-                      @if (row.others.length) {
-                        <span class="studio-participants" aria-hidden="true"
-                          ><svg
-                            class="gw-icon gw-icon--sm"
-                            [lucideIcon]="row.reported ? 'users-round' : 'message-square'"
-                          ></svg>
-                          @for (name of row.others.slice(0, 2); track name) {
-                            <span class="gw-avatar gw-avatar--sm" [class]="personTone(name)">{{
-                              initials(store.person(issue, name))
-                            }}</span>
-                          }
-                          @if (row.others.length > 2) {
-                            <span class="gw-text-caption gw-tabular"
-                              >+{{ row.others.length - 2 }}</span
-                            >
-                          }
-                        </span>
-                      }
-                      <span
-                        class="gw-tooltip__bubble"
-                        [id]="'people-' + issue.id"
-                        role="tooltip"
-                        [hidden]="hiddenTooltip() === issue.id"
-                      >
-                        <span>{{
-                          (issue.assignees?.length ?? 0) > 1 ? 'Assignees' : 'Assignee'
-                        }}</span
-                        ><strong>{{ row.owners }}</strong>
-                        @if (row.commented) {
-                          <span>Commented</span><strong>{{ row.commented }}</strong>
-                        }
-                        @if (row.reported) {
-                          <span>Reported</span><strong>{{ row.reported }}</strong>
-                        }
-                      </span>
-                    </span>
-                    @let state = states[row.status] || states['Stopped'];
-                    <span class="studio-meta gw-text-small" [class]="'gw-fg-' + state[1]"
-                      ><svg class="gw-icon gw-icon--sm" [lucideIcon]="state[0]"></svg
-                      >{{ row.status }}</span
-                    >
-                  </span>
-                  <span class="gw-text-caption gw-tabular gw-fg-muted studio-time">{{
-                    age(issue.revision)
-                  }}</span>
-                </a>
+                ></a>
               }
             </div>
           </section>

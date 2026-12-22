@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Announcer } from '../kit/announcer';
 import { workspaceIcons } from './icons';
 import type { Run, Snapshot } from './model';
 import { TaskView, empty } from './tickets/task-view';
@@ -89,6 +90,8 @@ describe('Task page', () => {
           name: 'Payments',
           folders: ['api'],
           sources: ['jira:PAY'],
+          assignee: '',
+          status: '',
           keyword: '',
           memory: '',
           revision: 1,
@@ -190,6 +193,7 @@ describe('Task page', () => {
   }
   const prompt = '#prompt';
   const selected = '.studio-runs [aria-selected="true"]';
+  const usageWindow = 'dialog[open][aria-label="Run usage"]';
 
   it('opens from the list row at once and fills in the rest without moving the person', async () => {
     let answer!: (reply: Reply) => void;
@@ -641,7 +645,7 @@ describe('Task page', () => {
   it('leads from the list to the run opened last, and names it in its usage', async () => {
     const run = (id: string, status: string): Run => ({
       ...started(id),
-      title: 'PAY-1 · Costs $& more · again',
+      title: 'PAY-318 · Its name at the start',
       status,
     });
     snapshot.runs = [run('r1', 'In review'), run('r2', 'Stopped')];
@@ -649,7 +653,7 @@ describe('Task page', () => {
     TestBed.inject(TaskView).current.set(empty());
     get('#run-usage').click();
     const subtitle = () => get('dialog[open] .gw-dialog__description').textContent;
-    await settled(() => expect(subtitle()).toBe('PAY-1 · Run 1 · Costs $& more · again'));
+    await settled(() => expect(subtitle()).toBe('PAY-318 · Run 1 · Show the refund reason'));
     await go('tasks');
     await settled(() => expect(get('.studio-row')?.textContent).toContain('In review'));
     get<HTMLAnchorElement>('.studio-row').click();
@@ -657,6 +661,71 @@ describe('Task page', () => {
     await go('task/b.10001/r2');
     await go('tasks');
     await settled(() => expect(get('.studio-row')?.textContent).toContain('Stopped'));
+  });
+  it('asks an account what is left when the person comes to its numbers', async () => {
+    const refresh = vi.fn(async (_input: object): Promise<Reply> => ({ value: false }));
+    window.workspace!['usage.refresh'] = refresh;
+    const asked = () => refresh.mock.calls.splice(0).map(([input]) => input);
+    const work = { id: 'work', agent: 'codex', name: 'work@example.com', connected: true };
+    snapshot.accounts = [{ ...work, limits: {} }];
+    const updated = new Date().toISOString();
+    snapshot.runs = [
+      started('r1', { account: 'work', updated }),
+      started('r2', { account: 'gone', updated }),
+    ];
+    const { root, host, get, go, settled } = await open('#task/b.10001/r2');
+    expect(asked()).toEqual([]);
+    await go('task/b.10001/r1');
+    expect(asked()).toEqual([{ id: 'codex' }]);
+    // Every reading starts the app of the account, so going around does not repeat it.
+    await go('task/b.10001/issue');
+    await go('task/b.10001/r1');
+    window.dispatchEvent(new Event('focus'));
+    expect(asked()).toEqual([]);
+    await go('usage');
+    await settled(() => expect(host.querySelectorAll('.studio-usage-row')).toHaveLength(2));
+    expect(asked()).toEqual([{}]);
+    await go('usage/runs');
+    expect(asked()).toEqual([]);
+    // The window of a run asks for its account alone. No answer is no reason for a message.
+    refresh.mockResolvedValueOnce({ error: 'UNAVAILABLE' });
+    await settled(() => expect(get('.studio-usage-list[data-runs]')).toBeTruthy());
+    get('.studio-usage-row').click();
+    await settled(() => expect(get(usageWindow)).toBeTruthy());
+    expect(asked()).toEqual([{ id: 'codex' }]);
+    expect(root.error).toBe('');
+    // After some minutes the numbers are old enough.
+    const later = Date.now() + 11 * 60_000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+    window.dispatchEvent(new Event('focus'));
+    expect(asked()).toEqual([{}]);
+  });
+  it('shows a price that comes after the turn, without closing the window or the draft', async () => {
+    let running = started('r1', { account: 'work', status: 'Running', tokens: 10 });
+    snapshot.runs = [running];
+    const refresh = vi.fn(async (): Promise<Reply> => {
+      snapshot = { ...snapshot, runs: [{ ...running, cost: { micros: 270_000 } }] };
+      return { value: true };
+    });
+    window.workspace!['usage.refresh'] = refresh;
+    const { root, get, settled } = await open('#task/b.10001/r1');
+    expect(refresh).not.toHaveBeenCalled();
+    const box = get<HTMLTextAreaElement>(prompt);
+    box.value = 'And the next step';
+    box.dispatchEvent(new Event('input'));
+    expect(get('#run-usage').textContent).not.toContain('$');
+    running = { ...running, status: 'In review', tokens: 40, revision: 2 };
+    snapshot = { ...snapshot, runs: [running] };
+    await root.poll();
+    await settled(() => expect(get('#run-usage').textContent).toContain('$0.27'));
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ id: 'codex' });
+    get('#run-usage').focus();
+    get('#run-usage').click();
+    await settled(() => expect(get(usageWindow)).toBeTruthy());
+    get(usageWindow + ' footer button').click();
+    await settled(() => expect(get(usageWindow)).toBeNull());
+    expect(document.activeElement?.id).toBe('run-usage');
+    expect(root.draft.text).toBe('And the next step');
   });
   it('says that task browsers are off only to a person who opens one', async () => {
     snapshot.runs = [started('r1')];
@@ -853,4 +922,31 @@ describe('Task page', () => {
     expect(host.querySelector('#review-actions')).toBeNull();
     expect(get('#studio-changes').textContent).toContain('Connect GitHub');
   });
+
+  it.each([
+    ['In review', true, 'Codex has finished. Changes are ready for review.'],
+    ['In review', false, 'Codex has finished.'],
+    ['Needs you', true, 'Codex needs your answer.'],
+    ['Stopped', false, 'Codex has stopped.'],
+  ])(
+    'tells a person who cannot see the page that a run is %s now',
+    async (status, changed, news) => {
+      const say = vi.spyOn(TestBed.inject(Announcer), 'announce');
+      window.workspace!['review.diff'] = async () => ({
+        value: changed ? changes : { ...changes, diff: { ...changes.diff, patch: '' } },
+      });
+      snapshot.runs = [started('r1', { status: 'Running', checkouts })];
+      const { root } = await open('#task/b.10001/r1');
+      await vi.waitFor(() => expect(root.thread?.run.id).toBe('r1'));
+      // A part of the answer is no news.
+      snapshot.runs = [started('r1', { status: 'Running', revision: 2, checkouts })];
+      await root.poll();
+      expect(say).not.toHaveBeenCalled();
+      snapshot.runs = [started('r1', { status, revision: 3, checkouts })];
+      await root.poll();
+      await vi.waitFor(() => expect(say).toHaveBeenCalledExactlyOnceWith(news));
+      await root.poll();
+      expect(say).toHaveBeenCalledOnce();
+    },
+  );
 });

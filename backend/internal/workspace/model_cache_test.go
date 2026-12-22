@@ -33,16 +33,24 @@ func previewModels(t *testing.T, s *Service) []agents.App {
 		t.Fatal(err)
 	}
 	wire := encodeRun(t, snap)
-	for _, marker := range []string{"opaque-private-binding", "dev@example.org", "private-runner", "alternate-account"} {
+	var part struct{ CachedModels json.RawMessage }
+	if err := json.Unmarshal(wire, &part); err != nil {
+		t.Fatal(err)
+	}
+	// The list of accounts names the connected one. The cache never does.
+	for _, marker := range []string{"opaque-private-binding", "private-runner", "alternate-account"} {
 		if bytes.Contains(wire, []byte(marker)) {
 			t.Fatal("cache exposed account or profile metadata")
 		}
 	}
-	var result struct{ CachedModels []agents.App }
-	if err := json.Unmarshal(wire, &result); err != nil {
-		t.Fatal(err)
+	if bytes.Contains(part.CachedModels, []byte("dev@example.org")) {
+		t.Fatal("cache exposed the account")
 	}
-	return result.CachedModels
+	var choices []agents.App
+	if part.CachedModels != nil && json.Unmarshal(part.CachedModels, &choices) != nil {
+		t.Fatal("damaged cache")
+	}
+	return choices
 }
 
 func TestModelCatalogSurvivesWorkspaceRestart(t *testing.T) {

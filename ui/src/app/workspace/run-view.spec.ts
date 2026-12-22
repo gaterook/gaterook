@@ -18,6 +18,8 @@ const project = (id: string, over: Partial<Project> = {}): Project => ({
   name: id,
   folders: [id + '-repo'],
   sources: ['jira:PAY'],
+  assignee: '',
+  status: '',
   keyword: '',
   memory: '',
   revision: 1,

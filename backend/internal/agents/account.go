@@ -247,7 +247,7 @@ func (p providerSpec) inspectAccount(ctx context.Context, exe, dir string, app A
 		return app
 	}
 	app.Account, _, _ = strings.Cut(account, "\x00")
-	app.Binding = sessionKey(Request{Agent: p.id, Profile: dir}, account)
+	app.Binding, app.Identity = sessionKey(Request{Agent: p.id, Profile: dir}, account), identity(p.id, account)
 	app.Reason = ""
 	app.Ready = true
 	return app

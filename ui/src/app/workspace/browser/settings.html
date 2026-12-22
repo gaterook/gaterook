@@ -4,12 +4,13 @@
   @if(notice()){<p class="gw-text-small" role="status">{{notice()}}</p>}
 </ng-template>
 <ng-template #rules let-prefix>
-  <form [id]="prefix+'-exclude-form'" class="gw-stack gw-stack--sm" (submit)="$event.preventDefault();exclude(domain)">
+  <form [id]="prefix+'-exclude-form'" class="gw-stack gw-stack--sm" (submit)="$event.preventDefault();exclude(domain,field)">
     <label class="gw-text-h3" [for]="prefix+'-domain'">Excluded domains</label>
     <div class="studio-web-inline">
-      <input class="gw-input gw-input--mono" [id]="prefix+'-domain'" name="domain" placeholder="bank.example" maxlength="253" [(ngModel)]="domain" autocomplete="off" spellcheck="false" [attr.aria-describedby]="prefix+'-hint'">
+      <input #field class="gw-input gw-input--mono" [id]="prefix+'-domain'" name="domain" placeholder="bank.example" maxlength="253" [(ngModel)]="domain" (ngModelChange)="problem.set('')" autocomplete="off" spellcheck="false" [attr.aria-describedby]="prefix+'-domain-error '+prefix+'-hint'">
       <button class="gw-btn" type="submit" [disabled]="busy()"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add</button>
     </div>
+    @if(problem() && dialog().isOpen()===(prefix==='signin')){<p class="gw-field__error" [id]="prefix+'-domain-error'" role="alert">{{problem()}}</p>}
     @if(state()?.excluded?.length){
       <div class="gw-tag-list">
         @for(d of state()?.excluded;track d){
@@ -19,7 +20,7 @@
         }
       </div>
     }
-    <p class="gw-field__hint" [id]="prefix+'-hint'">Exclusions apply to all profiles and subdomains. GateRook immediately removes matching sign-ins and closes matching task tabs.</p>
+    <p class="gw-field__hint" [id]="prefix+'-hint'">Exclusions apply immediately to all profiles and include subdomains.@if(prefix==='signin'){ GateRook removes matching sign-ins and closes matching task tabs.}</p>
   </form>
 </ng-template>
 @if(bare()) {
@@ -74,7 +75,6 @@
           <div class="studio-web-setting">
             <span class="gw-icon-tile gw-icon-tile--sm"><svg lucideIcon="monitor" class="gw-icon"></svg></span>
             <div class="gw-card__heading"><h3 class="gw-text-h3">Computer Use on Mac</h3>
-              <p class="gw-text-small gw-fg-secondary">In a chat or task, Codex can ask to use the mouse and type in one window, even when the browser is closed.</p>
               <p class="gw-text-small gw-fg-muted">Window control {{permissions.control?'on':'off'}} · Screen Recording {{permissions.screen?'on':'off'}}</p>
             </div>
             <button type="button" class="gw-btn gw-btn--sm" data-web="permissions" [disabled]="busy()" (click)="act('computer')"><svg lucideIcon="settings-2" class="gw-icon gw-icon--sm"></svg>Review permissions</button>
@@ -86,7 +86,7 @@
   }
 </div>
 }
-<dialog gwDialog gwDialogStatic gwDialogInShell [gwDialogGuard]="busy()" class="gw-dialog gw-dialog--md" [class.gw-dialog--warning]="review()" aria-labelledby="browser-title" (closed)="bare() && error.set('')">
+<dialog gwDialog gwDialogStatic gwDialogInShell [gwDialogGuard]="busy()" class="gw-dialog gw-dialog--md" [class.gw-dialog--warning]="review()" aria-labelledby="browser-title" (closed)="clear()">
   <header class="gw-dialog__header">
     <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"><svg lucideIcon="key-round" class="gw-icon"></svg></span>
     <h2 class="gw-dialog__title" id="browser-title">{{review()?'Review import':'Import cookies'}}</h2>

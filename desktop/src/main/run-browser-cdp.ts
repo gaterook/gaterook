@@ -5,7 +5,8 @@
 // - The snapshot is the accessibility tree in Playwright's format, one element per line with a reference. Frames of
 //   the page's own process are included; a frame of another site is named, and the agent acts on it by x and y.
 // - A reference holds while its element stays in the document; a new document ends all of them (`stale_ref`).
-// - A field's value shows, but never a password's, a card's details or a one-time code.
+// - A field's value shows, but never a password's, a card's details or a one-time code. A field that was a password
+//   once stays one, also when the page shows it as plain text.
 // - x and y are pixels of the tab's latest picture of its viewport at full size (CSS pixels before the first), as the
 //   agent saw them. Mouse input goes in the view's own pixels, which differ while the pane shows the page scaled.
 // - Acting inside a frame of another site (a click, a key, a field) needs that site allowed, as opening it does; the
@@ -17,7 +18,6 @@
 //   `dialog_open`.
 import type { WebContents } from 'electron';
 import type { StorageChange } from './browser-storage.ts';
-import { localName } from './run-browser-policy.ts';
 
 export class ToolError extends Error {
   readonly code: string;
@@ -51,9 +51,21 @@ export interface SnapshotOptions {
   readonly root?: number;
   readonly maxLines?: number;
   readonly maxChars?: number;
-  /** Fields (backend node ids) whose value is a card's details or a one-time code: it never shows. */
+  /** Fields (backend node ids) whose value is a password, a card's details or a one-time code: it never shows. */
   readonly secret?: ReadonlySet<number>;
+  readonly words?: SnapshotWords;
 }
+
+/** What a snapshot says of what it leaves out, in the words of the browser that takes it. */
+export interface SnapshotWords {
+  /** After a frame of another site. */
+  readonly elsewhere: string;
+  /** After a page that was cut. */
+  readonly more: string;
+}
+
+const WORDS: SnapshotWords = { elsewhere: 'another site: act on it by x and y from a picture',
+  more: 'The page is longer than this. Use browser_snapshot with a ref or interactive, or browser_find.' };
 
 export const SNAPSHOT_LINES = 1500;
 export const SNAPSHOT_CHARS = 48_000;
@@ -121,17 +133,28 @@ function valueOf(node: AXNode, secret?: ReadonlySet<number>): string {
   return /^[•●*]+$/.test(v) || isSecret(node, secret) ? '' : v;
 }
 
-/** A field whose inner nodes only hold what it holds: a native field's editor, a secret list's options. */
-const holdsOnlyItsValue = (node: AXNode, secret?: ReadonlySet<number>): boolean => isSecret(node, secret)
-  || (node.properties ?? []).some((p) => p.name === 'editable' && p.value.value === 'plaintext');
+/** A field whose inner nodes only hold what it holds: a native field's editor. */
+const holdsOnlyItsValue = (node: AXNode): boolean =>
+  (node.properties ?? []).some((p) => p.name === 'editable' && p.value.value === 'plaintext');
 
-/** Whether a field's attributes (name, value, …) say it holds a card's details or a one-time code. */
-export function secretField(attributes: readonly string[]): boolean {
+/** What a page says of a field that only the person fills in: a password, a card's details or a one-time code. */
+export const GUARDED = /(^|\s)((current|new)-password|cc-[a-z-]+|one-time-code)(\s|$)/i;
+/** A field that is named like a password can hold one, whatever its type. */
+const PASSWORD_NAME = /passw|passphrase|passcode|pwd/i;
+
+/** What a field's attributes (name, value, …) say of it. The value of a `secret` one never shows. */
+export function fieldRule(attributes: readonly string[]): { password: boolean; guarded: boolean; secret: boolean } {
+  let password = false;
+  let guarded = false;
+  let named = false;
   for (let i = 0; i + 1 < attributes.length; i += 2) {
-    if (attributes[i]?.toLowerCase() === 'autocomplete'
-      && /(^|\s)(cc-[a-z-]+|one-time-code)(\s|$)/i.test(attributes[i + 1] ?? '')) return true;
+    const name = attributes[i]!.toLowerCase();
+    const value = attributes[i + 1]!;
+    if (name === 'type') password = value.toLowerCase() === 'password';
+    if (name === 'autocomplete') guarded = GUARDED.test(value);
+    if (['name', 'id', 'aria-label', 'placeholder'].includes(name)) named ||= PASSWORD_NAME.test(value);
   }
-  return false;
+  return { password, guarded: guarded || password, secret: guarded || password || named };
 }
 
 interface Tree { readonly byId: ReadonlyMap<string, AXNode>; readonly root: AXNode | undefined }
@@ -148,6 +171,7 @@ export function formatSnapshot(nodes: readonly AXNode[], frames: FrameTrees, ref
     o: SnapshotOptions = {}): { text: string; truncated: boolean } {
   const maxLines = o.maxLines ?? SNAPSHOT_LINES;
   const maxChars = o.maxChars ?? SNAPSHOT_CHARS;
+  const words = o.words ?? WORDS;
   const lines: string[] = [];
   let chars = 0;
   let truncated = false;
@@ -194,10 +218,10 @@ export function formatSnapshot(nodes: readonly AXNode[], frames: FrameTrees, ref
     const value = field ? valueOf(n, o.secret) : '';
     const inline = !o.interactive && !name && !field ? onlyText(t, n) : null;
     const frame = role === 'Iframe' && n.backendDOMNodeId !== undefined ? frameTree.get(n.backendDOMNodeId) : undefined;
-    const other = frame === null ? ' (another site: act on it by x and y from a picture)' : '';
+    const other = frame === null ? ` (${words.elsewhere})` : '';
     const tail = value ? `: ${quoted(value)}` : inline ? `: ${quoted(inline)}` : '';
     emit(`${pad}- ${label}${flags(n)}${reference}${other}${tail}`);
-    if (inline || (field && holdsOnlyItsValue(n, o.secret))) return;
+    if (inline || isSecret(n, o.secret) || (field && holdsOnlyItsValue(n))) return;
     if (frame && frame.root) children(frame, frame.root, depth + 1, '');
     children(t, n, depth + 1, name || named);
   };
@@ -215,7 +239,7 @@ export function formatSnapshot(nodes: readonly AXNode[], frames: FrameTrees, ref
     if (main?.root) children(main, main.root, 0, '');
   }
   if (truncated) {
-    lines.push('… The page is longer than this. Use browser_snapshot with a ref or interactive, or browser_find.');
+    lines.push(`… ${words.more}`);
   }
   return { text: lines.join('\n') || '(The page is empty.)', truncated };
 }
@@ -337,23 +361,27 @@ export interface CdpTabOptions {
    * the tab started listening: `replace` then brings what its page's origin has. For the imported sign-ins.
    */
   readonly storage?: (origin: string, change: StorageChange) => void;
+  readonly words?: SnapshotWords;
 }
 
 export interface Viewport { readonly width: number; readonly height: number; readonly mobile: boolean }
 
-interface Ref { readonly node: number; readonly label: string }
+export interface Ref { readonly node: number; readonly label: string }
 /** A console line or a request, with the origin of the page it came from and whether the person had control then. */
 interface LogLine { readonly level: string; readonly text: string; readonly origin: string; readonly person: boolean }
 interface Request {
   method: string; url: string; type: string; status?: number; size?: number; failed?: string;
   readonly origin: string; readonly person: boolean;
 }
-interface FrameTree { readonly frame: { readonly id: string; readonly url: string }; readonly childFrames?: readonly FrameTree[] }
+export interface FrameTree {
+  readonly frame: { readonly id: string; readonly url: string; readonly loaderId?: string };
+  readonly childFrames?: readonly FrameTree[];
+}
 
-const COMMAND_MS = 10_000;
+export const COMMAND_MS = 10_000;
 const LOG_LINES = 500;
 const REQUESTS = 500;
-const TEXT_PAGE = 40_000;
+export const TEXT_PAGE = 40_000;
 const BODY_BYTES = 256 * 1024;
 const RESULT_BYTES = 64 * 1024;
 /** Select element turns itself off after this long without a pick. */
@@ -393,26 +421,10 @@ const originOf = (url: string): string => {
   }
 };
 
-/** What a function run on an element answers: whether it is a password field, and its document's address. */
 /** A document's address; one at about:blank or about:srcdoc is its creator's, so its origin stands for it. */
 const DOC_URL = `(d) => (/^about:/i.test(d.URL) && d.defaultView && d.defaultView.origin !== 'null' ? d.defaultView.origin : d.URL)`;
-const FIELD = `function() { return { password: this.type === "password", url: this.ownerDocument ? (${DOC_URL})(this.ownerDocument) : "" }; }`;
-/** The same for the focused element, through the page's own frames; null when it sits in a frame of another site. */
-const FOCUSED = `(() => { let d = document; let e = d.activeElement;
-  while (e && (e.tagName === 'IFRAME' || e.tagName === 'FRAME')) {
-    let inner = null; try { inner = e.contentDocument; } catch (x) { inner = null; }
-    if (!inner) return null; d = inner; e = inner.activeElement;
-  }
-  return { password: !!e && e.type === 'password', url: (${DOC_URL})(d) }; })()`;
-/** The focused element through the page's own frames: the frame element when the focus is in another origin's. */
-const FOCUSED_ELEMENT = `(() => { let e = document.activeElement;
-  while (e && (e.tagName === 'IFRAME' || e.tagName === 'FRAME')) {
-    let inner = null; try { inner = e.contentDocument; } catch (x) { inner = null; }
-    if (!inner || !inner.activeElement) return e; e = inner.activeElement;
-  }
-  return e || document.body; })()`;
 /** An element's text, or the page's main content (its one article, else its one main) unless `whole`. */
-const TEXT = `function(offset, size, whole) {
+export const TEXT = `function(offset, size, whole) {
   let root = this && this.nodeType === 1 ? this : null; let from = '';
   if (!root && !whole) {
     const articles = document.querySelectorAll('article');
@@ -430,30 +442,35 @@ const HIT = `function(x, y) {
   if (!e || e === this || this.contains(e) || e.contains(this)) return '';
   return e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + (e.getAttribute('aria-label') ? ' "' + e.getAttribute('aria-label') + '"' : '');
 }`;
-const SELECT_ALL = 'function() { this.focus(); if (typeof this.select === "function") this.select(); else document.execCommand("selectAll"); }';
 const KIND = `function() { const role = this.getAttribute('role') || '';
   if (this.tagName === 'SELECT') return 'select';
   if (this.type === 'checkbox' || this.type === 'radio' || role === 'checkbox' || role === 'radio' || role === 'switch') return 'check';
   if (this.type === 'file') return 'file';
   return 'text'; }`;
-const CHECKED = 'function() { return "checked" in this && this.type !== undefined && (this.type === "checkbox" || this.type === "radio") ? this.checked : this.getAttribute("aria-checked") === "true"; }';
-/** Picks an option by value or label through the prototype's setter, so a framework's own value tracking sees it. */
-const SELECT = `function(v) {
+/**
+ * Picks an option by value or label through the prototype's setter, so a framework's own value tracking sees it.
+ * Answers why it did not.
+ */
+export const SELECT = `function(v) {
   const options = Array.from(this.options);
   const o = options.find((x) => x.value === v) || options.find((x) => x.label === v || x.text.trim() === v);
-  if (!o) return false;
+  if (this.matches(':disabled')) return 'locked';
+  if (!o) return 'missing';
+  if (o.matches(':disabled')) return 'off';
   Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(this, o.value);
   this.dispatchEvent(new Event('input', { bubbles: true }));
   this.dispatchEvent(new Event('change', { bubbles: true }));
-  return true; }`;
+  return ''; }`;
+/** The mouse events of the agent that the window sees too, by the names it has for them. */
+const SEEN: Record<string, string> = { mousePressed: 'mouseDown', mouseReleased: 'mouseUp' };
 
 export class CdpTab {
   readonly contents: WebContents;
-  private readonly options: CdpTabOptions;
-  private refs = new Map<string, Ref>();
-  private refOf = new Map<number, string>();
+  protected readonly options: CdpTabOptions;
+  protected refs = new Map<string, Ref>();
+  protected refOf = new Map<number, string>();
   private nextRef = 1;
-  private mainFrame = '';
+  protected mainFrame = '';
   private readonly logs: LogLine[] = [];
   private readonly requests = new Map<string, Request>();
   /** Commands in flight, told when a dialog opens. */
@@ -473,15 +490,15 @@ export class CdpTab {
   private colorScheme = '';
   /** View pixels per CSS pixel: the pane's fit while it shows the tab, else 1. */
   scale = 1;
-  /** CDP mouse input in flight: the view's filter of the person's input lets it through. */
-  injecting = 0;
+  /** The mouse event of the agent that the window has not seen yet. Every other one is the person's. */
+  private sending = '';
   /** Select element is on: the person's pointer picks an element instead of using the page. */
   selecting = false;
   private selectTimer: NodeJS.Timeout | null = null;
   /** The origin of the page now: console lines and requests keep the one they came from. */
   private origin = '';
   /** Frames of other processes (other sites) by frame id: the debugger session that reads each one's address. */
-  private readonly frames = new Map<string, string>();
+  protected readonly frames = new Map<string, string>();
 
   constructor(contents: WebContents, options: CdpTabOptions) {
     this.contents = contents;
@@ -524,7 +541,7 @@ export class CdpTab {
    * One command, to the page or to the session of one of its frames. A dialog that opens meanwhile holds the page until
    * it is answered: input counts as done then (the dialog is what it did), anything else answers `dialog_open`.
    */
-  private send<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, ms = COMMAND_MS,
+  protected send<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, ms = COMMAND_MS,
       sessionId?: string): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       let done = false;
@@ -549,7 +566,7 @@ export class CdpTab {
     });
   }
 
-  private event(method: string, p: Record<string, unknown>, sessionId?: string): void {
+  protected event(method: string, p: Record<string, unknown>, sessionId?: string): void {
     if (sessionId) {
       // A frame of another site: only where its responses come from, for the same check as the page's own.
       const response = method === 'Network.responseReceived' ? p['response'] as { url?: string; remoteIPAddress?: string } | undefined : undefined;
@@ -687,13 +704,13 @@ export class CdpTab {
     }
   }
 
-  private refNode(ref: unknown): Ref {
+  protected refNode(ref: unknown): Ref {
     const r = typeof ref === 'string' ? this.refs.get(ref) : undefined;
     if (!r) throw new ToolError('stale_ref', `There is no element ${quoted(text(ref))} on this page now. Take a new snapshot.`);
     return r;
   }
 
-  private remember(node: number, label: string): string {
+  protected remember(node: number, label: string): string {
     let ref = this.refOf.get(node);
     if (!ref) {
       ref = `e${this.nextRef++}`;
@@ -704,7 +721,7 @@ export class CdpTab {
   }
 
   /** The page's accessibility tree, with the trees of the frames that run in its process. */
-  private async trees(): Promise<{ nodes: AXNode[]; frames: Map<number, AXNode[] | null> }> {
+  protected async trees(): Promise<{ nodes: AXNode[]; frames: Map<number, AXNode[] | null> }> {
     const { nodes } = await this.send<{ nodes: AXNode[] }>('Accessibility.getFullAXTree');
     const frames = new Map<number, AXNode[] | null>();
     for (const n of nodes) {
@@ -721,17 +738,9 @@ export class CdpTab {
     return { nodes, frames };
   }
 
-  /** The fields with a value that their autocomplete attribute says is a card's details or a one-time code. */
-  private async secrets(nodes: readonly AXNode[], frames: ReadonlyMap<number, readonly AXNode[] | null>): Promise<Set<number>> {
-    const out = new Set<number>();
-    const fields = [...nodes, ...[...frames.values()].flatMap((f) => f ?? [])]
-      .filter((n) => n.backendDOMNodeId !== undefined && VALUED.has(text(n.role?.value)) && text(n.value?.value) !== '');
-    for (const n of fields.slice(0, 100)) {
-      const described = await this.send<{ node: { attributes?: string[] } }>('DOM.describeNode', { backendNodeId: n.backendDOMNodeId })
-        .catch(() => null);
-      if (secretField(described?.node.attributes ?? [])) out.add(n.backendDOMNodeId as number);
-    }
-    return out;
+  /** The fields of the page whose value never shows. */
+  protected async secrets(): Promise<ReadonlySet<number>> {
+    return new Set();
   }
 
   async snapshot(a: Record<string, unknown>): Promise<string> {
@@ -740,14 +749,15 @@ export class CdpTab {
     const root = a['ref'] === undefined ? undefined : this.refNode(a['ref']).node;
     const head = `${this.url()}\nTitle: ${this.title()}\n`;
     return head + formatSnapshot(nodes, frames, (node, label) => this.remember(node, label),
-      { interactive: a['interactive'] === true, secret: await this.secrets(nodes, frames), ...(root === undefined ? {} : { root }) }).text;
+      { interactive: a['interactive'] === true, secret: await this.secrets(),
+        ...(this.options.words ? { words: this.options.words } : {}), ...(root === undefined ? {} : { root }) }).text;
   }
 
   async find(a: Record<string, unknown>): Promise<string> {
     this.noDialog();
     const { nodes, frames } = await this.trees();
     const lines = findElements(nodes, frames, text(a['query']), (node, label) => this.remember(node, label), 50,
-      await this.secrets(nodes, frames));
+      await this.secrets());
     return lines.length ? lines.join('\n') : `Nothing on the page matches ${quoted(text(a['query']))}.`;
   }
 
@@ -824,7 +834,7 @@ export class CdpTab {
 
   // ── Input ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-  private async box(node: number): Promise<{ x: number; y: number; width: number; height: number }> {
+  protected async box(node: number): Promise<{ x: number; y: number; width: number; height: number }> {
     const { quads } = await this.send<{ quads: number[][] }>('DOM.getContentQuads', { backendNodeId: node });
     const q = quads[0];
     if (!q || q.length < 8) throw new ToolError('not_found', 'The element has no box on the page: it may be hidden.');
@@ -836,7 +846,7 @@ export class CdpTab {
   }
 
   /** The point to act on, in CSS pixels: the middle of an element that nothing covers, or the agent's x and y. */
-  private async point(a: Record<string, unknown>, refKey = 'ref', xKey = 'x', yKey = 'y'): Promise<{ x: number; y: number; label: string }> {
+  protected async point(a: Record<string, unknown>, refKey = 'ref', xKey = 'x', yKey = 'y'): Promise<{ x: number; y: number; label: string }> {
     if (a[refKey] !== undefined) {
       const r = this.refNode(a[refKey]);
       await this.send('DOM.scrollIntoViewIfNeeded', { backendNodeId: r.node });
@@ -862,21 +872,31 @@ export class CdpTab {
     return { x, y, label: `the point (${Math.round(px)}, ${Math.round(py)})` };
   }
 
-  private async mouse(type: string, x: number, y: number, extra: Record<string, unknown> = {}): Promise<void> {
-    this.injecting++;
+  protected async mouse(type: string, x: number, y: number, extra: Record<string, unknown> = {}): Promise<void> {
+    this.sending = SEEN[type] ?? '';
     try {
       await this.send('Input.dispatchMouseEvent', { type, x: x * this.scale, y: y * this.scale, ...extra });
     } finally {
-      this.injecting--;
+      this.sending = '';
     }
   }
 
+  /**
+   * Whether a mouse event that the window sees is the agent's. It is, once for each that the agent sends: the page can
+   * take its time with that one while the person already uses the mouse.
+   */
+  sent(type: string): boolean {
+    if (this.sending !== type) return false;
+    this.sending = '';
+    return true;
+  }
+
   /** The address of what is at a point of the viewport (CSS pixels): a frame of another site there included. */
-  private async contentAt(x: number, y: number): Promise<string> {
+  protected async contentAt(x: number, y: number): Promise<string> {
     const m = await this.send<{ cssVisualViewport: { pageX: number; pageY: number } }>('Page.getLayoutMetrics');
     // The point in the document's coordinates, as the hit test takes it.
     const hit = await this.send<{ backendNodeId: number }>('DOM.getNodeForLocation', { x: Math.round(x + m.cssVisualViewport.pageX),
-      y: Math.round(y + m.cssVisualViewport.pageY), includeUserAgentShadowDOM: true, ignorePointerEventsNone: true });
+      y: Math.round(y + m.cssVisualViewport.pageY), includeUserAgentShadowDOM: true });
     return this.contentOf(hit.backendNodeId);
   }
 
@@ -897,7 +917,7 @@ export class CdpTab {
   }
 
   /** A frame's address: one of the page's own process from the page's frame tree, another from its own session. */
-  private async frameUrl(frameId: string): Promise<string | null> {
+  protected async frameUrl(frameId: string): Promise<string | null> {
     const child = this.frames.get(frameId);
     const { frameTree } = await this.send<{ frameTree: FrameTree }>('Page.getFrameTree', {}, COMMAND_MS, child);
     if (child) return frameTree.frame.url;
@@ -906,20 +926,8 @@ export class CdpTab {
     return find(frameTree);
   }
 
-  /** What has the focus: its document's address, or the address of the frame of another site it is in. */
-  private async focusedContent(): Promise<string> {
-    const { result } = await this.send<{ result: { objectId?: string } }>('Runtime.evaluate', { expression: FOCUSED_ELEMENT });
-    if (!result.objectId) return this.url();
-    try {
-      const { node } = await this.send<{ node: { backendNodeId: number } }>('DOM.describeNode', { objectId: result.objectId });
-      return await this.contentOf(node.backendNodeId);
-    } finally {
-      void this.send('Runtime.releaseObject', { objectId: result.objectId }).catch(() => undefined);
-    }
-  }
-
   /** Refuses to act on content of a site the run may not use: a frame of another site, as a page there would be. */
-  private async usable(url: string, what: string): Promise<void> {
+  protected async usable(url: string, what: string): Promise<void> {
     const mayUse = this.options.mayUse;
     if (!mayUse || mayUse(url)) return;
     let host = url.slice(0, 200);
@@ -995,22 +1003,7 @@ export class CdpTab {
     return `The page is scrolled to ${at} CSS pixels.`;
   }
 
-  /** Refuses a password field on a site of another computer (the person signs in there, not the agent). */
-  private static secure(field: { password: boolean; url: string } | null): void {
-    let host = '';
-    try {
-      host = field ? new URL(field.url).hostname : '';
-    } catch {
-      host = '';
-    }
-    if (field === null || (field.password && !localName(host))) {
-      throw new ToolError('secure_field', field === null
-        ? 'The focused field is in a frame of another site. Hand the page to the person with browser_request_takeover.'
-        : 'This is a password field of a site on another computer. Hand the page to the person with browser_request_takeover.');
-    }
-  }
-
-  private async keys(spec: string): Promise<void> {
+  protected async keys(spec: string): Promise<void> {
     const k = parseKeys(spec);
     if (!k) throw new ToolError('not_found', `${quoted(spec)} isn't a key GateRook knows. Use names such as Enter, Tab or Control+A.`);
     let held = 0;
@@ -1027,83 +1020,6 @@ export class CdpTab {
       held &= ~(bits[m.key] ?? 0);
       await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key: m.key, code: m.code, windowsVirtualKeyCode: m.keyCode, modifiers: held });
     }
-  }
-
-  async pressKey(a: Record<string, unknown>): Promise<string> {
-    this.noDialog();
-    const key = text(a['key']);
-    const repeat = typeof a['repeat'] === 'number' ? Math.min(100, Math.max(1, Math.floor(a['repeat']))) : 1;
-    await this.usable(await this.focusedContent(), 'the focused element');
-    for (let i = 0; i < repeat; i++) await this.keys(key);
-    return `Pressed ${key}${repeat > 1 ? ` ${repeat} times` : ''}.`;
-  }
-
-  /** Focuses a field, after the password check; `clear` selects its text so that what comes next replaces it. */
-  private async focusField(ref: unknown, clear: boolean): Promise<string> {
-    if (ref === undefined) {
-      const focused = await this.evaluate<{ password: boolean; url: string } | null>(FOCUSED);
-      CdpTab.secure(focused);
-      await this.usable(focused?.url ?? '', 'the focused element');
-      if (clear) await this.evaluate('document.activeElement && document.activeElement.select ? document.activeElement.select() : document.execCommand("selectAll")');
-      return 'the focused element';
-    }
-    const r = this.refNode(ref);
-    const field = await this.callOn<{ password: boolean; url: string }>(r.node, FIELD);
-    CdpTab.secure(field);
-    await this.usable(field.url, r.label);
-    await this.send('DOM.scrollIntoViewIfNeeded', { backendNodeId: r.node });
-    await this.send('DOM.focus', { backendNodeId: r.node });
-    if (clear) await this.callOn(r.node, SELECT_ALL);
-    return r.label;
-  }
-
-  async type(a: Record<string, unknown>): Promise<string> {
-    this.noDialog();
-    const value = text(a['text']);
-    const label = await this.focusField(a['ref'], a['clear'] === true);
-    if (a['clear'] === true && value === '') await this.keys('Backspace');
-    if (a['slowly'] === true) {
-      for (const ch of value) {
-        if (ch === '\n') await this.keys('Enter');
-        else await this.keys(ch === ' ' ? ' ' : ch);
-      }
-    } else if (value !== '') {
-      await this.send('Input.insertText', { text: value });
-    }
-    if (a['submit'] === true) await this.keys('Enter');
-    return `Typed ${[...value].length} characters into ${label}${a['submit'] === true ? ' and pressed Enter' : ''}.`;
-  }
-
-  async fillForm(a: Record<string, unknown>): Promise<string> {
-    this.noDialog();
-    const out: string[] = [];
-    for (const f of (Array.isArray(a['fields']) ? a['fields'] : []) as { ref?: unknown; value?: unknown }[]) {
-      const value = text(f.value);
-      try {
-        const r = this.refNode(f.ref);
-        const kind = await this.callOn<string>(r.node, KIND);
-        if (kind === 'select') {
-          await this.usable(await this.contentOf(r.node), r.label);
-          if (!(await this.callOn<boolean>(r.node, SELECT, [value]))) throw new ToolError('not_found', `no option ${quoted(value)}`);
-          out.push(`- ${r.label}: chose ${quoted(value)}`);
-        } else if (kind === 'check') {
-          const want = value === 'true';
-          if ((await this.callOn<boolean>(r.node, CHECKED)) !== want) await this.click({ ref: f.ref });
-          out.push(`- ${r.label}: ${want ? 'checked' : 'not checked'}`);
-        } else if (kind === 'file') {
-          throw new ToolError('not_found', 'a file input: use browser_file_upload');
-        } else {
-          await this.focusField(f.ref, true);
-          if (value === '') await this.keys('Backspace');
-          else await this.send('Input.insertText', { text: value });
-          out.push(`- ${r.label}: filled`);
-        }
-      } catch (e) {
-        if (e instanceof ToolError && e.code === 'secure_field') throw e;
-        out.push(`- ${text(f.ref)}: ${e instanceof ToolError ? `${e.code}: ${e.message}` : 'failed'}`);
-      }
-    }
-    return out.join('\n');
   }
 
   async waitFor(a: Record<string, unknown>): Promise<string> {
@@ -1272,23 +1188,25 @@ export class CdpTab {
 
   // ── Helpers ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-  private async evaluate<T>(expression: string): Promise<T> {
+  protected async evaluate<T>(expression: string, contextId?: number): Promise<T> {
     const answer = await this.send<{ result: { value?: T }; exceptionDetails?: { text?: string } }>('Runtime.evaluate',
-      { expression, returnByValue: true });
+      { expression, returnByValue: true, ...(contextId === undefined ? {} : { contextId }) });
     if (answer.exceptionDetails) throw new ToolError('not_found', clean(answer.exceptionDetails.text ?? 'The page refused.', 300));
     return answer.result.value as T;
   }
 
-  private async resolve(node: number): Promise<string> {
-    const { object } = await this.send<{ object: { objectId?: string } }>('DOM.resolveNode', { backendNodeId: node });
+  /** The element as a function can use it. */
+  protected async resolve(node: number, options: Record<string, unknown> = {}): Promise<string> {
+    const { object } = await this.send<{ object: { objectId?: string } }>('DOM.resolveNode', { backendNodeId: node, ...options });
     if (!object.objectId) throw new ToolError('stale_ref', 'That element is gone from the page. Take a new snapshot.');
     return object.objectId;
   }
 
-  private async callOn<T>(node: number, fn: string, args: unknown[] = []): Promise<T> {
+  /** With `userGesture` the page takes the call for something that a user did, as it does with a click or a key. */
+  protected async callOn<T>(node: number, fn: string, args: unknown[] = [], userGesture = false): Promise<T> {
     const objectId = await this.resolve(node);
     const answer = await this.send<{ result: { value?: T }; exceptionDetails?: { text?: string } }>('Runtime.callFunctionOn',
-      { objectId, functionDeclaration: fn, arguments: args.map((value) => ({ value })), returnByValue: true });
+      { objectId, functionDeclaration: fn, arguments: args.map((value) => ({ value })), returnByValue: true, userGesture });
     if (answer.exceptionDetails) throw new ToolError('not_found', clean(answer.exceptionDetails.text ?? 'The page refused.', 300));
     return answer.result.value as T;
   }

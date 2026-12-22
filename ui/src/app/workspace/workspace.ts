@@ -1,4 +1,4 @@
-import { DatePipe, NgTemplateOutlet } from '@angular/common';
+import { NgTemplateOutlet } from '@angular/common';
 import {
   afterEveryRender,
   afterNextRender,
@@ -15,14 +15,18 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import type { AgentModelOption } from '../pages/task/task.data';
+import { Announcer } from '../kit/announcer';
+import { besideDialog } from '../kit/dialog';
 import { GwSidebarToggle } from '../kit/sidebar';
 import { GwMenu, GwMenuTrigger } from '../kit/menu';
 import { MenuService } from '../kit/menu.service';
 import { GwIcon } from '../kit/icons';
 import { ThemeService, GwThemeControl } from '../kit/theme';
+import { GwToasts, Toasts } from '../kit/toast';
 import { cursorModelLabel, cursorModelOption, savedEffort } from '../pages/task/cursor-model';
 import { type EffortChoice, GwModelPicker } from '../pages/task/model-picker';
 import { NewTicket, type CreatedTicket, type TicketOrigin } from './tickets/new-ticket';
+import { initials } from './tickets/ticket-icons';
 import { Tasks, Ticket, TicketSettings, TicketsStore, type Issue } from './tickets/tickets';
 import { AccessBanner, WebPeek, WorkspaceBrowser, BrowserSettings } from './browser/browser';
 import { AddContext } from './add-context';
@@ -38,7 +42,6 @@ import { RunDetails, type RunRepository } from './run-details';
 import { RunRepos, repositoriesOf } from './run-repos';
 import { DiffStats, ReviewActions, RunDialogs, revisionsOf, type ReviewStep } from './run-review';
 import { RunReviews, type Environment } from './run-reviews';
-import { RunUsage } from './run-usage';
 import {
   active,
   briefOf,
@@ -53,6 +56,14 @@ import {
 } from './run-view';
 import { TaskPicker } from './task-picker';
 import { WorkspaceUpgrade } from './upgrade';
+import { answering, sharesOf } from './usage/usage';
+import { RunUsage } from './usage/run-usage';
+import { UsageDialog } from './usage/usage-dialog';
+import { UsagePage } from './usage/usage-page';
+import { Chats } from './work/chats';
+import { ProjectForm } from './work/project-form';
+import { ProjectPage } from './work/project-page';
+import { RecentWork } from './work/recent-work';
 import {
   blank,
   navigation,
@@ -74,10 +85,20 @@ import {
   type Thread,
 } from './model';
 
+/** The pages with a name of their own. Projects, tasks and chats have the name of what they show. */
+const titles: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(navigation.map(([page, name]) => [page, name])),
+  welcome: 'Welcome',
+  grai: 'GRAI',
+  settings: 'Settings',
+  usage: 'Usage & limits',
+};
 const NO_EFFORTS: readonly string[] = [];
 const NO_MODELS: readonly AgentModelOption[] = [];
 const MODEL_TTL_MS = 60 * 60_000;
 const MODEL_REFRESH_AFTER_MS = MODEL_TTL_MS - 5 * 60_000;
+/** What a plan has left is asked for again after this time, when the person comes back to it. */
+const USAGE_TTL_MS = 10 * 60_000;
 
 function modelAge(app: Agent) {
   const now = Date.now();
@@ -116,6 +137,10 @@ function remembered<T>() {
 const TASK = 'task/';
 /** Conversations stay in memory, so going back to a run shows it at once. */
 const THREADS = 12;
+/** The sidebar lists this many tasks and chats under Recent. */
+const RECENT = 6;
+/** The search is the one window that says nothing about an error, and the one that its own shortcut closes. */
+const SEARCH = 'Search workspace';
 const permissions = [
   ['manual', 'Manual'],
   ['auto', 'Auto'],
@@ -135,8 +160,11 @@ const modeRows = () => permissions.map(([id, label]) => ({ id, label, key: Symbo
     GwMenu,
     GwMenuTrigger,
     GwModelPicker,
+    GwToasts,
     GraiConsole,
     Loading,
+    ProjectForm,
+    ProjectPage,
     ProjectPicker,
     Questions,
     ReviewActions,
@@ -151,9 +179,12 @@ const modeRows = () => permissions.map(([id, label]) => ({ id, label, key: Symbo
     WebPeek,
     WorkspaceBrowser,
     WorkspaceUpgrade,
+    UsageDialog,
+    UsagePage,
     BrowserSettings,
+    Chats,
+    RecentWork,
     FormsModule,
-    DatePipe,
     NgTemplateOutlet,
     GwSidebarToggle,
     GwIcon,
@@ -187,8 +218,9 @@ export class Workspace {
   readonly plural = plural;
   readonly fileIcon = fileIcon;
   readonly encode = encodeURIComponent;
-  readonly filters = ['All', 'Needs you', 'Running', 'In review'];
   readonly reviews = inject(RunReviews);
+  private readonly toasts = inject(Toasts);
+  private readonly announcer = inject(Announcer);
   private readonly injector = inject(Injector);
   private readonly taskPage = viewChild(Ticket);
   private readonly dialogs = viewChild(RunDialogs);
@@ -200,8 +232,6 @@ export class Workspace {
   /** The open tab of a task: `issue`, `new`, or the id of a run. */
   tab = '';
   path = '';
-  filter = 'All';
-  search = '';
   error = '';
   busy = false;
   /** The draft whose message is on its way. The person can open another conversation meanwhile. */
@@ -225,7 +255,11 @@ export class Workspace {
   draftID = 'launch';
   files: Attachment[] = [];
   choosing = false;
+  /** What the person opened last. The core keeps these ids for the next start, each write after the one before. */
   history: string[] = [];
+  private recalled = Promise.resolve();
+  /** Tasks in Recent that the lists leave out, once they were asked for. */
+  private readonly recalling = new Set<string>();
   panel = false;
   /** The person has opened or closed Details on this page. Until then it follows the run. */
   private panelAsked = false;
@@ -241,8 +275,16 @@ export class Workspace {
   dialog = '';
   query = '';
   index = 0;
-  editing?: Project;
-  names: Record<string, string> = {};
+  /** Where the pointer last was over the results of the search. */
+  private pointer = '';
+  /** The error of the last reading. It goes with the next one that succeeds. */
+  private unread = '';
+  /** The run whose usage is on screen. */
+  usageOf = '';
+  /** When the usage page, or the account of a run, last asked what is left. */
+  private readonly usageAsked = new Map<string, number>();
+  /** The window for a project, while it is open. A new project comes without one. */
+  editing?: { readonly project?: Project };
   selections: Selection[] = [];
   /** The repositories that the person set for an unsent run, until it starts. */
   private readonly setups = new Map<string, { readonly project: string; readonly rows: readonly Selection[] }>();
@@ -262,11 +304,14 @@ export class Workspace {
   private readonly repositoriesOnce = remembered<readonly RunRepository[]>();
   private readonly workBranchOnce = remembered<string>();
   private readonly changedFilesOnce = remembered<ChangedFile[]>();
+  private readonly placesOnce = remembered<(readonly [path: string, name: string, icon: string, hint: string])[]>();
   private readonly threads = new Map<string, Thread>();
   /** The run opened last for each task. */
   lastRun: ReadonlyMap<string, string> = new Map();
   /** Unsent messages whose project the person picked. */
   private readonly chosen = new Set<string>();
+  /** Where the person opened a ticket, when that was the page of a project. */
+  private readonly origins = new Map<string, string>();
   /** The tab whose message box takes the focus: a new run, or a run that has just started. */
   private arriving = '';
   private failedWrites = new Set<string>();
@@ -322,8 +367,25 @@ export class Workspace {
       this.tickets.detail(this.id);
       untracked(() => {
         this.followTicket();
-        if (this.page === 'task') document.title = this.title() + ' · GateRook';
+        if (this.page === 'task') this.entitle();
       });
+    });
+    effect(() => {
+      if (this.tickets.ready() && !this.tickets.busy()) untracked(() => this.recallTasks());
+    });
+    // A held Enter key must not answer what it has just opened. In a text it adds lines.
+    const held = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || !e.repeat || (e.target as Element | null)?.closest?.('textarea,[contenteditable]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    document.addEventListener('keydown', held, true);
+    // A connected or disconnected account changes whose workspace this is. The first list comes with the start.
+    let listed = false;
+    effect(() => {
+      this.tickets.bindings();
+      if (listed) untracked(() => void this.poll());
+      listed = this.tickets.ready();
     });
     void this.boot();
     const refresh = window.setInterval(() => {
@@ -336,10 +398,12 @@ export class Workspace {
       window.clearInterval(refresh);
       window.clearInterval(status);
       window.clearTimeout(this.timer);
+      document.removeEventListener('keydown', held, true);
       room?.disconnect();
     });
   }
   private async boot() {
+    this.recalled = this.recall();
     await this.attempt(async () => {
       await this.reload(true);
       for (const id of appCatalog) void this.discoverApp(id);
@@ -391,13 +455,25 @@ export class Workspace {
       if (!this.state.connected[id]) this.startupModels.delete(id);
     }
     this.matchRun();
+    if (this.page) this.entitle();
     this.change.markForCheck();
   }
   private scanAgain = false;
   private discovery?: Promise<void>;
   private readonly checkingApps = new Map<string, symbol>();
+  /** What the last scan by hand has brought, next to the counts of apps. */
+  scanResult = '';
   get scanning() {
     return this.checkingApps.size > 0 || !!this.discovery;
+  }
+  async rescan() {
+    if (this.scanning) return;
+    const before = this.found;
+    this.scanResult = '';
+    await this.scan();
+    const added = this.found - before;
+    if (!this.scanFailed) this.scanResult = added > 0 ? ` · ${added} newly found` : ' · Scan complete';
+    this.change.markForCheck();
   }
   private async discoverApp(id: string) {
     const check = Symbol(id);
@@ -529,6 +605,7 @@ export class Workspace {
     void this.probe('resume');
     // A pull request can be merged or closed on GitHub in the meantime.
     if (this.run) void this.reviews.readPulls(this.run, 30_000);
+    this.renewUsage();
   }
   async probe(reason: 'initial' | 'resume' | 'background' | 'retry' = 'retry') {
     if (this.checkingHub) return;
@@ -547,9 +624,12 @@ export class Workspace {
     }
     this.checkingHub = false;
     this.connecting = false;
+    if (reason === 'retry' && this.hub.state === 'ready') this.announcer.announce('GRAI CLI ready');
     this.change.markForCheck();
   }
   indexFolder = '';
+  /** Reading the file names of a large repository takes a moment. */
+  indexing = false;
   indexMatches: string[] = [];
   indexResults = false;
   private searchGeneration = 0;
@@ -558,8 +638,10 @@ export class Workspace {
     if (this.hub.state === 'ready') return 'GRAI';
     return this.hub.state === 'authorization' ? 'GRAI access' : 'GRAI offline';
   }
+  /** The repositories of all projects. Several projects can share one. */
   get folders() {
-    return Object.keys(this.state?.folders ?? {});
+    const { projects = [], folders = {} } = this.state ?? {};
+    return [...new Set(projects.flatMap((p) => p.folders))].filter((id) => Object.hasOwn(folders, id));
   }
   openIndex(id: string) {
     this.indexFolder = id;
@@ -568,14 +650,21 @@ export class Workspace {
     this.searchGeneration++;
     this.open('Repository indexing');
   }
-  toggleIndex(enable: boolean) {
+  async toggleIndex(enable: boolean) {
     const id = this.indexFolder;
+    if (this.indexing) return;
+    this.indexing = true;
     this.searchGeneration++;
+    this.query = '';
     this.indexMatches = [];
     this.indexResults = false;
-    void this.attempt(async () => {
-      await request('repository.index', { id, enabled: enable });
-      await this.reload();
+    await this.attempt(async () => {
+      try {
+        await request('repository.index', { id, enabled: enable });
+        await this.reload();
+      } finally {
+        this.indexing = false;
+      }
     });
   }
   async findNames() {
@@ -612,6 +701,12 @@ export class Workspace {
   get disconnected() {
     return this.scanning ? undefined : this.detected.find((a) => a.id === this.draft.agent);
   }
+  /** The app that the next message is for, when it is gone from this computer. */
+  get missing() {
+    const { agent } = this.draft;
+    if (!agent || this.scanning || this.scanFailed || !this.found) return '';
+    return this.apps.some((a) => a.id === agent && a.installed) ? '' : agent;
+  }
   canConnect(a: Agent) {
     return a.installed && !a.runnerIssue && (a.id === 'codex' || (a.desktop && a.runner)) &&
       (a.canSignIn || (a.ready && (a.id === 'codex' || !!a.account)));
@@ -628,6 +723,27 @@ export class Workspace {
   }
   switchLabel(other: Agent) {
     return other.ready ? 'Switch to ' + other.account : 'Sign in with another account';
+  }
+  /** The account of an app, and what to repair before a run can use it. */
+  appDetails(a: Agent) {
+    if (!a.installed) return ['Select a local installation'];
+    if (a.canSignIn) return ['Sign in to start using this app.'];
+    const { account = '', reason = '' } = a;
+    const separate = a.extra || this.alternate(a);
+    const signedIn = a.local ? 'Signed in locally as ' + account
+      : separate ? 'Separate account · ' + account : account + ' account';
+    return [a.ready && account ? signedIn : '', reason].filter(Boolean);
+  }
+  /** The app that the open window asks about. */
+  leaving?: Agent;
+  askDisconnect(a: Agent) {
+    if (this.appActions.has(a.id)) return;
+    this.leaving = a;
+    this.open('Disconnect app');
+  }
+  /** Disconnecting ends the turns that an app is working on, also those that wait for an answer. */
+  workingRuns(a: Agent) {
+    return this.list.filter((r) => r.agent === a.id && (r.status === 'Running' || r.status === 'Needs you')).length;
   }
   connectFromPicker(a: Agent) {
     if (!this.canConnect(a) || this.linked(a) || this.appActions.has(a.id)) return;
@@ -648,7 +764,7 @@ export class Workspace {
   async manageApp(
     app: Agent,
     action: 'connect' | 'switch' | 'disconnect' | 'install' | 'locate' | 'cancel',
-    connected = (previousApp?: string) => this.chooseApp(app.id, previousApp),
+    connected = (previousApp?: string) => this.joined(app.id, previousApp),
   ) {
     const id = app.id;
     const pending = this.appActions.get(id);
@@ -684,6 +800,7 @@ export class Workspace {
       if (this.pickerTarget === id) this.pickerTarget = '';
     }
     const connecting = action === 'connect' || action === 'switch';
+    this.scanResult = '';
     // A late browser callback must not replace a newer choice or a different draft.
     const choice = connecting ? ++this.selection : this.selection;
     const draft = this.draft;
@@ -700,11 +817,22 @@ export class Workspace {
       this.appErrors.delete(id);
       this.change.markForCheck();
       await this.reload();
-      if (!connecting || !this.applyConnected(app, target, result)) {
+      if (action === 'disconnect') {
+        // The row stays as it is without the connection, so no app has to start for it.
+        this.apps = this.apps.map((row) => row.id !== id ? row
+          : { ...row, connected: false, reconnect: false, reason: row.reconnect ? '' : row.reason });
+        this.checkingApps.delete(id);
+        // A scan under way started with the old connection.
+        if (this.discovery) void this.scan();
+        this.toasts.report(app.name + ' disconnected');
+      } else if (!connecting || !this.applyConnected(app, target, result)) {
         await this.scan();
       } else if (operation.signIn && typeof result === 'object' && result.connected && !result.alternate) {
         // The first workspace sign-in can make a second account available.
         void this.discoverApp(id);
+      }
+      if (connecting && !operation.cancelling && this.available.some((a) => a.id === id)) {
+        this.toasts.report(app.name + ' connected');
       }
       if (choice === this.selection && this.draft === draft && !operation.cancelling) {
         if (action === 'connect') connected(previousApp);
@@ -716,6 +844,8 @@ export class Workspace {
     } catch (error) {
       if (!operation.cancelling && this.appActions.get(id) === operation) {
         const code = error instanceof Error && 'code' in error ? error.code : undefined;
+        // Closing a system window is an answer, not a problem.
+        if (code === 'CANCELLED') return;
         let message = error instanceof Error ? error.message : 'Try again.';
         if (connecting && operation.action !== 'refresh' && code === 'STALE') {
           operation.action = 'refresh';
@@ -783,9 +913,14 @@ export class Workspace {
     if (a.canSignIn) return 'Sign in';
     return a.reconnect ? 'Reconnect' : a.local ? 'Use account' : 'Connect';
   }
-  appLabel(id: string) {
-    const a = this.apps.find((app) => app.id === id);
-    return a?.runner && a.id !== 'codex' ? a.name + ' · ' + a.runner : a?.name || id;
+  /**
+   * An app connected at the message box answers there. One connected in Settings takes only a draft that has nothing in
+   * it and no app of its own, so a message never moves to another app by itself.
+   */
+  private joined(id: string, previousApp?: string) {
+    const { draft } = this;
+    const empty = !draft.text.trim() && !draft.ticket && !this.files.length;
+    if (this.pickerTarget === id || (!previousApp && empty)) this.chooseApp(id, previousApp);
   }
   chooseApp(id: string, previousApp = this.app?.id) {
     const app = this.available.find((a) => a.id === id);
@@ -853,14 +988,15 @@ export class Workspace {
     if (app.id !== 'cursor' || !model || app.models?.includes(model)) return model;
     return cursorModelOption(model, this.modelOptions(app))?.id ?? model;
   }
-  runModelLabel(run: Run) {
-    const app = this.apps.find(a => a.id === run.agent);
-    const model = run.model || app?.defaultModel;
+  /** The name of a model, as its app shows it. Without a model it is the default one. */
+  readonly modelLabel = (agent: string, chosen: string) => {
+    const app = this.apps.find(a => a.id === agent);
+    const model = chosen || app?.defaultModel;
     if (!model) return 'Default model';
     const id = app ? this.offeredModel(app, model) : model;
     const label = app && this.modelOptions(app).find(option => option.id === id)?.label;
-    return run.agent === 'cursor' ? cursorModelLabel(id, label) : label || id;
-  }
+    return agent === 'cursor' ? cursorModelLabel(id, label) : label || id;
+  };
   chooseModel(app: Agent, model: string, effort: string) {
     if (model && modelAge(app) >= MODEL_TTL_MS) return;
     const id = this.offeredModel(app, model);
@@ -980,8 +1116,36 @@ export class Workspace {
       }
     });
   }
-  total(agent: string) {
-    return this.list.reduce((sum, r) => sum + (r.agent === agent ? r.tokens : 0) + (r.earlier?.[agent] ?? 0), 0);
+  /** The account that answers the next message of a run. */
+  accountOf(run: Run) {
+    const { account } = answering(run);
+    return this.state?.accounts?.find((a) => a.id === account);
+  }
+  /** The run whose usage is on screen, with the numbers that have come since. */
+  get measured() {
+    return this.usageOf ? this.state?.runs.find((r) => r.id === this.usageOf) : undefined;
+  }
+  showUsage(run: Run) {
+    this.usageOf = run.id;
+    void this.refreshUsage(run.shares ? '' : answering(run).agent);
+  }
+  /** Asks the connected accounts, or the one of an app, what is left of their plans. */
+  private async refreshUsage(id = '') {
+    try {
+      if (await request<boolean>('usage.refresh', id ? { id } : {})) await this.reload();
+    } catch {
+      // The numbers on screen say how old they are.
+    }
+  }
+  /** Every reading starts the app of the account, so what the person comes back to can be some minutes old. */
+  private renewUsage(opened = false) {
+    const { page, run } = this;
+    const account = run && this.accountOf(run);
+    const key = page === 'usage' ? page : account?.connected ? account.id : '';
+    const age = Date.now() - (this.usageAsked.get(key) ?? 0);
+    if (!key || (age < USAGE_TTL_MS && !(opened && key === page))) return;
+    this.usageAsked.set(key, Date.now());
+    void this.refreshUsage(account?.agent);
   }
   get found() {
     return this.apps.filter((a) => a.installed).length;
@@ -1022,7 +1186,7 @@ export class Workspace {
     return preview && modelAge(preview) < MODEL_TTL_MS ? preview : undefined;
   }
   get project() {
-    return this.state?.projects.find((p) => p.id === this.id);
+    return this.page === 'project' ? this.state?.projects.find((p) => p.id === this.id) : undefined;
   }
   get selected() {
     return this.state?.projects.find((p) => p.id === this.draft.project);
@@ -1045,18 +1209,32 @@ export class Workspace {
     return this.known(this.run?.linked ?? '');
   }
   private known(id: string) {
-    return this.tickets.issues().find((i) => i.id === id) ?? this.tickets.detail(id);
+    return this.tickets.known(id);
   }
   get list() {
     return [...(this.state?.runs ?? [])].sort((a, b) => b.updated.localeCompare(a.updated));
   }
+  /** The tasks that wait for the person. Each is there once and leads to its latest run that asks. */
   get waiting() {
-    return this.list.filter(
-      (r) => r.status === 'Needs you' && (!r.ticket || this.tickets.issues().some((i) => i.id === r.ticket)),
-    );
+    const runs = new Map<string, Run>();
+    for (const run of this.list) {
+      const { ticket } = run;
+      // A ticket out of reach has no page. One that is only not in the lists yet has.
+      if (ticket && run.status === 'Needs you' && !runs.has(ticket) && this.tickets.allows(ticket)) runs.set(ticket, run);
+    }
+    return Array.from(runs.values(), (run) => {
+      const { key, title } = this.known(run.ticket) ?? splitTitle(run.title);
+      return { path: runPath(run), title: [key, title].filter(Boolean).join(' · ') };
+    });
   }
-  get attention() {
-    return new Set(this.waiting.map((r) => r.ticket).filter(Boolean)).size;
+  /** Whose workspace this is. Without a connected ticket system nobody has a name yet. */
+  get person() {
+    const { identity } = this.state ?? {};
+    return identity ?? { name: 'Local workspace', workspace: 'This computer', account: 'Current operating system user' };
+  }
+  get letters() {
+    const { identity } = this.state ?? {};
+    return identity ? initials(identity.name.replace('@', '')) : 'GR';
   }
   get recent() {
     const chats = this.list.filter((r) => !r.ticket);
@@ -1081,18 +1259,37 @@ export class Workspace {
         const r = chats.find((c) => c.id === id);
         return r ? [{ id, ticket: '', title: r.title, href: '#chat/' + id }] : [];
       })
-      .slice(0, 6);
+      .slice(0, RECENT);
   }
-  get visible() {
-    return this.list
-      .filter(
-        (r) =>
-          (this.page !== 'project' || r.project === this.id) &&
-          (this.page !== 'chats' || !r.ticket) &&
-          (this.filter === 'All' || r.status === this.filter) &&
-          this.matches(r.title, this.search),
-      )
-      .slice(0, this.page === 'home' ? 5 : undefined);
+  /** What the person opened before the last restart. */
+  private async recall() {
+    try {
+      const saved = await request<unknown>('preferences.get', { id: 'recent' });
+      if (!Array.isArray(saved)) return;
+      const ids = saved.filter((id): id is string => typeof id === 'string' && !!id);
+      this.history = [...new Set([...this.history, ...ids])].slice(0, RECENT);
+      if (this.tickets.ready() && !this.tickets.busy()) this.recallTasks();
+      this.change.markForCheck();
+    } catch {
+      // Recent starts with what the person opens now.
+    }
+  }
+  /** The lists leave out older tasks, so those under Recent come one by one. */
+  private recallTasks() {
+    for (const entry of this.history) {
+      const ticket = entry.startsWith(TASK) ? entry.slice(TASK.length) : '';
+      if (!ticket || this.recalling.has(ticket) || this.known(ticket) || !this.tickets.binding(ticket)) continue;
+      this.recalling.add(ticket);
+      void this.readTicket(ticket);
+    }
+  }
+  private remember(entry: string) {
+    const next = [entry, ...this.history.filter((id) => id !== entry)].slice(0, RECENT);
+    if (next.length === this.history.length && next.every((id, i) => id === this.history[i])) return;
+    this.history = next;
+    this.recalled = this.recalled
+      .then(async () => void (await request('preferences.save', { id: 'recent', value: this.history })))
+      .catch(() => undefined);
   }
   /** The runs of the task on screen, in the order they started. */
   get ticketRuns() {
@@ -1124,27 +1321,6 @@ export class Workspace {
   get github() {
     return this.tickets.bindings().some((b) => b.provider === 'github' && !b.pending && b.scopes.length > 0);
   }
-  get scopes() {
-    return this.tickets.bindings().flatMap((b) => b.scopes.map((scope) => b.provider + ':' + scope));
-  }
-  get suggestions() {
-    return this.tickets
-      .issues()
-      .filter(
-        (i) =>
-          this.project &&
-          !this.state?.assignments[i.id] &&
-          relevant(i, this.project) &&
-          this.matches(i.key + ' ' + i.title, this.search),
-      );
-  }
-  get assigned() {
-    return this.tickets
-      .issues()
-      .filter(
-        (i) => this.state?.assignments[i.id] === this.id && this.matches(i.key + ' ' + i.title, this.search),
-      );
-  }
   readonly active = active;
   matches(str: string, query: string) {
     return str.toLowerCase().includes(query.trim().toLowerCase());
@@ -1172,16 +1348,21 @@ export class Workspace {
   route() {
     if (!this.state) return;
     this.close();
+    // An error is about the page where it happened.
+    this.error = '';
     this.attaching = false;
     this.creating = undefined;
+    this.usageOf = '';
     this.panel = false;
     this.panelAsked = false;
     this.browserAsked = false;
     this.choosing = false;
-    this.search = '';
-    this.filter = 'All';
-    if (['chat', 'new', 'home'].includes(this.page) || (this.page === 'task' && this.tab !== 'issue'))
-      this.returnTo = '#' + this.path;
+    const last = { path: this.path, page: this.page };
+    const from = this.page === 'project' ? this.id : '';
+    const before = this.id;
+    // Settings leads back to the conversation that the person came from. Its own tabs change nothing.
+    const talking = ['chat', 'new', 'home'].includes(this.page) || (this.page === 'task' && this.tab !== 'issue');
+    if (this.page !== 'settings') this.returnTo = talking ? '#' + this.path : '';
     const decode = (part = '') => {
       try {
         return decodeURIComponent(part);
@@ -1190,6 +1371,7 @@ export class Workspace {
       }
     };
     this.path = location.hash.slice(1) || 'home';
+    this.scanResult = '';
     const [page, id, tab] = this.path.split('/');
     this.page = page;
     this.id = decode(id);
@@ -1204,9 +1386,10 @@ export class Workspace {
       // The address always names the run, so the desktop knows whose browser may open.
       this.path = TASK + encodeURIComponent(this.id) + '/' + this.tab;
       if (location.hash !== '#' + this.path) history.replaceState(history.state, '', '#' + this.path);
+      if (this.id !== before) this.origins.set(this.id, from);
       if (this.run) this.lastRun = new Map(this.lastRun).set(this.id, this.run.id);
       this.panel = !!this.run && wide();
-    }
+    } else this.redirect();
     this.thread = this.run && this.threads.get(this.run.id);
     this.showSubagents();
     this.threadFailed = '';
@@ -1217,18 +1400,30 @@ export class Workspace {
       });
     }
     this.useDraft(this.run?.id ?? (this.tab === 'new' ? TASK + this.id : 'launch'));
-    if (this.page === 'task' || this.run) {
-      const entry = this.page === 'task' ? TASK + this.id : this.id;
-      this.history = [entry, ...this.history.filter((id) => id !== entry)].slice(0, 6);
-    }
+    this.followTicket();
+    if (this.page === 'task' || this.run) this.remember(this.page === 'task' ? TASK + this.id : this.id);
     if (this.run) {
       this.toEnd();
       void this.poll();
     }
-    document.title = this.title() + ' · GateRook';
-    if (page === 'new' || (this.arriving && [this.tab, this.id].includes(this.arriving))) this.focus();
+    this.renewUsage(this.page !== last.page);
+    this.entitle();
+    if (this.page === 'new' || (this.arriving && [this.tab, this.id].includes(this.arriving))) this.focus();
+    else if (last.path && (this.page !== last.page || this.id !== before)) this.land(this.page === last.page);
     this.arriving = '';
     document.querySelector('main')?.scrollTo?.(0, 0);
+    if (this.page === 'settings') this.showTab();
+  }
+  /** An address that leads nowhere, such as that of a removed project, opens the closest page there is. */
+  private redirect() {
+    const sections = [...this.settings.map(([path]) => path), 'usage', 'usage/runs'];
+    let path = this.path;
+    if (this.page === 'project' ? !this.project : this.page === 'chat' ? !this.run : !titles[this.page]) path = 'home';
+    else if (['settings', 'usage'].includes(this.page) && !sections.includes(path)) path = this.page;
+    if (path === this.path) return;
+    this.path = path;
+    [this.page, this.id = ''] = path.split('/');
+    history.replaceState(history.state, '', '#' + path);
   }
   /** Shows the latest messages of a run. */
   toEnd() {
@@ -1266,14 +1461,14 @@ export class Workspace {
       ...(this.state?.connected[agent] ? { agent, model, effort, fast, ultra } : {}),
     };
   }
+  /** The project of a ticket, or the one that the person opened it from when it fits there. */
   private projectFor(ticket: string) {
-    const picked = this.chosen.has('launch') ? this.drafts.get('launch')?.project : '';
     return resolveProject(
       this.known(ticket),
       this.state?.projects ?? [],
       this.state?.folders ?? {},
       this.state?.assignments[ticket],
-      picked,
+      this.origins.get(ticket),
     );
   }
   /** An unsent run follows the project of its ticket until the person picks one. */
@@ -1291,7 +1486,8 @@ export class Workspace {
     const task = id.startsWith(TASK) ? id.slice(TASK.length) : '';
     const saved = this.drafts.get(id) ?? this.state?.drafts[id];
     if (task && saved && !this.drafts.has(id) && saved.project !== UNDECIDED) this.chosen.add(id);
-    this.draft = saved ?? (task ? this.prepared(task) : blank());
+    if (id === 'launch') this.draft = this.drafts.get(id) ?? this.launch(saved);
+    else this.draft = saved ?? (task ? this.prepared(task) : blank());
     this.matchRun();
     this.drafts.set(id, this.draft);
     this.files = this.attachments.get(id) ?? [];
@@ -1299,7 +1495,12 @@ export class Workspace {
     this.branchEpoch++;
     this.selections = [];
     this.branches = undefined;
-    if (this.selected && !this.run && this.tab !== 'issue') void this.loadBranches();
+    if (this.messaging) void this.loadBranches();
+  }
+  /** An unsent chat begins in the first project. One with anything in it stays as it was. */
+  private launch(saved = blank()): Draft {
+    if (saved.text || saved.ticket || saved.project) return saved;
+    return { ...saved, project: this.state?.projects[0]?.id ?? '' };
   }
   /** The next message of a run goes out with the settings that the run has now. */
   private matchRun() {
@@ -1334,6 +1535,22 @@ export class Workspace {
   focus() {
     window.setTimeout(() => document.querySelector<HTMLTextAreaElement>('#prompt')?.focus());
   }
+  /** The keyboard goes on from the page that has just opened, or from the tab chosen on it. */
+  private land(within: boolean) {
+    const target =
+      within && ['settings', 'usage'].includes(this.page) ? '#main [role=tab][aria-selected=true]' : '#main';
+    afterNextRender(() => document.querySelector<HTMLElement>(target)?.focus({ preventScroll: true }), {
+      injector: this.injector,
+    });
+    this.change.markForCheck();
+  }
+  /** The tabs scroll sideways in a narrow window. */
+  private showTab() {
+    const tab = '.studio-settings [aria-selected=true]';
+    afterNextRender(() => document.querySelector(tab)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }), {
+      injector: this.injector,
+    });
+  }
   append(str: string) {
     this.draft.text += (this.draft.text ? '\n' : '') + str;
     // A browser that covers the conversation gives it back.
@@ -1355,11 +1572,19 @@ export class Workspace {
     return this.queued;
   }
   private async read() {
-    const id = this.run?.id;
+    const { id } = this.run ?? {};
+    // The state on screen. Another action can have read a newer one already.
+    const { status: before, agent: worker } = (this.thread?.run.id === id && this.thread?.run) || { status: '', agent: '' };
     try {
       await this.reload();
+      if (this.unread && this.error === this.unread) this.error = '';
+      this.unread = '';
       const run = this.run;
       if (id && run?.id === id) {
+        // Some providers price a conversation only after the turn.
+        const used = sharesOf(run).filter((s) => s.agent === worker).at(-1);
+        if (before === 'Running' && run.status !== before && used?.tokens && (!used.cost || used.cost.partial))
+          void this.refreshUsage(worker);
         if (this.thread?.run.revision !== run.revision) {
           const t = await request<Thread>('run.items', { id });
           this.keepThread(t);
@@ -1372,20 +1597,32 @@ export class Workspace {
           }
         }
         // Each part of an answer raises the revision, so both wait for the end of the turn.
-        if (run.status !== 'Running' && run.checkouts?.length) {
-          void this.reviews.load(run).then((fresh) => {
+        const over = run.status !== 'Running';
+        const review = over && run.checkouts?.length ? this.reviews.load(run) : undefined;
+        if (review) {
+          void review.then((fresh) => {
             if (fresh && id === this.run?.id) this.follow();
           });
           void this.reviews.readPulls(run);
         }
+        if (over && before === 'Running') void this.tell(run, review);
       }
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Unavailable. Try again.';
       if (id && id === this.run?.id && !this.thread) this.threadFailed = message;
-      else this.error = message;
+      else this.error = this.unread = message;
     } finally {
       this.change.markForCheck();
     }
+  }
+  /** What a person hears who does not see that the agent has stopped working. */
+  private async tell(run: Run, review?: Promise<unknown>) {
+    await review;
+    if (run.id !== this.run?.id) return;
+    const done = finished(run);
+    const changed = done && this.reviews.repos(run).some((r) => r.files.length);
+    const news = run.status === 'Needs you' ? 'needs your answer.' : done ? 'has finished.' : 'has stopped.';
+    this.announcer.announce(`${agentName(run.agent)} ${news}${changed ? ' Changes are ready for review.' : ''}`);
   }
   private keepThread(t: Thread) {
     this.threads.delete(t.run.id);
@@ -1395,77 +1632,127 @@ export class Workspace {
       this.threads.delete(id);
     }
   }
+  settingsTab(path: string) {
+    return 'tab-' + (path.split('/')[1] ?? 'tickets');
+  }
   title() {
-    if (this.page === 'grai') return 'GRAI';
     if (this.page === 'task') return this.taskKey || 'Task';
-    return (
-      this.run?.title ||
-      this.project?.name ||
-      this.settings.find((a) => a[0] === this.path)?.[1] ||
-      this.nav.find((a) => a[0] === this.page)?.[1] ||
-      (this.page === 'welcome' ? 'Welcome' : 'Usage & limits')
-    );
+    return this.run?.title ?? this.project?.name ?? titles[this.page] ?? '';
+  }
+  private entitle() {
+    document.title = [this.title(), 'GateRook'].filter(Boolean).join(' · ');
   }
   /** A run keeps the key it started with, even without access to its ticket. */
   get taskKey() {
     return this.known(this.id)?.key || splitTitle(this.ticketRuns[0]?.title ?? '').key;
   }
   open(name: string) {
+    // The button of a menu gets the focus back first, so that the window can return it there.
+    this.menus.close(!!this.menus.current?.panel.contains(document.activeElement));
+    // The window shows what goes wrong in it, and nothing from before.
+    if (name !== SEARCH) this.error = '';
     this.dialog = name;
     this.query = '';
     this.index = 0;
+    this.pointer = '';
     this.change.detectChanges();
     const el = this.sheet().nativeElement;
     if (!el.open) el.showModal();
     el.querySelector<HTMLElement>('[autofocus],input,textarea')?.focus();
   }
   close() {
+    if (this.dialog && this.dialog !== SEARCH) this.error = '';
     this.sheet()?.nativeElement.close();
     this.dialog = '';
     this.editing = undefined;
     this.successor = undefined;
   }
+  /** A click beside the window closes it, as it does for every other window without a form. */
+  beside(e: MouseEvent) {
+    if (besideDialog(e, this.sheet().nativeElement)) this.close();
+  }
+  get dialogTitle() {
+    if (this.dialog === 'Account') return this.person.name;
+    if (this.dialog === 'New chat') return `Start a new chat in ${this.project?.name}?`;
+    if (this.dialog === 'Disconnect app') return `Disconnect ${this.leaving?.name}?`;
+    return this.dialog;
+  }
+  /** Everything that the search can open: pages, projects, chats and tasks. */
+  private get places() {
+    const { state } = this;
+    const issues = this.tickets.issues();
+    const bindings = this.tickets.bindings();
+    return this.placesOnce([state, issues, bindings], () => {
+      const projects = state?.projects ?? [];
+      const last = new Map<string, Run>();
+      for (const run of state?.runs ?? []) if (run.ticket) last.set(run.ticket, run);
+      const known = new Set(issues.map((i) => i.id));
+      const row = (path: string, name: string, icon: string, hint = '') => [path, name, icon, hint] as const;
+      return [
+        ...navigation.map(([path, name, icon]) => row(path, name, icon)),
+        row('settings/general', 'Settings', 'settings-2'),
+        row('settings', 'Ticket systems', 'blocks', 'Jira · GitHub'),
+        row('settings/apps', 'AI apps', 'bot', 'Connect · Disconnect'),
+        row('settings/browser', 'Browser', 'globe', 'Import cookies · Computer access'),
+        row('grai', 'GRAI', 'database', 'Connections · Approvals · Sharing'),
+        row('usage', 'Usage & limits', 'chart-no-axes-column', 'Tokens · Costs · Quotas'),
+        ...(bindings.length ? [] : [row('welcome', 'Workspace setup', 'list-checks')]),
+        ...projects.map((p) => row('project/' + p.id, p.name, 'folder', plural(p.folders.length, 'repo'))),
+        ...this.list
+          .filter((run) => !run.ticket)
+          .map((run) => row(runPath(run), run.title, 'message-square', run.repository)),
+        ...issues.map((i) =>
+          row(TASK + encodeURIComponent(i.id), i.key + '  ' + i.title, 'square-check', this.repositoryOf(i, last)),
+        ),
+        // The ticket is not among the loaded ones, but its runs are here.
+        ...[...last.values()]
+          .filter((run) => !known.has(run.ticket))
+          .map((run) => {
+            const { key, title } = splitTitle(run.title);
+            return row(
+              TASK + encodeURIComponent(run.ticket),
+              (key && key + '  ') + title,
+              'square-check',
+              run.repository,
+            );
+          }),
+      ];
+    });
+  }
+  /** The repository of the last run on a ticket, or else the one that the next run will most likely use. */
+  private repositoryOf(issue: Issue, last: ReadonlyMap<string, Run>) {
+    const used = last.get(issue.id)?.repository;
+    if (used) return used;
+    const { projects = [], folders = {}, assignments = {} } = this.state ?? {};
+    const id = resolveProject(issue, projects, folders, assignments[issue.id]);
+    const project = projects.find((p) => p.id === id);
+    if (project) return folders[project.folders[0]] ?? '';
+    return issue.source === 'github' ? (issue.scope.split('/').at(-1) ?? '') : this.scopeName(issue);
+  }
+  /** What the person sees of a place is what the search looks at. */
   get results() {
-    const rows = [
-      ...navigation,
-      ['settings/general', 'Settings', 'settings-2'],
-      ['settings', 'Ticket systems', 'blocks', 'Jira · GitHub'],
-      ['settings/apps', 'AI apps', 'bot', 'Connect · Disconnect'],
-      ['settings/browser', 'Browser', 'globe', 'Import cookies · Computer access'],
-      ['grai', 'GRAI', 'database', 'Connections · Permissions'],
-      ['usage', 'Usage & limits', 'chart-no-axes-column', 'Tokens · Costs · Quotas'],
-      ...(!this.tickets.bindings().length ? [['welcome', 'Workspace setup', 'list-checks']] : []),
-      ...(this.state?.projects.map((p) => [
-        'project/' + p.id,
-        p.name,
-        'folder',
-        p.folders.length + (p.folders.length > 1 ? ' repos' : ' repo'),
-      ]) ?? []),
-      ...this.tickets
-        .issues()
-        .map((i) => ['task/' + encodeURIComponent(i.id), i.key + '  ' + i.title, 'square-check', i.scope]),
-      ...this.list.map((r) => [
-        runPath(r),
-        r.title,
-        r.ticket ? 'square-check' : 'message-square',
-        r.repository,
-      ]),
-    ];
-    if (this.query.trim())
-      rows.push(
-        ['add', 'New project', 'folder-plus'],
-        ['create', 'New ticket', 'square-pen'],
-        ['settings/grai', 'GRAI settings', 'database', 'Status · Repository indexing'],
-      );
-    return rows.filter((r) => this.matches(r.join(' '), this.query));
+    const query = this.query.trim().toLowerCase();
+    if (!query) return this.places;
+    return this.places.filter(([, name, , hint]) => `${name} ${hint}`.replace(/\s+/g, ' ').toLowerCase().includes(query));
   }
   choose(path: string) {
     this.close();
-    if (path === 'add') this.edit();
-    else if (path === 'create') this.newTicket();
-    else this.go(path);
+    this.go(path);
+  }
+  /** The pointer chooses a result only when it moves. A list that scrolls under it does not. */
+  point(e: MouseEvent, index: number) {
+    const at = e.clientX + ',' + e.clientY;
+    if (at === this.pointer) return;
+    this.pointer = at;
+    this.index = index;
   }
   paletteKey(e: KeyboardEvent) {
+    if (e.isComposing) return;
+    // A search field would spend the first Escape on its text.
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      this.close();
+    }
     if (['Home', 'End', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
       e.preventDefault();
       this.index = nextMatch(e.key, this.index, this.results.length);
@@ -1477,7 +1764,15 @@ export class Workspace {
     }
   }
   key(e: KeyboardEvent) {
-    if (e.defaultPrevented || e.isComposing || e.repeat || document.querySelector('dialog[open]')) return;
+    if (e.defaultPrevented || e.isComposing || e.repeat) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const search = mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k';
+    if (search && this.dialog === SEARCH) {
+      e.preventDefault();
+      this.close();
+      return;
+    }
+    if (document.querySelector('dialog[open]')) return;
     const tab = (e.target as Element)?.closest<HTMLElement>('[role=tab]');
     if (tab && ['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) {
       const tabs = Array.from(tab.closest('[role=tablist]')!.querySelectorAll<HTMLElement>('[role=tab]'));
@@ -1487,14 +1782,14 @@ export class Workspace {
       item.click();
       return;
     }
-    const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key.toLowerCase() === 'k') {
+    if (search) {
       e.preventDefault();
-      this.open('Search workspace');
+      this.open(SEARCH);
     }
-    if (mod && e.altKey && e.key.toLowerCase() === 'n') {
+    // With Option, the key itself types another character.
+    if (mod && e.altKey && (e.code === 'KeyN' || e.key.toLowerCase() === 'n')) {
       e.preventDefault();
-      this.go('new');
+      this.newChat();
     }
     if (
       this.choosing &&
@@ -1529,74 +1824,40 @@ export class Workspace {
   }
   edit(project?: Project) {
     this.picker = '';
-    this.editing = project
-      ? structuredClone(project)
-      : {
-          id: '',
-          name: '',
-          folders: [],
-          keyword: '',
-          memory: '',
-          revision: 0,
-          sources: this.scopes.filter((s) => s.startsWith('github:')),
-        };
-    this.names = { ...this.state?.folders };
-    this.open(project ? 'Edit project' : 'New project');
+    this.editing = { project };
   }
-  get quickAdd() {
-    return Object.keys(this.names).filter((id) => !this.editing?.folders.includes(id));
-  }
-  drop(e: DragEvent) {
-    e.preventDefault();
-    if (!e.isTrusted || !e.dataTransfer) return;
-    const files = Array.from(e.dataTransfer.files).slice(0, 16);
+  /** A new project goes to the picker that asked for it. Otherwise the person sees the project next. */
+  projectSaved(saved: Project) {
+    const { picker } = this;
+    const existing = !!this.editing?.project;
     void this.attempt(async () => {
-      const p = this.editing;
-      for (const file of files) {
-        if (!p || p !== this.editing) return;
-        const f = await request<{ id: string; name: string }>('repository.drop', { file });
-        if (this.editing === p) this.addKnown(p, f.id, f.name);
-      }
-    });
-  }
-  addFolder() {
-    void this.attempt(async () => {
-      const p = this.editing;
-      if (!p) return;
-      const f = await request<{ id: string; name: string }>('repository.pick');
-      if (this.editing !== p) return;
-      this.addKnown(p, f.id, f.name);
-    });
-  }
-  addKnown(p: Project, id: string, name: string) {
-    const f = { id, name };
-    if (p.folders.includes(f.id)) throw Error('This repository is already included.');
-    p.folders.push(f.id);
-    this.names[f.id] = f.name;
-    if (!p.name.trim()) {
-      p.name = f.name;
-      for (let n = 2; this.state?.projects.some((q) => q.name.toLowerCase() === p.name.toLowerCase()); n++)
-        p.name = f.name + ' ' + n;
-    }
-  }
-  toggle(list: string[], id: string) {
-    const i = list.indexOf(id);
-    if (i < 0) list.push(id);
-    else list.splice(i, 1);
-  }
-  saveProject() {
-    void this.attempt(async () => {
-      const p = await request<Project>('project.save', this.editing);
-      const { picker } = this;
       await this.reload();
-      if (!picker) {
-        this.go('project/' + p.id);
-        return;
-      }
-      this.close();
-      if (picker === 'repo') this.selectProject(p.id);
-      else this.assign(this.id, p.id);
+      if (picker === 'repo') this.selectProject(saved.id);
+      else if (picker) this.assign(this.id, saved.id);
+      else if (existing) {
+        // An unsent message works in the folders that the project has now.
+        if (this.messaging && this.draft.project === saved.id) await this.loadBranches();
+      } else if (this.adopt(saved.id)) this.focus();
+      else this.go('project/' + saved.id);
     });
+  }
+  /** A message on a ticket may have a project now that suggests it. */
+  sourcesSaved() {
+    void this.attempt(async () => {
+      await this.reload();
+      const { draft, issue } = this;
+      if (issue && !this.chosen.has(this.draftID)) draft.project = this.projectFor(issue.id);
+    });
+  }
+  /** The unsent chat takes the first project there is. It says whether the person is looking at that chat. */
+  private adopt(project: string) {
+    const launch = this.drafts.get('launch');
+    if (this.state?.projects.length !== 1 || !launch || launch.ticket || launch.project) return false;
+    launch.project = project;
+    if (launch.text) this.save('launch', launch);
+    if (!['home', 'new'].includes(this.page)) return false;
+    void this.loadBranches();
+    return true;
   }
   /** The person picked a project for the unsent message. An empty value works without folders. */
   selectProject(id: string) {
@@ -1692,21 +1953,30 @@ export class Workspace {
       this.change.markForCheck();
     });
   }
-  newHere() {
-    if (
-      this.drafts.get('launch')?.text.trim() &&
-      this.draft.project !== this.id &&
-      this.dialog !== 'Change project'
-    ) {
-      this.open('Change project');
-      return;
+  /** On the page of a project the chat works there. An unsent chat from elsewhere gives way when the person agrees. */
+  newChat(replace = false) {
+    const { project, draft } = this;
+    if (project) {
+      if (draft.project !== project.id || draft.ticket) {
+        if (!replace && (draft.text || draft.ticket || this.files.length)) {
+          this.open('New chat');
+          return;
+        }
+        Object.assign(draft, { project: project.id, ticket: '', text: '' });
+        this.files.length = 0;
+        this.setups.delete('launch');
+        this.edited();
+      }
+      this.chosen.add('launch');
     }
-    this.selectProject(this.id);
-    this.go('new');
+    if (this.page === 'new') this.focus();
+    else this.go('new');
   }
   /** Moves a ticket to a work project. The choice shows at once, and a refusal brings the old one back. */
-  assign(ticket: string, project: string) {
+  assign(ticket: string, project: string, report = true) {
     const { state } = this;
+    const name = state?.projects.find((p) => p.id === project)?.name;
+    const key = this.known(ticket)?.key || splitTitle(state?.runs.find((r) => r.ticket === ticket)?.title ?? '').key;
     const saved = state?.assignments[ticket] ?? '';
     const show = (id: string) => {
       if (state) state.assignments = { ...state.assignments, [ticket]: id };
@@ -1719,6 +1989,7 @@ export class Workspace {
         show(saved);
         throw e;
       }
+      if (report) this.toasts.report((key || 'Task') + (name ? ' added to ' + name : ' removed from the project'));
       await this.reload();
       // A run that has not started moves along with its ticket.
       const id = TASK + ticket;
@@ -1738,6 +2009,7 @@ export class Workspace {
       const { id, revision } = this.run;
       void this.attempt(async () => {
         await request('chat.link', { id, revision, ticket: i.id });
+        this.toasts.report('Chat linked to ' + i.key);
         await this.poll();
       });
       return;
@@ -1751,6 +2023,8 @@ export class Workspace {
       this.chosen.has(this.draftID) ? this.draft.project : '',
     );
     this.edited();
+    const next = this.draft.project === UNDECIDED ? '' : ' Press Enter to start with the task or add instructions.';
+    this.announcer.announce(i.key + ' selected.' + next);
     void this.loadBranches();
     this.focus();
     void this.readTicket(i.id);
@@ -1803,8 +2077,11 @@ export class Workspace {
   }
   created({ issue, another, start }: CreatedTicket) {
     const purpose = this.creating?.purpose;
-    if (this.page === 'project') this.assign(issue.id, this.id);
-    if (another) return;
+    if (this.page === 'project') this.assign(issue.id, this.id, false);
+    if (another) {
+      this.toasts.report('Created ' + issue.key);
+      return;
+    }
     this.creating = undefined;
     if (start) void this.startOn(issue.id, start);
     else if (purpose === 'attach' || purpose === 'link') {
@@ -1818,7 +2095,7 @@ export class Workspace {
   }
   /** Starts the work on a new ticket. The message keeps the ticket, so a failed start never creates another one. */
   private async startOn(ticket: string, { project, rows }: NonNullable<CreatedTicket['start']>) {
-    const id = this.draftID;
+    const { draftID: id, path: from } = this;
     this.choosing = false;
     Object.assign(this.draft, { ticket, project, text: '' });
     this.chosen.add(id);
@@ -1829,7 +2106,7 @@ export class Workspace {
       // The branch gets its name from the ticket.
       await Promise.all([this.readTicket(ticket), this.loadBranches()]);
       this.busy = false;
-      if (this.draftID === id && this.draft.ticket === ticket && !this.error) await this.send();
+      if (this.draftID === id && this.draft.ticket === ticket && !this.error) await this.send(from);
     });
   }
   paste(e: ClipboardEvent) {
@@ -1867,7 +2144,8 @@ export class Workspace {
       if (!e.repeat) void this.send();
     }
   }
-  async send() {
+  /** `from` is the page where the person sent the message. A run that starts from it opens only there. */
+  async send(from = this.path) {
     if (this.busy) return;
     const d = this.draft;
     const id = this.draftID;
@@ -1915,7 +2193,7 @@ export class Workspace {
     await this.underway(id, async () => {
       this.busy = true;
       try {
-        await this.deliver(id, d, r);
+        await this.deliver(id, d, r, from);
       } finally {
         this.busy = false;
       }
@@ -1944,9 +2222,11 @@ export class Workspace {
   get occupied() {
     return this.busy && this.outgoing !== this.draftID;
   }
-  private async deliver(id: string, d: Draft, r?: Run) {
+  private async deliver(id: string, d: Draft, r: Run | undefined, from: string) {
     if (!r && this.branches) {
       await this.branches;
+      // A page without a message box does not read the branches of the same draft.
+      if (id === this.draftID && from !== this.path && !this.selections.length) await this.loadBranches();
       if (id !== this.draftID) return;
     }
     const agent = this.app;
@@ -2007,30 +2287,26 @@ export class Workspace {
       this.chosen.delete(id);
       this.setups.delete(id);
       this.choosing = false;
-      await this.reload();
-      if (id === this.draftID) {
-        if (r) {
-          this.useDraft(id);
-          await this.poll();
-          this.toEnd();
-          return;
-        }
-        this.arriving = run.id;
-        if (id.startsWith(TASK)) this.go(runPath(run));
-        else {
-          this.drafts.set('launch', {
-            ...blank(),
-            project: d.project,
-            agent: app,
-            mode: d.mode,
-            model,
-            effort: d.effort,
-            fast: d.fast,
-            ultra: d.ultra,
-          });
-          this.go(runPath(run));
-        }
+      // The next chat begins with the settings of this one, wherever the person is by now.
+      if (id === 'launch') {
+        const { project, mode, effort, fast, ultra } = d;
+        this.drafts.set(id, { ...blank(), project, agent: app, mode, model, effort, fast, ultra });
       }
+      await this.reload();
+      if (id !== this.draftID) return;
+      if (r) {
+        this.useDraft(id);
+        await this.poll();
+        this.toEnd();
+        return;
+      }
+      // Folders take a moment to prepare. The person can have gone on to something else meanwhile.
+      if (from !== this.path || document.querySelector('dialog[open]')) {
+        this.useDraft(id);
+        return;
+      }
+      this.arriving = run.id;
+      this.go(runPath(run));
     });
   }
   stop() {
@@ -2067,7 +2343,9 @@ export class Workspace {
   }
   /** The page has a message box in sight. An error shows above it instead of moving the page. */
   get composing() {
-    if (this.covered) return false;
+    return !this.covered && this.messaging;
+  }
+  private get messaging() {
     return ['home', 'new'].includes(this.page) || (this.page === 'chat' && !!this.run) || (this.page === 'task' && this.tab !== 'issue');
   }
   /** The first message of a run on a ticket. */
@@ -2178,6 +2456,16 @@ export class Workspace {
       { injector: this.injector },
     );
     this.change.markForCheck();
+  }
+  /**
+   * The app that works in the run on screen. Another one can be picked for the next message meanwhile, and a site that
+   * the person allows still goes to the one at work.
+   */
+  get worker() {
+    const { run } = this;
+    if (!run?.next) return this.app;
+    const account = this.state?.accounts?.find((a) => a.id === run.account);
+    return account?.connected ? this.available.find((a) => a.id === run.agent) : undefined;
   }
   /** Every run keeps its own browser open or closed. */
   get browser() {

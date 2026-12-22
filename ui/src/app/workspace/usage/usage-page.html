@@ -1,0 +1,207 @@
+<header class="gw-page-header">
+  <div class="gw-toolbar">
+    <h1 class="gw-page-header__title">Usage &amp; limits</h1>
+    <div class="gw-toolbar__end">
+      @if (runs().length) {
+        <select
+          #choice
+          class="gw-select gw-select--sm"
+          id="usage-account"
+          aria-label="AI account"
+          (change)="choose($event)"
+        >
+          <option value="" [selected]="!account()">All accounts</option>
+          @for (owner of used(); track owner.id) {
+            <option [value]="owner.id" [selected]="owner.id === account()">
+              {{ ownerLabel(owner) }}
+            </option>
+          }
+        </select>
+        <select
+          class="gw-select gw-select--sm"
+          id="usage-days"
+          aria-label="Usage period"
+          (change)="period($event)"
+        >
+          @for (choice of periods; track choice[0]) {
+            <option [value]="choice[0]" [selected]="choice[0] === view.days()">
+              {{ choice[1] }}
+            </option>
+          }
+        </select>
+      } @else {
+        <a class="gw-btn gw-btn--sm" href="#settings/apps">AI apps</a>
+      }
+    </div>
+  </div>
+</header>
+@if (runs().length) {
+  @let all = total();
+  <dl class="gw-grid gw-grid--3 studio-usage-stats">
+    <div class="gw-stat">
+      <dt class="gw-stat__label">Cost · USD</dt>
+      <dd class="gw-stat__value">{{ priceOf(all.cost) || '—' }}</dd>
+      <dd class="gw-stat__meta">{{ charge() }}</dd>
+    </div>
+    <div class="gw-stat">
+      <dt class="gw-stat__label">Total tokens</dt>
+      <dd class="gw-stat__value">{{ all.tokens === undefined ? '—' : count(all.tokens) }}</dd>
+      <dd class="gw-stat__meta">{{ split() }}</dd>
+    </div>
+    <div class="gw-stat">
+      <dt class="gw-stat__label">Runs</dt>
+      <dd class="gw-stat__value">{{ all.runs }}</dd>
+      <dd class="gw-stat__meta">{{ all.priced }} of {{ all.runs }} priced</dd>
+    </div>
+  </dl>
+  <div class="gw-toolbar studio-usage-tabs">
+    <div class="gw-tabs__list" role="tablist" aria-label="Usage breakdown">
+      <a
+        href="#usage"
+        id="usage-accounts"
+        class="gw-tabs__tab"
+        role="tab"
+        aria-controls="usage-results"
+        [attr.aria-selected]="!byRun()"
+        [tabIndex]="byRun() ? -1 : 0"
+        ><svg class="gw-icon gw-icon--sm" lucideIcon="users"></svg>Accounts</a
+      >
+      <a
+        href="#usage/runs"
+        id="usage-runs"
+        class="gw-tabs__tab"
+        role="tab"
+        aria-controls="usage-results"
+        [attr.aria-selected]="byRun()"
+        [tabIndex]="byRun() ? 0 : -1"
+        ><svg class="gw-icon gw-icon--sm" lucideIcon="play"></svg>Runs</a
+      >
+    </div>
+    <span class="gw-toolbar__end gw-text-caption gw-fg-muted">
+      @if (byRun()) {
+        Latest activity first
+      } @else {
+        {{ reading() ? 'Quotas read ' + reading() : 'Current quotas' }} · Reset times below
+      }
+    </span>
+  </div>
+}
+<div
+  id="usage-results"
+  class="gw-stack"
+  [attr.role]="runs().length ? 'tabpanel' : null"
+  [attr.aria-labelledby]="runs().length ? (byRun() ? 'usage-runs' : 'usage-accounts') : null"
+>
+  @if (total().runs) {
+    <section
+      class="studio-usage-list gw-text-small"
+      [attr.aria-label]="byRun() ? 'Runs' : 'Accounts'"
+      [attr.data-runs]="byRun() ? '' : null"
+    >
+      @if (byRun()) {
+        <div class="studio-usage-head gw-text-caption gw-fg-muted">
+          <span>Run</span><span>Account</span><span>Context left</span><span>Tokens</span
+          ><span>Cost</span>
+        </div>
+        @for (row of runRows(); track row.key) {
+          <button
+            type="button"
+            class="studio-usage-row"
+            aria-haspopup="dialog"
+            [title]="row.title"
+            (click)="open.emit(row.run)"
+          >
+            <span class="studio-usage-label"
+              ><span class="gw-text-ui gw-truncate">{{ row.title }}</span
+              ><span class="gw-text-caption gw-fg-muted gw-truncate">{{ row.note }}</span></span
+            >
+            <span class="studio-meta"
+              ><gw-agent-mark [agent]="row.owner.agent" /><span class="studio-usage-label"
+                ><span class="gw-text-ui gw-truncate">{{ agentName(row.owner.agent) }}</span
+                ><span class="gw-text-caption gw-fg-muted gw-truncate">{{
+                  row.owner.name
+                }}</span></span
+              ></span
+            >
+            <span gwQuota="Context" compact [left]="row.left" [note]="row.free"></span>
+            <ng-container *ngTemplateOutlet="amounts; context: { $implicit: row.total }" />
+            <svg class="gw-icon gw-icon--sm" lucideIcon="chevron-right"></svg>
+          </button>
+        }
+      } @else {
+        <div class="studio-usage-head gw-text-caption gw-fg-muted">
+          <span>AI account</span><span>5h left</span><span>Weekly left</span><span>Tokens</span
+          ><span>Cost</span>
+        </div>
+        @for (row of accountRows(); track row.owner.id) {
+          <button
+            type="button"
+            class="studio-usage-row"
+            [title]="'View runs for ' + ownerLabel(row.owner)"
+            (click)="openAccount(row.owner.id)"
+          >
+            <span class="studio-meta"
+              ><gw-agent-mark [agent]="row.owner.agent" /><span class="studio-usage-label"
+                ><span class="gw-text-ui gw-truncate">{{ agentName(row.owner.agent) }}</span
+                ><span class="gw-text-caption gw-fg-muted gw-truncate"
+                  >{{ row.owner.name }} · {{ row.runs }}</span
+                ></span
+              ></span
+            >
+            @for (window of row.windows; track window.label) {
+              <span
+                [gwQuota]="window.label"
+                compact
+                [left]="window.left"
+                [note]="window.reset || 'Reset not reported'"
+                [attr.title]="row.read ? 'Last read ' + row.read : null"
+              ></span>
+            }
+            <ng-container *ngTemplateOutlet="amounts; context: { $implicit: row.total }" />
+            <svg class="gw-icon gw-icon--sm" lucideIcon="chevron-right"></svg>
+          </button>
+        }
+      }
+    </section>
+    <p class="gw-text-caption gw-fg-muted">
+      ≈ Estimated cost &nbsp; · &nbsp; — Not reported. Totals include only available data.
+    </p>
+  } @else {
+    <section class="gw-empty">
+      <h2 class="gw-empty__title">No usage yet</h2>
+      @if (runs().length) {
+        <p class="gw-empty__text">Try another account or a longer period.</p>
+        <button type="button" class="gw-btn gw-btn--sm" id="usage-reset" (click)="reset()">
+          Clear filters
+        </button>
+      } @else {
+        <p class="gw-empty__text">Start a run to see token counts, costs and plan limits here.</p>
+        <a class="gw-btn gw-btn--sm" href="#new">New chat</a>
+      }
+    </section>
+  }
+</div>
+<details class="studio-disclosure">
+  <summary>How usage is counted</summary>
+  <p class="gw-text-small gw-fg-secondary">
+    Input includes cache reads and writes. Context shows the last available space in a run. Plan
+    limits are shared across all runs on the same account. Costs may include estimates in USD. A run
+    that took several days counts here with the chosen days alone. Its own report covers all of
+    them.
+  </p>
+  <p class="gw-text-small gw-fg-secondary">
+    Earlier counters stay in the original database and are excluded from these totals.
+  </p>
+</details>
+<ng-template #amounts let-total>
+  <span class="studio-usage-amount gw-tabular"
+    >{{ total.tokens === undefined ? '—' : count(total.tokens)
+    }}<span class="gw-sr-only"> tokens</span></span
+  >
+  <span class="studio-usage-amount gw-tabular"
+    >{{ priceOf(total.cost) || '—' }}
+    @if (total.cost?.partial) {
+      <span class="gw-text-caption gw-fg-muted">Partial</span>
+    }
+  </span>
+</ng-template>

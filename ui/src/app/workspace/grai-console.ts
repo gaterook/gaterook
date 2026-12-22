@@ -80,7 +80,9 @@ export class GraiConsole {
     const stopPairing = window.onGraiPairing?.((code) => {
       if (this.loading()) this.pairing.set(/^\d{6}$/.test(code) ? code : '');
     });
-    const stopBlur = window.onGraiBlur?.(() => document.getElementById('grai')?.focus());
+    const stopBlur = window.onGraiBlur?.(() =>
+      document.querySelector<HTMLElement>('#gw-sidebar a[href="#grai"]')?.focus(),
+    );
 
     // Native views sit above HTML. Never let the console cover a workspace dialog
     // or the expanded sidebar, even if it is still signing in.

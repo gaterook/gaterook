@@ -13,8 +13,10 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { GwIcon } from '../../kit/icons';
-import { type Project, relevant } from '../model';
-import { BusyButton, runStates } from '../parts';
+import type { Project } from '../model';
+import { BusyButton } from '../parts';
+import { placeOf } from '../work/work';
+import { WorkRow } from '../work/work-row';
 import { SavedFilters } from './saved-filters';
 import { TaskFilter } from './task-filter';
 import { TicketsStore, providers } from './tickets-store';
@@ -39,14 +41,22 @@ import {
   selector: 'gw-tasks',
   providers: [ticketIcons],
   templateUrl: './tasks.html',
-  imports: [BusyButton, DatePipe, FormsModule, GwIcon, NgTemplateOutlet, SavedFilters, TaskFilter],
+  imports: [
+    BusyButton,
+    DatePipe,
+    FormsModule,
+    GwIcon,
+    NgTemplateOutlet,
+    SavedFilters,
+    TaskFilter,
+    WorkRow,
+  ],
   host: { '(window:keydown)': 'shortcut($event)' },
 })
 export class Tasks {
   readonly initials = initials;
   readonly personTone = personTone;
   readonly nameOf = nameOf;
-  readonly states = runStates;
   private readonly dates = new Intl.DateTimeFormat('en-US', {
     month: 'short',
     day: 'numeric',
@@ -76,21 +86,12 @@ export class Tasks {
   readonly projects = input<readonly Project[]>([]);
   readonly assignments = input<Readonly<Record<string, string>>>({});
   readonly locations = computed(() => {
-    const projects = this.projects(),
-      assignments = this.assignments();
-    const byId = new Map(projects.map((p) => [p.id, p]));
+    const projects = this.projects();
+    const assignments = this.assignments();
     return new Map(
       this.groups()
         .flatMap((group) => group.rows)
-        .map(({ issue }) => {
-          const assigned = byId.get(assignments[issue.id]);
-          const names = (assigned ? [assigned] : projects.filter((p) => relevant(issue, p))).map(
-            (p) => p.name,
-          );
-          const text =
-            names.length > 1 ? names.length + ' matching projects' : names[0] || 'No project';
-          return [issue.id, { text, title: names.join(', ') || text }];
-        }),
+        .map(({ issue }) => [issue.id, placeOf(issue, projects, assignments[issue.id])]),
     );
   });
   readonly settings = output<void>();
@@ -126,11 +127,9 @@ export class Tasks {
     const people = [...counts.keys()].sort(
       (a, b) => counts.get(b)! - counts.get(a)! || a.localeCompare(b),
     );
-    const account = this.store.bindings().find((b) => !source || b.provider === source)?.account;
     const names = ['You', ...people.slice(0, 4), 'Unassigned'];
     return {
       names,
-      account: account || 'Me',
       extra: Math.max(0, people.length - 4),
     };
   });
@@ -159,8 +158,6 @@ export class Tasks {
     ),
     computation: () => new Set<string>(),
   });
-  readonly hiddenTooltip = signal('');
-
   readonly filtered = computed(() => signature(this.filter()) !== signature(empty()));
   /** A search has its own button, and each status tab leads back to All. */
   readonly clearable = computed(() => {
@@ -259,16 +256,5 @@ export class Tasks {
     (e.currentTarget as HTMLElement).parentElement
       ?.querySelectorAll<HTMLButtonElement>('[role=tab]')
       [target]?.focus();
-  }
-  age(revision: string) {
-    const minutes = Math.floor((Date.now() - Date.parse(revision)) / 60000);
-    if (!Number.isFinite(minutes)) return '';
-    return minutes >= 1440
-      ? Math.floor(minutes / 1440) + 'd'
-      : minutes >= 60
-        ? Math.floor(minutes / 60) + 'h'
-        : minutes > 0
-          ? minutes + 'm'
-          : 'now';
   }
 }

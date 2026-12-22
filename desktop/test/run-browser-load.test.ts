@@ -88,9 +88,11 @@ test('only a failed main document sets a network error, never a subframe or an a
   contents.emit('did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', '', true);
   contents.emit('did-finish-load');
   contents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', '', false);
-  assert.equal(load.error, -102);
+  assert.deepEqual([load.error, load.reason], [-102, 'ERR_CONNECTION_REFUSED']);
   contents.emit('did-navigate', {}, '', 200);
-  assert.equal(load.error, undefined);
+  assert.deepEqual([load.error, load.reason], [undefined, '']);
+  contents.emit('did-fail-load', {}, -7, 'words of a page', '', true);
+  assert.equal(load.reason, 'ERR_FAILED');
 });
 
 test('retry before the first response uses the requested address instead of the last committed page', async () => {

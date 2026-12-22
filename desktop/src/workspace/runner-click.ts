@@ -13,18 +13,25 @@ export function isRunnerButton(method: string) {
   return actions.has(method);
 }
 export class RunnerClick {
-  private pending?: { event: MouseEvent; method: string; id: string; scopes?: string[]; profile?: string };
+  private pending?: { event: MouseEvent; method: string; id: string; scopes?: string[]; profile?: string; run?: string };
   capture(event: MouseEvent) {
     this.pending = undefined;
     if (!event.isTrusted || event.button !== 0 || !navigator.userActivation?.isActive || !document.hasFocus())
       return;
     const button = event.target instanceof Element ? event.target.closest('button') : null;
     if (!(button instanceof HTMLButtonElement) || button.disabled || !button.isConnected) return;
-    const { agentAction, agentId, trackerAction, trackerProvider, trackerId, excludeSite } = button.dataset;
+    const { agentAction, agentId, trackerAction, trackerProvider, trackerId, excludeSite, allowSite, runId } =
+      button.dataset;
     if (excludeSite) {
       const dialog = button.closest('#signin-sites')?.closest('dialog[open]');
       const profile = dialog?.querySelector<HTMLSelectElement>('select#signin-profile:enabled')?.value;
       if (profile) this.pending = { event, method: 'browser.excludeSite', id: excludeSite, profile };
+      return;
+    }
+    if (allowSite) {
+      // The question names the site and the account, so the answer counts only there.
+      if (runId && button.closest('dialog[open]'))
+        this.pending = { event, method: 'browser.siteAllow', id: allowSite, run: runId };
       return;
     }
     if (trackerAction === 'signin' && trackerProvider) {
@@ -51,6 +58,7 @@ export class RunnerClick {
       return false;
     const args = input as Record<string, unknown>;
     if (method === 'browser.excludeSite') return args['domain'] === p.id && args['profile'] === p.profile;
+    if (method === 'browser.siteAllow') return args['origin'] === p.id && args['runId'] === p.run;
     if (method === 'integration.begin') return args['provider'] === p.id && args['method'] === 'signin';
     if (!Object.hasOwn(args, 'id') || args['id'] !== p.id) return false;
     if (method !== 'integration.result') return true;

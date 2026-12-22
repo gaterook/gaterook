@@ -377,6 +377,8 @@ describe('New ticket', () => {
       name: id.toUpperCase(),
       folders,
       sources,
+      assignee: '',
+      status: '',
       keyword: '',
       memory: '',
       revision: 1,

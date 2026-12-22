@@ -5,8 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/appversion"
@@ -22,12 +26,17 @@ func TestSnapshotApplicationVersion(t *testing.T) {
 	}
 }
 
-func TestTaskDefaultIsSeparateFromSavedFilters(t *testing.T) {
+func TestPreferencesAreSeparateAndChecked(t *testing.T) {
 	s := runWorkspace(t)
 	for _, body := range []string{
 		`{"id":"tasksMine","value":"false"}`, `{"id":"tasksMine","value":null}`,
 		`{"id":"tasksMine","value":[]}`, `{"id":"filters","value":true}`,
-		`{"id":"bindings","value":[]}`,
+		`{"id":"bindings","value":[]}`, `{"id":"","value":[]}`,
+		`{"id":"recent"}`, `{"id":"recent","value":null}`, `{"id":"recent","value":"r1"}`,
+		`{"id":"recent","value":[1]}`, `{"id":"recent","value":[null]}`, `{"id":"recent","value":[""]}`,
+		`{"id":"recent","value":["r1","r1"]}`, `{"id":"recent","value":[{"id":"r1","title":"Pay"}]}`,
+		`{"id":"recent","value":["1","2","3","4","5","6","7"]}`,
+		`{"id":"recent","value":["` + strings.Repeat("a", 181) + `"]}`,
 	} {
 		if _, err := s.Handle(t.Context(), "preferences.save", []byte(body)); err == nil {
 			t.Fatalf("accepted invalid preference %s", body)
@@ -38,12 +47,15 @@ func TestTaskDefaultIsSeparateFromSavedFilters(t *testing.T) {
 	}
 	for _, body := range []string{
 		`{"id":"filters","value":[{"name":"Team"}]}`, `{"id":"tasksMine","value":true}`, `{"id":"tasksMine","value":false}`,
+		`{"id":"recent","value":[]}`, `{"id":"recent","value":["task/b.1","r1"]}`,
 	} {
 		if _, err := s.Handle(t.Context(), "preferences.save", []byte(body)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for id, want := range map[string]string{"tasksMine": "false", "filters": `[{"name":"Team"}]`} {
+	for id, want := range map[string]string{
+		"tasksMine": "false", "filters": `[{"name":"Team"}]`, "recent": `["task/b.1","r1"]`,
+	} {
 		got, err := s.Handle(t.Context(), "preferences.get", encodeRun(t, map[string]string{"id": id}))
 		if err != nil || string(encodeRun(t, got)) != want {
 			t.Fatalf("%s returned %s, %v", id, encodeRun(t, got), err)
@@ -109,6 +121,92 @@ func TestProjectGrantsAndRevisions(t *testing.T) {
 		if _, err := s.Handle(ctx, method, encodeRun(t, input)); !errors.Is(err, denied) {
 			t.Fatal(method, err)
 		}
+	}
+}
+
+func TestProjectFiltersAndOrigins(t *testing.T) {
+	s := runWorkspace(t)
+	ctx := t.Context()
+	repository := func(origin string) string {
+		root, _ := setupRepository(t)
+		if origin != "" {
+			if err := exec.CommandContext(ctx, "/usr/bin/git", "-C", root, "remote", "add", "origin", origin).Run(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root
+	}
+	var root string
+	pick := func(origin string) string {
+		root = repository(origin)
+		added, err := s.Handle(ctx, "repository.pick", encodeRun(t, map[string]string{"path": root}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return added.(map[string]string)["id"]
+	}
+	local, remote := pick(""), pick("git@github.com:Example/Web.git")
+	project := Project{Name: "Web", Folders: []string{remote, local}, Sources: []string{"jira:WEB"}, Assignee: "You", Status: "In progress", Keyword: "checkout"}
+	result, err := s.Handle(ctx, "project.save", encodeRun(t, project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := result.(Project)
+	if saved.Assignee != "You" || saved.Status != "In progress" || saved.Keyword != "checkout" {
+		t.Fatal("filters were not kept", saved)
+	}
+	for _, change := range []func(*Project){
+		func(p *Project) { p.Assignee = strings.Repeat("a", 201) },
+		func(p *Project) { p.Status = strings.Repeat("a", 201) },
+		func(p *Project) { p.Keyword = strings.Repeat("a", 201) },
+	} {
+		next := saved
+		change(&next)
+		if _, err := s.Handle(ctx, "project.save", encodeRun(t, next)); !errors.Is(err, invalid) {
+			t.Fatal("an oversized filter was accepted", err)
+		}
+	}
+	found, err := s.Handle(ctx, "repository.origins", encodeRun(t, map[string]any{"ids": saved.Folders}))
+	if err != nil || !maps.Equal(found.(map[string]string), map[string]string{remote: "example/web"}) {
+		t.Fatal(found, err)
+	}
+	for _, ids := range [][]string{{remote, "ungranted"}, {}, make([]string, maxFolders+1)} {
+		if _, err := s.Handle(ctx, "repository.origins", encodeRun(t, map[string]any{"ids": ids})); err == nil {
+			t.Fatal("read the origin of a folder that was not given", ids)
+		}
+	}
+	// The developer gave access to the repository that was in this folder then.
+	if err := os.Rename(root, root+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(repository("git@github.com:Example/Private.git"), root); err != nil {
+		t.Fatal(err)
+	}
+	if found, err = s.Handle(ctx, "repository.origins", encodeRun(t, map[string]any{"ids": saved.Folders})); err != nil || len(found.(map[string]string)) != 0 {
+		t.Fatal("told the origin of another repository", found, err)
+	}
+}
+
+func TestSnapshotCountsWhatWasSaid(t *testing.T) {
+	at := time.Date(2026, 9, 3, 10, 0, 0, 0, time.UTC)
+	st := &state{Runs: []run{{Messages: []message{
+		{Role: "You", Text: "Fix the export.", Time: at},
+		{Role: "codex", Text: "Done.", Time: at.Add(time.Minute)},
+		{Role: "You", Files: []string{"notes.md"}, Time: at.Add(2 * time.Minute)},
+		{Role: "Status", Text: "The turn failed.", Time: at.Add(3 * time.Minute)},
+		{Role: "codex", Time: at.Add(4 * time.Minute)},
+	}}}}
+	raw := encodeRun(t, st.snapshot(t.TempDir(), nil, nil))
+	if !bytes.Contains(raw, []byte(`"messages":3`)) || bytes.Contains(raw, []byte("Fix the export.")) {
+		t.Fatal(string(raw))
+	}
+	if !bytes.Contains(raw, []byte(`"asked":"2026-09-03T10:02:00Z"`)) {
+		t.Fatal("the last message of the developer has another time", string(raw))
+	}
+	// Messages of earlier versions have no time.
+	st.Runs[0].Messages = []message{{Role: "You", Text: "Fix the export."}}
+	if raw = encodeRun(t, st.snapshot(t.TempDir(), nil, nil)); bytes.Contains(raw, []byte(`"asked"`)) {
+		t.Fatal(string(raw))
 	}
 }
 

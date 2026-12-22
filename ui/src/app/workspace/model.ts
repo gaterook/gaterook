@@ -2,7 +2,11 @@ export interface Project {
   id: string;
   name: string;
   folders: string[];
+  /** Jira projects such as `jira:PAY` and repositories such as `github:acme/web` whose tasks to suggest. */
   sources: string[];
+  /** These narrow down the Jira tasks. An empty value takes any. */
+  assignee: string;
+  status: string;
   keyword: string;
   memory: string;
   revision: number;
@@ -46,20 +50,66 @@ export interface Selection {
   /** Added for this run. The project does not have it. */
   extra?: boolean;
 }
-export interface Run extends Choice {
+/** What a run was charged for, in millionths of a US dollar. */
+export interface Cost {
+  micros: number;
+  /** Worked out from a price list. It is no bill. */
+  estimated?: boolean;
+  /** Some of the reported tokens have no price. */
+  partial?: boolean;
+}
+/** What a plan had left in one of its windows when the account reported it, in percent. */
+export interface PlanLimit {
+  left: number;
+  /** The provider does not always say when the window ends. */
+  reset?: string;
+  checked: string;
+}
+/** An AI account that a run used or that is connected now. Only a connected one has limits. */
+export interface Account {
+  id: string;
+  agent: string;
+  name?: string;
+  connected?: boolean;
+  limits: { fiveHour?: PlanLimit; weekly?: PlanLimit };
+}
+/** What was used up to its last report. */
+export interface Used {
+  tokens: number;
+  /** The split of `tokens`. Input includes cache reads and writes. */
+  counts?: { input: number; output: number; cacheReads: number; cacheWrites?: number };
+  cost?: Cost;
+  updated: string;
+}
+/** What one account used in a run. */
+export interface Share extends Used {
+  agent: string;
+  /** The id of the account. */
+  account?: string;
+  model: string;
+  /** What it used from each of the last days on, once there were several. The longest time comes first. */
+  since?: Used[];
+}
+export interface Run extends Choice, Share {
   appAccessRequested?: boolean;
   /** The app is connected with another account than the run goes on with. */
   accountMismatch?: boolean;
   /** Another app or account gets the next message. The current one finishes its turn first. */
   next?: Choice;
-  /** Tokens of the apps that worked on the run before the current one. */
-  earlier?: Record<string, number>;
+  /** The id of the account that gets the next message, once another one is picked. */
+  nextAccount?: string;
+  /** The accounts that worked on the run, once there can be several. The totals of the run cover all of them. */
+  shares?: Share[];
   checkouts?: Checkout[];
   queued?: { id: string; text: string }[];
-  /** The split of `tokens`. Input includes cache reads and writes. */
-  counts?: { input: number; output: number; cacheReads: number; cacheWrites?: number };
-  /** The last context reading that the agent reported. */
+  /** When the agent last reported its usage. Other changes of the run move only `updated`. */
+  used?: string;
+  /** The last context reading that the agent reported for this model. */
   usage?: { contextLeft: number; contextSize: number };
+  /** The app, account or model that goes on has reported nothing yet. */
+  unmeasured?: boolean;
+  /** The model of the last report, after the person has chosen another one. */
+  previous?: { model: string };
   id: string;
   title: string;
   ticket: string;
@@ -71,8 +121,10 @@ export interface Run extends Choice {
   branch: string;
   base: string;
   repository: string;
-  tokens: number;
-  updated: string;
+  /** When the person started it, or last wrote or answered in it. */
+  asked?: string;
+  /** How many messages the person and the agent wrote. */
+  messages?: number;
 }
 export type TransferSection = 'services' | 'trackers' | 'history';
 export interface TransferCounts {
@@ -99,7 +151,8 @@ export interface Snapshot {
   cachedModels?: Agent[];
   indexed?: Record<string, boolean>;
   capabilities?: { browserAuth?: boolean; simulated?: boolean; serviceCount?: number };
-  identity?: { name: string; initials: string; workspace: string; account?: string };
+  /** Who works here, as the connected ticket system names them. */
+  identity?: { name: string; workspace: string; account: string };
   started: boolean;
   projects: Project[];
   assignments: Record<string, string>;
@@ -109,6 +162,7 @@ export interface Snapshot {
   /** The effort last chosen on each connected account, by app and model. */
   savedEfforts?: Record<string, Record<string, string>>;
   runs: Run[];
+  accounts?: Account[];
   migration: Migration;
 }
 /** The models that an account offers. */
@@ -265,15 +319,31 @@ export function ticketCommand(text: string) {
   if (!command.test(input)) return undefined;
   return input.replace(command, '').replace(/^\s*[:,.!\u2013\u2014-]?\s*/, '');
 }
+/** Names and words are compared the way people read them. */
+export const plain = (text: string) => text.trim().normalize().toLowerCase();
+/** Whether the task sources of a project suggest an issue. The filters apply to Jira alone. */
 export function relevant(
-  issue: { source: string; scope: string; key: string; title: string; labels?: string[] },
-  project: Project,
+  issue: {
+    source: string;
+    scope: string;
+    key: string;
+    title: string;
+    status?: string;
+    assignees?: string[];
+    labels?: string[];
+    components?: string[];
+  },
+  project: Pick<Project, 'sources' | 'assignee' | 'status' | 'keyword'>,
 ) {
+  if (!project.sources.includes(issue.source + ':' + issue.scope)) return false;
+  if (issue.source !== 'jira') return true;
+  const owners = issue.assignees?.length ? issue.assignees : ['Unassigned'];
+  const word = plain(project.keyword);
   return (
-    project.sources.includes(issue.source + ':' + issue.scope) &&
-    [issue.key, issue.title, ...(issue.labels ?? [])]
-      .join(' ')
-      .toLowerCase()
-      .includes(project.keyword.trim().toLowerCase())
+    (!project.assignee || owners.includes(project.assignee)) &&
+    (!project.status || project.status === issue.status) &&
+    [issue.key, issue.title, ...(issue.labels ?? []), ...(issue.components ?? [])].some((text) =>
+      plain(text).includes(word),
+    )
   );
 }

@@ -28,6 +28,8 @@ export function agentID(value: string) {
   const name = value.split(' · ')[0];
   return [...agents].find(([id, label]) => id === name || label === name)?.[0] ?? name;
 }
+/** The place of an app in every list of apps. */
+export const agentRank = (value: string) => [...agents.keys()].indexOf(agentID(value));
 export function agentName(value: string) {
   const id = agentID(value);
   return agents.get(id) ?? id;
