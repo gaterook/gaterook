@@ -678,6 +678,7 @@ function install({
     ),
   };
   const browser = {
+    capabilities: { tabPairing: true, sampleData: true },
     enabled: true,
     sites: [],
     excluded: [],
