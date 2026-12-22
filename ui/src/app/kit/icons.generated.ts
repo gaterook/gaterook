@@ -59,6 +59,10 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"circle-question-mark","size":24,"node":[["circle",{"cx":"12","cy":"12","r":"10","key":"1mglay"}],["path",{"d":"M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3","key":"1u773s"}],["path",{"d":"M12 17h.01","key":"p32p05"}]],"aliases":["help-circle","circle-help"]},
   // LucideCircleStop
   {"name":"circle-stop","size":24,"node":[["circle",{"cx":"12","cy":"12","r":"10","key":"1mglay"}],["rect",{"x":"9","y":"9","width":"6","height":"6","rx":"1","key":"1ssd4o"}]],"aliases":["stop-circle"]},
+  // LucideCircleX
+  {"name":"circle-x","size":24,"node":[["circle",{"cx":"12","cy":"12","r":"10","key":"1mglay"}],["path",{"d":"m15 9-6 6","key":"1uzhvr"}],["path",{"d":"m9 9 6 6","key":"z0biqf"}]],"aliases":["x-circle"]},
+  // LucideClock
+  {"name":"clock","size":24,"node":[["circle",{"cx":"12","cy":"12","r":"10","key":"1mglay"}],["path",{"d":"M12 6v6l4 2","key":"mmk7yg"}]]},
   // LucideCloud
   {"name":"cloud","size":24,"node":[["path",{"d":"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z","key":"p7xjir"}]]},
   // LucideComponent

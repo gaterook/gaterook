@@ -923,6 +923,7 @@
     <dialog
       class="gw-dialog gw-dialog--md"
       [class.gw-command-palette]="dialog === 'Search workspace'"
+      [class.gw-dialog--warning]="successor"
       #sheet
       [attr.aria-label]="dialog"
       (cancel)="close()"
@@ -992,6 +993,8 @@
             <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
               ><svg lucideIcon="globe" class="gw-icon"></svg
             ></span>
+          } @else if (successor) {
+            <gw-agent-mark [agent]="successor.id" />
           }
           <h2 class="gw-dialog__title">{{
             dialog === 'Account' ? state?.identity?.name || 'Local workspace' : dialog
@@ -1006,6 +1009,15 @@
           ><div class="studio-form">
             @if (error) {
               <p class="gw-field__error" role="alert">{{ error }}</p>
+            }
+            @if (successor; as next) {
+              <p
+                >Continue with {{ accountLabel(next) }} in the same {{ run?.checkouts?.length ? 'workspace' : 'chat' }}. This
+                agent will receive the conversation and its file context with your next message.</p
+              >
+              @if (attachedBefore) {
+                <p>Attach your files again if this agent needs their contents.</p>
+              }
             }
             @if (editing; as p) {
               <div class="gw-field" id="project-title">
@@ -1208,6 +1220,14 @@
             ><button type="button" class="gw-btn" autofocus (click)="close()">Close</button></footer
           >
         }
+        @if (successor; as next) {
+          <footer class="gw-dialog__footer"
+            ><button type="button" class="gw-btn" autofocus (click)="close()">Cancel</button
+            ><button type="button" class="gw-btn gw-btn--primary" id="confirm-agent" (click)="confirmAgent()">{{
+              linked(next) ? 'Switch agent' : 'Connect and switch'
+            }}</button></footer
+          >
+        }
         @if (editing; as p) {
           <footer class="gw-dialog__footer"
             ><button class="gw-btn" (click)="close()">Cancel</button
@@ -1250,6 +1270,13 @@
       }
       @if (!browser) {
         <gw-web-peek [runId]="r.id" [revision]="r.revision" (ready)="follow()" (show)="showBrowser(true)" />
+      }
+      @if (hiddenSubagents; as n) {
+        <div
+          ><button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" id="subagents-working" (click)="showDetails(true)"
+            ><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>{{ plural(n, 'subagent') }} working</button
+          ></div
+        >
       }
       @if (questions.length) {
         <gw-questions [questions]="questions" [busy]="busy" (answer)="answer($event)" (custom)="focus()" />
@@ -1385,6 +1412,8 @@
       [reading]="readingIssue"
       [unread]="issueFailed"
       [plan]="thread?.plan"
+      [subagents]="thread?.subagents ?? []"
+      [stoppable]="!!thread?.stoppable"
       [chats]="linkedChats"
       [project]="projectName"
       [repositories]="repositories"
@@ -1499,7 +1528,7 @@
     >@if (error && !dialog && composing) {
       <ng-container *ngTemplateOutlet="failure; context: { $implicit: 'compact' }" />
     }<div class="gw-card gw-composer__box">
-      @if (!run && pickerNotice; as pendingApp) {
+      @if (pickerNotice; as pendingApp) {
         @let pending = appActions.get(pendingApp.id);
         @let working = connectingApp(pendingApp.id);
         <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status">
@@ -1521,13 +1550,24 @@
         </div>
       } @else if (run?.accountMismatch) {
         <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status">
-          <span>Switch back to the original account to continue this conversation.</span>
+          <span>Switch back to the original account, or choose an agent to continue this conversation.</span>
           <a href="#settings/apps" class="gw-btn gw-btn--sm">Manage AI apps</a>
         </div>
       } @else if (!app && provider) {
         <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status">
           <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
           Checking your {{ provider.name }} account before sending…
+        </div>
+      } @else if (disconnected; as lost) {
+        <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status">
+          <gw-agent-mark [agent]="lost.id" />
+          <span>{{ accountLabel(lost) }} is disconnected</span>
+          @if (canConnect(lost)) {
+            <button type="button" class="gw-btn gw-btn--sm" data-agent-action="connect" [attr.data-agent-id]="lost.id"
+              (click)="connectFromPicker(lost)"><svg lucideIcon="plug" class="gw-icon gw-icon--sm"></svg>{{ connectLabel(lost) }}</button>
+          } @else {
+            <a href="#settings/apps" class="gw-btn gw-btn--sm">Manage AI apps</a>
+          }
         </div>
       } @else if (!app) {
         <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status"
@@ -1615,7 +1655,7 @@
         id="prompt"
         rows="2"
         maxlength="10000"
-        [readOnly]="busy"
+        [readOnly]="busy && !configuring"
         class="gw-composer__input"
         [(ngModel)]="draft.text"
         (ngModelChange)="edited()"
@@ -1637,74 +1677,66 @@
             ><svg lucideIcon="plus" class="gw-icon"></svg
           ></button>
           <span class="gw-divider gw-divider--vertical"></span>
-          @if (run; as r) {
-            <span class="studio-meta gw-text-small" title="The agent and account stay the same for this run"
-              ><gw-agent-mark [agent]="r.agent" />{{ agentName(r.agent) }}</span
-            >
-            @if (!configurable) {
-              <span class="gw-text-small gw-fg-muted gw-truncate">{{ runModelLabel(r) }}</span>
-            }
-          } @else {
-            @let connected = available;
-            @let unlinked = detected;
-            <div class="gw-menu-host">
-              <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" aria-haspopup="menu"
-                [gwMenuTrigger]="agentMenu"
-                [attr.aria-label]="'Agent and account: ' + (provider ? accountLabel(provider) : 'Choose an app')"
-                [title]="provider ? accountLabel(provider) : 'Choose app'">
-                @if (provider; as selectedApp) {
-                  <gw-agent-mark [agent]="selectedApp.id" />
-                  {{ selectedApp.name }}
-                } @else if (scanning) {
-                  <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> Choose app
-                } @else {
-                  <svg lucideIcon="bot" class="gw-icon gw-icon--sm"></svg> Choose app
-                }
-                <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
-              </button>
-              <div id="studio-agent" class="gw-menu gw-menu--wide" role="menu"
-                aria-label="Agent and account" gwMenu #agentMenu="gwMenu" hidden>
-                @if (scanning) {
-                  <p class="gw-menu__note" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> Looking for apps…</p>
-                } @else if (scanFailed) {
-                  <p class="gw-menu__note" role="status">Some apps could not be checked. Retry in AI apps.</p>
-                }
-                @for (a of connected; track a.id) {
-                  <button type="button" class="gw-menu__item" role="menuitemradio" tabindex="-1"
-                    [attr.aria-checked]="app?.id === a.id" (click)="chooseApp(a.id)">
-                    <svg lucideIcon="check" class="gw-icon gw-icon--sm gw-menu__check"></svg>
-                    <gw-agent-mark [agent]="a.id" />
-                    <span class="gw-menu__label" [title]="accountLabel(a)">{{ accountLabel(a) }}</span>
-                  </button>
-                }
-                @if (connected.length && unlinked.length) {
-                  <div class="gw-menu__divider" role="separator"></div>
-                }
-                @for (a of unlinked; track a.id) {
-                  @let pending = appActions.get(a.id);
-                  @let cancel = pending?.action === 'connect';
-                  @let connect = canConnect(a);
-                  <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1"
-                    [disabled]="!!pending && (!cancel || pending.cancelling)"
-                    [attr.data-agent-id]="a.id"
-                    [attr.data-agent-action]="cancel ? 'cancel' : connect ? 'connect' : null"
-                    (click)="cancel ? manageApp(a, 'cancel') : connect ? connectFromPicker(a) : go('settings/apps')">
-                    <svg [lucideIcon]="cancel ? 'x' : 'plus'" class="gw-icon gw-icon--sm"></svg>
-                    <gw-agent-mark [agent]="a.id" />
-                    <span class="gw-menu__label" [title]="accountLabel(a)">{{ accountLabel(a) }}</span>
-                    <span class="gw-menu__hint">{{ cancel ? 'Cancel' : connect ? connectLabel(a) : 'Set up' }}</span>
-                  </button>
-                }
-                @if (found) {
-                  <div class="gw-menu__divider" role="separator"></div>
-                }
-                <a class="gw-menu__item" role="menuitem" tabindex="-1" href="#settings/apps">
-                  <svg lucideIcon="settings-2" class="gw-icon gw-icon--sm"></svg> Manage AI apps
-                </a>
-              </div>
+          @let connected = available;
+          @let unlinked = detected;
+          @let answering = provider?.name ?? (run && scanning ? agentName(draft.agent) : '');
+          <div class="gw-menu-host">
+            <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" aria-haspopup="menu"
+              [gwMenuTrigger]="agentMenu" [disabled]="!!run && busy && !configuring"
+              [attr.aria-label]="'Agent and account: ' + (provider ? accountLabel(provider) : answering || 'Choose an app')"
+              [title]="provider ? accountLabel(provider) : answering || 'Choose app'">
+              @if (answering) {
+                <gw-agent-mark [agent]="provider?.id ?? draft.agent" />
+                {{ answering }}
+              } @else if (scanning) {
+                <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> Choose app
+              } @else {
+                <svg lucideIcon="bot" class="gw-icon gw-icon--sm"></svg> Choose app
+              }
+              <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
+            </button>
+            <div id="studio-agent" class="gw-menu gw-menu--wide" role="menu"
+              aria-label="Agent and account" gwMenu #agentMenu="gwMenu" hidden>
+              @if (scanning) {
+                <p class="gw-menu__note" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> Looking for apps…</p>
+              } @else if (scanFailed) {
+                <p class="gw-menu__note" role="status">Some apps could not be checked. Retry in AI apps.</p>
+              }
+              @for (a of connected; track a.id) {
+                <button type="button" class="gw-menu__item" role="menuitemradio" tabindex="-1"
+                  [attr.aria-checked]="app?.id === a.id" (click)="chooseApp(a.id)">
+                  <svg lucideIcon="check" class="gw-icon gw-icon--sm gw-menu__check"></svg>
+                  <gw-agent-mark [agent]="a.id" />
+                  <span class="gw-menu__label" [title]="accountLabel(a)">{{ accountLabel(a) }}</span>
+                </button>
+              }
+              @if (connected.length && unlinked.length) {
+                <div class="gw-menu__divider" role="separator"></div>
+              }
+              @for (a of unlinked; track a.id) {
+                @let pending = appActions.get(a.id);
+                @let cancel = pending?.action === 'connect';
+                @let connect = canConnect(a);
+                <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1"
+                  [disabled]="!!pending && (!cancel || pending.cancelling)"
+                  [attr.data-agent-id]="a.id"
+                  [attr.data-agent-action]="cancel ? 'cancel' : connect ? 'connect' : null"
+                  (click)="cancel ? manageApp(a, 'cancel') : connect ? connectFromPicker(a) : go('settings/apps')">
+                  <svg [lucideIcon]="cancel ? 'x' : 'plus'" class="gw-icon gw-icon--sm"></svg>
+                  <gw-agent-mark [agent]="a.id" />
+                  <span class="gw-menu__label" [title]="accountLabel(a)">{{ accountLabel(a) }}</span>
+                  <span class="gw-menu__hint">{{ cancel ? 'Cancel' : connect ? connectLabel(a) : 'Set up' }}</span>
+                </button>
+              }
+              @if (found) {
+                <div class="gw-menu__divider" role="separator"></div>
+              }
+              <a class="gw-menu__item" role="menuitem" tabindex="-1" href="#settings/apps">
+                <svg lucideIcon="settings-2" class="gw-icon gw-icon--sm"></svg> Manage AI apps
+              </a>
             </div>
-          }
-          @if ((!run || configurable) && provider; as selectedApp) {
+          </div>
+          @if (provider; as selectedApp) {
             @let models = modelOptions(selectedApp);
             <gw-model-picker
               controlId="studio-model-picker"
@@ -1714,16 +1746,22 @@
               [options]="models"
               [strictCatalog]="true"
               [value]="draft.model"
+              [defaultModel]="selectedApp.defaultModel ?? ''"
+              [ultraMode]="modeOf(selectedApp, 'ultra')"
+              [fastMode]="modeOf(selectedApp, 'fast')"
               [effort]="effort"
               [effortLevels]="commonEfforts(selectedApp)"
               [modelEfforts]="selectedApp.modelEfforts"
               [savedEfforts]="state?.savedEfforts?.[selectedApp.id]"
-              [disabled]="busy"
+              [disabled]="busy && !configuring"
               [loading]="!models.length && modelsLoading(selectedApp)"
               [note]="models.length ? null : 'Models unavailable. Reopen the picker to refresh.'"
+              [hint]="run && active(run) ? 'Changes apply after this turn' : ''"
               (opened)="openModels(selectedApp)"
               (picked)="chooseModel(selectedApp, $event.model, $event.effort)"
               (effortSaved)="saveEffort(selectedApp, $event)"
+              (ultraPicked)="settle(selectedApp, { ultra: $event })"
+              (fastPicked)="settle(selectedApp, { fast: $event })"
             />
           }
         </div>
@@ -1735,7 +1773,7 @@
               aria-haspopup="menu"
               [attr.aria-label]="'Permissions: ' + modeLabel"
               [gwMenuTrigger]="modes"
-              [disabled]="busy || (!!run && !configurable)"
+              [disabled]="(busy && !configuring) || (!!run && !app)"
               ><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg
               ><span class="gw-truncate">{{ modeLabel }}</span
               ><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg
@@ -1751,16 +1789,16 @@
               (picked)="chooseMode($event.value)"
             >
               <p class="gw-menu__note">Permissions</p>
-              @for (mode of permissions; track mode[0] + settingsEpoch) {
+              @for (mode of permissions; track mode.key) {
                 <button
                   type="button"
                   class="gw-menu__item"
                   role="menuitemradio"
                   tabindex="-1"
-                  [attr.data-value]="mode[0]"
-                  [attr.aria-checked]="mode[0] === draft.mode"
+                  [attr.data-value]="mode.id"
+                  [attr.aria-checked]="mode.id === draft.mode"
                   ><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg
-                  ><span class="gw-menu__label">{{ mode[1] }}</span></button
+                  ><span class="gw-menu__label">{{ mode.label }}</span></button
                 >
               }
             </div></div

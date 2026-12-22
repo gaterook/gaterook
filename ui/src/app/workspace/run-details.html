@@ -116,6 +116,15 @@
   </section>
 }
 @if (run(); as r) {
+  @if (subagents().length) {
+    <section
+      gwRunSubagents
+      [run]="r"
+      [subagents]="subagents()"
+      [stoppable]="stoppable()"
+      (changed)="changed.emit()"
+    ></section>
+  }
   @if (hasChanges()) {
     <section
       gwRunChanges

@@ -1,0 +1,128 @@
+<div class="gw-toolbar">
+  <h2 class="gw-text-h3">Subagents</h2>
+  @if (working().length && active()) {
+    <span class="gw-toolbar__end gw-text-caption gw-fg-muted">{{ working().length }} working</span>
+  }
+</div>
+@if (working().length) {
+  <ul
+    class="studio-subagents"
+    role="list"
+    [attr.aria-label]="active() ? 'Working subagents' : 'Subagents last reported working'"
+  >
+    @for (a of working(); track a.id) {
+      <ng-container *ngTemplateOutlet="row; context: { $implicit: a }" />
+    }
+  </ul>
+}
+@if (error()) {
+  <p class="gw-field__error" role="alert">{{ error() }}</p>
+}
+@if (ended().length) {
+  <div>
+    <button
+      type="button"
+      class="gw-btn gw-btn--ghost gw-btn--sm"
+      aria-controls="ended-subagents"
+      [attr.aria-expanded]="showEnded()"
+      (click)="showEnded.set(!showEnded())"
+    >
+      {{ ended().length }} finished
+      <svg class="gw-icon gw-icon--sm gw-btn__chevron" lucideIcon="chevron-down"></svg>
+    </button>
+  </div>
+  <ul
+    class="studio-subagents"
+    id="ended-subagents"
+    role="list"
+    aria-label="Finished subagents"
+    [hidden]="!showEnded()"
+  >
+    @if (showEnded()) {
+      @for (a of ended(); track a.id) {
+        <ng-container *ngTemplateOutlet="row; context: { $implicit: a }" />
+      }
+    }
+  </ul>
+}
+
+<ng-template #row let-a>
+  @let id = 'subagent-' + subagents().indexOf(a);
+  @let look = this.look(a);
+  @let steps = this.steps(a);
+  @let open = opened().has(a.id);
+  <li>
+    <div class="studio-subagent">
+      <button
+        type="button"
+        class="gw-btn gw-btn--ghost gw-btn--sm studio-file"
+        [id]="id + '-row'"
+        [title]="a.title"
+        [attr.aria-expanded]="open"
+        [attr.aria-controls]="id"
+        (click)="toggle(a.id)"
+      >
+        @if (look.here) {
+          <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
+        } @else {
+          <svg
+            class="gw-icon gw-icon--sm"
+            [class]="'gw-fg-' + look.tone"
+            [lucideIcon]="look.icon"
+          ></svg>
+        }
+        <span class="gw-truncate">{{ a.title }}</span
+        ><span class="gw-sr-only">, {{ look.word }}</span>
+        <span class="studio-meta gw-text-caption gw-fg-muted gw-tabular">{{ look.note }}</span>
+      </button>
+      @if (look.here && stoppable()) {
+        <button
+          type="button"
+          class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
+          [attr.data-stop]="a.id"
+          title="Stop the subagent"
+          [gwBusy]="stopping().has(a.id)"
+          [attr.aria-label]="'Stop the subagent: ' + a.title"
+          (click)="stop(a)"
+        >
+          @if (!stopping().has(a.id)) {
+            <svg class="gw-icon gw-icon--sm" lucideIcon="circle-stop"></svg>
+          }
+        </button>
+      }
+    </div>
+    @if (a.state === 'working' && !open && steps.list.length) {
+      <p class="gw-text-caption gw-fg-muted gw-truncate">
+        <ng-container *ngTemplateOutlet="line; context: { $implicit: words(steps.list.at(-1)!) }" />
+      </p>
+    }
+    <div class="gw-stack gw-stack--sm gw-text-small" [id]="id" [hidden]="!open">
+      @if (open) {
+        @if (steps.list.length) {
+          @if (steps.count > steps.list.length) {
+            <p class="gw-fg-muted">The latest {{ steps.list.length }} of {{ steps.count }} steps</p>
+          }
+          <ol class="gw-stack gw-stack--sm" [attr.aria-label]="'Steps of the subagent: ' + a.title">
+            @for (step of steps.list; track $index) {
+              <li>
+                <ng-container *ngTemplateOutlet="line; context: { $implicit: words(step) }" />
+              </li>
+            }
+          </ol>
+        } @else {
+          <p class="gw-fg-muted">{{ agent() }} didn’t report this subagent’s own steps.</p>
+        }
+        @if (a.answer) {
+          @defer (on immediate) {
+            <gw-message-text [text]="a.answer" />
+          } @placeholder {
+            <p class="studio-copy">{{ a.answer }}</p>
+          }
+        }
+      }
+    </div>
+  </li>
+</ng-template>
+<ng-template #line let-words
+  >{{ words[0] }} <code class="gw-code">{{ words[1] }}</code></ng-template
+>

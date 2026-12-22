@@ -2,7 +2,7 @@
 
 When the [v3 workspace](workspace.md) starts, each verified runner becomes available as soon as its account check finishes. Open **Choose app** while the scan runs to see the results so far. GateRook automatically connects a verified default account the first time it finds one at startup. **Disconnect** preserves the runner's login and prevents automatic reconnection. Choose **Use account** to reconnect a local CLI profile.
 
-In **Settings → AI apps**, check the account beside each runner. Choose **Sign in with another account** for a second profile. **Switch to** selects a previously verified account without a new browser visit. A completed switch stops active work for that app. Return to the original account to continue an existing conversation. Cancelling sign-in keeps the current account.
+In **Settings → AI apps**, check the account beside each runner. Choose **Sign in with another account** for a second profile. **Switch to** selects a previously verified account without a new browser visit. A completed switch stops active work for that app. To continue an existing conversation, return to its original account or [let another one take over](#change-the-agent-of-a-conversation). Cancelling sign-in keeps the current account.
 
 If a runner needs a browser login, **Sign in** starts it explicitly. The progress indicator and **Cancel** appear immediately. Complete authorization in the browser. Antigravity sends the result back to its CLI through a local callback. If you close the tab early, cancel and try again. If the CLI cannot confirm the result, check the account and choose **Scan again**. A desktop app and its runner can be signed into different accounts.
 
@@ -26,19 +26,45 @@ If GitHub Copilot is installed without its CLI, **Install** is available on Appl
 
 ## Choose a model and effort
 
-In a new chat or task, open **Default model** next to the connected app. Each model in the list shows the effort it runs with. Rest the pointer on a model or click it to open its levels beside the list. Choosing a level selects both and closes the menu. A model without effort levels is selected at once. Choose **Default** to let the runner decide.
+Open the model next to the connected app. The button shows the name of the runner's default model when the runner reports it, and **Default model** otherwise. Each model in the list shows the effort it runs with. Rest the pointer on a model or click it to open its levels beside the list. Choosing a level selects both and closes the menu. A model without effort levels is selected at once. Choose **Default** to let the runner decide.
 
-Search by name or ID, or open **Other models** to see the full catalog. With the keyboard, move through the models with the arrow keys, open the levels with Enter or Right Arrow and return with Left Arrow or Escape. In a narrow window the levels replace the list until you go back.
+The list holds the newest models. **Other models** holds the rest of the catalog and a search by name or ID. With the keyboard, move through the models with the arrow keys, open the levels with Enter or Right Arrow and return with Left Arrow or Escape. In a narrow window the levels replace the list until you go back.
 
-GateRook remembers the level chosen for each model of a connected account and starts new chats with it. Browsing the levels or closing the menu changes nothing. If the runner stops offering a remembered level, new chats use the runner's default. A chat that has started keeps its model and effort.
+**Fast mode** is a switch below the models. **Ultracode** in Claude Desktop and **Ultra mode** in Codex are switches below the levels. They appear when the account has a model with that mode, and a model without it keeps the switch off. Another model starts without both modes.
 
-Cursor shows the newest available Grok, Claude Fable, Claude Opus, GPT Astra, GPT Sol, Gemini Neon and Gemini Carbon in that order. Two more families appear when available, with preference for Composer and DeepSeek. **Other models** and search include older releases and all other variants. A model offered at two speeds has one entry and one remembered level. **Fast mode** switches between the speeds while keeping the other settings.
+GateRook remembers the level chosen for each model of a connected account and starts new chats with it. Browsing the levels or closing the menu changes nothing. If the runner stops offering a remembered level, new chats use the runner's default. A chat that has started keeps its model, effort and modes until you choose others, which you can do while the agent works. The current turn goes on with the old choice. Messages after it, including queued ones, use the new one.
+
+Cursor shows the newest available Grok, Claude Fable, Claude Opus, GPT Astra, GPT Sol, Gemini Neon and Gemini Carbon in that order. Two more families appear when available, with preference for Composer and DeepSeek. **Other models** includes older releases and all other variants. A model offered at two speeds has one entry and one remembered level. **Fast mode** switches between the speeds while keeping the other settings.
 
 GateRook requests Cursor's catalog before the first message without opening a conversation. For Copilot and Antigravity it reads the options from an isolated session without tools or a prompt. If the list is empty, reopen the menu to retry or use **Scan again** in **Settings → AI apps**.
 
 GateRook saves the list of models and their settings in the encrypted workspace database for up to one hour per connected account. Remembered effort levels stay there until you choose **Default** for the model. After a restart you can search and choose a model while GateRook checks the account. Sending a message requires a successful account check. Switching accounts or disconnecting clears the previous catalog.
 
 The hour starts when the runner reports the models. Restarting the app keeps the original expiry time. Opening the list in the last five minutes shows the cached choices immediately and triggers a background refresh once the account is verified. If the catalog expires before a refresh succeeds, reopen the picker to retry.
+
+## Change the agent of a conversation
+
+Open the agent below the message of a chat or a task run and choose another connected app or account. GateRook asks before it changes anything, because the new agent receives the conversation. An app that is not connected yet can be connected in the same step. An app at work finishes its turn, and the new one answers the next message.
+
+The new agent starts its own session. With your next message it receives the task, the conversation up to a limited length, the names of attached and changed files, the working folders and the project instructions. It treats everything that you did not write as untrusted context. GateRook does not keep the contents of attached files, so attach a file again if the new agent needs it. Earlier replies stay with the name of the agent that wrote them, and tokens stay counted for the app that used them. The approval mode stays as it is.
+
+If the account of a conversation is no longer in use, switch back to it or choose the agent that goes on. Without a choice GateRook sends nothing.
+
+**Permissions** decides about the text edits of an agent. **Manual** asks you to review each one, and **Auto** applies them after a system confirmation. A change counts from the next edit, also during a turn. No mode gives an agent a terminal.
+
+## Follow subagents
+
+An agent can give parts of its work to subagents. They appear in **Details** beside the conversation, with those at work first. Open a subagent to read its latest steps and its answer. Details opens by itself in a wide window. In a narrow one, or after you close it, the conversation says how many subagents are at work. A subagent has the same folders, tools and approvals as its agent. When several of them ask at once, you answer one after the other.
+
+| App | What a subagent shows | Stop one subagent |
+| --- | --- | --- |
+| Codex | Name, steps, answer and result | Yes |
+| Claude Desktop | Description, steps, answer and result. A workflow of Ultracode is one entry with the steps of all its helpers | Yes |
+| Cursor | Task, steps, answer and result | No |
+| Antigravity | Role, steps, answer and result | No |
+| GitHub Copilot | Description, steps, answer and result | No |
+
+Where an app cannot stop one subagent, **Stop** ends the whole turn with all of them.
 
 ## Draft a ticket
 
@@ -54,7 +80,7 @@ The app receives only the words of your request and your answer. It gets no proj
 
 ## Access and recovery
 
-- A successful connection records an account binding. An older profile without a binding needs a fresh connection. A resumed conversation must match its original account, runner profile and ordered folder grants. Disconnecting cancels active work for that app. An interrupted operation is never sent again automatically.
+- A successful connection records an account binding. An older profile without a binding needs a fresh connection. A resumed conversation must match its original account, runner profile and ordered folder grants. A different app or account never resumes it. It needs your choice and starts its own session. Disconnecting cancels active work for that app. An interrupted operation is never sent again automatically.
 - Cursor, Antigravity and Copilot use Agent Client Protocol (ACP) version 1. The runner must advertise HTTP MCP support and enumerate the private tool channel before a prompt is sent. GateRook accepts only supported session load or resume operations. If the runner cannot resume, the existing conversation stays separate.
 - GateRook checks the selected model and effort against the current ACP session before sending the prompt. A missing option or rejected configuration stops the request. A successful protocol handshake alone does not establish an authenticated account. If an identity probe omits the required account details, check the runner's sign-in and scan again.
 - Each managed turn has a separate service channel. GRAI applies its current discovery, authorization and approval rules on the default endpoint. File tools use the selected project folders and enforce text and revision limits. A chat without a project has no project file tools. The ACP client exposes no general terminal or filesystem callbacks. Personal browser and window controls remain limited to Codex with an explicit live grant.
@@ -82,7 +108,7 @@ cd backend
 go test -race -count=1 ./internal/agents ./internal/workspace
 ```
 
-For the optional checks below, use a Mac with the applications and compatible runners in the table. Supply a trusted Copilot CLI executable and its original npm archive. The checks use disposable profiles, verify the archive and probe the runner protocols without submitting an inference prompt or launching a sign-in.
+For the optional checks below, use a Mac with the applications and compatible runners in the table. Supply a trusted Copilot CLI executable and its original npm archive. The checks use disposable profiles, verify the archive and probe the runner protocols without contacting a model provider or launching a sign-in. The Claude Code check runs its turns against a stand-in for the model on the same computer.
 
 ```sh
 GATEROOK_TEST_CODEX=1 \

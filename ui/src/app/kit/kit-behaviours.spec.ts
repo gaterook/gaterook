@@ -5,6 +5,7 @@ import { COPY_FAILED } from './clipboard';
 import { COPIED_MS, GwCopy } from './copy';
 import { GwDialog } from './dialog';
 import { GwMenu, GwMenuTrigger, MenuPick } from './menu';
+import { MenuService } from './menu.service';
 import { GwSearchClearButton } from './search';
 import { GwSidebarToggle } from './sidebar';
 import { GwThemeControl } from './theme';
@@ -336,6 +337,29 @@ describe('shared UI behavior: menus, the rest', () => {
     const pop = q(el, '#pop');
     expect(key(pop, 'ArrowDown').defaultPrevented).toBe(false);
     expect(q(el, '#popover').hidden).toBe(true);
+  });
+
+  it('a menu that grows flips above its trigger, or keeps its side when asked to', async () => {
+    const { el } = await render(Host);
+    const [trigger, panel] = [q(el, '#trigger'), q(el, '#cols')];
+    const menus = TestBed.inject(MenuService);
+    let height = 100;
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 500, 100, 28));
+    vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(700);
+    vi.spyOn(panel, 'offsetHeight', 'get').mockImplementation(() => height);
+    const up = () => panel.classList.contains('gw-menu--up');
+    trigger.click();
+    expect(up()).toBe(false);
+    height = 400;
+    menus.place(true);
+    expect(up()).toBe(false);
+    menus.place();
+    expect(up()).toBe(true);
+    height = 100;
+    menus.place(true);
+    expect(up()).toBe(true);
+    menus.place();
+    expect(up()).toBe(false);
   });
 
   it('a menuitemcheckbox flips and the menu stays open; data-gw-menu-close closes and refocuses', async () => {
