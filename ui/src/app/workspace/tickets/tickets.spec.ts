@@ -142,6 +142,22 @@ describe('Workspace task filters', () => {
     expect(row.run?.id).toBe('three');
     expect(groupTasks([issue], [chat], empty()).groups[0].rows[0].run?.id).toBe('chat');
   });
+  it('lists a ticket under Done once a run merged its work, or once it is closed and no run works on it', () => {
+    const closed: Issue = { ...issue, phase: 'done' };
+    const run = (id: string, status: string) => ({ id, status, ticket: issue.id, agent: 'demo' });
+    const listed = (ticket: Issue, ...runs: ReturnType<typeof run>[]) =>
+      groupTasks([ticket], runs, { ...empty(), tab: 'Done' })
+        .groups[0]?.rows.map((row) => row.run?.id ?? 'no run')
+        .join();
+    expect(listed(issue)).toBeUndefined();
+    expect(listed(closed)).toBe('no run');
+    expect(listed(closed, run('one', 'Stopped'))).toBe('one');
+    expect(listed(issue, run('one', 'Stopped'))).toBeUndefined();
+    // The run that merged the work stands for the ticket, not the one after it.
+    expect(listed(issue, run('one', 'Merged'), run('two', 'Running'))).toBe('one');
+    for (const status of ['Needs you', 'Running', 'In review'])
+      expect(listed(closed, run('one', 'Stopped'), run('two', status))).toBeUndefined();
+  });
   it('honors a late startup preference without replacing a search or an explicit assignee', async () => {
     let finish!: (result: { value: boolean }) => void;
     const pending = new Promise<{ value: boolean }>((resolve) => (finish = resolve));

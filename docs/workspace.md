@@ -38,7 +38,7 @@ The first window opens maximized within the available work area. This developmen
 
 ## Work on a task
 
-The task list starts with your own tasks. **Filters** selects values in each field, and **Saved filters** keeps a combination on this computer. A task with several runs shows the one that you opened last, or its latest run. A status tab also finds the other runs of a task.
+The task list starts with your own tasks. **Filters** selects values in each field, and **Saved filters** keeps a combination on this computer. A task with several runs shows the one that you opened last, or its latest run. A status tab also finds the other runs of a task. **Done** lists a task once a run merged its work, or once the ticket is closed and no run works on it.
 
 The list follows the provider while the window is visible. Every two minutes, and when you come back to the window, GateRook asks only for the tasks that changed. It reads the whole list when it starts and again after some hours, because nothing tells it about a deleted task. When a provider limits requests, GateRook says until when, sends nothing in the meantime and then goes on by itself. The tasks that it has read stay in the list.
 

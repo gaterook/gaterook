@@ -493,7 +493,8 @@ describe('A started chat', () => {
       let answer!: (reply: Reply) => void;
       configure.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
       const { settled, host, get, click, text } = await open();
-      const checked = () => host.querySelector('#pick-mode [aria-checked="true"]')?.textContent;
+      const checked = () =>
+        host.querySelector('#pick-mode [aria-checked="true"]')?.getAttribute('data-value');
       const choose = () => {
         click(permissions);
         click('#pick-mode [data-value="auto"]');
@@ -505,13 +506,13 @@ describe('A started chat', () => {
       expect(text(permissions)).toBe('Manual');
       // The person declined in the system window.
       answer({ error: 'CANCELLED' });
-      await settled(() => expect(checked()).toBe('Manual'));
+      await settled(() => expect(checked()).toBe('manual'));
       expect(host.querySelector('.gw-alert')).toBeNull();
       choose();
       await vi.waitFor(() => expect(configure).toHaveBeenCalledTimes(2));
       answer({ value: apply({ mode: 'auto' }) });
       await settled(() => expect(text(permissions)).toBe('Auto'));
-      expect(checked()).toBe('Auto');
+      expect(checked()).toBe('auto');
       expect(get(permissions).disabled).toBe(false);
       click(permissions);
       click('#pick-mode [data-value="bypass"]');
@@ -520,8 +521,24 @@ describe('A started chat', () => {
       );
       answer({ value: apply({ mode: 'bypass' }) });
       await settled(() => expect(text(permissions)).toBe('Bypass'));
-      expect(checked()).toBe('Bypass');
+      expect(checked()).toBe('bypass');
     });
+  });
+
+  it('explains each permission mode in the menu, while its button keeps the name alone', async () => {
+    const { host, get, click, text } = await open();
+    expect(text(permissions)).toBe('Manual');
+    expect(get(permissions).getAttribute('aria-label')).toBe('Permissions: Manual');
+    click(permissions);
+    const rows = [...host.querySelectorAll('#pick-mode [role="menuitemradio"]')].map((row) => [
+      row.querySelector('.gw-menu__label')?.firstChild?.textContent,
+      row.querySelector('.gw-menu__hint')?.textContent,
+    ]);
+    expect(rows).toEqual([
+      ['Manual', 'You approve every edit. No commands.'],
+      ['Auto', 'Edits apply at once. No commands.'],
+      ['Bypass', 'Edits and shell commands run without asking.'],
+    ]);
   });
 
   it('shows the limits of the account that answers next and what the run used', async () => {

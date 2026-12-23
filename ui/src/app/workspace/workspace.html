@@ -1671,7 +1671,9 @@
                   [attr.data-value]="mode.id"
                   [attr.aria-checked]="mode.id === draft.mode"
                   ><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg
-                  ><span class="gw-menu__label">{{ mode.label }}</span></button
+                  ><span class="gw-menu__label"
+                    >{{ mode.label }}<span class="gw-menu__hint">{{ mode.hint }}</span></span
+                  ></button
                 >
               }
             </div></div

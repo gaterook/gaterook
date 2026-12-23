@@ -145,13 +145,14 @@ const THREADS = 12;
 const RECENT = 6;
 /** The search is the one window that says nothing about an error, and the one that its own shortcut closes. */
 const SEARCH = 'Search workspace';
+/** The permission modes, each with what it lets the agent do. */
 const permissions = [
-  ['manual', 'Manual'],
-  ['auto', 'Auto'],
-  ['bypass', 'Bypass'],
+  ['manual', 'Manual', 'You approve every edit. No commands.'],
+  ['auto', 'Auto', 'Edits apply at once. No commands.'],
+  ['bypass', 'Bypass', 'Edits and shell commands run without asking.'],
 ] as const;
 /** The menu moves its check on its own. New rows put it back where the setting is. */
-const modeRows = () => permissions.map(([id, label]) => ({ id, label, key: Symbol(id) }));
+const modeRows = () => permissions.map(([id, label, hint]) => ({ id, label, hint, key: Symbol(id) }));
 
 /** The repositories of an unsent run, as the person set them for a project. */
 interface Setup {
