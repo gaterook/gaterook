@@ -1,104 +1,119 @@
 <div class="gw-menu-host">
-  <button #trigger type="button" class="gw-btn gw-btn--ghost gw-btn--sm" [id]="controlId()" [disabled]="disabled()" [attr.title]="hint() || null"
-    aria-haspopup="dialog" [gwMenuTrigger]="menu" [attr.aria-describedby]="describedBy() || null" [attr.aria-busy]="buttonLoading() || null"
-    (pointerdown)="keys.set(false)" (keydown)="keys.set(true)"
-    (keydown.arrowdown)="$event.preventDefault(); !menu.open && trigger.click()"
-    (keydown.arrowup)="$event.preventDefault(); !menu.open && trigger.click()">
+  <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" [id]="controlId()" [disabled]="disabled()" [attr.title]="hint() || null"
+    aria-haspopup="menu" [gwMenuTrigger]="menu" [attr.aria-describedby]="describedBy() || null" [attr.aria-busy]="buttonLoading() || null">
     @if (buttonLoading()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
     <span class="gw-sr-only">{{ settings() ? 'Model and effort: ' : 'Model: ' }}</span>
     <span class="summary"><span class="gw-truncate">{{ selectedLabel() }}</span><span class="settings">{{ settings() }}</span></span>
     <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
   </button>
-  <div class="gw-menu gw-menu--wide studio-model-menu" gwMenu #menu="gwMenu" [id]="controlId() + '-menu'" role="dialog"
-    aria-label="Model and effort" hidden (mousedown)="hold($event)" (keydown)="listKey($event)">
-    <div #main class="studio-model-main" (focusin)="entered.set(false)">
-      @if (status(); as text) {
-        <p class="gw-menu__note" role="status">{{ text }}</p>
-      }
-      <p class="gw-menu__note" aria-hidden="true">Model</p>
-      <div #own class="studio-model-list" role="listbox" tabindex="0" aria-label="Models" [id]="controlId() + '-models'"
-        [attr.aria-activedescendant]="menu.open && active() >= 0 && active() < primary().length ? controlId() + '-option-' + active() : null"
-        (focus)="arrive()">
-        @for (row of primary(); track row.key; let i = $index) {
-          <ng-container [ngTemplateOutlet]="option" [ngTemplateOutletContext]="{ $implicit: row, index: i }" />
-        }
-      </div>
-      @if (groups().others.length || expanded()) {
-        <button #more type="button" class="gw-menu__item" data-other-models [attr.aria-expanded]="expanded()"
-          [attr.aria-controls]="controlId() + '-others'" (click)="toggleOthers()">
+  <div class="gw-menu studio-models" gwMenu gwMenuBound #menu="gwMenu" [id]="controlId() + '-menu'" role="menu"
+    aria-label="Model and effort" hidden (picked)="$event.role === 'menuitemcheckbox' ? changeFast(!fast()!.on) : pick($event.value)">
+    @if (status(); as text) {
+      <p class="gw-menu__note" role="status">{{ text }}</p>
+    }
+    <div class="gw-menu__group" role="group" aria-label="Models" [id]="controlId() + '-models'">
+      @for (row of primary(); track row.key; let i = $index) {
+        <button type="button" class="gw-menu__item" role="menuitemradio" tabindex="-1" [attr.data-value]="row.model" [attr.title]="row.title"
+          [attr.aria-checked]="row.selected" [attr.aria-keyshortcuts]="i < digits ? i + 1 : null">
+          <span class="gw-menu__label">{{ row.label }}</span>
+          @if (i < digits) {<kbd class="gw-menu__kbd" aria-hidden="true">{{ i + 1 }}</kbd>}
           <svg lucideIcon="check" class="gw-icon gw-icon--sm gw-menu__check"></svg>
-          <span class="gw-menu__label">Other models</span>
-          <span class="gw-menu__hint">{{ groups().others.length }}</span>
-          <svg lucideIcon="chevron-right" class="gw-icon gw-icon--sm gw-menu__icon"></svg>
         </button>
       }
+    </div>
+    @if (hasEffort()) {
+      <div class="gw-menu__divider" role="separator"></div>
+      <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1" data-gw-submenu aria-haspopup="menu" aria-expanded="false"
+        [attr.aria-controls]="controlId() + '-effort'">
+        <span class="gw-menu__label">Effort</span>
+        @if (levels().length) {<span class="gw-menu__hint">{{ levelInUse() }}</span>}
+        <svg lucideIcon="chevron-right" class="gw-icon gw-icon--sm gw-menu__icon"></svg>
+      </button>
+    }
+    @if (groups().others.length) {
+      <div class="gw-menu__divider" role="separator"></div>
+      <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1" data-gw-submenu [attr.aria-haspopup]="searched() ? 'dialog' : 'menu'"
+        aria-expanded="false" [attr.aria-controls]="controlId() + '-more'">
+        <span class="gw-menu__label">More models</span>
+        <svg lucideIcon="chevron-right" class="gw-icon gw-icon--sm gw-menu__icon"></svg>
+      </button>
+    }
+    @if (fast(); as mode) {
+      <div class="gw-menu__divider" role="separator"></div>
+      <ng-container [ngTemplateOutlet]="modeItem" [ngTemplateOutletContext]="{ $implicit: mode }" />
+    }
+  </div>
+  @if (hasEffort()) {
+    <div class="gw-menu gw-menu--wide studio-effort" gwMenu gwMenuBound [id]="controlId() + '-effort'" role="menu" aria-label="Effort"
+      [attr.aria-describedby]="levels().length ? controlId() + '-effort-note' : null" hidden
+      (picked)="$event.role === 'menuitemcheckbox' ? changeUltra(!ultra()!.on) : commit($event.value)">
+      <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1" data-gw-menu-back aria-label="Back to models" hidden>
+        <ng-container [ngTemplateOutlet]="backItem" />
+      </button>
       @if (levels().length) {
-        <div class="gw-menu__divider" role="separator"></div>
-        <p class="gw-menu__note" aria-hidden="true">Effort</p>
-        <div class="studio-model-levels" role="listbox" aria-label="Effort" [id]="controlId() + '-effort'">
+        <p class="gw-menu__note" [id]="controlId() + '-effort-note'">Higher effort gives more thorough answers, takes longer and uses your limits faster.</p>
+        <div class="gw-menu__group" role="group" aria-label="Level">
           @for (level of levels(); track level.id) {
-            <button type="button" class="gw-menu__item" role="option" [attr.tabindex]="level.tab ? 0 : -1" [attr.data-value]="level.id"
-              [attr.aria-selected]="level.selected" (click)="$event.stopPropagation(); commit(level.id)">
-              <svg lucideIcon="check" class="gw-icon gw-icon--sm gw-menu__check"></svg><span class="gw-menu__label">{{ level.label }}</span>
+            <button type="button" class="gw-menu__item" role="menuitemradio" tabindex="-1" [attr.data-value]="level.id" [attr.aria-checked]="level.selected">
+              <span class="gw-menu__label">{{ level.label }}</span><svg lucideIcon="check" class="gw-icon gw-icon--sm gw-menu__check"></svg>
             </button>
           }
         </div>
       }
-      @if (fast() || ultra()) {
-        <div class="gw-menu__divider" role="separator"></div>
-        <div class="studio-model-modes">
-          @if (fast(); as mode) {
-            <label class="gw-switch" [title]="mode.title">
-              <input #speed type="checkbox" role="switch" class="gw-switch__input" [checked]="mode.on" [disabled]="mode.disabled"
-                [title]="mode.title" (change)="changeFast(speed.checked)" />
-              <span class="gw-switch__control" aria-hidden="true"></span>
-              <span class="gw-switch__label">Fast mode</span>
-            </label>
-          }
-          @if (ultra(); as mode) {
-            <label class="gw-switch" [title]="mode.title">
-              <input #thinking type="checkbox" role="switch" class="gw-switch__input" [checked]="mode.on" [disabled]="mode.disabled"
-                [title]="mode.title" (change)="changeUltra(thinking.checked)" />
-              <span class="gw-switch__control" aria-hidden="true"></span>
-              <span class="gw-switch__label">{{ ultraName() }}</span>
-            </label>
-          }
-        </div>
+      @if (ultra(); as mode) {
+        @if (levels().length) {<div class="gw-menu__divider" role="separator"></div>}
+        <ng-container [ngTemplateOutlet]="modeItem" [ngTemplateOutletContext]="{ $implicit: mode }" />
       }
     </div>
-    @if (groups().others.length || expanded()) {
-      <div #side class="gw-menu studio-model-others" role="group" aria-label="Other models" [id]="controlId() + '-others'"
-        [hidden]="!expanded()" (focusin)="entered.set(true)">
-        <button type="button" class="gw-menu__item" data-gw-menu-back aria-label="Back to models" (click)="enterOthers(false)">
-          <svg lucideIcon="chevron-left" class="gw-icon gw-icon--sm gw-menu__icon"></svg><span class="gw-menu__label">Models</span>
+  }
+  @if (searched()) {
+    <div class="gw-menu gw-menu--wide studio-finder" gwMenu gwMenuBound #finder="gwMenu" [id]="controlId() + '-more'" role="dialog"
+      aria-label="More models" hidden (picked)="pick($event.value)">
+      <button type="button" class="gw-menu__item" tabindex="-1" data-gw-menu-back aria-label="Back to models" hidden>
+        <ng-container [ngTemplateOutlet]="backItem" />
+      </button>
+      <div class="gw-search gw-search--sm">
+        <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>
+        <input #field type="search" class="gw-search__input" role="combobox" autocomplete="off" spellcheck="false" aria-expanded="true"
+          aria-autocomplete="list" aria-label="Search models by name or ID" placeholder="Search models" [attr.aria-controls]="controlId() + '-found'"
+          [attr.aria-activedescendant]="cursor() < 0 ? null : controlId() + '-found-' + cursor()"
+          [value]="query()" (input)="query.set(field.value)" (keydown)="walk($event)">
+        <button type="button" class="gw-search__clear" aria-label="Clear model search">
+          <svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg>
         </button>
-        <div class="gw-search gw-search--sm">
-          <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>
-          <input #field type="search" class="gw-search__input" role="combobox" aria-label="Search other models" placeholder="Search other models"
-            autocomplete="off" spellcheck="false" aria-autocomplete="list" aria-expanded="true" [attr.aria-controls]="controlId() + '-found'"
-            [attr.aria-activedescendant]="active() >= primary().length ? controlId() + '-option-' + active() : null"
-            [value]="query()" (input)="search(field.value)">
-          <button type="button" class="gw-search__clear" aria-label="Clear model search">
-            <svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg>
+      </div>
+      <div role="listbox" aria-label="More models" [id]="controlId() + '-found'">
+        @for (row of others(); track row.key; let i = $index) {
+          <button type="button" class="gw-menu__item" role="option" tabindex="-1" [id]="controlId() + '-found-' + i" [attr.data-value]="row.model"
+            [attr.title]="row.title" [attr.data-cursor]="i === cursor() ? '' : null" aria-selected="false">
+            <span class="gw-menu__label">{{ row.label }}</span>
           </button>
-        </div>
-        <div class="studio-model-list" role="listbox" aria-label="Other models" [id]="controlId() + '-found'">
-          @for (row of others(); track row.key; let i = $index) {
-            <ng-container [ngTemplateOutlet]="option" [ngTemplateOutletContext]="{ $implicit: row, index: primary().length + i }" />
-          }
-        </div>
-        @if (expanded() && !others().length) {
-          <p class="gw-menu__note" role="status">No other models match</p>
         }
       </div>
-    }
-  </div>
+      <p class="gw-menu__note" role="status" [hidden]="others().length > 0">No matching models</p>
+    </div>
+  } @else if (groups().others.length) {
+    <div class="gw-menu" gwMenu gwMenuBound [id]="controlId() + '-more'" role="menu" aria-label="More models" hidden (picked)="pick($event.value)">
+      <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1" data-gw-menu-back aria-label="Back to models" hidden>
+        <ng-container [ngTemplateOutlet]="backItem" />
+      </button>
+      @for (row of others(); track row.key) {
+        <button type="button" class="gw-menu__item" role="menuitemradio" tabindex="-1" [attr.data-value]="row.model" [attr.title]="row.title"
+          aria-checked="false">
+          <span class="gw-menu__label">{{ row.label }}</span>
+        </button>
+      }
+    </div>
+  }
 </div>
 
-<ng-template #option let-row let-i="index">
-  <button class="gw-menu__item" type="button" role="option" tabindex="-1" [id]="controlId() + '-option-' + i"
-    [attr.data-value]="row.model" [attr.title]="row.title" [attr.aria-selected]="row.selected"
-    [class.gw-menu__item--active]="keys() && active() === i" (click)="$event.stopPropagation(); pick(row)">
-    <svg lucideIcon="check" class="gw-icon gw-icon--sm gw-menu__check"></svg><span class="gw-menu__label">{{ row.label }}</span>
+<ng-template #backItem>
+  <svg lucideIcon="chevron-left" class="gw-icon gw-icon--sm gw-menu__icon"></svg><span class="gw-menu__label">Models</span>
+</ng-template>
+<ng-template #modeItem let-mode>
+  <button type="button" class="gw-menu__item" role="menuitemcheckbox" tabindex="-1" [attr.aria-checked]="mode.on"
+    [attr.aria-disabled]="mode.disabled || null">
+    <span class="gw-menu__label">{{ mode.name }}<span class="gw-menu__hint">{{ mode.hint }}</span></span>
+    <span class="gw-switch__control" aria-hidden="true"></span>
   </button>
 </ng-template>

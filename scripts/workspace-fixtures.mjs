@@ -104,6 +104,29 @@ const views = {
     ready: "#work-list .studio-row",
   },
   "new-populated": { route: "new", query: "", ready: ".studio-suggestions" },
+  "models-populated": {
+    route: "new",
+    query: "",
+    ready: ".studio-suggestions",
+    press: /^Model and effort/,
+    opens: ".studio-models:popover-open",
+  },
+  "effort-populated": {
+    route: "new",
+    query: "",
+    ready: ".studio-suggestions",
+    press: /^Model and effort/,
+    opens: ".studio-models:popover-open",
+    submenu: "Effort",
+  },
+  "more-models-populated": {
+    route: "new",
+    query: "",
+    ready: ".studio-suggestions",
+    press: /^Model and effort/,
+    opens: ".studio-models:popover-open",
+    submenu: "More models",
+  },
   "chats-populated": {
     route: "chats",
     query: "",
@@ -628,7 +651,24 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       .map((line) => line.replace(/^- /, "")),
     ...(open ? { question: open.question, options: open.suggestions } : {}),
   };
+  // What each app offers. The first model is its default. Cursor names a variant by its settings.
+  const newest = window.gwTaskWorkspaceModels;
+  const others = window.gwTaskWorkspaceOtherModels;
+  const catalog = (key) => [...newest[key], ...others[key]];
+  const variants = window.gwTaskWorkspaceCursorVariants.flatMap((variant) =>
+    [variant.standard, variant.fast].map((id) => [id, variant]),
+  );
   return {
+    models: {
+      "claude-desktop": catalog("Claude Code · Personal"),
+      codex: catalog("Codex · Work"),
+      antigravity: ["Gemini Pro", "Gemini Flash"],
+      cursor: catalog("Cursor · Work"),
+      copilot: ["Auto", "GPT-5", "Claude Sonnet"],
+    },
+    labels: Object.fromEntries(variants.map(([id, { name }]) => [id, name])),
+    fast: window.gwTaskWorkspaceFastModels,
+    ultra: window.gwTaskWorkspaceUltraModels,
     bindings,
     pulls: Object.fromEntries(
       Object.entries(pullTargets).map(([repo, { number }]) => [repo, number]),
@@ -677,6 +717,10 @@ function install({
   profile,
   picked,
   trusted,
+  models,
+  labels,
+  fast,
+  ultra,
 }) {
   const options = (names) =>
     names.map((name, index) => ({ id: String(index + 1), name }));
@@ -755,14 +799,6 @@ function install({
     "GitHub Copilot",
   ];
   const ids = ["claude-desktop", "codex", "antigravity", "cursor", "copilot"];
-  // The kit's model menu for each app. The first one is its default.
-  const samples = {
-    "claude-desktop": ["Opus 5.5", "Sonnet 5.5", "Haiku 5.5"],
-    codex: ["gpt-6.2-sol", "gpt-5-codex", "gpt-5"],
-    antigravity: ["Gemini 3 Pro"],
-    cursor: ["Composer 2"],
-    copilot: ["GPT-5.5"],
-  };
   // The same accounts and connections as in the kit's list of apps.
   const accounts = sample && {
     "claude-desktop": { account: "Personal", connected: true },
@@ -778,8 +814,6 @@ function install({
     const alternate = { ...app, ready: false, canSignIn: true };
     return { ...accounts[id], ...(accounts[id].local ? { alternate } : {}) };
   };
-  const fast = ["Opus 5.5", "gpt-6.2-sol"];
-  const ultra = [...samples["claude-desktop"], "gpt-6.2-sol"];
   if (connected) {
     state.connected = Object.fromEntries(
       ids.map((id) => [id, accounts ? accounts[id].connected : true]),
@@ -791,7 +825,7 @@ function install({
     state.drafts.launch = {
       text: "",
       ...launch,
-      model: samples[launch.agent][0],
+      model: models[launch.agent][0],
       effort: "high",
       mode: "manual",
       ticket: "",
@@ -943,10 +977,11 @@ function install({
               desktop: ids[i] !== "codex",
               runner: "1.0.0",
               account: "Personal",
-              models: samples[ids[i]],
-              defaultModel: samples[ids[i]][0],
-              fastModels: samples[ids[i]].filter((m) => fast.includes(m)),
-              ultraModels: samples[ids[i]].filter((m) => ultra.includes(m)),
+              models: models[ids[i]],
+              modelLabels: labels,
+              defaultModel: models[ids[i]][0],
+              fastModels: models[ids[i]].filter((m) => fast.includes(m)),
+              ultraModels: models[ids[i]].filter((m) => ultra.includes(m)),
               efforts: ["low", "medium", "high"],
               modelsCheckedAt: Date.now(),
             }
@@ -1182,6 +1217,13 @@ export async function openPopulated(
           .click({ timeout: 5000 });
         await page.waitForSelector(view.opens, { timeout: 5000 });
       }),
+    );
+  }
+  if (view.submenu) {
+    await Promise.all(
+      [reference, app].map((page) =>
+        page.getByRole("menuitem", { name: view.submenu }).click({ timeout: 5000 }),
+      ),
     );
   }
   if (view.folder) {

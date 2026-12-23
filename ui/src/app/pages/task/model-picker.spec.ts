@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { MenuService } from '../../kit/menu.service';
 import { workspaceIcons } from '../../workspace/icons';
 import { GwModelPicker } from './model-picker';
 import type { AgentModelOption } from './task.data';
@@ -12,9 +13,10 @@ const options: readonly AgentModelOption[] = [
 ];
 /** Two favorites stand beside Default. */
 const favored = options.map(option => ({ ...option, favorite: option.id === 'run-deep' || option.id === 'run-large' }));
+/** Too many other models for a plain list. */
+const long: readonly AgentModelOption[] = [...options, ...Array.from({ length: 9 }, (_, index) => ({ id: `extra-${index}`, label: `Extra ${index}` }))];
 
-const items = (within: Element) =>
-  [...within.querySelectorAll('.studio-model-list [role="option"] .gw-menu__label')].map(label => label.textContent);
+const text = (element: Element | null) => element?.textContent?.replace(/\s+/g, ' ').trim();
 
 function render(models = options, selected = '') {
   TestBed.configureTestingModule({ providers: [workspaceIcons()] });
@@ -28,47 +30,45 @@ function render(models = options, selected = '') {
   document.body.appendChild(fixture.nativeElement);
   fixture.detectChanges();
   const el = fixture.nativeElement as HTMLElement;
-  const trigger = el.querySelector<HTMLButtonElement>('#model')!;
-  /** Holds the focus for the models at hand. */
-  const own = el.querySelector<HTMLElement>('[role="listbox"][aria-label="Models"]')!;
-  const menu = el.querySelector<HTMLElement>('.studio-model-menu')!;
-  /** The panel of the other models, and its search. */
-  const side = () => el.querySelector<HTMLElement>('.studio-model-others');
-  const field = () => el.querySelector<HTMLInputElement>('[role="combobox"]')!;
-  /** The model the arrow keys are on. */
-  const active = () => el.querySelector<HTMLElement>('#' + document.activeElement?.getAttribute('aria-activedescendant'))?.dataset['value'];
-  const listed = () => [...el.querySelectorAll<HTMLElement>('.studio-model-list [role="option"]')];
+  const find = <E extends HTMLElement = HTMLButtonElement>(selector: string) => el.querySelector<E>(selector);
+  const list = (selector: string) => [...el.querySelectorAll<HTMLElement>(selector)];
+  const trigger = find('#model')!;
+  const menu = find('#model-menu')!;
+  /** The rows that open the submenus. */
+  const effort = () => find('[aria-controls="model-effort"]')!;
+  const more = () => find('[aria-controls="model-more"]')!;
+  const listed = () => list('#model-models [role="menuitemradio"]');
+  /** The models at hand. */
   const rows = () => listed().map(row => row.dataset['value']);
-  const row = (model: string) => listed().find(item => item.dataset['value'] === model)!;
-  const others = () => el.querySelector<HTMLButtonElement>('[data-other-models]');
-  /** The block of levels, or null for a model without effort. */
-  const levels = () => el.querySelector<HTMLElement>('#model-effort');
-  const level = (id: string) => el.querySelector<HTMLElement>(`#model-effort [data-value="${id}"]`)!;
-  const offered = () => [...el.querySelectorAll<HTMLElement>('#model-effort [role="option"]')].map(item => item.dataset['value']);
-  const modes = () => [...el.querySelectorAll<HTMLInputElement>('.studio-model-modes [role="switch"]')];
-  const speed = () => modes().find(input => input.labels![0].textContent!.includes('Fast'))!;
-  const ultra = () => modes().find(input => input.labels![0].textContent!.includes('Ultra'))!;
-  const text = (element: Element) => element.textContent!.replace(/\s+/g, ' ').trim();
+  const others = () => list('#model-more :is([role="menuitemradio"], [role="option"])');
+  /** The models behind More models. */
+  const found = () => others().map(row => row.dataset['value']);
+  const row = (model: string) => [...listed(), ...others()].find(item => item.dataset['value'] === model)!;
+  const levels = () => list('#model-effort [role="menuitemradio"]');
+  const offered = () => levels().map(level => level.dataset['value']);
+  const level = (id: string) => levels().find(item => item.dataset['value'] === id)!;
+  const speed = () => find('#model-menu [role="menuitemcheckbox"]')!;
+  const ultra = () => find('#model-effort [role="menuitemcheckbox"]')!;
+  /** Whether a mode is on, whether the model can have it, and what the line below its name says. */
+  const mode = (item: Element) => [item.getAttribute('aria-checked'), !item.hasAttribute('aria-disabled'), text(item.querySelector('.gw-menu__hint'))];
+  const field = () => find<HTMLInputElement>('#model-more [role="combobox"]')!;
+  /** The other model that Enter picks. */
+  const shaded = () => find('#' + field().getAttribute('aria-activedescendant'))?.dataset['value'];
+  const open = () => list('.gw-menu').filter(panel => !panel.hidden).map(panel => panel.id);
+  const at = () => document.activeElement as HTMLElement;
   const summary = () => text(trigger);
   const click = (button: HTMLElement) => { button.click(); fixture.detectChanges(); };
-  const type = (text: string) => {
-    field().focus();
-    field().value = text;
+  const type = (query: string) => {
+    field().value = query;
     field().dispatchEvent(new Event('input', { bubbles: true }));
     fixture.detectChanges();
   };
-  const key = (element: Element | null, key: string, init: KeyboardEventInit = {}) => {
+  const press = (key: string, init: KeyboardEventInit = {}) => {
     const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
-    element!.dispatchEvent(event);
+    at().dispatchEvent(event);
     fixture.detectChanges();
     return event;
   };
-  /** The pointer comes onto a control from another one, or from outside the menu. */
-  const point = (target: Element, from: Element | null = null, pointerType = 'mouse') => {
-    target.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType, relatedTarget: from }));
-    fixture.detectChanges();
-  };
-  const wait = (ms: number) => { vi.advanceTimersByTime(ms); fixture.detectChanges(); };
   const calls: [string, unknown][] = [];
   const picker = fixture.componentInstance;
   picker.modelPicked.subscribe(value => calls.push(['model', value]));
@@ -76,65 +76,81 @@ function render(models = options, selected = '') {
   picker.ultraPicked.subscribe(value => calls.push(['ultra', value]));
   picker.fastPicked.subscribe(value => calls.push(['fast', value]));
   return {
-    fixture, el, trigger, own, menu, side, field, active, listed, rows, row, others, levels, level, offered, speed, ultra, summary, text,
-    click, type, key, point, wait, update, calls,
+    fixture, el, trigger, menu, effort, more, listed, rows, found, row, levels, offered, level, speed, ultra, mode, field, shaded, open, at,
+    summary, click, type, press, update, calls,
   };
 }
 
 describe('Model and effort picker', () => {
   afterEach(() => {
-    vi.useRealTimers();
+    vi.restoreAllMocks();
     document.body.replaceChildren();
   });
 
   describe('chooses a model and its effort', () => {
-    it('lists the models without a level of their own, and one block of levels for the selected one', () => {
-      const { trigger, el, menu, own, summary, text, click, rows, offered, level, update, fixture, row } = render(favored, 'run-deep');
+    it('lists the models at hand, and the levels of the selected one behind Effort', () => {
+      const { trigger, effort, more, listed, rows, row, offered, level, open, at, summary, click, update, fixture, el } = render(favored, 'run-deep');
       update('effort', 'high');
       fixture.detectChanges();
       expect(summary()).toBe('Model and effort: Deep · High');
-      expect(trigger.classList).toContain('gw-btn--ghost');
+      expect([trigger.classList.contains('gw-btn--ghost'), trigger.getAttribute('aria-haspopup')]).toEqual([true, 'menu']);
       click(trigger);
-      expect(document.activeElement).toBe(own);
-      expect([...el.querySelectorAll('.studio-model-main .gw-menu__note[aria-hidden]')].map(text)).toEqual(['Model', 'Effort']);
+      expect([open(), at()]).toEqual([['model-menu'], row('run-deep')]);
       expect(rows()).toEqual(['', 'run-deep', 'run-large']);
-      expect(items(menu)).toEqual(['Default model', 'Deep', 'Large']);
-      expect(row('run-deep').getAttribute('aria-selected')).toBe('true');
+      expect(listed().map(item => text(item.querySelector('.gw-menu__label')))).toEqual(['Default model', 'Deep', 'Large']);
+      expect(listed().map(item => item.getAttribute('aria-checked'))).toEqual(['false', 'true', 'false']);
+      expect([text(effort()), text(more())]).toEqual(['Effort High', 'More models']);
+      expect(el.querySelector('#model-menu [role="menuitemcheckbox"]')).toBeNull();
+      click(effort());
+      expect([open(), at()]).toEqual([['model-menu', 'model-effort'], level('high')]);
       expect(offered()).toEqual(['', 'low', 'medium', 'high', 'xhigh', 'max']);
-      expect([level('high').getAttribute('aria-selected'), level('high').tabIndex, level('').tabIndex]).toEqual(['true', 0, -1]);
+      expect(level('high').getAttribute('aria-checked')).toBe('true');
     });
 
     it('picks a model with one click, closes and returns the focus', () => {
-      const { trigger, click, row, calls, summary, update, fixture } = render(favored, 'run-deep');
+      const { trigger, click, row, calls, open, at, summary, update, fixture } = render(favored, 'run-deep');
       update('effort', 'high');
       fixture.detectChanges();
       click(trigger);
       click(row('run-large'));
       expect(calls).toEqual([['model', 'run-large']]);
-      expect(trigger.getAttribute('aria-expanded')).toBe('false');
-      expect(document.activeElement).toBe(trigger);
+      expect([open(), at()]).toEqual([[], trigger]);
+      // The page has not taken it yet.
+      expect([row('run-deep'), row('run-large')].map(item => item.getAttribute('aria-checked'))).toEqual(['true', 'false']);
       update('value', 'run-large');
       fixture.detectChanges();
       expect(summary()).toBe('Model and effort: Large · High');
+      expect([row('run-deep'), row('run-large')].map(item => item.getAttribute('aria-checked'))).toEqual(['false', 'true']);
     });
 
     it('takes a level for the selected model and closes', () => {
-      const { trigger, click, level, calls, update, fixture } = render(options, 'run-deep');
+      const { trigger, effort, click, level, calls, open, at, update, fixture } = render(options, 'run-deep');
       update('effort', 'high');
       fixture.detectChanges();
       click(trigger);
+      click(effort());
       click(level('max'));
       expect(calls).toEqual([['effort', 'max']]);
-      expect(trigger.getAttribute('aria-expanded')).toBe('false');
-      expect(document.activeElement).toBe(trigger);
+      expect([open(), at()]).toEqual([[], trigger]);
+      expect(level('max').getAttribute('aria-checked')).toBe('false');
     });
 
-    it('offers each model its own levels and no block for a model without effort', () => {
-      const { trigger, click, levels, level, offered, text, update, fixture, summary } = render(options, 'run-deep');
+    it('lists the levels by name alone and says nothing of a level that the app chooses', () => {
+      const { effort, levels, level, summary, update, fixture } = render(options, 'run-deep');
+      expect(levels().map(text)).toEqual(['Default', 'Low', 'Medium', 'High', 'Extra high', 'Max']);
+      expect([summary(), text(effort()), level('').getAttribute('aria-checked')]).toEqual(['Model: Deep', 'Effort Default', 'true']);
+      update('effort', 'max');
+      fixture.detectChanges();
+      expect([summary(), text(effort())]).toEqual(['Model and effort: Deep · Max', 'Effort Max']);
+    });
+
+    it('offers each model its own levels, and no Effort for a model without them', () => {
+      const { trigger, effort, offered, level, open, at, click, update, fixture, summary, el } = render(options, 'run-deep');
       update('effortLevels', ['low', 'minimal']);
       update('modelEfforts', { 'run-large': ['high'], 'run-small': [], 'run-balanced': null });
       fixture.detectChanges();
       click(trigger);
+      click(effort());
       expect(offered()).toEqual(['', 'low', 'minimal']);
       expect(text(level('minimal'))).toBe('Minimal');
       update('value', 'run-large');
@@ -143,343 +159,333 @@ describe('Model and effort picker', () => {
       for (const model of ['run-small', 'run-balanced']) {
         update('value', model);
         fixture.detectChanges();
-        expect(levels()).toBeNull();
+        expect([effort(), el.querySelector('#model-effort')]).toEqual([null, null]);
       }
-      expect(summary()).toBe('Model: Balanced');
+      // The levels went while they were open. Their menu stays, and the keys with it.
+      expect([open(), summary()]).toEqual([['model-menu'], 'Model: Balanced']);
+      expect(at()).toBe(document.body);
     });
 
     it('lets a level that the model no longer offers go back to Default', () => {
-      const { trigger, el, click, level, offered, update, fixture, calls } = render(options, 'run-deep');
+      const { trigger, effort, click, level, offered, at, update, fixture, calls } = render(options, 'run-deep');
       update('effortLevels', []);
       fixture.detectChanges();
-      expect(el.querySelector('#model-effort, .studio-model-modes')).toBeNull();
+      expect(effort()).toBeNull();
       update('effort', 'high');
       fixture.detectChanges();
+      expect(text(effort())).toBe('Effort High');
       click(trigger);
-      expect(offered()).toEqual(['']);
-      expect([level('').getAttribute('aria-selected'), level('').tabIndex]).toEqual(['false', 0]);
+      click(effort());
+      expect([offered(), at(), level('').getAttribute('aria-checked')]).toEqual([[''], level(''), 'false']);
       click(level(''));
       expect(calls).toEqual([['effort', '']]);
     });
 
     it('keeps the choice when the person only browses or dismisses the menu', () => {
-      const { fixture, trigger, own, key, click, el, calls, side } = render(options, 'run-deep');
+      const { fixture, trigger, more, press, click, calls, open } = render(options, 'run-deep');
       click(trigger);
-      key(own, 'ArrowDown');
-      key(own, 'ArrowDown');
-      key(document.activeElement, 'Escape');
+      press('ArrowDown');
+      press('ArrowRight');
+      press('ArrowDown');
+      press('Escape');
+      press('Escape');
+      expect(open()).toEqual([]);
       click(trigger);
-      click(el.querySelector<HTMLElement>('[data-other-models]')!);
+      click(more());
       document.body.click();
       fixture.detectChanges();
-      expect(trigger.getAttribute('aria-expanded')).toBe('false');
-      expect(side()?.hidden).toBe(true);
+      expect([open(), trigger.getAttribute('aria-expanded')]).toEqual([[], 'false']);
       expect(calls).toEqual([]);
     });
 
-    it('closes when the conversation changes on the same account and starts afresh again', () => {
-      const { fixture, trigger, own, active, update, key, click, others, side } = render(options);
+    it('closes when the conversation, the account or the right to change it goes', () => {
+      const { fixture, trigger, more, update, click, open, at, row } = render(options);
+      const changes: [string, unknown][] = [['contextId', 'second/0'], ['accountId', 'account-b'], ['disabled', true]];
       update('contextId', 'first/0');
-      click(trigger);
-      click(others()!);
-      update('contextId', 'second/0');
       fixture.detectChanges();
-      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      for (const [name, value] of changes) {
+        click(trigger);
+        click(more());
+        expect(open()).toEqual(['model-menu', 'model-more']);
+        update(name, value);
+        fixture.detectChanges();
+        expect([name, open(), trigger.getAttribute('aria-expanded')]).toEqual([name, [], 'false']);
+      }
+      update('disabled', false);
+      fixture.detectChanges();
       click(trigger);
-      expect(side()?.hidden).toBe(true);
-      expect(active()).toBe('');
-      key(own, 'ArrowDown');
-      expect(active()).toBe('run-deep');
-      key(own, 'Escape');
+      expect([open(), at()]).toEqual([['model-menu'], row('')]);
+    });
+
+    it('asks for the models once per opening', () => {
+      const { fixture, trigger, more, click } = render(options);
+      let opened = 0;
+      fixture.componentInstance.opened.subscribe(() => opened++);
+      expect(opened).toBe(0);
       click(trigger);
-      expect(active()).toBe('');
+      click(more());
+      click(more());
+      expect(opened).toBe(1);
+      click(trigger);
+      click(trigger);
+      expect(opened).toBe(2);
     });
   });
 
   describe('by keyboard', () => {
-    it('moves through the models, Other models, the levels and the switches as one group', () => {
-      const { trigger, own, active, key, level, speed, others, update, el } = render(favored, 'run-deep');
+    it('walks through the models, Effort, More models and Fast mode', () => {
+      const { trigger, effort, more, speed, row, at, press, click, update } = render(favored, 'run-deep');
       update('fastMode', false);
-      key(trigger, 'ArrowDown');
-      expect([document.activeElement, active()]).toEqual([own, 'run-deep']);
-      key(own, 'ArrowDown');
-      expect(active()).toBe('run-large');
-      key(own, 'ArrowDown');
-      expect(document.activeElement).toBe(others());
-      key(others(), 'ArrowDown');
-      expect(document.activeElement).toBe(level(''));
-      key(document.activeElement, 'End');
-      expect(document.activeElement).toBe(speed());
-      key(speed(), 'ArrowUp');
-      expect(document.activeElement).toBe(level('max'));
-      key(document.activeElement, 'Home');
-      expect([document.activeElement, active()]).toEqual([own, '']);
-      key(own, 'ArrowUp');
-      expect(document.activeElement).toBe(speed());
-      key(speed(), 'ArrowDown');
-      expect([document.activeElement, active()]).toEqual([own, '']);
-      expect(el.querySelector('.gw-menu__item--active')?.textContent).toContain('Default model');
-    });
-
-    it('crosses the two columns of levels and takes one with Enter or Space', () => {
-      const { trigger, level, key, click } = render(options, 'run-deep');
-      click(trigger);
-      level('').focus();
-      key(level(''), 'ArrowRight');
-      expect(document.activeElement).toBe(level('high'));
-      key(level('high'), 'ArrowRight');
-      expect(document.activeElement).toBe(level('high'));
-      key(level('high'), 'ArrowLeft');
-      expect(document.activeElement).toBe(level(''));
-      // A button takes Enter and Space itself.
-      for (const name of ['Enter', ' ']) expect(key(level(''), name).defaultPrevented).toBe(false);
-    });
-
-    it('picks a model with Enter or Space, but not with a key that is still held', () => {
-      const { trigger, own, key, click, calls } = render(favored, 'run-deep');
-      for (const name of ['Enter', ' ']) {
-        click(trigger);
-        key(own, 'ArrowDown');
-        expect(key(own, name, { repeat: true }).defaultPrevented).toBe(true);
-        expect(trigger.getAttribute('aria-expanded')).toBe('true');
-        key(own, name);
-        expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      trigger.focus();
+      press('ArrowDown');
+      expect(at()).toBe(row('run-deep'));
+      const down = ['run-large', effort(), more(), speed(), '', 'run-deep'].map(stop => typeof stop === 'string' ? row(stop) : stop);
+      for (const stop of down) {
+        press('ArrowDown');
+        expect(at()).toBe(stop);
       }
-      expect(calls).toEqual([['model', 'run-large'], ['model', 'run-large']]);
+      press('End');
+      expect(at()).toBe(speed());
+      press('Home');
+      expect(at()).toBe(row(''));
+      press('ArrowUp');
+      expect(at()).toBe(speed());
+      press('Escape');
+      expect(at()).toBe(trigger);
+      press('ArrowUp');
+      // The menu starts at the model in use whichever way it opens.
+      expect(at()).toBe(row('run-deep'));
+      click(document.body);
     });
 
-    it('enters the other models with Right Arrow and leaves them with Left Arrow or Escape, to their row', () => {
-      const { trigger, own, field, active, key, click, others, side } = render(favored, 'run-deep');
+    it('enters the levels at the one in use and comes back to Effort', () => {
+      const { trigger, effort, level, open, at, press, click, update } = render(options, 'run-deep');
+      update('effort', 'high');
       click(trigger);
-      expect(key(own, 'ArrowRight').defaultPrevented).toBe(false);
+      press('ArrowRight');
+      expect(open()).toEqual(['model-menu']);
       for (const back of ['ArrowLeft', 'Escape']) {
-        others()!.focus();
-        key(others(), 'ArrowRight');
-        expect([document.activeElement, active(), side()?.hidden]).toEqual([field(), 'run-fast', false]);
-        key(field(), 'ArrowUp');
-        expect([document.activeElement, active()]).toEqual([field(), 'run-small']);
-        key(field(), 'ArrowDown');
-        expect(active()).toBe('run-fast');
-        key(field(), 'End');
-        expect(active()).toBe('run-small');
-        key(field(), 'Home');
-        expect(active()).toBe('run-fast');
-        key(field(), back);
-        expect([document.activeElement, side()?.hidden]).toEqual([others(), true]);
-        expect(trigger.getAttribute('aria-expanded')).toBe('true');
+        effort().focus();
+        press('ArrowRight');
+        expect(at()).toBe(level('high'));
+        press('ArrowDown');
+        press('ArrowDown');
+        expect(at()).toBe(level('max'));
+        press(back);
+        expect([open(), at()]).toEqual([['model-menu'], effort()]);
       }
-      key(others(), 'Escape');
-      expect(document.activeElement).toBe(trigger);
-      expect(trigger.getAttribute('aria-expanded')).toBe('false');
     });
 
-    it('leaves Space and the arrow keys to the search text while the caret has text to cross', () => {
-      const { trigger, others, field, key, type, click, side } = render();
+    it('picks one of the first nine models by its digit', () => {
+      const models = Array.from({ length: 11 }, (_, index) => ({ id: `run-${index}`, label: `Run ${index}`, favorite: index > 0 }));
+      const { trigger, listed, open, press, click, calls } = render(models, 'run-3');
+      const digits = listed().map(row => row.getAttribute('aria-keyshortcuts'));
+      expect(digits).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', null, null]);
+      expect(listed().map(row => text(row.querySelector('kbd')) ?? null)).toEqual(digits);
+      expect(press('2').defaultPrevented).toBe(false);
       click(trigger);
-      click(others()!);
-      type('bala');
+      press('0');
+      press('2', { metaKey: true });
+      expect([open(), calls]).toEqual([['model-menu'], []]);
+      press('2');
+      expect([open(), calls]).toEqual([[], [['model', 'run-1']]]);
+    });
+  });
+
+  describe('More models', () => {
+    it('is a plain list of up to ten models', () => {
+      const { trigger, more, found, row, open, at, click, press, calls, el } = render([...options, ...long.slice(5, 11)], 'run-large');
+      expect([found(), more().getAttribute('aria-haspopup')]).toEqual([[], 'menu']);
+      click(trigger);
+      click(more());
+      const names = ['run-fast', 'run-balanced', 'run-small', 'extra-0', 'extra-1', 'extra-2', 'extra-3', 'extra-4', 'extra-5'];
+      expect([found(), at(), el.querySelector('#model-more input')]).toEqual([names, row('run-fast'), null]);
+      expect(el.querySelector('#model-more [aria-keyshortcuts]')).toBeNull();
+      press('End');
+      expect(at()).toBe(row('extra-5'));
+      click(more());
+      expect([open(), at()]).toEqual([['model-menu'], more()]);
+      click(more());
+      click(row('run-small'));
+      expect([open(), at(), calls]).toEqual([[], trigger, [['model', 'run-small']]]);
+      // Its rows go with the menu.
+      expect(found()).toEqual([]);
+    });
+
+    it('is left out when every model is at hand', () => {
+      const { trigger, more, rows, click, el } = render(options.slice(0, 2).map(option => ({ ...option, favorite: true })));
+      click(trigger);
+      expect(rows()).toEqual(['', 'run-fast', 'run-deep']);
+      expect([more(), el.querySelector('#model-more')]).toEqual([null, null]);
+    });
+
+    it('comes with a search over the names and ids of a longer one', () => {
+      const { trigger, more, rows, found, field, shaded, at, click, type, press, calls, el } = render(long);
+      const empty = () => !el.querySelector<HTMLElement>('#model-more [role="status"]')!.hidden;
+      expect(more().getAttribute('aria-haspopup')).toBe('dialog');
+      click(trigger);
+      click(more());
+      expect([at(), found().length, shaded(), empty()]).toEqual([field(), 13, 'run-fast', false]);
+      expect([field().placeholder, field().getAttribute('aria-label')]).toEqual(['Search models', 'Search models by name or ID']);
+      press('ArrowUp');
+      expect([at(), shaded()]).toEqual([field(), 'extra-8']);
+      press('ArrowDown');
+      expect(shaded()).toBe('run-fast');
+      press('ArrowDown');
+      type('  RUN-BA ');
+      expect([found(), shaded()]).toEqual([['run-balanced'], 'run-balanced']);
+      type('extra 7');
+      expect(found()).toEqual(['extra-7']);
+      // The models at hand stay out of it.
+      type('deep');
+      expect([found(), empty(), field().hasAttribute('aria-activedescendant')]).toEqual([[], true, false]);
+      expect(text(el.querySelector('#model-more [role="status"]'))).toBe('No matching models');
+      for (const key of ['Enter', 'ArrowDown']) expect(press(key).defaultPrevented).toBe(true);
+      expect([at(), rows(), calls]).toEqual([field(), ['', 'run-deep'], []]);
+      click(el.querySelector<HTMLElement>('.gw-search__clear')!);
+      expect([field().value, at(), shaded(), found().length]).toEqual(['', field(), 'run-fast', 13]);
+      type('extra');
+      press('ArrowDown');
+      press('Enter');
+      expect([at(), calls]).toEqual([trigger, [['model', 'extra-1']]]);
+    });
+
+    it('leaves the keys of a text to the search, and takes none that is held or still composes', () => {
+      const { trigger, more, field, shaded, open, at, click, type, press, calls } = render(long);
+      click(trigger);
+      click(more());
+      type('extra');
       field().setSelectionRange(2, 2);
-      for (const name of ['ArrowLeft', 'ArrowRight', 'Home', 'End', ' ']) expect(key(field(), name).defaultPrevented).toBe(false);
+      for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End', ' ', '1']) expect(press(key).defaultPrevented).toBe(false);
       field().setSelectionRange(0, 0);
-      expect(key(field(), 'ArrowLeft', { repeat: true }).defaultPrevented).toBe(false);
-      expect(side()?.hidden).toBe(false);
-      key(field(), 'ArrowLeft');
-      expect(side()?.hidden).toBe(true);
+      expect(press('ArrowLeft', { repeat: true }).defaultPrevented).toBe(false);
+      // Enter must not reach the form around the picker.
+      expect(press('Enter', { repeat: true }).defaultPrevented).toBe(true);
+      for (const key of ['ArrowDown', 'Enter', 'Escape']) press(key, { isComposing: true });
+      expect([open(), at(), shaded(), calls]).toEqual([['model-menu', 'model-more'], field(), 'extra-0', []]);
+      press('ArrowLeft');
+      expect([open(), at()]).toEqual([['model-menu'], more()]);
     });
 
-    it('ignores an input method that is composing and lets shortcuts through', () => {
-      const { trigger, others, field, active, key, click, calls } = render(options, 'run-deep');
-      const reached: string[] = [];
-      const listen = (event: KeyboardEvent) => reached.push(event.key);
-      document.addEventListener('keydown', listen);
+    it('starts with an empty search each time, however it was left', () => {
+      const { trigger, more, field, shaded, found, open, at, click, type, press, el } = render(long, 'run-deep');
       click(trigger);
-      click(others()!);
-      expect(key(field(), 'Enter', { repeat: true }).defaultPrevented).toBe(true);
-      key(field(), 'ArrowDown', { isComposing: true });
-      key(field(), 'Escape', { isComposing: true });
-      expect([document.activeElement, active()]).toEqual([field(), 'run-fast']);
-      expect(trigger.getAttribute('aria-expanded')).toBe('true');
-      expect([reached, calls]).toEqual([[], []]);
-      key(field(), 'k', { metaKey: true });
-      expect(reached).toEqual(['k']);
-      document.removeEventListener('keydown', listen);
-    });
-
-    it('takes the keys of the main menu away from the other models that the mouse had shown', () => {
-      const { fixture, trigger, own, field, active, key, click, others, side } = render(favored, 'run-deep');
-      click(trigger);
-      click(others()!);
-      // Tab or a press moves the focus between the two.
-      own.focus();
-      fixture.detectChanges();
-      expect(active()).toBe('run-deep');
-      field().focus();
-      fixture.detectChanges();
-      expect(active()).toBe('run-fast');
-      own.focus();
-      fixture.detectChanges();
-      key(own, 'ArrowDown');
-      expect(side()?.hidden).toBe(true);
-      expect(active()).toBe('run-large');
-    });
-
-    it('flips a switch with Enter instead of submitting the form around the picker', () => {
-      const { trigger, key, click, speed, ultra, update, calls } = render(options, 'run-deep');
-      update('agent', 'codex');
-      update('fastMode', false);
-      update('ultraMode', false);
-      click(trigger);
-      expect(key(speed(), 'Enter').defaultPrevented).toBe(true);
-      expect(key(ultra(), 'Enter').defaultPrevented).toBe(true);
-      expect(calls).toEqual([['fast', true], ['ultra', true]]);
-      expect(trigger.getAttribute('aria-expanded')).toBe('true');
-    });
-  });
-
-  describe('with a mouse', () => {
-    beforeEach(() => {
-      vi.useFakeTimers();
-      // jsdom has no layout: give the panel a window with room on the right.
-      vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1320);
-    });
-    afterEach(() => vi.restoreAllMocks());
-
-    it('shows the other models where the mouse rests on their row, and leaves the focus', () => {
-      const { trigger, own, others, side, menu, click, point, wait, calls } = render(options, 'run-deep');
-      click(trigger);
-      point(others()!);
-      wait(119);
-      expect(side()?.hidden).toBe(true);
-      wait(1);
-      expect([side()?.hidden, menu.dataset['side'], document.activeElement]).toEqual([false, 'right', own]);
-      expect(others()?.getAttribute('aria-expanded')).toBe('true');
-      expect(calls).toEqual([]);
-    });
-
-    it('keeps them on the way there and puts them away on another control', () => {
-      const { trigger, others, side, field, level, click, point, wait } = render(options, 'run-deep');
-      click(trigger);
-      point(others()!);
-      wait(120);
-      // On a slant the pointer crosses a level first.
-      point(level(''), others());
-      wait(200);
-      point(side()!, level(''));
-      wait(500);
-      expect(side()?.hidden).toBe(false);
-      point(level(''), side());
-      wait(249);
-      expect(side()?.hidden).toBe(false);
-      wait(1);
-      expect(side()?.hidden).toBe(true);
-      // Somebody who uses them keeps them.
-      click(others()!);
-      expect(document.activeElement).toBe(field());
-      point(level(''), side());
-      wait(500);
-      expect(side()?.hidden).toBe(false);
-    });
-
-    it('does nothing for touch, for a pointer that has left and for a menu that has closed', () => {
-      const { trigger, own, others, side, menu, key, click, point, wait } = render(options, 'run-deep');
-      click(trigger);
-      point(others()!, null, 'touch');
-      wait(500);
-      expect(side()?.hidden).toBe(true);
-      point(others()!);
-      menu.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }));
-      wait(500);
-      expect(side()?.hidden).toBe(true);
-      point(others()!);
-      key(own, 'Escape');
-      wait(500);
-      click(trigger);
-      expect(side()?.hidden).toBe(true);
-    });
-
-    it('covers the menu only for a click, where neither side has room', () => {
-      vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(0);
-      const { trigger, others, side, menu, click, point, wait, field } = render(options, 'run-deep');
-      click(trigger);
-      point(others()!);
-      wait(120);
-      expect(side()?.hidden).toBe(true);
-      click(others()!);
-      expect([side()?.hidden, menu.dataset['side'], document.activeElement]).toEqual([false, 'over', field()]);
-    });
-  });
-
-  describe('switches', () => {
-    it('describe the selected model and tell why one is off limits', () => {
-      const models = [
-        { id: 'claude-opus-9', label: 'Opus 9', supportsFast: true, supportsUltra: true },
-        { id: 'claude-sonnet-9', label: 'Sonnet 9', supportsFast: false },
+      const leave = [
+        () => click(more()), () => click(el.querySelector<HTMLElement>('#model-more [data-gw-menu-back]')!), () => press('Escape'),
+        () => { press('Escape'); press('Escape'); click(trigger); }, () => { click(trigger); click(trigger); },
       ];
-      const { trigger, summary, click, speed, ultra, update, fixture } = render(models, 'claude-opus-9');
+      for (const back of leave) {
+        click(more());
+        expect([field().value, found().length, shaded()]).toEqual(['', 13, 'run-fast']);
+        type('extra');
+        press('ArrowDown');
+        back();
+        expect(open()).toEqual(['model-menu']);
+      }
+      click(more());
+      press('Escape');
+      expect(at()).toBe(more());
+    });
+
+    it('is measured again with its models, but not while a search shortens it', () => {
+      const { trigger, more, click, type, update, fixture } = render(long, 'run-deep');
+      click(trigger);
+      click(more());
+      const place = vi.spyOn(TestBed.inject(MenuService), 'place');
+      type('extra');
+      expect(place).not.toHaveBeenCalled();
+      update('note', 'The account did not answer.');
+      fixture.detectChanges();
+      expect(place).toHaveBeenCalledTimes(1);
+      update('options', [...long, { id: 'late', label: 'Late' }]);
+      fixture.detectChanges();
+      expect(place).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('modes', () => {
+    const models = [
+      { id: 'claude-opus-9', label: 'Opus 9', supportsFast: true, supportsUltra: true },
+      { id: 'claude-sonnet-9', label: 'Sonnet 9', supportsFast: false },
+    ];
+
+    it('say what they do, or why the selected model has none', () => {
+      const { trigger, summary, click, speed, ultra, mode, update, fixture, calls } = render(models, 'claude-opus-9');
       update('agent', 'claude-code');
       update('fastMode', true);
       update('ultraMode', false);
       fixture.detectChanges();
-      expect(summary()).toBe('Model and effort: Opus 9 · Default · Fast');
+      expect(summary()).toBe('Model and effort: Opus 9 · Fast');
       click(trigger);
-      expect([speed().checked, speed().disabled, speed().title]).toEqual([true, false, 'Opus 9']);
+      expect(text(speed().querySelector('.gw-menu__label'))).toBe('Fast modeFaster answers, more usage.');
+      expect(mode(speed())).toEqual(['true', true, 'Faster answers, more usage.']);
+      expect(text(ultra())).toContain('Ultracode');
+      expect(mode(ultra())).toEqual(['false', true, 'For large coding tasks. Claude plans the work and shares it among helpers.']);
+
       update('value', 'claude-sonnet-9');
       update('fastMode', null);
       update('ultraMode', null);
       fixture.detectChanges();
-      expect([speed().checked, speed().disabled, speed().title]).toEqual([false, true, 'Unavailable for Sonnet 9']);
-      expect([ultra().disabled, ultra().title]).toEqual([true, 'Unavailable for Sonnet 9']);
-      expect(ultra().labels![0].textContent).toContain('Ultracode');
+      expect(mode(speed())).toEqual(['false', false, 'Not available for Sonnet 9.']);
+      expect(mode(ultra())).toEqual(['false', false, 'Not available for Sonnet 9.']);
+      click(speed());
+      expect(calls).toEqual([]);
+
       update('agent', 'codex');
       update('checkingModes', true);
       fixture.detectChanges();
-      expect([ultra().disabled, ultra().title]).toEqual([true, 'Checking Sonnet 9 for Ultra mode…']);
-      expect(ultra().labels![0].textContent).toContain('Ultra mode');
+      expect(mode(ultra())).toEqual(['false', false, 'Checking Sonnet 9…']);
       update('value', 'claude-opus-9');
       update('ultraMode', true);
       fixture.detectChanges();
-      expect(summary()).toBe('Model and effort: Opus 9 · Default · Ultra mode');
+      expect(summary()).toBe('Model and effort: Opus 9 · Ultra mode');
+      expect(text(ultra())).toContain('Ultra mode');
+      expect(mode(ultra())).toEqual(['true', true, 'For large coding tasks. Codex may share the work among helpers.']);
     });
 
-    it('keep the menu open', () => {
-      const models = [{ id: 'claude-opus-9', label: 'Opus 9', supportsFast: true, supportsUltra: true }];
-      const { trigger, click, speed, ultra, update, fixture, calls } = render(models, 'claude-opus-9');
+    it('end their menus and keep them open', () => {
+      const { trigger, effort, click, speed, ultra, open, update, fixture, calls, el } = render(models.slice(0, 1), 'claude-opus-9');
       update('agent', 'claude-code');
       update('fastMode', false);
       update('ultraMode', false);
       fixture.detectChanges();
+      const last = (panel: string) => [...el.querySelectorAll(`#${panel} .gw-menu__item`)].at(-1);
+      expect([last('model-menu'), last('model-effort')]).toEqual([speed(), ultra()]);
       click(trigger);
       click(speed());
+      click(effort());
       click(ultra());
       expect(calls).toEqual([['fast', true], ['ultra', true]]);
-      expect(trigger.getAttribute('aria-expanded')).toBe('true');
-    });
-
-    it('take the focus on a press, which no row or heading does', () => {
-      const { trigger, others, field, el, speed, click, update, fixture, calls } = render([
-        { id: 'claude-opus-9', label: 'Opus 9', supportsFast: true },
-        { id: 'claude-opus-8', label: 'Opus 8' },
-      ], 'claude-opus-9');
-      update('agent', 'claude-code');
-      update('fastMode', false);
+      expect(open()).toEqual(['model-menu', 'model-effort']);
+      // The switch shows what the page has taken.
+      expect(ultra().getAttribute('aria-checked')).toBe('false');
+      update('ultraMode', true);
       fixture.detectChanges();
-      click(trigger);
-      click(others()!);
-      const control = speed().parentElement!.querySelector<HTMLElement>('.gw-switch__control')!;
-      // The menu closes as soon as the focus leaves it, so only what a person types in or flips takes it.
-      const takesFocus = (target: Element) => target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-      expect([control, ...el.querySelectorAll('.gw-menu__note, [role="option"], [data-other-models], [data-gw-menu-back]')]
-        .filter(takesFocus).map(target => target.className)).toEqual([]);
-      expect([field(), speed()].every(takesFocus)).toBe(true);
-      control.click();
-      expect(calls).toEqual([['fast', true]]);
-      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      expect(ultra().getAttribute('aria-checked')).toBe('true');
+      click(ultra());
+      expect(calls.at(-1)).toEqual(['ultra', false]);
     });
 
-    it('are left out for an account without either mode', () => {
+    it('stay behind Effort for a model without levels, as long as it has an ultra mode', () => {
+      const { trigger, effort, levels, ultra, at, click, update, fixture } = render(models, 'claude-opus-9');
+      update('agent', 'claude-code');
+      update('effortLevels', []);
+      update('ultraMode', false);
+      fixture.detectChanges();
+      expect([text(effort()), levels()]).toEqual(['Effort', []]);
+      click(trigger);
+      click(effort());
+      expect(at()).toBe(ultra());
+      update('value', 'claude-sonnet-9');
+      update('ultraMode', null);
+      fixture.detectChanges();
+      expect(effort()).toBeNull();
+    });
+
+    it('are left out for an account without either', () => {
       const { trigger, click, el } = render();
       click(trigger);
-      expect(el.querySelector('[role="switch"]')).toBeNull();
+      expect(el.querySelector('[role="menuitemcheckbox"]')).toBeNull();
     });
   });
 
@@ -488,7 +494,7 @@ describe('Model and effort picker', () => {
     const fast = 'gemini-4-neon[context=300k,reasoning_effort=high,fast=true]';
 
     it('lists one row for both speeds and resolves the exact variant', () => {
-      const { fixture, trigger, summary, rows, row, others, speed, level, click, type, update, calls } = render([
+      const { fixture, trigger, summary, rows, found, row, effort, more, speed, mode, level, click, update, calls } = render([
         { id: fast, label: fast, favorite: true }, { id: slow, label: slow, favorite: false }, { id: 'composer-3[]', label: 'Composer 3' },
         { id: 'composer-2[]', label: 'Composer 2' },
       ]);
@@ -500,53 +506,75 @@ describe('Model and effort picker', () => {
       expect(summary()).toBe('Model and effort: Gemini 4 Neon · High');
       click(trigger);
       expect(rows()).toEqual([slow, 'composer-3[]']);
-      expect(row(slow).querySelector('.gw-menu__label')?.textContent).toBe('Gemini 4 Neon');
+      expect(text(row(slow).querySelector('.gw-menu__label'))).toBe('Gemini 4 Neon');
       expect(row(slow).title).toBe('Gemini 4 Neon (300k, High)');
-      expect(row(slow).getAttribute('aria-selected')).toBe('true');
-      expect(level('').textContent).toContain('Default (High)');
-      expect(level('').getAttribute('aria-selected')).toBe('true');
-      expect(speed().checked).toBe(false);
+      expect(row(slow).getAttribute('aria-checked')).toBe('true');
+      expect([text(effort()), text(level('')), level('').getAttribute('aria-checked')]).toEqual(['Effort High', 'Default (High)', 'true']);
+      expect(mode(speed())).toEqual(['false', true, 'Faster answers, more usage.']);
       click(speed());
       expect(calls.pop()).toEqual(['model', fast]);
       expect(trigger.getAttribute('aria-expanded')).toBe('true');
 
       update('value', fast);
       fixture.detectChanges();
-      expect(speed().checked).toBe(true);
+      expect(speed().getAttribute('aria-checked')).toBe('true');
       expect(summary()).toBe('Model and effort: Gemini 4 Neon · High · Fast');
       expect(rows()).toEqual([fast, 'composer-3[]']);
+      click(effort());
       click(level('low'));
       expect(calls.splice(0)).toEqual([['effort', 'low']]);
       click(trigger);
       click(speed());
       expect(calls.pop()).toEqual(['model', slow]);
-
-      update('value', '');
+      click(more());
+      expect(found()).toEqual(['composer-2[]']);
+      click(row('composer-3[]'));
+      update('value', 'composer-3[]');
       fixture.detectChanges();
-      click(others()!);
+      expect(mode(speed())).toEqual(['false', false, 'Not available for Composer 3.']);
+    });
+
+    it('shows the speed of a variant that comes at one speed only', () => {
+      const { trigger, summary, speed, mode, click, update, fixture, calls } = render([{ id: fast, label: 'Gemini 4 Neon' }, { id: 'grok-5', label: 'Grok 5' }], fast);
+      update('agent', 'cursor');
+      update('fastMode', true);
+      fixture.detectChanges();
+      click(trigger);
+      expect(mode(speed())).toEqual(['true', false, 'Not available for Gemini 4 Neon.']);
+      click(speed());
+      expect([summary(), calls]).toEqual(['Model and effort: Gemini 4 Neon · High · Fast', []]);
+    });
+
+    it('offers a fast variant in the search that only it answers', () => {
+      const models = [fast, slow, 'composer-3[]', ...Array.from({ length: 12 }, (_, index) => `kimi-k${index + 1}`)].map(id => ({ id, label: id }));
+      const { trigger, more, found, row, click, type, update, fixture } = render(models);
+      update('agent', 'cursor');
+      update('value', 'composer-3[]');
+      fixture.detectChanges();
+      click(trigger);
+      click(more());
       type('neon fast');
-      expect(rows()).toEqual([slow, 'composer-3[]', fast]);
-      expect(row(fast).textContent).toContain('Gemini 4 Neon (300k, High, Fast)');
-      type('neon');
-      expect(rows()).toEqual([slow, 'composer-3[]']);
+      expect(found()).toEqual([fast]);
+      expect(text(row(fast))).toBe('Gemini 4 Neon (300k, High, Fast)');
+      type('kimi k1');
+      expect(found()).toEqual(expect.arrayContaining(['kimi-k10']));
       update('value', fast);
       fixture.detectChanges();
       type('neon fast');
-      expect(rows()).toEqual([fast, 'composer-3[]']);
+      expect(found()).toEqual([]);
     });
 
     it('names what tells a variant from the others of its model, and no more', () => {
       const variants = ['context=256k,reasoning_effort=high', 'context=256k,reasoning_effort=low', 'context=1m,reasoning_effort=high'];
-      const { trigger, listed, others, click, update, fixture } = render([
+      const { el, trigger, more, click, update, fixture } = render([
         ...variants.map(settings => ({ id: `grok-4.7[${settings}]`, label: 'Grok 4.7' })), { id: 'grok-5[context=256k]', label: 'Grok 5' },
       ]);
       update('agent', 'cursor');
       fixture.detectChanges();
       click(trigger);
-      click(others()!);
-      expect(listed().map(item => item.querySelector('.gw-menu__label')?.textContent).sort()).toEqual([
-        'Default model', 'Grok 4.7 (1m)', 'Grok 4.7 (256k, High)', 'Grok 4.7 (256k, Low)', 'Grok 5',
-      ]);
+      click(more());
+      const names = [...el.querySelectorAll(':is(#model-models, #model-more) [role="menuitemradio"] .gw-menu__label')].map(text);
+      expect(names.sort()).toEqual(['Default model', 'Grok 4.7 (1m)', 'Grok 4.7 (256k, High)', 'Grok 4.7 (256k, Low)', 'Grok 5']);
     });
 
     it('marks the saved selection after a catalog refresh and switches the matching effective variant', () => {
@@ -557,44 +585,40 @@ describe('Model and effort picker', () => {
       const { el, fixture, trigger, summary, click, speed, update, calls } = render([{ id: equivalent, label: 'Super Grok' }], saved);
       update('agent', 'cursor');
       click(trigger);
-      const selected = () => el.querySelector<HTMLElement>('.studio-model-list [aria-selected="true"]');
-      expect(selected()?.dataset['value']).toBe(equivalent);
+      const selected = () => el.querySelector<HTMLElement>('#model-models [aria-checked="true"]')?.dataset['value'];
+      expect(selected()).toBe(equivalent);
       expect(summary()).toContain('Super Grok · High');
-      expect(el.querySelector('[role="switch"]')).toBeNull();
+      expect(speed()).toBeNull();
       update('options', [normal, quick].map(id => ({ id, label: 'Grok' })));
       update('effort', 'low');
       fixture.detectChanges();
-      expect(selected()?.dataset['value']).toBe(saved);
+      expect(selected()).toBe(saved);
       expect(summary()).toContain('· Low');
-      expect(speed().checked).toBe(false);
+      expect(speed().getAttribute('aria-checked')).toBe('false');
       click(speed());
       expect(calls).toEqual([['model', quick]]);
     });
   });
 
   describe('models', () => {
-    it('offers the newest available Astra, Sol, Terra and Luna and keeps older picks searchable', () => {
+    it('offers the newest available Astra, Sol, Terra and Luna and keeps older picks behind More models', () => {
       const ids = ['gpt-8.9-sol', 'gpt-7-luna', 'gpt-8.10-sol', 'gpt-8-astra', 'gpt-8-terra', 'gpt-8-mini', 'gpt-6-sol'];
       const models = ids.map(id => ({ id, label: id, favorite: id === 'gpt-8.9-sol' }));
-      const { trigger, el, fixture, update, rows, others, click, type, key, field, calls } = render(models, ids[0]);
+      const { trigger, fixture, update, rows, row, found, more, click, calls } = render(models, ids[0]);
       update('agent', 'codex');
       fixture.detectChanges();
-      const expected = ['gpt-8-astra', 'gpt-8.10-sol', 'gpt-8-terra', 'gpt-7-luna'];
       expect(trigger.textContent).toContain(ids[0]);
       click(trigger);
-      expect(rows()).toEqual(['', ...expected, ids[0]]);
-      click(others()!);
-      expect(rows()).toEqual(['', ...expected, ids[0], 'gpt-8-mini', 'gpt-6-sol']);
-      expect(el.querySelector('.studio-model-list [aria-selected="true"]')?.textContent).toContain(ids[0]);
-      type('sol');
-      expect(rows()).toEqual(['', ...expected, ids[0], 'gpt-6-sol']);
-      key(field(), 'Enter');
+      expect(rows()).toEqual(['', 'gpt-8-astra', 'gpt-8.10-sol', 'gpt-8-terra', 'gpt-7-luna', ids[0]]);
+      expect(row(ids[0]).getAttribute('aria-checked')).toBe('true');
+      click(more());
+      expect(found()).toEqual(['gpt-8-mini', 'gpt-6-sol']);
+      click(row('gpt-6-sol'));
       expect(calls).toEqual([['model', 'gpt-6-sol']]);
-      expect(document.activeElement).toBe(trigger);
     });
 
     it('ranks Claude aliases by their displayed versions alongside pinned models', () => {
-      const { trigger, fixture, update, rows, others, click } = render([
+      const { trigger, fixture, update, rows, found, more, click } = render([
         { id: 'haiku', label: 'Haiku 7' },
         { id: 'claude-opus-6-9-20261001', label: 'Opus 6.9' },
         { id: 'sonnet', label: 'Sonnet 6.9', favorite: true },
@@ -607,34 +631,34 @@ describe('Model and effort picker', () => {
       fixture.detectChanges();
       click(trigger);
       expect(rows()).toEqual(['', 'fable', 'opus', 'claude-sonnet-6-10', 'haiku']);
-      click(others()!);
-      expect(rows().slice(5)).toEqual(['claude-opus-6-9-20261001', 'sonnet', 'unrelated']);
+      click(more());
+      expect(found()).toEqual(['claude-opus-6-9-20261001', 'sonnet', 'unrelated']);
     });
 
-    it('orders the newest Cursor releases by family and keeps all the others in Other models and its search', () => {
+    it('orders the newest Cursor releases by family and keeps all the others behind More models', () => {
       const expected = [
         'grok-5.10', 'claude-fable-7-1', 'claude-opus-8', 'gpt-7.10-astra', 'gpt-7-sol',
         'gemini-5-neon', 'gemini-5.1-carbon', 'composer-4', 'deepseek-v5-flash',
       ];
-      const more = [
+      const older = [
         'gemini-5-hydrogen', 'gpt-7.9-astra', 'grok-5.9', 'gemini-5-carbon', 'gpt-6.9-sol',
-        'claude-fable-6-12', 'claude-opus-7-9', 'gemini-4-neon', 'kimi-k4', 'grok-5.10[fast=true]',
+        'claude-fable-6-12', 'claude-opus-7-9', 'gemini-4-neon', 'kimi-k4', 'grok-5.10[fast=true]', 'grok-5.8',
       ];
-      const { trigger, fixture, update, rows, others, click, type } = render(
-        more.concat([...expected].reverse()).map(id => ({ id, label: id })),
+      const { trigger, fixture, update, rows, found, more, click, type } = render(
+        older.concat([...expected].reverse()).map(id => ({ id, label: id })),
       );
       update('agent', 'cursor');
       fixture.detectChanges();
       click(trigger);
       expect(rows()).toEqual(['', ...expected]);
-      click(others()!);
-      expect(rows()).toEqual(['', ...expected, ...more]);
+      click(more());
+      expect(found()).toEqual(older);
       type('hydrogen');
-      expect(rows()).toEqual(['', ...expected, 'gemini-5-hydrogen']);
+      expect([rows(), found()]).toEqual([['', ...expected], ['gemini-5-hydrogen']]);
     });
 
     it('offers one Cursor variant per family and uses preferences within the newest version', () => {
-      const { trigger, fixture, update, rows, others, click } = render([
+      const { trigger, fixture, update, rows, found, more, click } = render([
         { id: 'auto', label: 'Auto', favorite: true },
         { id: 'composer-2', label: 'Composer 2', favorite: true },
         { id: 'claude-4.6-sonnet-high', label: 'Claude 4.6 Sonnet' },
@@ -646,27 +670,27 @@ describe('Model and effort picker', () => {
       fixture.detectChanges();
       click(trigger);
       expect(rows()).toEqual(['', 'composer-3', 'claude-sonnet-5-5-high']);
-      click(others()!);
-      expect(rows().slice(3)).toEqual(['auto', 'composer-2', 'claude-4.6-sonnet-high', 'claude-sonnet-5-5-medium']);
+      click(more());
+      expect(found()).toEqual(['auto', 'composer-2', 'claude-4.6-sonnet-high', 'claude-sonnet-5-5-medium']);
     });
 
     it('shows the model the account uses by default under its own name and picks it by its id', () => {
-      const { trigger, summary, rows, row, others, click, update, fixture, calls } = render();
+      const { trigger, summary, rows, found, row, more, click, update, fixture, calls } = render();
       update('defaultModel', 'run-large');
       update('effort', 'high');
       fixture.detectChanges();
       expect(summary()).toBe('Model and effort: Large · High');
       click(trigger);
       expect(rows()).toEqual(['run-large', 'run-deep']);
-      expect(row('run-large').getAttribute('aria-selected')).toBe('true');
+      expect(row('run-large').getAttribute('aria-checked')).toBe('true');
       click(row('run-large'));
       expect(calls).toEqual([['model', 'run-large']]);
       update('value', 'run-deep');
       fixture.detectChanges();
       click(trigger);
       expect(rows()).toEqual(['run-large', 'run-deep']);
-      click(others()!);
-      expect(rows()).toEqual(['run-large', 'run-deep', 'run-fast', 'run-balanced', 'run-small']);
+      click(more());
+      expect(found()).toEqual(['run-fast', 'run-balanced', 'run-small']);
     });
 
     it('keeps the default among the newest models of its provider, and offers Default while nobody names it', () => {
@@ -677,7 +701,7 @@ describe('Model and effort picker', () => {
       fixture.detectChanges();
       click(trigger);
       expect(rows()).toEqual(['opus', 'sonnet']);
-      expect(summary()).toBe('Model and effort: Sonnet 6 · Default');
+      expect(summary()).toBe('Model: Sonnet 6');
       update('defaultModel', 'withdrawn');
       fixture.detectChanges();
       expect(rows()).toEqual(['', 'opus', 'sonnet']);
@@ -687,103 +711,34 @@ describe('Model and effort picker', () => {
       expect(summary()).toBe('Model and effort: Default model · Low');
     });
 
-    it('shows favorites, Default and the current selection first, and the others in a panel beside the menu', () => {
-      const { trigger, own, field, side, active, text, row, rows, others, click, calls } = render(options, 'run-large');
-      click(trigger);
-      expect([document.activeElement, active()]).toEqual([own, 'run-large']);
-      expect(rows()).toEqual(['', 'run-deep', 'run-large']);
-      expect(side()?.hidden).toBe(true);
-      expect(others()?.getAttribute('aria-expanded')).toBe('false');
-      expect(text(others()!)).toBe('Other models 3');
-      click(others()!);
-      expect(others()?.getAttribute('aria-expanded')).toBe('true');
-      expect([side()?.hidden, side()?.getAttribute('aria-label')]).toEqual([false, 'Other models']);
-      expect(rows()).toEqual(['', 'run-deep', 'run-large', 'run-fast', 'run-balanced', 'run-small']);
-      expect([document.activeElement, active(), field().placeholder]).toEqual([field(), 'run-fast', 'Search other models']);
-      click(row('run-small'));
-      expect(calls).toEqual([['model', 'run-small']]);
-      expect(document.activeElement).toBe(trigger);
-      click(trigger);
-      expect(others()?.getAttribute('aria-expanded')).toBe('false');
-      expect(side()?.hidden).toBe(true);
-    });
-
-    it('leaves Other models out when every model is at hand', () => {
-      const { trigger, others, side, rows, click } = render(options.slice(0, 2).map(option => ({ ...option, favorite: true })));
-      click(trigger);
-      expect(rows()).toEqual(['', 'run-fast', 'run-deep']);
-      expect([others(), side()]).toEqual([null, null]);
-    });
-
-    it('searches the labels and ids of the other models and reports no results', () => {
-      const { trigger, field, active, key, type, click, rows, others, el, calls } = render();
-      click(trigger);
-      click(others()!);
-      type('  RUN-BA ');
-      expect(rows()).toEqual(['', 'run-deep', 'run-balanced']);
-      expect(active()).toBe('run-balanced');
-      type('zzz');
-      expect(rows()).toEqual(['', 'run-deep']);
-      expect(el.querySelector('[role="status"]')?.textContent).toBe('No other models match');
-      expect(others()?.textContent).toContain('4');
-      for (const name of ['Enter', 'ArrowDown']) key(field(), name);
-      expect([document.activeElement, active()]).toEqual([field(), undefined]);
-      click(el.querySelector<HTMLElement>('.gw-search__clear')!);
-      expect([field().value, document.activeElement, active()]).toEqual(['', field(), 'run-fast']);
-      key(field(), 'Escape');
-      expect(document.activeElement).toBe(others());
-      expect(calls).toEqual([]);
-    });
-
-    it('puts the panel away with its search and forgets it', () => {
-      const { trigger, side, field, key, type, click, rows, others, el } = render(options, 'run-deep');
-      click(trigger);
-      click(others()!);
-      type('small');
-      // The press does not take the focus, so the row knows that it closes what it opened.
-      click(others()!);
-      expect([side()?.hidden, document.activeElement]).toEqual([true, others()]);
-      click(others()!);
-      expect([field().value, rows().length]).toEqual(['', 6]);
-      click(el.querySelector<HTMLElement>('[data-gw-menu-back]')!);
-      expect([side()?.hidden, document.activeElement]).toEqual([true, others()]);
-      click(others()!);
-      type('large');
-      key(field(), 'Escape');
-      key(others(), 'Escape');
-      click(trigger);
-      expect(side()?.hidden).toBe(true);
-    });
-
     it('collapses unranked catalogs for other agents and respects an explicitly empty favorites list', () => {
       const unranked = options.map(({ id, label }) => ({ id, label }));
-      const { trigger, click, rows, update, fixture, others, side, type } = render(unranked);
+      const { trigger, rows, found, more, open, click, update, fixture } = render(unranked);
       click(trigger);
       expect(rows()).toEqual(['', 'run-fast', 'run-deep', 'run-balanced']);
-      click(others()!);
-      type('small');
-      update('accountId', 'account-b');
+      click(more());
       update('options', unranked.map(model => ({ ...model, favorite: false })));
       fixture.detectChanges();
-      expect(side()?.hidden).toBe(true);
-      expect(others()?.getAttribute('aria-expanded')).toBe('false');
       expect(rows()).toEqual(['']);
+      expect([open(), found()]).toEqual([['model-menu', 'model-more'], options.map(option => option.id)]);
     });
 
     it('keeps a chosen model and its levels at hand while the catalog loads and when it stays empty', () => {
-      const { trigger, el, click, fixture, row, rows, update, level, calls } = render([], 'saved-model');
+      const { trigger, menu, effort, click, fixture, row, rows, update, level, calls } = render([], 'saved-model');
+      const status = () => text(menu.querySelector('[role="status"]'));
       update('loading', true);
       fixture.detectChanges();
       expect(trigger.textContent).toContain('saved-model');
       expect(trigger.getAttribute('aria-busy')).toBeNull();
       expect(trigger.querySelector('.gw-spinner')).toBeNull();
       click(trigger);
-      expect(el.querySelector('[role="status"]')?.textContent).toContain('Loading models');
+      expect(status()).toBe('Loading models…');
       update('loading', false);
       update('note', 'The account did not offer models.');
       fixture.detectChanges();
-      expect(el.querySelector('[role="status"]')?.textContent).toContain('The account did not offer models.');
+      expect(status()).toBe('The account did not offer models.');
       expect(rows()).toEqual(['', 'saved-model']);
+      click(effort());
       click(level('high'));
       click(trigger);
       click(row(''));
@@ -794,7 +749,7 @@ describe('Model and effort picker', () => {
       const { trigger, click, row, rows, update, fixture } = render(options, 'withdrawn');
       click(trigger);
       expect(rows()).toEqual(['', 'run-deep', 'withdrawn']);
-      expect(row('withdrawn').getAttribute('aria-selected')).toBe('true');
+      expect(row('withdrawn').getAttribute('aria-checked')).toBe('true');
       update('agent', 'codex');
       fixture.detectChanges();
       expect(rows()).toContain('withdrawn');
@@ -817,7 +772,8 @@ describe('Model and effort picker', () => {
     });
 
     it('keeps the list still while a catalog is read again, and tells before it opens what a change means', () => {
-      const { trigger, el, click, fixture, update } = render(options, 'run-deep');
+      const { trigger, menu, click, fixture, update } = render(options, 'run-deep');
+      const status = () => text(menu.querySelector('[role="status"]'));
       expect(trigger.hasAttribute('title')).toBe(false);
       update('hint', 'Changes apply after this turn');
       update('note', 'The account did not answer.');
@@ -825,10 +781,10 @@ describe('Model and effort picker', () => {
       fixture.detectChanges();
       expect(trigger.title).toBe('Changes apply after this turn');
       click(trigger);
-      expect(el.querySelector('[role="status"]')).toBeNull();
+      expect(status()).toBeUndefined();
       update('loading', false);
       fixture.detectChanges();
-      expect(el.querySelector('[role="status"]')?.textContent).toBe('The account did not answer.');
+      expect(status()).toBe('The account did not answer.');
     });
   });
 });

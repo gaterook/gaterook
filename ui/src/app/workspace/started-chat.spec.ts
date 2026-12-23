@@ -60,6 +60,7 @@ describe('A started chat', () => {
   const previous = location.href;
   const agentButton = '[aria-controls="studio-agent"]';
   const modelButton = '#studio-model-picker';
+  const effort = '[aria-controls="studio-model-picker-effort"]';
   const permissions = '[aria-controls="pick-mode"]';
   let snapshot: Snapshot;
   let apps: Agent[];
@@ -260,7 +261,7 @@ describe('A started chat', () => {
       expect(root.run?.agent).toBe('codex');
       // Another choice of model is for the agent that comes next.
       click(modelButton);
-      click(`${modelButton}-menu .studio-model-list [data-value="haiku"]`);
+      click(`${modelButton}-models [data-value="haiku"]`);
       await settled(() =>
         expect(root.run?.next).toMatchObject({ agent: 'claude-desktop', model: 'haiku' }),
       );
@@ -406,8 +407,9 @@ describe('A started chat', () => {
       await root.poll();
       fixture.detectChanges();
       expect(get(modelButton).getAttribute('aria-expanded')).toBe('true');
-      click(`${modelButton}-menu .studio-model-list [data-value="gpt-6-luna"]`);
+      click(`${modelButton}-models [data-value="gpt-6-luna"]`);
       click(modelButton);
+      click(effort);
       click(`${modelButton}-effort [data-value="high"]`);
       expect(text(modelButton)).toBe('Model and effort: Luna 6 · High');
       // The model takes the level of the run along. The level chosen after it follows once the first change is saved.
@@ -448,23 +450,25 @@ describe('A started chat', () => {
     });
 
     it('with the modes of the model', async () => {
-      const { settled, root, get, click, text } = await open();
+      const { settled, root, host, get, click, text } = await open();
       const toggle = (name: string) =>
-        [...document.querySelectorAll<HTMLInputElement>('.gw-switch__input')].find((input) =>
-          input.labels![0].textContent.includes(name),
+        [...host.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((item) =>
+          item.textContent.includes(name),
         )!;
       click(modelButton);
-      expect(toggle('Ultra mode').disabled).toBe(true);
-      expect(toggle('Ultra mode').title).toBe('Unavailable for Sol 6');
+      click(effort);
+      expect(toggle('Ultra mode').getAttribute('aria-disabled')).toBe('true');
+      expect(toggle('Ultra mode').textContent).toContain('Not available for Sol 6.');
       toggle('Fast mode').click();
       await settled(() => expect(root.run?.fast).toBe(true));
       expect(text(modelButton)).toBe('Model and effort: Sol 6 · Low · Fast');
       expect(get(modelButton).getAttribute('aria-expanded')).toBe('true');
       // Another model takes the level along. Fast stays with the one it was for.
-      click(`${modelButton}-menu .studio-model-list [data-value="gpt-6-luna"]`);
+      click(`${modelButton}-models [data-value="gpt-6-luna"]`);
       expect(get(modelButton).getAttribute('aria-expanded')).toBe('false');
       click(modelButton);
-      expect(toggle('Fast mode').checked).toBe(false);
+      expect(toggle('Fast mode').getAttribute('aria-checked')).toBe('false');
+      click(effort);
       toggle('Ultra mode').click();
       await settled(() => expect(root.run?.ultra).toBe(true));
       expect(configure.mock.calls.map(([input]) => input)).toEqual([

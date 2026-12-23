@@ -1733,7 +1733,7 @@ export class Workspace {
   }
   open(name: string) {
     // The button of a menu gets the focus back first, so that the window can return it there.
-    this.menus.close(!!this.menus.current?.panel.contains(document.activeElement));
+    this.menus.close(this.menus.holds(document.activeElement));
     // The window shows what goes wrong in it, and nothing from before.
     if (name !== SEARCH) this.error = '';
     this.dialog = name;

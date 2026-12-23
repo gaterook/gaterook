@@ -30,15 +30,19 @@ If GitHub Copilot is installed without its CLI, **Install** is available on Appl
 
 ## Choose a model and effort
 
-Open the model next to the connected app. The button shows the name of the runner's default model when the runner reports it, and **Default model** otherwise. A click on a model selects it and closes the menu. The levels under **Effort** belong to the selected model, and a click on one closes the menu too. **Default** lets the runner decide. A model without effort levels has none to choose.
+Open the model next to the connected app. The button shows the name of the runner's default model when the runner reports it, and **Default model** otherwise.
 
-The list holds the newest models. **Other models** opens the rest of the catalog, with a search by name or ID, in a panel beside the menu. Click it, press Right Arrow on it or rest the pointer there. In a window without room beside the menu, the panel covers it. With the keyboard, the arrow keys move through the models, **Other models**, the levels and the switches, and Enter or Space chooses. Left Arrow or Escape leads back from the panel.
+The menu starts with the newest models. A click on a model selects it and closes the menu. While the menu is open, the keys 1 to 9 pick one of the first nine.
 
-**Fast mode** and, in Claude Desktop, **Ultracode** or, in Codex, **Ultra mode** are switches at the bottom of the menu. They appear when the account has a model with that mode, and a model without it keeps the switch off. Another model starts without both modes.
+- **Effort** shows the level in use and opens the levels of the selected model. A click on a level closes the menu. **Default** lets the runner decide. A model without effort levels has no **Effort**.
+- **More models** opens the rest of the catalog. A list of more than ten models comes with a search by name or ID.
+- **Fast mode** is a switch at the end of the menu. **Ultracode** in Claude Desktop, or **Ultra mode** in Codex, is a switch at the end of **Effort**. A switch leaves the menu open. It appears when the account has a model with that mode, and it stays off for a model without it. Another model starts without both modes.
+
+Click **Effort** or **More models**, press Right Arrow on it or rest the pointer there. Its list opens beside the menu, or in place of the menu where a narrow window has no room for both. **Models** then leads back. The arrow keys move through a list, and Enter or Space chooses. Left Arrow or Escape leads back to the models.
 
 GateRook remembers the level last chosen on each connected account and starts new chats with it. A model without that level runs at the runner's default, and the next model that has it uses it again. Browsing the levels or closing the menu changes nothing. If the runner stops offering a remembered level, new chats use the runner's default. A chat that has started keeps its model, effort and modes until you choose others, which you can do while the agent works. The current turn goes on with the old choice. Messages after it, including queued ones, use the new one.
 
-Cursor shows the newest available Grok, Claude Fable, Claude Opus, GPT Astra, GPT Sol, Gemini Neon and Gemini Carbon in that order. Two more families appear when available, with preference for Composer and DeepSeek. **Other models** includes older releases and all other variants. A model offered at two speeds has one entry. **Fast mode** switches between the speeds while keeping the other settings.
+Cursor shows the newest available Grok, Claude Fable, Claude Opus, GPT Astra, GPT Sol, Gemini Neon and Gemini Carbon in that order. Two more families appear when available, with preference for Composer and DeepSeek. **More models** includes older releases and all other variants. A model offered at two speeds has one entry. **Fast mode** switches between the speeds while keeping the other settings.
 
 GateRook requests Cursor's catalog before the first message without opening a conversation. For Copilot and Antigravity it reads the options from an isolated session without tools or a prompt. If the list is empty, reopen the menu to retry or use **Scan again** in **Settings → AI apps**.
 
