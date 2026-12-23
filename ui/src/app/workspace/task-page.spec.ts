@@ -1118,6 +1118,7 @@ describe('Task page', () => {
     await settled(() => expect(host.querySelector('dialog[open] [data-add-repo]')).toBeTruthy());
     const offered = Array.from(host.querySelectorAll<HTMLElement>('dialog[open] [data-add-repo]'));
     expect(offered.map((folder) => folder.dataset['addRepo'])).toEqual(['web', 'docs']);
+    expect(document.activeElement).toBe(offered[0]);
   });
 
   it('offers a commit from a terminal for the open pull request when the person comes back', async () => {

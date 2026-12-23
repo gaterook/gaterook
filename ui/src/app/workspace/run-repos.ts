@@ -171,6 +171,8 @@ export class RunRepos {
   protected readonly editing = signal<readonly Selection[]>([]);
   /** Folders to offer again: the ones of all projects, and those that this run had. */
   private readonly names = signal<FolderNames>({});
+  /** The folder that the person came here to add. */
+  protected readonly wanted = signal('');
   protected readonly adding = signal(false);
   private readonly changes = inject(RepoChanges);
   private readonly change = computed(() => this.changes.of(this.run()));
@@ -297,6 +299,7 @@ export class RunRepos {
     const rows = this.editing();
     const removed = run?.removed ?? [];
     const back = removed.filter(({ name }) => wanted.includes(name));
+    this.wanted.set(back[0]?.id ?? '');
     const first = [...back, ...defaults, ...rows.filter((row) => !row.extra)];
     const named = [...first, ...all, ...rows, ...removed];
     this.names.set(Object.fromEntries(named.map(({ id, name }) => [id, name])));
