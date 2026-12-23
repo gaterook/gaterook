@@ -190,7 +190,9 @@ describe('A started chat', () => {
       const { settled, get, click, text, pick, sheet, said, root } = await open();
       expect(text(agentButton)).toBe('Codex');
       expect(get(agentButton).title).toBe('Codex · work@example.com');
-      expect(get<HTMLTextAreaElement>('#prompt').placeholder).toBe('Message Codex…');
+      expect(get<HTMLTextAreaElement>('#prompt').placeholder).toBe(
+        'Message Codex or press Enter to continue…',
+      );
       pick('Claude Desktop');
       expect(sheet().open).toBe(true);
       expect(sheet().className).toContain('gw-dialog--warning');
@@ -207,7 +209,9 @@ describe('A started chat', () => {
       // Its default model comes with the level last chosen for it.
       await settled(() => expect(text(agentButton)).toBe('Claude Desktop'));
       expect(text(modelButton)).toBe('Model and effort: Opus 9 · High');
-      expect(get<HTMLTextAreaElement>('#prompt').placeholder).toBe('Message Claude Desktop…');
+      expect(get<HTMLTextAreaElement>('#prompt').placeholder).toBe(
+        'Message Claude Desktop or press Enter to continue…',
+      );
       await settled(() => expect(root.busy).toBe(false));
       expect(configure).toHaveBeenCalledExactlyOnceWith({
         id: 'r1',
@@ -622,6 +626,103 @@ describe('A started chat', () => {
         expect.objectContaining({ text: 'Skip it and write the report', queue: false }),
       );
       expect(answer).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('without a message', () => {
+    let send: ReturnType<typeof vi.fn<(input: object) => Promise<Reply>>>;
+    const enter = (box: HTMLElement) =>
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
+
+    beforeEach(() => {
+      send = vi.fn(async () => {
+        const [run] = snapshot.runs;
+        snapshot = { ...snapshot, runs: [{ ...run, status: 'Running', revision: 20 }] };
+        return { value: snapshot.runs[0] };
+      });
+      window.workspace!['run.send'] = send;
+    });
+
+    it('tells the agent that took over to continue', async () => {
+      const { root, settled, get, click, pick } = await open();
+      pick('Claude Desktop');
+      click('#confirm-agent');
+      await settled(() => expect(root.run?.agent).toBe('claude-desktop'));
+      await settled(() => expect(root.busy).toBe(false));
+      expect(get('#send').getAttribute('aria-label')).toBe('Continue');
+      expect(get('#send').disabled).toBe(false);
+      enter(get('#prompt'));
+      await settled(() => expect(root.run?.status).toBe('Running'));
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          id: 'r1',
+          agent: 'claude-desktop',
+          text: 'Continue',
+          queue: false,
+        }),
+      );
+      // The agent works now, so another press has nothing to say.
+      await settled(() => expect(root.busy).toBe(false));
+      expect(get('#send').getAttribute('aria-label')).toBe('Queue message');
+      enter(get('#prompt'));
+      click('#send');
+      await settled(() => expect(root.busy).toBe(false));
+      expect(send).toHaveBeenCalledOnce();
+    });
+
+    it.each(['In review', 'Merged', 'Stopped', 'Failed', 'Interrupted'])(
+      'continues a run that is %s',
+      async (status) => {
+        snapshot.runs = [started({ status })];
+        const { root, settled, get, click } = await open();
+        root.draft.text = ' \n';
+        await settled(() => expect(get('#send').getAttribute('aria-label')).toBe('Continue'));
+        click('#send');
+        await settled(() => expect(send).toHaveBeenCalledOnce());
+        expect(send.mock.calls[0][0]).toMatchObject({ id: 'r1', text: 'Continue' });
+      },
+    );
+
+    it('sends what the person has written', async () => {
+      const { settled, get, click } = await open();
+      const box = get<HTMLTextAreaElement>('#prompt');
+      const write = (words: string) => {
+        box.value = words;
+        box.dispatchEvent(new Event('input'));
+      };
+      write('Now add a test');
+      await settled(() => expect(get('#send').getAttribute('aria-label')).toBe('Send message'));
+      write('');
+      await settled(() => expect(get('#send').getAttribute('aria-label')).toBe('Continue'));
+      write('Now add a test');
+      click('#send');
+      await settled(() => expect(send).toHaveBeenCalledOnce());
+      expect(send.mock.calls[0][0]).toMatchObject({ text: 'Now add a test' });
+    });
+
+    it('answers no question', async () => {
+      const answer = vi.fn(async () => ({ value: true }));
+      window.workspace!['run.answer'] = answer;
+      snapshot.runs = [started({ status: 'Needs you' })];
+      // The second one is about an expired request, where any text goes on with the conversation.
+      for (const id of ['ask-1', 'again-Q1']) {
+        window.workspace!['run.items'] = async () => ({
+          value: {
+            run: snapshot.runs[0],
+            messages,
+            questions: [{ id, title: 'Which cart?', options: ['All'] }],
+            plan: null,
+          },
+        });
+        const { root, fixture, settled, get } = await open();
+        await settled(() => expect(root.questions).toHaveLength(1));
+        expect(get<HTMLTextAreaElement>('#prompt').placeholder).toBe('Message Codex…');
+        enter(get('#prompt'));
+        await root.send();
+        fixture.destroy();
+      }
+      expect(send).not.toHaveBeenCalled();
+      expect(answer).not.toHaveBeenCalled();
     });
   });
 
