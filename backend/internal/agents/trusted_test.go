@@ -113,6 +113,13 @@ func TestTrustedCallsStayInsideTheFolder(t *testing.T) {
 	s := newTrustedStand(t)
 	s.put(".env", "TOKEN=secret")
 	s.put(".git/config", "[remote]")
+	// A checkout of GateRook has the data of its development build inside, also
+	// the profile of the AI app.
+	s.put("build/data/notes.md", "private")
+	s.put("build/data/profiles/codex/notes.md", "private")
+	s.put("build/main.go", "package main")
+	data := filepath.Join(s.dir, "build", "data")
+	s.req.Private, s.req.Profile = []string{filepath.Join(s.dir, "missing"), data}, filepath.Join(data, "profiles", "codex")
 	outside := temp(t)
 	if err := errors.Join(os.WriteFile(filepath.Join(outside, "notes.md"), []byte("private"), 0600), os.Symlink(outside, filepath.Join(s.dir, "link"))); err != nil {
 		t.Fatal(err)
@@ -124,6 +131,13 @@ func TestTrustedCallsStayInsideTheFolder(t *testing.T) {
 		{"action": "read", "folder": "orders-id", "path": "link/notes.md"},
 		{"action": "read", "folder": "orders-id", "path": "../notes.md"},
 		{"action": "read", "folder": "orders-id", "path": filepath.Join(outside, "notes.md")},
+		{"action": "list", "folder": "orders-id", "path": "build/data"},
+		{"action": "list", "folder": "orders-id", "path": "build/data/profiles"},
+		{"action": "read", "folder": "orders-id", "path": "build/data/notes.md"},
+		// The disk may ignore the case of names.
+		{"action": "read", "folder": "orders-id", "path": "build/DATA/notes.md"},
+		{"action": "read", "folder": "orders-id", "path": "build/data/profiles/codex/notes.md"},
+		{"action": "write", "folder": "orders-id", "path": "build/data/new.md", "text": "x", "revision": "new"},
 		{"action": "write", "folder": "orders-id", "path": "link/new.md", "text": "x", "revision": "new"},
 		{"action": "write", "folder": "orders-id", "path": ".git/hooks/pre-commit", "text": "x", "revision": "new"},
 		{"action": "read", "folder": "web-id", "path": "src/pay.ts"},
@@ -143,8 +157,13 @@ func TestTrustedCallsStayInsideTheFolder(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(outside, "new.md")); !os.IsNotExist(err) || len(s.steps) != 0 {
 		t.Fatal("left the folder", err, s.steps)
 	}
-	if text, err := s.call(fields{"action": "list", "folder": "orders-id", "path": "."}); err != nil || text != `["src/"]` {
-		t.Fatal(text, err)
+	if _, err := os.Stat(filepath.Join(data, "new.md")); !os.IsNotExist(err) {
+		t.Fatal("wrote into private data", err)
+	}
+	for path, want := range map[string]string{".": `["build/","src/"]`, "build": `["main.go"]`} {
+		if text, err := s.call(fields{"action": "list", "folder": "orders-id", "path": path}); err != nil || text != want {
+			t.Fatal(text, err)
+		}
 	}
 }
 
@@ -206,9 +225,14 @@ func TestAnotherFolderInTheSamePlaceIsNotTrusted(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Nothing that holds the profile of the AI app is opened, whoever trusts it.
-	s.trusted[0].Place = func(context.Context) (string, error) { return filepath.Dir(s.req.Profile), nil }
-	if _, err := s.call(fields{"action": "list", "folder": "orders-id", "path": "."}); !errors.Is(err, trustEnded) {
-		t.Fatal(err)
+	// Only a part of the folder can stay closed.
+	home := filepath.Dir(s.req.Profile)
+	s.trusted[0].Place = func(context.Context) (string, error) { return home, nil }
+	for _, private := range [][]string{nil, {home}, {filepath.Dir(home)}, {filepath.Join(home, "other")}} {
+		s.req.Private = private
+		if _, err := s.call(fields{"action": "list", "folder": "orders-id", "path": "."}); !errors.Is(err, trustEnded) {
+			t.Fatal(private, err)
+		}
 	}
 }
 

@@ -125,16 +125,22 @@ func (s *Service) trust(ctx context.Context, raw []byte) (any, error) {
 }
 
 // shareable checks a folder before the agents of other runs get it. It must still
-// be the one that the developer chose, with the same repository if it had one,
-// and nothing private of GateRook, GRAI or another application.
+// be the one that the developer chose, with the same repository if it had one, and
+// no part of what GateRook, GRAI or another application keeps for itself. A
+// repository can have such data inside, like the checkout of GateRook with its
+// development build. The file tools of agents stay out of that part. The home
+// folder has too much of it to be given as a whole.
 func (s *Service) shareable(ctx context.Context, f folder) error {
 	private := s.private()
-	if len(private) == 0 {
+	home, err := os.UserHomeDir()
+	if err == nil {
+		home, err = filepath.EvalSymlinks(home)
+	}
+	if err != nil || len(private) == 0 || within(home, f.Path) {
 		return denied
 	}
 	for _, dir := range private {
-		real, err := filepath.EvalSymlinks(dir)
-		if err != nil && !os.IsNotExist(err) || overlaps(f.Path, dir) || err == nil && overlaps(f.Path, real) {
+		if _, err := os.Stat(dir); err != nil && !os.IsNotExist(err) || within(f.Path, dir) {
 			return denied
 		}
 	}

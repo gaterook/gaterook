@@ -48,7 +48,7 @@ export class FolderTrust {
 
 const problems: Readonly<Record<string, string>> = {
   DENIED:
-    'This folder contains private data of GateRook or GRAI. Agents can use it only where you add it.',
+    'This folder holds private data of your account or your apps. Agents can use it only where you add it.',
   STALE:
     'This folder was moved or its repository was replaced. Close this window and choose it again.',
   LIMIT: 'You trust 100 folders already. Turn one off in Settings → Folders first.',

@@ -161,7 +161,7 @@ When you choose a folder for the first time, for a project, for a task or in Set
 - A change outside the run goes into the folder itself, not into a worktree. **Changes** shows only the folders of the run, so read the change in the question.
 - Folders of existing projects are not trusted until you turn them on.
 - If another folder or repository takes the place of a trusted one, agents no longer reach it. GateRook asks again when you choose it.
-- A folder with private data of GateRook or GRAI cannot be trusted.
+- Your home folder and folders in the private data of GateRook or GRAI cannot be trusted. If a repository has private data of GateRook inside, such as a source checkout with the data of a development build, you can trust it. Agents neither see nor reach that part.
 - [Commands in **Bypass**](workspace-ai-apps.md#change-the-agent-of-a-conversation) have your user rights. This list does not limit them.
 
 ## Manage GRAI

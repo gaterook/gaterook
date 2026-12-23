@@ -134,19 +134,34 @@ func TestPrivateAndReplacedFoldersAreNotTrusted(t *testing.T) {
 	s := runWorkspace(t)
 	root, _ := setupRepository(t)
 	id := pickFolder(t, s, root)
-	s.Legacy = filepath.Join(root, "GateRook")
-	if err := answerTrust(t, s, id, true); !errors.Is(err, denied) {
-		t.Fatal("trusted a folder with private data", err)
+	links := realTemp(t)
+	link := func(name, dir string) string {
+		path := filepath.Join(links, name)
+		if err := os.Symlink(dir, path); err != nil {
+			t.Fatal(err)
+		}
+		return path
 	}
-	link := filepath.Join(filepath.Dir(s.Root), "legacy-link")
-	if err := os.Symlink(root, link); err != nil {
-		t.Fatal(err)
-	}
-	s.Legacy = link
-	if err := answerTrust(t, s, id, true); !errors.Is(err, denied) {
-		t.Fatal("trusted a folder with private data behind a link", err)
+	for _, dir := range []string{root, filepath.Dir(root), link("legacy", root)} {
+		s.Legacy = dir
+		if err := answerTrust(t, s, id, true); !errors.Is(err, denied) {
+			t.Fatal("trusted a part of private data", dir, err)
+		}
 	}
 	s.Legacy = ""
+	home := os.Getenv("HOME")
+	for _, dir := range []string{root, folderAt(t, root, "people", "me"), link("home", root)} {
+		t.Setenv("HOME", dir)
+		if err := answerTrust(t, s, id, true); !errors.Is(err, denied) {
+			t.Fatal("trusted a whole home folder", dir, err)
+		}
+	}
+	t.Setenv("HOME", home)
+	// The checkout of GateRook has the data of its development builds inside.
+	s.Legacy = folderAt(t, root, "desktop", ".dev", "home")
+	if !slices.Contains(s.private(), filepath.Join(root, "desktop", ".dev")) {
+		t.Fatal("the data of the other development builds is open", s.private())
+	}
 	if err := answerTrust(t, s, id, true); err != nil {
 		t.Fatal(err)
 	}
