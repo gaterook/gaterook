@@ -10,7 +10,9 @@ import (
 	"github.com/gaterook/gaterook/backend/internal/programs"
 )
 
-var oneTime = regexp.MustCompile(`one-time code: ([A-Z0-9]{4}-[A-Z0-9]{4})\b`)
+// The program says "First copy your one-time code: AB12-CD34", or "One-time code
+// (AB12-CD34) copied to clipboard". The person can have any version of it.
+var oneTime = regexp.MustCompile(`(?i:code)\b.*?\b([A-Z0-9]{4}-[A-Z0-9]{4})\b`)
 
 // SignIn is a sign-in of the GitHub CLI that waits for a person.
 type SignIn struct {
@@ -38,7 +40,13 @@ func Begin(ctx context.Context) (*SignIn, error) {
 		limited, cancel := context.WithTimeout(ctx, 15*time.Minute)
 		defer cancel()
 		// Without a terminal it prints the code and does not open a browser.
-		cmd := command(limited, p, "auth", "login", "--hostname", "github.com", "--web", "--skip-ssh-key")
+		args := []string{"auth", "login", "--hostname", "github.com", "--web", "--skip-ssh-key"}
+		if p.Since(2, 101) {
+			// It would replace what the person has on the clipboard. The window
+			// that shows the code copies it, when the person says so.
+			args = append(args, "--clipboard=false")
+		}
+		cmd := command(limited, p, args...)
 		said, err := cmd.StderrPipe()
 		if err != nil || cmd.Start() != nil {
 			return unavailable

@@ -79,7 +79,7 @@ Pull requests go through the GitHub CLI, version 2.40 or later, with the account
 If something is missing, the window offers it where you need it:
 
 - **Download Git** and **Download GitHub CLI** name the version, the size and the source, then ask. Git comes from the build that GitHub Desktop uses, and the GitHub CLI from GitHub. GateRook checks the download against a hash that ships with the application and keeps the copy in its own folder. An installation of your own takes over as soon as it is there.
-- **Sign in to GitHub** shows a code and opens GitHub in your browser. Enter the code there and approve the GitHub CLI. With an installed GitHub CLI the sign-in counts in your terminal too. GateRook's own copy keeps its sign-in apart.
+- **Sign in to GitHub** shows a code and opens GitHub in your browser. Enter the code there and approve the GitHub CLI. With an installed GitHub CLI the sign-in counts in your terminal too. GateRook's own copy has a sign-in of its own. All copies keep their tokens under the same names in the keychain, so an older GitHub CLI, or one in a folder where GateRook does not look, may then ask you to sign in again.
 - **Add without Git** uses a repository as a plain folder until Git is there.
 
 ## Trust folders
