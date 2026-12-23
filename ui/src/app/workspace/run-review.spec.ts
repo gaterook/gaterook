@@ -364,6 +364,18 @@ describe('Finished run', () => {
       },
     );
 
+    it('asks for an update only in the repository that changed', () => {
+      reviews.rows.set([repo('api', newer), repo('web')]);
+      reviews.open.set({ api: waiting, web: { ...waiting, number: 8 } });
+      const { host } = show();
+      const [api, web] = Array.from(host.querySelectorAll<HTMLElement>('.studio-repo-changes'));
+      expect(items(api)).toContain('Update PR');
+      expect(items(api)).not.toContain('Merge PR');
+      expect(items(web)).not.toContain('Update PR');
+      expect(items(web)).toContain('Merge PR');
+      expect(web.textContent).not.toContain('Doesn’t have the latest changes yet.');
+    });
+
     it('leads to the window of the pull request for changes that are not committed', () => {
       const changed = { ...newer, dirty: true };
       reviews.rows.set([repo('api', changed), repo('web', { ...changed, truncated: true })]);

@@ -198,6 +198,13 @@ describe('Next step of finished work', () => {
       '1 of 2 PRs merged. PR #8 doesn’t have the latest changes yet.',
     ],
     [
+      'only one has new work',
+      [repo('api', { head: 'fe12dc34ba56' }), repo('web')],
+      { pulls: { api: pull(), web: pull({ number: 8 }) } },
+      'several',
+      'PR #7 doesn’t have the latest changes yet.',
+    ],
+    [
       'both have new work and the same number',
       [repo('api', { dirty: true }), repo('web', { dirty: true })],
       { pulls: { api: pull(), web: pull() } },
