@@ -53,7 +53,7 @@
   class="gw-dialog gw-dialog--md"
   aria-labelledby="connection-title"
   (keydown.escape)="$event.stopPropagation()"
-  (cancel)="working() && $event.preventDefault()"
+  (cancel)="working() ? $event.preventDefault() : undefined"
 >
   <header class="gw-dialog__header">
     <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
