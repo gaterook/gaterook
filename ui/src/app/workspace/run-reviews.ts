@@ -389,19 +389,34 @@ export class RunReviews {
     this.keepPull(run.id + '/' + repo.id, pull);
     return { pull, isNew: !number };
   }
+  /** Saves the steps of a checklist that are done. They are about all changes of the run together. */
   async check(run: Run, environment: Environment, done: readonly string[]) {
     const reading = this.readings().get(run.id);
     if (!reading) throw refusal(NOT_LOADED, 'STALE');
-    const { saved } = await request<Review>('checklist.save', {
-      id: run.id,
-      folder: reading.folder,
-      environment,
-      steps: done,
-      verified: done.length === steps.length,
-      revision: reading.saved[environment]?.revision ?? 0,
-      digest: reading.digest,
-    });
-    if (this.readings().get(run.id) === reading) this.keep(run.id, { ...reading, saved });
+    const { repos } = reading;
+    const unclear = repos.find((repo) => repo.truncated);
+    if (unclear)
+      throw refusal(
+        `The change in ${unclear.name} has a binary file or is too large to check here, so GateRook keeps no checklist for this run.`,
+        'INVALID_INPUT',
+      );
+    try {
+      const { saved } = await request<Review>('checklist.save', {
+        id: run.id,
+        folder: reading.folder,
+        environment,
+        steps: done,
+        verified: done.length === steps.length,
+        revision: reading.saved[environment]?.revision ?? 0,
+        digest: reading.digest,
+      });
+      if (this.readings().get(run.id) === reading) this.keep(run.id, { ...reading, saved });
+    } catch (e) {
+      if (codeOf(e) !== 'STALE') throw e;
+      await this.load(run, true);
+      const seen = new Map(repos.map((repo) => [repo.id, repo]));
+      throw this.difference(run, repos, seen, reading, true) ?? outdated();
+    }
   }
 
   private read(run: Run, folder: string) {
@@ -466,12 +481,16 @@ export class RunReviews {
     const left = repos.slice(done.length);
     throw (stale && this.difference(run, left, seen, reading)) || failed;
   }
-  /** What is not as the person saw it, or nothing when something else was in the way. */
+  /**
+   * What is not as the person saw it, or nothing when something else was in the way. A checklist
+   * needs all changes together. The other actions go on with the repositories that they can take.
+   */
   private difference(
     run: Run,
     left: readonly RepoChanges[],
     seen: ReadonlyMap<string, RepoChanges>,
     reading?: Reading,
+    checklist = false,
   ) {
     const failed = this.failure(run);
     if (failed) return refusal(NOT_LOADED, failed);
@@ -483,7 +502,10 @@ export class RunReviews {
           several ? { ...file, path: `${file.path} in ${name}` } : file,
         ),
       );
-    if (!left.some(({ id }) => now.get(id)?.truncated === false)) {
+    const all = [...new Map([...seen, ...now]).values()];
+    const clear = ({ id }: RepoChanges) => now.get(id)?.truncated === false;
+    const goesOn = checklist ? now.size > 0 && [...now.values()].every(clear) : left.some(clear);
+    if (!goesOn) {
       // Nothing can go on here. The page keeps what it had, which counts again once it is back.
       if (reading) this.keep(run.id, { ...reading, repos: [...seen.values()] });
       if (!left.some(({ id }) => now.has(id))) {
@@ -493,16 +515,16 @@ export class RunReviews {
           'STALE',
         );
       }
-      const unclear = files(left);
+      const unclear = files(checklist ? all : left);
       return new Changed(
-        `${listed(unclear) || 'Something'} changed in the meantime, and GateRook cannot check that here. Undo it and try again, or finish in your Git client.`,
+        `${listed(unclear) || 'Something'} changed in the meantime, and GateRook cannot check that here. Undo it and try again${checklist ? '' : ', or finish in your Git client'}.`,
         unclear,
       );
     }
-    const other = files(new Map([...seen, ...now]).values());
+    const other = files(all);
     if (other.length)
       return new Changed(
-        `${listed(other)} changed in the meantime. Check the changes, then try again.`,
+        `${listed(other)} changed in the meantime. Check the changes${checklist ? ' and the steps' : ''}, then try again.`,
         other,
       );
     const moved = [...seen.values()].some(({ id, head, dirty }) => {

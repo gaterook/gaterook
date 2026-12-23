@@ -386,11 +386,11 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 		return head, nil
 	}
 	if m == "checklist.save" {
-		if set.incomplete || !r.finished() || p.Environment != "Dev" && p.Environment != "Production" || p.Digest != set.diff.Digest || !validateSteps(p.Steps) || p.Verified != (len(p.Steps) == len(steps)) {
+		if p.Environment != "Dev" && p.Environment != "Production" || !validateSteps(p.Steps) || p.Verified != (len(p.Steps) == len(steps)) {
 			return nil, invalid
 		}
 		key := p.Environment + "/v1/" + set.digest
-		if r.Checks[key].Revision != p.Revision {
+		if set.incomplete || !r.finished() || p.Digest != set.diff.Digest || r.Checks[key].Revision != p.Revision {
 			return nil, stale
 		}
 		if r.Checks == nil {

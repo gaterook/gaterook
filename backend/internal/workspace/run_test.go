@@ -162,9 +162,15 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 	if result["folder"] != "one" || len(result["checkouts"].([]reviewed)) != 2 {
 		t.Fatal(result)
 	}
-	save := encodeRun(t, map[string]any{"id": r.ID, "environment": "Dev", "digest": first.Digest, "steps": []string{"revision"}})
-	if _, err := s.review(ctx, "checklist.save", save); err != nil {
+	save := func(digest, step string) error {
+		_, err := s.review(ctx, "checklist.save", encodeRun(t, map[string]any{"id": r.ID, "environment": "Dev", "digest": digest, "steps": []string{step}}))
+		return err
+	}
+	if err := save(first.Digest, "revision"); err != nil {
 		t.Fatal(err)
+	}
+	if err := save(first.Digest, "unknown"); !errors.Is(err, invalid) {
+		t.Fatal("unknown step", err)
 	}
 	result = review("two")
 	if result["folder"] != "two" || result["saved"].(map[string]checklist)["Dev"].Revision != 1 || first.Digest == result["diff"].(git.Diff).Digest {
@@ -173,12 +179,25 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(two, "change"), []byte("secondary edits"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.review(ctx, "checklist.save", save); err == nil {
-		t.Fatal("stale checklist")
+	if err := save(first.Digest, "revision"); !errors.Is(err, stale) {
+		t.Fatal("stale checklist", err)
 	}
 	result = review("one")
 	if result["outdated"] != true || len(result["saved"].(map[string]checklist)) != 0 || result["diff"].(git.Diff).Digest == first.Digest {
 		t.Fatal("secondary change did not invalidate review", result)
+	}
+	if err := save(result["diff"].(git.Diff).Digest, "revision"); err != nil {
+		t.Fatal("the content that was read again", err)
+	}
+	picture := filepath.Join(two, "picture")
+	if err := os.WriteFile(picture, []byte{0}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := save(review("one")["diff"].(git.Diff).Digest, "revision"); !errors.Is(err, stale) {
+		t.Fatal("a checklist for a change that cannot be shown", err)
+	}
+	if err := os.Remove(picture); err != nil {
+		t.Fatal(err)
 	}
 	direct := review("two")["diff"].(git.Diff)
 	if !strings.Contains(direct.Patch, "secondary edits") {
