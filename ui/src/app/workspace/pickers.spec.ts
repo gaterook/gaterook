@@ -896,5 +896,11 @@ describe('TaskPicker', () => {
     expect(keys()).toEqual(['web#7']);
     expect(issueURL(remote, bindings)).toBe('https://github.com/acme/web/issues/7');
     expect(issueURL(issues[0], [])).toBe('');
+    // The same key can exist on two Jira sites. The address belongs to the site of the task's account.
+    const second = { ...bindings[0], id: 'j2', host: 'second.atlassian.net' };
+    const twin = { ...issues[0], id: 'j2.1.1.1' };
+    const both = [...bindings, second];
+    expect(issueURL(twin, both)).toBe('https://second.atlassian.net/browse/' + twin.key);
+    expect(issueIn(issueURL(twin, both), [issues[0], twin], both)).toBe(twin);
   });
 });

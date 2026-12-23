@@ -4,7 +4,7 @@ import { workspaceIcons } from '../icons';
 import type { Project } from '../model';
 import { NewTicket, type CreatedTicket, type TicketOrigin } from './new-ticket';
 import type { Proposal } from './ticket-draft';
-import type { Binding } from './tickets-store';
+import { TicketsStore, type Binding } from './tickets-store';
 
 type Reply = { value: unknown } | { error: string };
 type Call = (input: object) => Promise<Reply>;
@@ -333,6 +333,36 @@ describe('New ticket', () => {
     const long = await open({ text: 'x'.repeat(10001) });
     expect(long.find<HTMLTextAreaElement>('#description').value).toHaveLength(10001);
     expect(draft).not.toHaveBeenCalled();
+  });
+
+  it('goes to the chosen account when a system has several', async () => {
+    const second: Binding = {
+      ...jira,
+      id: 'second',
+      host: 'second.atlassian.net',
+      scopes: ['OPS', 'PAY'],
+    };
+    window.workspace!['integration.status'] = async () => ({ value: [jira, second, github] });
+    TestBed.inject(TicketsStore).preferred.set('second');
+    const t = await open({ apps: [], preferred: '' });
+    expect([t.window.binding()?.id, t.window.scope()]).toEqual(['second', 'OPS']);
+    const options = [...t.find<HTMLSelectElement>('#destination').options];
+    expect(options.map((o) => o.text.trim())).toEqual([
+      'Jira · example.atlassian.net',
+      'Jira · second.atlassian.net',
+      'GitHub',
+    ]);
+    t.window.switchProvider(jira);
+    await t.settle();
+    t.window.summary = 'Retry the webhooks';
+    await t.window.create();
+    expect(create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 'j', scope: 'PAY' }),
+    );
+    // A project that only the second account shows decides before the default.
+    TestBed.inject(TicketsStore).preferred.set('');
+    const ops = await open({ apps: [], preferred: '', sources: ['jira:OPS'] });
+    expect(ops.window.binding()?.id).toBe('second');
   });
 
   it('writes the criteria the way the tracker shows them and leaves edited text alone', async () => {

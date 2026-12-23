@@ -27,7 +27,7 @@ import { cursorModelLabel, cursorModelOption } from '../pages/task/cursor-model'
 import { GwModelPicker } from '../pages/task/model-picker';
 import { NewTicket, type CreatedTicket, type TicketOrigin } from './tickets/new-ticket';
 import { initials } from './tickets/ticket-icons';
-import { Tasks, Ticket, TicketSettings, TicketsStore, type Issue } from './tickets/tickets';
+import { Tasks, Ticket, TicketSettings, TicketsStore, systemName, type Issue } from './tickets/tickets';
 import { AccessBanner, WebPeek, WorkspaceBrowser, BrowserSettings } from './browser/browser';
 import { FolderSettings, FolderTrustDialog } from './folder-trust';
 import { AddContext } from './add-context';
@@ -62,7 +62,7 @@ import {
   workTitle,
   type ChangedFile,
 } from './run-view';
-import { TaskPicker } from './task-picker';
+import { TaskPicker, issueURL } from './task-picker';
 import { testEnd, testOf } from './test-state';
 import { WorkspaceUpgrade } from './upgrade';
 import { answering, sharesOf } from './usage/usage';
@@ -2378,14 +2378,7 @@ export class Workspace {
     const value = e.clipboardData?.getData('text/plain').trim() ?? '';
     const matches = this.tickets
       .issues()
-      .filter(
-        (i) =>
-          value === i.key ||
-          value === 'https://github.com/' + i.scope + '/issues/' + i.key.split('#').at(-1) ||
-          this.tickets
-            .bindings()
-            .some((b) => b.provider === 'jira' && value === 'https://' + b.host + '/browse/' + i.key),
-      );
+      .filter((i) => value === i.key || (value && value === issueURL(i, this.tickets.bindings())));
     if (matches.length === 1) {
       e.preventDefault();
       this.selectIssue(matches[0]);
@@ -2399,8 +2392,8 @@ export class Workspace {
   get contextLink() {
     if (this.run || this.page === 'task' || this.choosing || !this.tickets.bindings().length) return '';
     if (this.draft.ticket) return 'Change linked task';
-    const systems = this.tickets.bindings().map((b) => (b.provider === 'jira' ? 'Jira' : 'GitHub'));
-    return `Link a ${systems.join(' or ')} issue`;
+    const systems = new Set(this.tickets.bindings().map((b) => systemName(b.provider)));
+    return `Link a ${[...systems].join(' or ')} issue`;
   }
   attach(files: readonly Attachment[]) {
     this.files.splice(0, this.files.length, ...files);

@@ -7,7 +7,7 @@ const TUESDAY = new Date("2026-12-22T10:00:00");
 const views = {
   "settings-populated": {
     route: "settings",
-    ready: "[data-system] .gw-card__body",
+    ready: "[data-system] .studio-accounts li",
   },
   "tasks-populated": { route: "tasks", ready: "#work-list .studio-row" },
   "ticket-populated": {
@@ -442,7 +442,7 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       id: name.toLowerCase(),
       provider: name.toLowerCase(),
       account: jira ? owner.name : owner.login,
-      host: jira ? "acme.atlassian.net" : "github.com/acme",
+      host: jira ? "acme.atlassian.net" : "github.com",
       method: "token",
       pending: false,
       checked: revision("2m"),

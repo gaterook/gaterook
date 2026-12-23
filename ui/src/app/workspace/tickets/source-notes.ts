@@ -1,6 +1,6 @@
 import { DatePipe } from '@angular/common';
 import { Component, booleanAttribute, inject, input } from '@angular/core';
-import { TicketsStore, limitText, sharesLimit, type Binding } from './tickets-store';
+import { TicketsStore, accountName, limitText, sharesLimit, type Binding } from './tickets-store';
 
 /** Why a person can meet a limit without having done much. */
 export const SHARED =
@@ -13,7 +13,7 @@ export const SHARED =
   template: `@for (source of store.warnings(); track source.binding.id) {
     <div class="gw-toolbar" role="status">
       <span class="gw-text-small"
-        >{{ source.binding.host }} · {{ text(source) }}
+        >{{ place(source.binding) }} · {{ text(source) }}
         @if (source.checked) {
           Last sync {{ source.checked | date: 'short' }}
         }
@@ -44,6 +44,12 @@ export class SourceNotes {
   protected readonly store = inject(TicketsStore);
   protected readonly sharesLimit = sharesLimit;
 
+  /** Two accounts can be at the same address, as all of GitHub is. */
+  protected place(binding: Binding) {
+    const { id, host } = binding;
+    const shared = this.store.bindings().some((b) => b.host === host && b.id !== id);
+    return shared ? host + ' · ' + accountName(binding) : host;
+  }
   protected text({ binding, error }: { binding: Binding; error?: string }) {
     if (!binding.limited) return error || 'Some results are missing.';
     const shared = sharesLimit(binding) ? ' ' + SHARED : '';

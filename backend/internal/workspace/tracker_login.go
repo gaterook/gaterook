@@ -24,34 +24,34 @@ func (s *Service) refreshTracker(ctx context.Context, list []trackers.Binding, r
 	return rev, err
 }
 
-func trackerProvider(raw json.RawMessage) (string, error) {
-	var req struct{ Provider string }
-	if ipc.Decode(raw, &req) != nil || (req.Provider != "jira" && req.Provider != "github") {
-		return "", invalid
-	}
-	return req.Provider, nil
-}
+func isTracker(provider string) bool { return provider == "jira" || provider == "github" }
 
-type authorizeTracker func(context.Context, string) ([]trackers.Binding, error)
+type authorizeTracker func(ctx context.Context, provider string, another bool) ([]trackers.Binding, error)
 
 // A browser wait must not keep a workspace lock. Any intervening change to
 // the destination, including a disconnect, invalidates the pending result.
 func (s *Service) trackerSignIn(ctx context.Context, raw json.RawMessage, authorize authorizeTracker) (any, error) {
-	provider, err := trackerProvider(raw)
-	if err != nil {
-		return nil, err
+	// The ID names the connected account that the person signs in to again. Without it, they add one.
+	var req struct{ Provider, ID string }
+	if ipc.Decode(raw, &req) != nil || !isTracker(req.Provider) {
+		return nil, invalid
 	}
+	provider := req.Provider
 	var list []trackers.Binding
 	rev, err := s.DB.Get("bindings", &list)
 	if err != nil {
 		return nil, err
+	}
+	connected := func(b trackers.Binding) bool { return b.Provider == provider && !b.Pending }
+	if req.ID != "" && !slices.ContainsFunc(list, func(b trackers.Binding) bool { return connected(b) && b.ID == req.ID }) {
+		return nil, denied
 	}
 	login, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	if login.Err() != nil {
 		return nil, login.Err()
 	}
-	proposals, err := authorize(login, provider)
+	proposals, err := authorize(login, provider, slices.ContainsFunc(list, connected))
 	if login.Err() == context.DeadlineExceeded {
 		return nil, errors.New("EXPIRED")
 	}
@@ -74,7 +74,7 @@ func (s *Service) trackerSignIn(ctx context.Context, raw json.RawMessage, author
 	if now, e := s.DB.Get("bindings", new([]trackers.Binding)); e != nil || now != rev {
 		return nil, stale
 	}
-	merged, err := trackers.MergePending(list, proposals)
+	merged, err := trackers.MergePending(list, proposals, req.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -84,9 +84,9 @@ func (s *Service) trackerSignIn(ctx context.Context, raw json.RawMessage, author
 // Cancel never revokes a previously connected account, an imported record
 // or an unrelated manual-token review.
 func (s *Service) cancelTracker(ctx context.Context, raw json.RawMessage) (any, error) {
-	provider, err := trackerProvider(raw)
-	if err != nil {
-		return nil, err
+	var req struct{ Provider string }
+	if ipc.Decode(raw, &req) != nil || !isTracker(req.Provider) {
+		return nil, invalid
 	}
 	s.trackersMu.Lock()
 	defer s.trackersMu.Unlock()
@@ -97,7 +97,7 @@ func (s *Service) cancelTracker(ctx context.Context, raw json.RawMessage) (any, 
 	}
 	n := len(list)
 	list = slices.DeleteFunc(list, func(b trackers.Binding) bool {
-		return b.Pending && b.Method == "signin" && !b.Imported && b.Provider == provider
+		return b.Pending && b.Method == "signin" && !b.Imported && b.Provider == req.Provider
 	})
 	return s.pendingAccounts(ctx, rev, list, len(list) != n)
 }

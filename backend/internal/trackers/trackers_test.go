@@ -86,7 +86,8 @@ func TestBindingReviewReplacementAndRevocation(t *testing.T) {
 	if _, e = execute(t, rt, stored, "issue.list", args{"id": id}); e != denied {
 		t.Fatal("switched identity allowed")
 	}
-	if _, e = execute(t, rt, stored, "integration.begin", payload); e != denied {
+	payload["id"] = id
+	if _, e = execute(t, rt, stored, "integration.begin", payload); e != otherAccount {
 		t.Fatal("different identity replaced active binding")
 	}
 	pending[0].Checked = time.Now().Add(-10 * time.Minute)

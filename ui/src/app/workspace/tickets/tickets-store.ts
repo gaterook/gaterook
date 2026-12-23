@@ -36,12 +36,15 @@ export interface Binding {
   truncated?: boolean;
   /** When the ticket system accepts requests again, as long as it refuses them. */
   limited?: string;
+  /** The connected account that a pending one takes the place of. */
+  replaces?: string;
 }
 /** The projects that an account can open. */
 export type Projects = Pick<Binding, 'scopes' | 'scopeNames' | 'truncated'>;
 /** An account as its ticket system writes it. */
 export const accountName = ({ provider, account }: Pick<Binding, 'provider' | 'account'>) =>
   provider === 'github' ? '@' + account.replace(/^@/, '') : account;
+export const systemName = (provider: Provider) => (provider === 'jira' ? 'Jira' : 'GitHub');
 export interface Option {
   id: string;
   name: string;
@@ -170,8 +173,7 @@ export const grantOf = ({ checked, limited, ...grant }: Binding) => JSON.stringi
 export function limitText({ provider, limited }: Binding) {
   if (!limited) return '';
   const end = Math.ceil(Date.parse(limited) / MINUTE) * MINUTE;
-  const system = provider === 'jira' ? 'Jira' : 'GitHub';
-  return `${system} limits requests until ${formatDate(end, 'shortTime', 'en-US')}.`;
+  return `${systemName(provider)} limits requests until ${formatDate(end, 'shortTime', 'en-US')}.`;
 }
 /** A token ends some day. Jira lets one live for a year at most. */
 export const refusedText = ({ provider }: Pick<Binding, 'provider'>) =>
@@ -234,7 +236,14 @@ function merge(old: readonly Issue[], rows: readonly Issue[], { scopes }: Bindin
 export class TicketsStore {
   private readonly sources = signal<SourceState[]>([]);
   readonly bindings = signal<Binding[]>([]);
-  readonly preferred = signal<Provider>('jira');
+  /** The account that the person chose for new tickets. */
+  readonly preferred = signal('');
+  /** The account that a new ticket starts with. */
+  readonly usual = computed(() => {
+    const all = this.bindings();
+    const chosen = all.find((b) => b.id === this.preferred());
+    return chosen ?? all.find((b) => b.provider === 'jira') ?? all.at(0);
+  });
   readonly pending = signal<Binding[]>([]);
   readonly issues = computed(() => this.sources().flatMap((s) => s.page?.issues ?? []), {
     equal: same,
@@ -628,6 +637,22 @@ export class TicketsStore {
   /** The connection that a ticket belongs to. */
   binding(ticket: string) {
     return this.bindings().find((b) => ticket.startsWith(b.id + '.'));
+  }
+  /** What a list calls an account: its ticket system, and more only where the person has several accounts there. */
+  sourceName(binding: Binding) {
+    const { id, provider, host } = binding;
+    const name = systemName(provider);
+    const others = this.bindings().filter((b) => b.provider === provider && b.id !== id);
+    if (!others.length) return name;
+    return name + ' · ' + (others.some((b) => b.host === host) ? accountName(binding) : host);
+  }
+  /** The projects or repositories that other accounts already show, each with its account. */
+  taken({ id, provider, host, pending, replaces }: Binding) {
+    const own = pending ? replaces : id;
+    const others = this.bindings().filter(
+      (b) => b.id !== own && b.provider === provider && b.host === host,
+    );
+    return new Map(others.flatMap((b) => b.scopes.map((scope) => [scope, b] as const)));
   }
   /** Whether this computer may still name a ticket. Nothing is hidden before the connections are known. */
   allows(ticket: string) {

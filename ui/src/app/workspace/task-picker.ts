@@ -18,12 +18,12 @@ import { TicketsStore, limitText, type Binding, type Issue } from './tickets/tic
 
 /** The address of an issue in its tracker, which people paste to find it. */
 export function issueURL(
-  issue: Pick<Issue, 'source' | 'scope' | 'key'>,
+  issue: Pick<Issue, 'id' | 'source' | 'scope' | 'key'>,
   bindings: readonly Binding[],
 ) {
   if (issue.source === 'github')
     return 'https://github.com/' + issue.scope + '/issues/' + issue.key.split('#').at(-1);
-  const host = bindings.find((b) => b.provider === 'jira')?.host;
+  const host = bindings.find((b) => issue.id.startsWith(b.id + '.'))?.host;
   return host ? 'https://' + host + '/browse/' + issue.key : '';
 }
 

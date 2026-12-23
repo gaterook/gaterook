@@ -58,6 +58,8 @@ async function exercise() {
       <input type="checkbox" data-tracker-scope="org/web">
       <button data-tracker-action="confirm" data-tracker-id="proposal">Continue</button>
     </dialog>
+    <dialog id="token"><input type="password" value="example-token">
+      <button data-tracker-action="token" data-tracker-provider="jira" data-tracker-id="account">Continue</button></dialog>
     <dialog>
       <select id="signin-profile"><option value="example">Example</option></select>
       <div id="signin-sites"><button data-exclude-site="mail.example">Exclude</button></div>
@@ -73,6 +75,14 @@ async function exercise() {
       let scopes=['org/api'];
       confirmReview.onclick=()=>window.workspace['integration.result']({id:'proposal',scopes})
         .then(r=>replies.push(r.error??r.value));
+      const tokenWindow=document.querySelector('#token');
+      const enter=tokenWindow.querySelector('button');
+      let entered={provider:'jira',id:'account',token:'example-token'};
+      enter.onclick=()=>{
+        const submit=()=>window.workspace['integration.begin'](entered).then(r=>replies.push(r.error??r.value));
+        if(mode==='delayed')setTimeout(submit,0);
+        else { submit();submit(); }
+      };
       let replies=[],mode='direct';
       const sites=document.querySelector('#signin-sites');
       const exclude=sites.querySelector('[data-exclude-site]');
@@ -170,7 +180,30 @@ async function exercise() {
     ['integration.result', { id: 'proposal', scopes: ['org/api'] }],
   ]);
 
-  await evaluate(`review.close(); exclude.closest('dialog').showModal(); exclude.focus();
+  // A token goes on only after a real click in its window, for the account that the button names, and only once.
+  trackerCalls.length = 0;
+  await evaluate("review.close(); mode='direct'; tokenWindow.showModal(); enter.focus(); replies=[]; enter.click()");
+  await waitFor('replies.length===2');
+  assert.deepEqual(await evaluate('replies'), ['DENIED', 'DENIED']);
+  for (const [setup, expected] of [
+    ["entered.provider='github'", ['DENIED', 'DENIED']],
+    ["entered.provider='jira'; entered.id='other'", ['DENIED', 'DENIED']],
+    ["delete entered.id", ['DENIED', 'DENIED']],
+    ["entered.id='account'; entered.method='signin'", ['DENIED', 'DENIED']],
+    ["delete entered.method; tokenWindow.querySelector('input').type='text'", ['DENIED', 'DENIED']],
+    ["tokenWindow.querySelector('input').type='password'; mode='delayed'", ['DENIED']],
+    ["mode='direct'", ['DENIED', true]],
+  ]) {
+    await evaluate('replies=[];' + setup);
+    space();
+    await waitFor('replies.length===' + expected.length);
+    assert.deepEqual(await evaluate('replies.sort()'), expected, setup);
+  }
+  assert.deepEqual(trackerCalls, [
+    ['integration.begin', { provider: 'jira', id: 'account', token: 'example-token' }],
+  ]);
+
+  await evaluate(`tokenWindow.close(); exclude.closest('dialog').showModal(); exclude.focus();
     replies=[]; exclude.click()`);
   await waitFor('replies.length===2');
   assert.deepEqual(await evaluate('replies'), ['DENIED', 'DENIED']);

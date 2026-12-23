@@ -16,6 +16,7 @@ const signedIn: Binding = {
   pending: false,
 };
 const pending: Binding = { ...signedIn, id: 'new', method: 'token', pending: true };
+const token = 'demo-token';
 /** The text as a person reads it, whatever the lines of the template. */
 const plain = (element: Element) => element.textContent!.replace(/\s+/g, ' ');
 
@@ -100,13 +101,18 @@ describe('Jira with an API token', () => {
     fill('Atlassian email', 'demo@example.com ');
     fixture.detectChanges();
     expect(dialog.textContent).not.toContain('Repositories');
-    button(dialog, 'Enter token').click();
+    const next = button(dialog, 'Continue');
+    expect(next.disabled).toBe(true);
+    fill('API token', ` ${token}\n`);
+    fixture.detectChanges();
+    next.click();
     await vi.waitFor(() => expect(component.mode).toBe('review'));
     expect(begin).toHaveBeenCalledExactlyOnceWith({
       provider: 'jira',
       host: 'example.atlassian.net',
       scope: '',
       email: 'demo@example.com',
+      token,
     });
     fixture.detectChanges();
     expect(dialog.querySelectorAll('[data-tracker-scope]')).toHaveLength(2);
@@ -127,8 +133,8 @@ describe('Jira with an API token', () => {
     component.dialog().close();
     button(jira, 'Use API token').click();
     expect(component.host).toBe('example.atlassian.net');
-    const token = { ...pending, scopes: ['APP', 'OPS', 'WEB'] };
-    window.workspace!['integration.begin'] = async () => ({ value: [signedIn, token] });
+    const offer = { ...pending, replaces: 'jira', scopes: ['APP', 'OPS', 'WEB'] };
+    window.workspace!['integration.begin'] = async () => ({ value: [signedIn, offer] });
     component.email = 'demo@example.com';
     await component.confirm();
     expect(component.selectedScopes).toEqual(['WEB', 'APP']);
@@ -169,17 +175,146 @@ describe('Jira with an API token', () => {
     expect(state()).toBe('Connected');
   });
 
+  it('closes with Escape, except while it checks the token', async () => {
+    const { fixture, component, dialog } = await setup();
+    const escape = () => dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+    component.connect('jira');
+    fixture.detectChanges();
+    // An event handler of a template that returns false would keep the window open.
+    expect(escape()).toBe(true);
+    component.busy.set(true);
+    expect(escape()).toBe(false);
+  });
+
+  it('puts the cursor into the first field that the person has to fill in', async () => {
+    bindings = [
+      {
+        ...signedIn,
+        id: 'github',
+        provider: 'github',
+        host: 'github.com',
+        scopes: ['demo/web'],
+        method: 'token',
+      },
+    ];
+    const { fixture, component, card, button, dialog } = await setup();
+    document.body.append(fixture.nativeElement);
+    const field = () => dialog.querySelector('[autofocus]')?.getAttribute('name');
+    button(card('GitHub'), 'Replace token').click();
+    // The window waits for its content.
+    expect(dialog.open).toBe(false);
+    fixture.detectChanges();
+    expect(dialog.open).toBe(true);
+    expect(field()).toBe('token');
+    component.dismiss();
+    component.connect('github');
+    fixture.detectChanges();
+    [...dialog.querySelectorAll('button')]
+      .find((b) => b.textContent!.includes('personal access token'))!
+      .click();
+    fixture.detectChanges();
+    expect(field()).toBe('scope');
+    expect(document.activeElement!.getAttribute('name')).toBe('scope');
+  });
+
+  it('takes the token in the same form and does not keep it there', async () => {
+    const begin = vi.fn(async (_: object): Promise<object> => ({ error: 'AUTH_REQUIRED' }));
+    window.workspace!['integration.begin'] = begin;
+    const { fixture, component, card, button, dialog, fill } = await setup();
+    button(card('Jira'), 'Use API token').click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const field = () => dialog.querySelector<HTMLInputElement>('input[type="password"]')!;
+    expect(field().autocomplete).toBe('off');
+    fill('Jira Cloud site', 'example');
+    fill('Atlassian email', 'demo@example.com');
+    fill('API token', token);
+    fixture.detectChanges();
+    // Enter in a field presses this button, and the desktop looks for what it says about the call.
+    const next = button(dialog, 'Continue');
+    expect([next.type, next.form]).toEqual(['submit', field().form]);
+    expect(next.dataset).toMatchObject({ trackerAction: 'token', trackerProvider: 'jira' });
+    expect(next.dataset['trackerId']).toBeUndefined();
+    next.click();
+    // The desktop accepts the call only during the click.
+    expect(begin).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(component.error()).toContain('did not accept'));
+    // A wrong email needs no other token.
+    expect(component.token).toBe(token);
+    begin.mockResolvedValueOnce({ value: [pending] });
+    await component.confirm();
+    expect([component.mode, component.token]).toEqual(['review', '']);
+    component.open('jira', 'connect');
+    component.token = token;
+    component.dialog().close();
+    await vi.waitFor(() => expect(component.token).toBe(''));
+  });
+
+  it('keeps several accounts apart and gives a new token to the one that asks for it', async () => {
+    const first: Binding = { ...signedIn, method: 'token' };
+    const second = {
+      ...first,
+      id: 'second',
+      host: 'second.atlassian.net',
+      account: 'Other Person',
+    };
+    bindings = [first, second];
+    const begin = vi.fn(async (_: object) => ({ value: bindings }));
+    const disconnect = vi.fn(async (_: object) => ({ value: [first] }));
+    window.workspace!['integration.begin'] = begin;
+    window.workspace!['integration.disconnect'] = disconnect;
+    const { fixture, component, root, card, button, dialog } = await setup();
+    const account = (id: string) => root.querySelector<HTMLElement>(`[data-account="${id}"]`)!;
+    expect(plain(card('Jira'))).toContain('2 accounts connected');
+    expect(plain(account('jira'))).toContain('Demo Person Connected example.atlassian.net');
+    expect(plain(account('second'))).toContain('Other Person Connected second.atlassian.net');
+    const choices = [...root.querySelectorAll('#default-system option')];
+    expect(choices.map((o) => o.textContent!.trim())).toEqual([
+      'Jira · example.atlassian.net',
+      'Jira · second.atlassian.net',
+    ]);
+
+    button(account('second'), 'Replace token').click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(plain(dialog)).toContain('Sign in as Other Person with an API token');
+    expect(component.host).toBe('second.atlassian.net');
+    Object.assign(component, { email: 'other@example.com', token });
+    const next = dialog.querySelector<HTMLButtonElement>('[data-tracker-action="token"]')!;
+    expect(next.dataset['trackerId']).toBe('second');
+    await component.confirm();
+    expect(begin).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'second' }));
+    component.dialog().close();
+
+    button(card('Jira'), 'Add account').click();
+    fixture.detectChanges();
+    expect([component.mode, component.host]).toEqual(['connect', '']);
+    expect(next.dataset['trackerId']).toBeUndefined();
+    Object.assign(component, { host: 'third', email: 'demo@example.com', token });
+    await component.confirm();
+    expect(begin.mock.lastCall![0]).not.toHaveProperty('id');
+    component.dialog().close();
+
+    bindings = [first];
+    button(account('second'), 'Disconnect').click();
+    await component.confirm();
+    expect(disconnect).toHaveBeenLastCalledWith({ id: 'second' });
+    fixture.detectChanges();
+    expect(plain(card('Jira'))).toContain('1 account connected');
+    expect(root.querySelector('#default-system')).toBeNull();
+  });
+
   it.each([
-    ['AUTH_REQUIRED', [], 'a token without scopes'],
-    ['DENIED', [], 'your account can open a project there'],
-    ['DENIED', [signedIn], 'disconnect this one first'],
-    ['UNAVAILABLE', [], 'Unavailable'],
-  ] as const)('says what helps after %s', async (error, before, message) => {
-    bindings = [...before];
+    ['AUTH_REQUIRED', 'a token without scopes'],
+    ['DENIED', 'your account can open a project there'],
+    ['INVALID_INPUT', 'Copy the whole token'],
+    ['OTHER_ACCOUNT', 'use “Add account”'],
+    ['UNAVAILABLE', 'Unavailable'],
+  ] as const)('says what helps after %s', async (error, message) => {
     window.workspace!['integration.begin'] = async () => ({ error });
     const { fixture, component, dialog } = await setup();
     component.open('jira', 'connect');
-    Object.assign(component, { host: 'example', email: 'demo@example.com' });
+    Object.assign(component, { host: 'example', email: 'demo@example.com', token });
     await component.confirm();
     fixture.detectChanges();
     expect(component.mode).toBe('connect');

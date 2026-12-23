@@ -114,17 +114,21 @@ func TestATokenIsConnectedOnlyWithAProject(t *testing.T) {
 		person string
 		live   []Binding
 		scope  string
+		id     string
 		want   error
 		reads  int
 	}{
-		"no project":      {person: "self", want: denied, reads: 2},
-		"another account": {keys: []string{"APP"}, person: "other", live: []Binding{connected}, want: denied, reads: 1},
-		"a typed project": {keys: []string{"APP"}, person: "self", scope: "APP", want: invalid},
-		"the same person": {keys: []string{"APP"}, person: "self", live: []Binding{connected}, reads: 2},
+		"no project":                       {person: "self", want: denied, reads: 2},
+		"another account":                  {keys: []string{"APP"}, person: "other", live: []Binding{connected}, reads: 2},
+		"a replacement by somebody else":   {keys: []string{"APP"}, person: "other", live: []Binding{connected}, id: connected.ID, want: otherAccount, reads: 1},
+		"a replacement of nothing":         {keys: []string{"APP"}, person: "self", live: []Binding{connected}, id: "none", want: denied, reads: 1},
+		"a replacement of the same person": {keys: []string{"APP"}, person: "self", live: []Binding{connected}, id: connected.ID, reads: 2},
+		"a typed project":                  {keys: []string{"APP"}, person: "self", scope: "APP", want: invalid},
+		"the same person":                  {keys: []string{"APP"}, person: "self", live: []Binding{connected}, reads: 2},
 	} {
 		site := siteWith(t, tc.keys...)
 		site.person = tc.person
-		in := args{"scope": tc.scope}
+		in := args{"scope": tc.scope, "id": tc.id}
 		for key, value := range jiraToken {
 			if key != "scope" {
 				in[key] = value

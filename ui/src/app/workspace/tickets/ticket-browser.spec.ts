@@ -130,14 +130,21 @@ describe('Browser access to ticket systems', () => {
     [
       'another token',
       [github],
-      { ...github, id: 'new', pending: true },
+      { ...github, id: 'new', pending: true, replaces: 'active' },
       'review',
       'GitHub token replaced',
     ],
     [
       'a sign-in instead of a token',
       [github],
-      { ...github, id: 'new', pending: true, method: 'signin' },
+      { ...github, id: 'new', pending: true, method: 'signin', replaces: 'active' },
+      'review',
+      'GitHub Issues connected',
+    ],
+    [
+      'a second account',
+      [github],
+      { ...github, id: 'new', account: 'other', pending: true },
       'review',
       'GitHub Issues connected',
     ],
@@ -166,6 +173,58 @@ describe('Browser access to ticket systems', () => {
     },
   );
 
+  it('signs in to a second account, and again to the one that needs it', async () => {
+    const signedIn: Binding = { ...github, method: 'signin' };
+    const other: Binding = { ...signedIn, id: 'other', account: 'other', scopes: ['team/api'] };
+    window.workspace!['integration.status'] = async () => ({ value: [signedIn, other] });
+    const begin = vi.fn(async (_: object) => ({ error: 'OTHER_ACCOUNT' }));
+    window.workspace!['integration.begin'] = begin;
+    const { fixture, root, button, component } = await setup(false, ['github']);
+    const again = button('[data-account="other"] [data-tracker-action="signin"]');
+    expect(again.textContent).toContain('Sign in again');
+    // The desktop compares the account that the button names with the one in the call.
+    expect(again.dataset['trackerId']).toBe('other');
+    again.click();
+    const login = { provider: 'github', method: 'signin' };
+    expect(begin).toHaveBeenLastCalledWith({ ...login, id: 'other' });
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(root.querySelector('dialog [role="alert"]')?.textContent).toContain('Add account');
+    });
+    const retry = button('dialog [data-tracker-action="signin"]');
+    expect(retry.dataset['trackerId']).toBe('other');
+    component.dialog().close();
+    button('[data-system="GitHub"] [aria-label="Add GitHub account"]').click();
+    fixture.detectChanges();
+    expect(retry.isConnected).toBe(true);
+    expect(retry.dataset['trackerId']).toBeUndefined();
+    retry.click();
+    expect(begin).toHaveBeenLastCalledWith(login);
+    await fixture.whenStable();
+  });
+
+  it('offers only the repositories that no other account shows', async () => {
+    const offer: Binding = {
+      ...github,
+      id: 'new',
+      account: 'other',
+      scopes: ['team/api', 'team/ui'],
+      pending: true,
+    };
+    const { fixture, component, root, button } = await setup();
+    component.open('github', 'review', offer);
+    fixture.detectChanges();
+    expect(component.selectedScopes).toEqual(['team/api']);
+    const taken = button('[data-tracker-scope="team/ui"]');
+    expect(taken.disabled).toBe(true);
+    expect(taken.closest('label')!.textContent).toContain('Already connected through @demo.');
+    expect(root.textContent).not.toContain('This account is already connected');
+    component.open('github', 'review', { ...offer, account: 'demo', replaces: 'active' });
+    fixture.detectChanges();
+    expect(component.selectedScopes).toEqual(offer.scopes);
+    expect(root.textContent).toContain('This account is already connected');
+  });
+
   it('withdraws a browser login if navigation destroys the settings view', async () => {
     const cancel = vi.fn(async () => ({ value: [github] }));
     window.workspace!['integration.begin'] = async () => ({ value: [github, jira] });
@@ -187,7 +246,7 @@ describe('Browser access to ticket systems', () => {
     window.workspace!['integration.cancel'] = cancel;
     window.workspace!['integration.status'] = async () => ({ value: [active] });
     const { fixture, component } = await setup();
-    component.open('jira', 'review', jira);
+    component.open('jira', 'review', { ...jira, replaces: 'first' });
     component.toggle('WEB');
     const confirmation = component.confirm();
     fixture.destroy();

@@ -16,6 +16,7 @@ import { GwIcon } from '../../kit/icons';
 import { GwSearchClearButton } from '../../kit/search';
 import {
   TicketsStore,
+  accountName,
   failure,
   hasError,
   refusedText,
@@ -73,7 +74,7 @@ export class ProjectChoice implements OnInit {
     const account = this.account();
     const found = this.found();
     const connected = account.pending
-      ? this.store.bindings().find((b) => b.provider === account.provider)
+      ? this.store.bindings().find((b) => b.id === account.replaces)
       : account;
     const names = { ...connected?.scopeNames, ...found?.scopeNames };
     const listed = new Set(found?.scopes);
@@ -88,9 +89,17 @@ export class ProjectChoice implements OnInit {
     return [
       ...first,
       ...this.entered().map(unlisted),
-      ...[...listed].filter((key) => !keys.has(key)).map(row),
+      ...[...listed].filter((key) => !keys.has(key)).map((key) => this.free(row(key))),
     ];
   });
+  private readonly taken = computed(() => this.store.taken(this.account()));
+  /** A project belongs to one account, so another one cannot bring it in as well. */
+  private free(row: Row): Row {
+    const other = this.taken().get(row.key);
+    return other
+      ? { ...row, note: `Already connected through ${accountName(other)}.`, gone: true }
+      : row;
+  }
   protected readonly matches = computed(() => {
     const rows = this.rows();
     const words = this.query().toLowerCase().split(/\s+/).filter(Boolean);
@@ -100,7 +109,7 @@ export class ProjectChoice implements OnInit {
     });
     const key = this.query().trim().toUpperCase();
     const unknown = this.found()?.truncated && KEY.test(key) && !rows.some((r) => r.key === key);
-    return unknown ? [...matches, unlisted(key)] : matches;
+    return unknown ? [...matches, this.free(unlisted(key))] : matches;
   });
   /** The person confirms everything that is ticked, so a search hides none of it. */
   protected readonly others = computed(() => {

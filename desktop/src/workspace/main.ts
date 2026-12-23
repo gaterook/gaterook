@@ -11,12 +11,10 @@ import {
   type IpcMainInvokeEvent,
   type MessageBoxOptions,
 } from 'electron';
-import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { promisify } from 'node:util';
 import { APP_URL, isAppPage, routeAppUrl, serveUi } from '../main/app-protocol.ts';
 import { rendererMethods } from './renderer-methods.ts';
 import { installBrowser } from './browser.ts';
@@ -116,21 +114,6 @@ async function key() {
     profile: string;
     key: string;
   };
-}
-async function trackerToken(args: Record<string, unknown>) {
-  if (process.platform !== 'darwin') throw new Error('INCOMPATIBLE');
-  const { input, question } = tokenRequest(args);
-  const script =
-    'on run argv\nreturn text returned of (display dialog (item 1 of argv) with title "GateRook" default answer "" with hidden answer buttons {"Cancel", "Verify"} default button "Verify" cancel button "Cancel")\nend run';
-  try {
-    const { stdout } = await promisify(execFile)('/usr/bin/osascript', ['-e', script, '--', question], {
-      timeout: 120000,
-      maxBuffer: 8192,
-    });
-    return { ...input, token: stdout.trim() };
-  } catch {
-    throw new Error('CANCELLED');
-  }
 }
 async function launch() {
   const credentials = await key();
@@ -239,10 +222,9 @@ async function launch() {
           if (!win.isVisible() || !win.isFocused() || !wc.isFocused()) throw new Error('DENIED');
           selectedApp(input);
         }
-        const browserLogin = method === 'integration.begin' && Object.hasOwn(input, 'method');
-        if (browserLogin || method === 'integration.result') {
+        if (method === 'integration.begin' || method === 'integration.result') {
           if (!win.isVisible() || !win.isFocused() || !wc.isFocused()) throw new Error('DENIED');
-          if (browserLogin)
+          if (method === 'integration.begin' && Object.hasOwn(input, 'method'))
             return { value: await trackerLogins.begin(input, core, valid, () => controls.revoke()) };
         }
         if (method === 'integration.cancel') return { value: await trackerLogins.cancel(input, core) };
@@ -331,7 +313,7 @@ async function launch() {
           if (selection.canceled || !selection.filePaths.length) throw new Error('CANCELLED');
           data = { paths: selection.filePaths.slice(0, SENT_FILES), files: input['files'] };
         }
-        if (method === 'integration.begin') data = await trackerToken(input);
+        if (method === 'integration.begin') data = tokenRequest(input);
         if (method === 'repository.trust') {
           const { id, trusted } = input;
           if (typeof id !== 'string' || typeof trusted !== 'boolean') throw new Error('INVALID_INPUT');

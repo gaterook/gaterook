@@ -90,7 +90,7 @@
       [disabled]="store.busy() || !!binding.limited"
       (click)="store.loadMore(binding.id)"
     >
-      Load more from {{ binding.provider === 'jira' ? 'Jira' : 'GitHub' }}
+      Load more from {{ store.sourceName(binding) }}
     </button>
   }
 </div>

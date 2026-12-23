@@ -329,7 +329,7 @@
             [disabled]="saving()"
           >
             @for (b of store.bindings(); track b.id) {
-              <option [ngValue]="b">{{ b.provider === 'jira' ? 'Jira' : 'GitHub' }}</option>
+              <option [ngValue]="b">{{ store.sourceName(b) }}</option>
             }
           </select>
         </div>
