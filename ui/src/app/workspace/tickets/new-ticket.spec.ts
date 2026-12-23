@@ -309,6 +309,16 @@ describe('New ticket', () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
+  it('closes with Escape, except while it creates the ticket', async () => {
+    const { fixture, host } = await open();
+    const escape = () =>
+      host.querySelector('dialog')!.dispatchEvent(new Event('cancel', { cancelable: true }));
+    // An event handler of a template that returns false would keep the window open.
+    expect(escape()).toBe(true);
+    fixture.componentInstance.saving.set(true);
+    expect(escape()).toBe(false);
+  });
+
   it('keeps the request when an app fails or is disconnected', async () => {
     draft.mockResolvedValueOnce({ error: 'UNAVAILABLE' });
     const t = await open({ text: 'Retry the webhooks' });

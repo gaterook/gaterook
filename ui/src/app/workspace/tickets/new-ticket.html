@@ -1,7 +1,7 @@
 @let shown = head();
 @let current = step();
 <dialog
-  (cancel)="saving() && $event.preventDefault()"
+  (cancel)="saving() ? $event.preventDefault() : undefined"
   gwDialog
   gwDialogStatic
   [gwDialogGuard]="saving()"

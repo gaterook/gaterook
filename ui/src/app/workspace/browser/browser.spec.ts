@@ -206,6 +206,17 @@ describe('Workspace browser', () => {
     expect(f.componentInstance.share()).toBeNull();
   });
 
+  it('closes the choice of what to share with Escape, except while it works', () => {
+    vi.stubGlobal('workspaceBrowser', async () => ({ value: null }));
+    const f = TestBed.createComponent(AccessBanner);
+    f.componentRef.setInput('runId', 'chat');
+    f.detectChanges();
+    const escape = () => f.componentInstance.connect().element.dispatchEvent(new Event('cancel', { cancelable: true }));
+    expect(escape()).toBe(true);
+    f.componentInstance.working.set(true);
+    expect(escape()).toBe(false);
+  });
+
   it('requires a deliberate app choice, then shows Stop access in the chat', async () => {
     let permissions = false;
     let shared = false;
