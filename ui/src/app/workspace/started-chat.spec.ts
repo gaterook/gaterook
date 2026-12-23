@@ -900,7 +900,7 @@ describe('A started chat', () => {
       started({ account: 'one', tokens: 400, next, nextAccount: 'two', unmeasured: true }),
     ];
     await root.reload();
-    await settled(() => expect(text('#run-usage')).toBe('Context — 7d 40% 400 tokens'));
+    await settled(() => expect(text('#run-usage')).toBe('Context — 7d 40%'));
     root.showUsage(snapshot.runs[0]);
     await settled(() => expect(refresh).toHaveBeenLastCalledWith({ id: 'claude-desktop' }));
     const share = { agent: 'codex', account: 'one', model: '', tokens: 400, updated: '' };

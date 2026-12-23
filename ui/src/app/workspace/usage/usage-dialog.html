@@ -24,50 +24,14 @@
   <div class="gw-dialog__body">
     <div class="studio-form">
       <div class="studio-usage-detail gw-stack">
-        @for (share of shares(); track $index) {
-          <div class="gw-card">
-            <div class="gw-card__body gw-stack gw-stack--sm">
-              <div class="gw-toolbar">
-                <span class="studio-meta gw-text-ui"
-                  ><gw-agent-mark [agent]="share.agent" />{{ share.account }}</span
-                ><span class="gw-toolbar__end gw-text-small gw-fg-muted">{{ share.model }}</span>
-              </div>
-              <div class="gw-toolbar gw-text-h2 gw-tabular">
-                <span>{{
-                  share.tokens ? count(share.tokens) + ' tokens' : 'Tokens not reported'
-                }}</span
-                ><span class="gw-toolbar__end">
-                  @if (share.cost; as cost) {
-                    <span class="gw-text-caption gw-fg-muted"
-                      >{{ cost.estimated ? 'Estimated' : 'Reported' }} · USD{{
-                        cost.partial ? ' · Partial' : ''
-                      }}</span
-                    >{{ money(cost.micros) }}
-                  } @else {
-                    <span class="gw-text-small gw-fg-muted">No price reported</span>
-                  }
-                </span>
-              </div>
-              <div class="studio-usage-counts">
-                @for (part of share.parts; track part.label) {
-                  <span class="gw-text-caption gw-fg-muted"
-                    >{{ part.label }}
-                    <span class="gw-text-ui gw-tabular gw-fg-primary">{{ part.text }}</span></span
-                  >
-                }
-              </div>
-              @if ($last) {
-                <p class="gw-text-caption gw-fg-muted">
-                  Cache reads and writes are included in input. A dash means no report.
-                </p>
-              }
-            </div>
-          </div>
-        }
-        @if (r.unmeasured) {
+        <ng-container
+          [ngTemplateOutlet]="card"
+          [ngTemplateOutletContext]="{ $implicit: current() }"
+        />
+        @if (waiting()) {
           <p class="gw-text-small gw-fg-muted">
-            The totals above belong to the previous selection. Waiting for context data from the
-            selected model.
+            The totals above are from before the switch. Waiting for context data from the selected
+            model.
           </p>
         } @else {
           <span gwQuota="Context window" [left]="left()" [note]="context()"></span>
@@ -97,6 +61,16 @@
             <p class="gw-text-small gw-fg-muted">No current quota reported by this account.</p>
           }
         </div>
+        @if (others().length) {
+          <div class="gw-divider"></div>
+          <h3 class="gw-text-h3">Also used in this run</h3>
+          @for (share of others(); track $index) {
+            <ng-container
+              [ngTemplateOutlet]="card"
+              [ngTemplateOutletContext]="{ $implicit: share }"
+            />
+          }
+        }
       </div>
     </div>
   </div>
@@ -113,3 +87,41 @@
     <button type="button" class="gw-btn" autofocus (click)="close()">Close</button>
   </footer>
 </dialog>
+<ng-template #card let-share>
+  <div class="gw-card">
+    <div class="gw-card__body gw-stack gw-stack--sm">
+      <div class="gw-toolbar">
+        <span class="studio-meta gw-text-ui"
+          ><gw-agent-mark [agent]="share.agent" />{{ share.account }}</span
+        ><span class="gw-toolbar__end gw-text-small gw-fg-muted">{{ share.model }}</span>
+      </div>
+      <div class="gw-toolbar gw-text-h2 gw-tabular">
+        <span>{{ share.tokens ? count(share.tokens) + ' tokens' : 'Tokens not reported' }}</span
+        ><span class="gw-toolbar__end">
+          @if (share.cost; as cost) {
+            <span class="gw-text-caption gw-fg-muted"
+              >{{ cost.estimated ? 'Estimated' : 'Reported' }} · USD{{
+                cost.partial ? ' · Partial' : ''
+              }}</span
+            >{{ money(cost.micros) }}
+          } @else {
+            <span class="gw-text-small gw-fg-muted">No price reported</span>
+          }
+        </span>
+      </div>
+      <div class="studio-usage-counts">
+        @for (part of share.parts; track part.label) {
+          <span class="gw-text-caption gw-fg-muted"
+            >{{ part.label }}
+            <span class="gw-text-ui gw-tabular gw-fg-primary">{{ part.text }}</span></span
+          >
+        }
+      </div>
+      @if (share === current()) {
+        <p class="gw-text-caption gw-fg-muted">
+          Cache reads and writes are included in input. A dash means no report.
+        </p>
+      }
+    </div>
+  </div>
+</ng-template>
