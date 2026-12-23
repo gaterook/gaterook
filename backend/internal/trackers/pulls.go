@@ -141,9 +141,11 @@ type pullResponse struct {
 	Head, Base         pullSide
 }
 
+// matches tells whether an open pull request belongs to these branches. The commit
+// of its base does not count: GitHub can name an older one after the base has moved.
 func (c *client) matches(p pullResponse, t PullTarget) bool {
 	return p.Number > 0 && p.State == "open" && p.Draft != nil &&
-		p.Head.Ref == t.Head && p.Head.SHA == t.HeadSHA && p.Base.Ref == t.Base && p.Base.SHA == t.BaseSHA &&
+		p.Head.Ref == t.Head && p.Head.SHA == t.HeadSHA && p.Base.Ref == t.Base &&
 		p.Head.Repo.ID.String() == c.container && p.Base.Repo.ID.String() == c.container &&
 		strings.EqualFold(p.Head.Repo.FullName, c.scope) && strings.EqualFold(p.Base.Repo.FullName, c.scope)
 }
@@ -333,7 +335,7 @@ func (c *client) pull(bindings []Binding, t PullTarget, from Source, create bool
 		if err != nil {
 			return PullPreview{}, err
 		}
-		if !c.matches(p, t) {
+		if !c.matches(p, t) || p.Base.SHA != t.BaseSHA {
 			return PullPreview{}, unknown
 		}
 		c.ahead(append(refs, path+"/"+strconv.Itoa(p.Number))...)

@@ -260,11 +260,14 @@ func TestAPushNeedsWhatThePersonConfirmed(t *testing.T) {
 	}
 }
 
-// opened adds a pull request with an earlier commit of the branch.
+// opened adds a pull request with a commit of the branch. The base has moved on
+// since then.
 func (g signedInCLI) opened(f *pullFixture, head string) {
 	g.has(branch, head)
 	f.from.history = []string{head}
-	g.answer("GET /repos/example/app/pulls", `[{"number":15,"state":"open","title":"Their title","body":"Their text","draft":false,"user":{"id":9},"head":{"ref":"work/issue","sha":"`+head+`","repo":{"id":3,"full_name":"example/app"}},"base":{"ref":"main","sha":"`+f.remoteBase+`","repo":{"id":3,"full_name":"example/app"}}}]`)
+	pull := `{"number":15,"state":"open","title":"Their title","body":"Their text","draft":false,"user":{"id":9},"head":{"ref":"work/issue","sha":"` + head + `","repo":{"id":3,"full_name":"example/app"}},"base":{"ref":"main","sha":"` + strings.Repeat("9", 40) + `","repo":{"id":3,"full_name":"example/app"}}}`
+	g.answer("GET /repos/example/app/pulls", "["+pull+"]")
+	g.answer("GET /repos/example/app/pulls/15", pull)
 }
 
 func TestAPushBringsNewCommitsToAnOpenPull(t *testing.T) {
@@ -277,6 +280,11 @@ func TestAPushBringsNewCommitsToAnOpenPull(t *testing.T) {
 	pushed, err := f.viaCLI(preview.PullTarget, true)
 	if err != nil || pushed.Number != 15 || pushed.Push || pushed.Title != "Their title" || pushed.State != "open" || len(f.from.accounts) != 1 || strings.Contains(g.calls(), "POST ") {
 		t.Fatal(pushed, err, f.from.accounts)
+	}
+	g.opened(f, f.target.HeadSHA)
+	found, err := f.viaCLI(f.target, false)
+	if err != nil || found.Number != 15 || found.Push || found.BaseSHA != f.remoteBase || len(f.from.accounts) != 1 {
+		t.Fatal(found, err, f.from.accounts)
 	}
 }
 
