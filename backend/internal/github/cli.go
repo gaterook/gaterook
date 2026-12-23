@@ -60,6 +60,33 @@ func Copies(ctx context.Context) iter.Seq[*CLI] {
 	}
 }
 
+// HasAccount tells whether a copy has an account for github.com. The copy looks
+// into its own settings and asks nobody on the network. A copy that gives no clear
+// answer counts too: the first request that needs it says what is wrong.
+func HasAccount(ctx context.Context) bool {
+	for p := range programs.All(ctx, "gh") {
+		limited, cancel := context.WithTimeout(ctx, 10*time.Second)
+		said := new(heard)
+		cmd := command(limited, p, "config", "get", "--host", "github.com", "user")
+		cmd.Stdout = said
+		err := cmd.Run()
+		cancel()
+		var exit *exec.ExitError
+		if nobody := err == nil && !bool(*said) || errors.As(err, &exit) && exit.ExitCode() == 1; !nobody {
+			return true
+		}
+	}
+	return false
+}
+
+// heard notes that a program said something, and not what.
+type heard bool
+
+func (h *heard) Write(p []byte) (int, error) {
+	*h = *h || len(bytes.TrimSpace(p)) > 0
+	return len(p), nil
+}
+
 func command(ctx context.Context, p programs.Program, args ...string) *exec.Cmd {
 	cmd := p.Command(ctx, args...)
 	cmd.Env = append(cmd.Env, quiet...)

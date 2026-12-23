@@ -58,6 +58,15 @@ type PullPreview struct {
 	// Ahead says that GitHub has commits that the run does not have. The workspace
 	// compares them with the checkout when it reads an open pull request.
 	Ahead bool `json:"ahead,omitempty"`
+	// Landed is the newest commit of the run that a merged pull request brought to
+	// its base.
+	Landed string `json:"landed,omitempty"`
+	// Waits lists what GitHub still wants before it takes a merge. Running and
+	// Failed count the checks of the commit, only the required ones where they are
+	// what GitHub waits for.
+	Waits   []string `json:"waits,omitempty"`
+	Running int      `json:"running,omitempty"`
+	Failed  int      `json:"failed,omitempty"`
 }
 
 // Source is the checkout that has the reviewed commit.
@@ -72,10 +81,12 @@ type Source interface {
 // PullRef names a pull request that the workspace opened. The number comes from
 // its own record, the repository and the branch from the reviewed checkout. An
 // action also carries what the person confirmed: the commit, the branch that
-// receives it and the method.
+// receives it and the method. A read carries the newest commit of the run and its
+// checkout, to find out whether a merge has it.
 type PullRef struct {
 	Scope, Head, HeadSHA, Base, Method string
 	Number                             int
+	From                               Source
 }
 
 func (r PullRef) path() string { return "/repos/" + r.Scope + "/pulls/" + strconv.Itoa(r.Number) }
@@ -143,6 +154,7 @@ type pullResponse struct {
 	Number             int
 	NodeID             string `json:"node_id"`
 	Title, Body, State string
+	MergeableState     string `json:"mergeable_state"`
 	Draft, Merged      *bool
 	User               person
 	Head, Base         pullSide
@@ -424,14 +436,14 @@ func (c *client) openedPull(ref PullRef) (pullResponse, error) {
 }
 
 func (c *client) shown(p pullResponse) PullPreview {
-	state := p.State
+	state, landed := p.State, ""
 	if *p.Merged {
-		state = "merged"
+		state, landed = "merged", p.Head.SHA
 	}
 	_, cli := c.transport.(*github.CLI)
 	return PullPreview{
 		PullTarget: PullTarget{BindingID: c.ID, Scope: c.scope, Head: p.Head.Ref, HeadSHA: p.Head.SHA, Base: p.Base.Ref, BaseSHA: p.Base.SHA, Title: p.Title, Body: p.Body, Draft: *p.Draft, Number: p.Number},
-		Account:    c.Account.Account, URL: c.pullURL(p.Number), State: state, Method: c.mergeMethod, Pushable: cli,
+		Account:    c.Account.Account, URL: c.pullURL(p.Number), State: state, Method: c.mergeMethod, Pushable: cli, Landed: landed,
 	}
 }
 
@@ -447,7 +459,16 @@ func (c *client) readPull(bindings []Binding, ref PullRef) (PullPreview, error) 
 	if err != nil {
 		return PullPreview{}, err
 	}
-	return c.shown(p), nil
+	v := c.shown(p)
+	c.waits(p, &v)
+	// Somebody can have updated the branch on GitHub before the merge. Then it has
+	// more commits than the run, and those of the run among them.
+	if v.Landed != "" && ref.From != nil && oid.MatchString(ref.HeadSHA) && ref.HeadSHA != v.Landed && !ref.From.Holds(c.ctx, v.Landed) {
+		if base, err := c.shared(v.Landed, ref.HeadSHA); err == nil && base == ref.HeadSHA {
+			v.Landed = base
+		}
+	}
+	return v, nil
 }
 
 // confirmedPull reads the pull request again right before an action, and stops

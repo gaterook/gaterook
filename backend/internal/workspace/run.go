@@ -37,6 +37,8 @@ type grant struct {
 	// The commit that the last merge brought to another branch, and the one that
 	// its part of the work starts from.
 	Merged, From string
+	// The newest commit of the run that GitHub has merged with its pull request.
+	Landed string
 }
 type selection struct {
 	ID, Base, Head string

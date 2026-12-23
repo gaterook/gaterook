@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,7 +11,9 @@ import (
 	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/git"
+	"github.com/gaterook/gaterook/backend/internal/github"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
+	"github.com/gaterook/gaterook/backend/internal/trackers"
 )
 
 type checklist struct {
@@ -41,9 +44,15 @@ type reviewed struct {
 	// The repository left the run with this work. It can be read, and acting on
 	// it waits until the repository is back.
 	Removed bool `json:"removed,omitempty"`
-	base    string
-	grant   grant
-	diff    git.Diff
+	// GitHub has merged the pull request of the run with all of this work.
+	Landed bool `json:"landed,omitempty"`
+	// An account can open pull requests of this repository on GitHub.
+	GitHub bool `json:"github,omitempty"`
+	// Merges have all of this work, so nothing is left to do with it.
+	Done  bool `json:"done,omitempty"`
+	base  string
+	grant grant
+	diff  git.Diff
 }
 
 type reviewSet struct {
@@ -85,6 +94,44 @@ func (g grant) part(ctx context.Context, c checkout, repo git.Repository) (base 
 		base, err = git.Fork(ctx, g.Directory, repo.Head, g.From)
 	}
 	return base, false, err
+}
+
+// inspect also finds out whether GitHub takes part. Then a merge into a local
+// branch is not the end of the work: others get it with a push or a pull request.
+func (s *Service) inspect(ctx context.Context, st *state, r *run, folder string) (reviewSet, error) {
+	set, err := inspectSet(ctx, st, r, folder)
+	if err != nil {
+		return set, err
+	}
+	var bindings []trackers.Binding
+	if _, err := s.DB.Get("bindings", &bindings); err != nil {
+		return set, err
+	}
+	// Nobody on the network is asked, so GitHub can still refuse this account.
+	signedIn := sync.OnceValue(func() bool { return github.HasAccount(ctx) })
+	var jobs sync.WaitGroup
+	for i := range set.rows {
+		if row := &set.rows[i]; row.Changed && !row.Direct {
+			jobs.Go(func() {
+				if scope, err := git.GitHubScope(ctx, row.grant.Root); err == nil {
+					row.GitHub = slices.ContainsFunc(bindings, func(b trackers.Binding) bool { return b.Publishes(scope) }) || signedIn()
+					row.Done = row.arrived(ctx)
+				}
+			})
+		}
+	}
+	jobs.Wait()
+	return set, nil
+}
+
+// arrived tells whether merges have all the work of a repository. Without an
+// account for GitHub a merge on this computer is as far as it goes.
+func (v reviewed) arrived(ctx context.Context) bool {
+	if v.Landed || !v.Merged || !v.GitHub {
+		return v.Landed || v.Merged
+	}
+	pushed := git.Fetched(ctx, v.grant.Root, cmp.Or(v.Into, v.Base))
+	return git.Holds(ctx, v.grant.Root, pushed, v.Head)
 }
 
 // A displayed patch authorizes only the selected repository. Both manual
@@ -170,8 +217,9 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 			}
 			continue
 		}
-		if away && (v.merged || d.Patch == "") {
-			set.merged = set.merged || v.merged
+		landed := g.Landed != "" && g.Landed == repo.Head && !repo.Dirty
+		if away && (v.merged || landed || d.Patch == "") {
+			set.merged = set.merged || v.merged || landed
 			continue
 		}
 		if !v.merged {
@@ -184,7 +232,7 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 			set.diff = d
 			set.localDigest = d.Digest
 		}
-		set.rows = append(set.rows, reviewed{checkout: c, Head: repo.Head, Dirty: repo.Dirty, Changed: d.Patch != "", Removed: away, base: base, grant: g, diff: d})
+		set.rows = append(set.rows, reviewed{checkout: c, Head: repo.Head, Dirty: repo.Dirty, Changed: d.Patch != "", Removed: away, Landed: landed, Done: v.merged || landed, base: base, grant: g, diff: d})
 	}
 	if set.selected < 0 {
 		return set, denied
@@ -233,10 +281,10 @@ func (r *run) finished() bool {
 func (set reviewSet) status() string {
 	merged := set.merged
 	for _, v := range set.rows {
-		if v.Changed && !v.Merged {
+		if v.Changed && !v.Done {
 			return "In review"
 		}
-		merged = merged || v.Merged
+		merged = merged || v.Done
 	}
 	if merged && len(set.unread) == 0 {
 		return "Merged"
@@ -247,7 +295,19 @@ func (set reviewSet) status() string {
 // merged tells whether a merge has taken work of the run already.
 func (r *run) merged() bool {
 	return slices.ContainsFunc(r.Checkouts, func(c checkout) bool { return c.Merged }) ||
-		slices.ContainsFunc(r.Removed, func(v removed) bool { return v.Checkout.Merged })
+		slices.ContainsFunc(r.Grants, func(g grant) bool { return g.Landed != "" }) ||
+		slices.ContainsFunc(r.Removed, func(v removed) bool { return v.Checkout.Merged || v.Grant.Landed != "" })
+}
+
+// conclude ends a run in review once merges have all of its work. Somebody can
+// have made the last of them on GitHub or in a terminal. A read never takes the
+// end back: only new work of the agent or another repository does. The caller has
+// the lock and knows that the changes are current.
+func (s *Service) conclude(st *state, n int64, r *run, set reviewSet) {
+	if r.Status == "In review" && set.status() == "Merged" {
+		r.Status = "Merged"
+		_ = s.DB.Put("state", n, st)
+	}
 }
 
 // outcome is the status after a turn. One that changes nothing leaves the work
@@ -258,7 +318,7 @@ func (s *Service) outcome(ctx context.Context, id string) string {
 	s.mu.Unlock()
 	if e == nil {
 		if r := st.find(id); r != nil && r.merged() {
-			if set, e := inspectSet(ctx, st, r, ""); e == nil {
+			if set, e := s.inspect(ctx, st, r, ""); e == nil {
 				return set.status()
 			}
 		}
@@ -299,18 +359,16 @@ func (s *Service) reviewable(id string, reading bool) (*state, int64, *run, erro
 // readReview only shows the changes, and that takes seconds in large
 // repositories. Nothing else waits for it: each action inspects them again.
 func (s *Service) readReview(ctx context.Context, id, folder string, inspect func(context.Context, *state, *run, string) (reviewSet, error)) (any, error) {
-	find := func() (*state, *run, error) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		st, _, r, e := s.reviewable(id, true)
-		return st, r, e
-	}
-	st, r, e := find()
+	s.mu.Lock()
+	st, _, r, e := s.reviewable(id, true)
+	s.mu.Unlock()
 	if e != nil {
 		return nil, e
 	}
 	set, failed := inspect(ctx, st, r, folder)
-	_, now, e := find()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, n, now, e := s.reviewable(id, true)
 	switch {
 	case e != nil:
 		return nil, e
@@ -320,6 +378,7 @@ func (s *Service) readReview(ctx context.Context, id, folder string, inspect fun
 	case failed != nil:
 		return nil, failed
 	}
+	s.conclude(st, n, now, set)
 	return set.answer(now), nil
 }
 
@@ -334,7 +393,7 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 		return nil, invalid
 	}
 	if m == "review.diff" {
-		return s.readReview(ctx, p.ID, p.Folder, inspectSet)
+		return s.readReview(ctx, p.ID, p.Folder, s.inspect)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -342,11 +401,11 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 	if e != nil {
 		return nil, e
 	}
-	set, e := inspectSet(ctx, st, r, p.Folder)
+	set, e := s.inspect(ctx, st, r, p.Folder)
 	if e != nil {
 		return nil, e
 	}
-	row := set.rows[set.selected]
+	row := &set.rows[set.selected]
 	g := row.grant
 	if m == "review.commit" || m == "review.execute" {
 		if row.Removed || !r.finished() || row.Direct || row.held() || !row.Changed || set.diff.Truncated || p.Digest != set.diff.Digest || len(r.Queued) > 0 {
@@ -371,7 +430,8 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 				c, g := &r.Checkouts[set.selected], &r.Grants[set.selected]
 				c.Merged, c.Into = true, p.Target
 				g.From, g.Merged = row.base, row.Head
-				set.rows[set.selected].Merged = true
+				row.checkout = *c
+				row.Done = row.arrived(ctx)
 			}
 		}
 		if e != nil {

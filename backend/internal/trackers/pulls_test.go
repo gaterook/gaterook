@@ -242,6 +242,10 @@ type openedFixture struct {
 	draft, merged              bool
 	repo                       int
 	settings                   string
+	// Whether GitHub takes a merge, and its answer about the checks and reviews.
+	mergeable, checks string
+	// The newest commit that the pull request shares with the one of the run.
+	shared string
 	// Replaces the answer to an action.
 	answer func() (*http.Response, error)
 	// Whether an action took effect.
@@ -276,7 +280,7 @@ func (f *openedFixture) writes() (list []string) {
 func (f *openedFixture) serve(r *http.Request) (*http.Response, error) {
 	request := r.Method + " " + r.URL.Path
 	f.requests = append(f.requests, request)
-	if r.URL.Host != "api.github.com" || r.Header.Get("Authorization") != "Bearer dummy" || r.URL.RawQuery != "" {
+	if r.URL.Host != "api.github.com" || r.Header.Get("Authorization") != "Bearer dummy" || r.URL.RawQuery != "" && !strings.Contains(r.URL.Path, "/compare/") {
 		f.t.Fatal("unexpected host, actor or query")
 	}
 	var body map[string]any
@@ -298,16 +302,27 @@ func (f *openedFixture) serve(r *http.Request) (*http.Response, error) {
 	case "GET /repos/example/app":
 		return ok(`{"id":3,"full_name":"example/app"` + f.settings + `}`)
 	case "GET /repos/example/app/pulls/15":
-		return ok(fmt.Sprintf(`{"number":15,"node_id":"PR_1","state":%q,"merged":%t,"draft":%t,"html_url":"https://invalid.example","title":"Improve lookup","body":"Reviewed details","user":{"id":9},"head":{"ref":%q,"sha":%q,"repo":{"id":%d,"full_name":"example/app"}},"base":{"ref":%q,"sha":"%s","repo":{"id":3,"full_name":"example/app"}}}`,
-			f.state, f.merged, f.draft, f.head, f.headSHA, f.repo, f.base, strings.Repeat("b", 40)))
+		return ok(fmt.Sprintf(`{"number":15,"node_id":"PR_1","state":%q,"merged":%t,"mergeable_state":%q,"draft":%t,"html_url":"https://invalid.example","title":"Improve lookup","body":"Reviewed details","user":{"id":9},"head":{"ref":%q,"sha":%q,"repo":{"id":%d,"full_name":"example/app"}},"base":{"ref":%q,"sha":"%s","repo":{"id":3,"full_name":"example/app"}}}`,
+			f.state, f.merged, f.mergeable, f.draft, f.head, f.headSHA, f.repo, f.base, strings.Repeat("b", 40)))
+	case "GET /repos/example/app/compare/" + f.headSHA + "..." + f.ref.HeadSHA:
+		if f.shared == "" {
+			res, err := ok(`{}`)
+			res.StatusCode = 404
+			return res, err
+		}
+		return ok(`{"merge_base_commit":{"sha":"` + f.shared + `"}}`)
 	case "PUT /repos/example/app/pulls/15/merge":
 		if len(body) != 2 || body["sha"] != f.ref.HeadSHA || body["merge_method"] != f.ref.Method {
 			f.t.Fatal("the merge is not bound to the confirmed commit", body)
 		}
 		return act(func() { f.state, f.merged = "closed", true }, `{"merged":true}`)
 	case "POST /graphql":
-		if len(body) != 2 || body["query"] != toDraft || fmt.Sprint(body["variables"]) != "map[id:PR_1]" {
+		if len(body) != 2 || body["query"] != toDraft && (f.checks == "" || body["query"] != pullChecks) || fmt.Sprint(body["variables"]) != "map[id:PR_1]" {
 			f.t.Fatal("unexpected query", body)
+		}
+		if body["query"] == pullChecks {
+			f.requests = f.requests[:len(f.requests)-1]
+			return ok(f.checks)
 		}
 		return act(func() { f.draft = true }, `{"data":{"convertPullRequestToDraft":{"clientMutationId":null}}}`)
 	}
@@ -369,6 +384,120 @@ func TestReadOpenedPull(t *testing.T) {
 	f.ref.Number = 0
 	if _, err := f.client().readPull(f.bindings, f.ref); err != invalid || len(f.requests) != 0 {
 		t.Fatal("read without a number", err, f.requests)
+	}
+}
+
+func TestAMergeCountsForTheCommitsThatItHas(t *testing.T) {
+	theirs := strings.Repeat("c", 40)
+	for name, test := range map[string]struct {
+		arrange func(*openedFixture)
+		want    func(*openedFixture) string
+		reads   int
+	}{
+		"the same commit": {func(*openedFixture) {}, func(f *openedFixture) string { return f.ref.HeadSHA }, 3},
+		// The run went on after the merge, so its checkout has the merged commit.
+		"later work": {func(f *openedFixture) { f.headSHA, f.ref.From = theirs, &checkout{history: []string{theirs}} }, func(*openedFixture) string { return theirs }, 3},
+		// Somebody updated the branch on GitHub, and the run never saw that.
+		"an update on GitHub":                 {func(f *openedFixture) { f.headSHA, f.shared = theirs, f.ref.HeadSHA }, func(f *openedFixture) string { return f.ref.HeadSHA }, 4},
+		"work on both sides":                  {func(f *openedFixture) { f.headSHA, f.shared = theirs, strings.Repeat("d", 40) }, func(*openedFixture) string { return theirs }, 4},
+		"a commit that GitHub does not have":  {func(f *openedFixture) { f.headSHA = theirs }, func(*openedFixture) string { return theirs }, 4},
+		"a pull request that was only closed": {func(f *openedFixture) { f.merged = false }, func(*openedFixture) string { return "" }, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := testOpened(t)
+			f.state, f.merged, f.ref.From = "closed", true, &checkout{}
+			test.arrange(f)
+			if p, err := f.client().readPull(f.bindings, f.ref); err != nil || p.Landed != test.want(f) || len(f.requests) != test.reads {
+				t.Fatal(p.Landed, err, f.requests)
+			}
+		})
+	}
+	f := testOpened(t)
+	if p, err := f.client().mergePull(f.bindings, f.ref); err != nil || p.Landed != f.ref.HeadSHA {
+		t.Fatal(p, err)
+	}
+}
+
+func TestAPullSaysWhatItsMergeWaitsFor(t *testing.T) {
+	const run = `{"name":%q,"status":%q,"conclusion":%q,"startedAt":%q,"isRequired":%t,"checkSuite":{"workflowRun":{"event":"push","workflow":{"name":"CI"}}}}`
+	check := func(name, status, conclusion string, required bool) string {
+		return fmt.Sprintf(run, name, status, conclusion, "2026-01-01T10:00:00Z", required)
+	}
+	service := func(name, state string, required bool) string {
+		return fmt.Sprintf(`{"context":%q,"state":%q,"createdAt":"2026-01-01T10:00:00Z","isRequired":%t}`, name, state, required)
+	}
+	for name, test := range map[string]struct {
+		mergeable, review string
+		runs              []string
+		waits             string
+		running, failed   int
+	}{
+		"nothing":             {mergeable: "clean"},
+		"an older GitHub":     {},
+		"hooks of the server": {mergeable: "has_hooks"},
+		"conflicts":           {mergeable: "dirty", waits: "conflicts"},
+		"newer commits":       {mergeable: "behind", waits: "behind"},
+		"no answer yet":       {mergeable: "unknown", waits: "unknown"},
+		"required checks": {"blocked", "APPROVED", []string{
+			check("build", "IN_PROGRESS", "", true), check("test", "QUEUED", "", true), service("coverage", "EXPECTED", true),
+			check("lint", "COMPLETED", "SUCCESS", true), check("docs", "IN_PROGRESS", "", false),
+		}, "checks", 3, 0},
+		"failed checks": {"blocked", "", []string{
+			check("build", "COMPLETED", "FAILURE", true), service("scan", "ERROR", true), check("test", "IN_PROGRESS", "", true), check("docs", "COMPLETED", "FAILURE", false),
+		}, "failed checks", 1, 2},
+		"a review":           {"blocked", "REVIEW_REQUIRED", []string{check("build", "COMPLETED", "SKIPPED", true)}, "review", 0, 0},
+		"a change":           {"blocked", "CHANGES_REQUESTED", nil, "changes", 0, 0},
+		"a check and people": {"blocked", "REVIEW_REQUIRED", []string{check("build", "WAITING", "", true)}, "checks review", 1, 0},
+		"another rule":       {"blocked", "APPROVED", []string{check("build", "COMPLETED", "NEUTRAL", true)}, "rules", 0, 0},
+		// GitHub merges in spite of these, so nothing waits for them.
+		"optional checks": {"unstable", "", []string{check("docs", "COMPLETED", "TIMED_OUT", false), check("bench", "PENDING", "", false)}, "", 1, 1},
+		"a check that ran again": {"unstable", "", []string{
+			check("docs", "COMPLETED", "FAILURE", false), fmt.Sprintf(run, "docs", "COMPLETED", "SUCCESS", "2026-01-01T11:00:00Z", false),
+			check("bench", "COMPLETED", "SUCCESS", false), fmt.Sprintf(run, "bench", "IN_PROGRESS", "", "2026-01-01T11:00:00Z", false),
+		}, "", 1, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := testOpened(t)
+			answer := func(commit string, total int) string {
+				return fmt.Sprintf(`{"data":{"node":{"reviewDecision":%q,"commits":{"nodes":[{"commit":{"oid":%q,"statusCheckRollup":{"contexts":{"totalCount":%d,"nodes":[%s]}}}}]}}}}`,
+					test.review, commit, total, strings.Join(test.runs, ","))
+			}
+			f.mergeable, f.checks = test.mergeable, answer(f.headSHA, len(test.runs))
+			read := func() PullPreview {
+				t.Helper()
+				p, err := f.client().readPull(f.bindings, f.ref)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			if p := read(); strings.Join(p.Waits, " ") != test.waits || p.Running != test.running || p.Failed != test.failed {
+				t.Fatal(p.Waits, p.Running, p.Failed)
+			}
+			if test.running+test.failed == 0 {
+				return
+			}
+			// Numbers of another commit, or of some checks only, are not said.
+			for _, checks := range []string{answer(strings.Repeat("c", 40), len(test.runs)), answer(f.headSHA, 101), `{"data":{"node":null},"errors":[{"type":"FORBIDDEN"}]}`, `<html>`} {
+				f.checks = checks
+				if p := read(); p.Running+p.Failed != 0 || (len(p.Waits) == 0) != (test.waits == "") {
+					t.Fatal(checks, p.Waits, p.Running, p.Failed)
+				}
+			}
+		})
+	}
+	// Nothing else than an open pull request that is ready waits for a merge.
+	for _, arrange := range []func(*openedFixture){
+		func(f *openedFixture) { f.draft = true },
+		func(f *openedFixture) { f.state = "closed" },
+		func(f *openedFixture) { f.state, f.merged = "closed", true },
+	} {
+		f := testOpened(t)
+		f.mergeable = "blocked"
+		arrange(f)
+		if p, err := f.client().readPull(f.bindings, f.ref); err != nil || len(p.Waits) != 0 {
+			t.Fatal(p, err)
+		}
 	}
 }
 

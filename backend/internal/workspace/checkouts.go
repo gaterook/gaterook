@@ -172,7 +172,7 @@ func (s *Service) rearrange(ctx context.Context, st *state, r *run, rows []selec
 	ready = len(next.Checkouts)
 	// A new repository has no work, so the others tell whether merges have all of it.
 	if r.finished() && next.merged() {
-		if set, err := inspectSet(ctx, st, next, ""); err == nil {
+		if set, err := s.inspect(ctx, st, next, ""); err == nil {
 			next.Status = set.status()
 		}
 	}

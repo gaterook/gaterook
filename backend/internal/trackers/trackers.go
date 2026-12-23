@@ -81,30 +81,30 @@ type Choices struct {
 }
 
 type Issue struct {
-	ID          string    `json:"id"`
-	Revision    string    `json:"revision"`
-	Source      string    `json:"source"`
-	Scope       string    `json:"scope"`
-	Project     string    `json:"project,omitempty"`
-	Due         string    `json:"due,omitempty"`
-	Points      string    `json:"points,omitempty"`
-	Components  []string  `json:"components,omitempty"`
-	FixVersions []string  `json:"fixVersions,omitempty"`
-	Milestone   string    `json:"milestone,omitempty"`
-	Key         string    `json:"key"`
-	Title       string    `json:"title"`
-	Description string    `json:"description,omitempty"`
-	Status      string    `json:"status"`
-	Phase       string    `json:"phase"`
-	Priority    string    `json:"priority,omitempty"`
-	Type        string    `json:"type"`
-	Assignees   []string  `json:"assignees,omitempty"`
-	Reporter    string    `json:"reporter,omitempty"`
-	Labels      []string  `json:"labels,omitempty"`
-	Sprints     []Sprint  `json:"sprints,omitempty"`
-	Comments    []Comment `json:"comments,omitempty"`
-	Transitions []Option  `json:"transitions,omitempty"`
-	Incomplete  bool      `json:"incomplete,omitempty"`
+	ID          string       `json:"id"`
+	Revision    string       `json:"revision"`
+	Source      string       `json:"source"`
+	Scope       string       `json:"scope"`
+	Project     string       `json:"project,omitempty"`
+	Due         string       `json:"due,omitempty"`
+	Points      string       `json:"points,omitempty"`
+	Components  []string     `json:"components,omitempty"`
+	FixVersions []string     `json:"fixVersions,omitempty"`
+	Milestone   string       `json:"milestone,omitempty"`
+	Key         string       `json:"key"`
+	Title       string       `json:"title"`
+	Description string       `json:"description,omitempty"`
+	Status      string       `json:"status"`
+	Phase       string       `json:"phase"`
+	Priority    string       `json:"priority,omitempty"`
+	Type        string       `json:"type"`
+	Assignees   []string     `json:"assignees,omitempty"`
+	Reporter    string       `json:"reporter,omitempty"`
+	Labels      []string     `json:"labels,omitempty"`
+	Sprints     []Sprint     `json:"sprints,omitempty"`
+	Comments    []Comment    `json:"comments,omitempty"`
+	Transitions []Transition `json:"transitions,omitempty"`
+	Incomplete  bool         `json:"incomplete,omitempty"`
 	// Rich is the description of a Jira ticket with its formatting, when its lines do not show it.
 	Rich []token `json:"rich,omitempty"`
 	// now holds the options that the ticket has. Names cannot tell two people apart.
@@ -141,6 +141,13 @@ type Comment struct {
 type Option struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+}
+
+// Transition is a status that a ticket can get. Its phase is "todo", "active" or
+// "done", like that of a ticket which has the status.
+type Transition struct {
+	Option
+	Phase string `json:"phase"`
 }
 
 type Fields struct {

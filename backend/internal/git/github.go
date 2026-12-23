@@ -68,10 +68,19 @@ func GitHubScope(ctx context.Context, root string) (string, error) {
 	return strings.ToLower(origin), nil
 }
 
-// Fetched returns the commit that the last fetch found on a branch of origin, and
-// nothing without one. The repository keeps it, so it says nothing certain about
-// GitHub.
+// Fetched returns the commit that the last fetch or push found on a branch of
+// origin, and nothing without one. The repository keeps it, so it says nothing
+// certain about GitHub.
 func Fetched(ctx context.Context, root, branch string) string {
-	commit, _ := command(ctx, root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch+"^{commit}")
+	return commitOf(ctx, root, "refs/remotes/origin/"+branch)
+}
+
+// Tip returns the newest commit of a local branch, and nothing without one.
+func Tip(ctx context.Context, root, branch string) string {
+	return commitOf(ctx, root, "refs/heads/"+branch)
+}
+
+func commitOf(ctx context.Context, root, ref string) string {
+	commit, _ := command(ctx, root, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 	return strings.TrimSpace(commit)
 }

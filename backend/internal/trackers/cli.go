@@ -49,7 +49,7 @@ func (c *client) selectRepository(bindings []Binding, scope, binding string, nex
 	}
 	var id string
 	for _, b := range bindings {
-		if b.Provider != "github" || b.Pending || !slices.Contains(b.Scopes, scope) {
+		if !b.Publishes(scope) {
 			continue
 		}
 		if id != "" || binding != "" && b.ID != binding {
@@ -70,6 +70,11 @@ func (c *client) selectRepository(bindings []Binding, scope, binding string, nex
 		}
 	}
 	return err
+}
+
+// Publishes tells whether an account of the settings acts on a repository.
+func (b Binding) Publishes(scope string) bool {
+	return b.Provider == "github" && !b.Pending && slices.Contains(b.Scopes, scope)
 }
 
 // signedIn checks the account of the selected copy and that it sees the
