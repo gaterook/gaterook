@@ -2149,26 +2149,6 @@ export class Workspace {
   repoNames(p: Project) {
     return p.folders.map((id) => this.state?.folders[id]).filter(Boolean).join(', ');
   }
-  /** What starting this run changes, or what still has to be chosen. */
-  get projectHint() {
-    const { ticket, project } = this.draft;
-    if (!ticket) return '';
-    const key = this.issue?.key || 'this task';
-    if (project === UNDECIDED) {
-      const n = this.matchingProjects.length;
-      return n
-        ? plural(n, 'project') + (n === 1 ? ' matches' : ' match') + '. Choose where to work on ' + key + '.'
-        : (this.issue ? 'No matching project. ' : '') + 'Choose a project or use just the ticket.';
-    }
-    if (!project) return 'Ticket only. This run has no local folders.';
-    const saved = this.state?.assignments[ticket];
-    if (saved === project) return '';
-    const name = (id?: string) => this.state?.projects.find((p) => p.id === id)?.name;
-    const from = name(saved);
-    return from
-      ? `Starting this run moves ${key} from ${from} to ${name(project)} in GateRook.`
-      : `Starting this run adds ${key} to ${name(project)} in GateRook.`;
-  }
   queue(action: string, queuedID: string, text = '') {
     const run = this.run;
     if (!run || this.busy) return;

@@ -299,14 +299,12 @@ describe('Task page', () => {
     let rows!: (reply: Reply) => void;
     issue.mockReturnValue(new Promise(() => {}));
     window.workspace!['issue.list'] = () => new Promise<Reply>((resolve) => (rows = resolve));
-    const { root, host, get, settled } = await open('#task/b.10001', 0);
+    const { get, settled } = await open('#task/b.10001', 0);
     const card = () => get('#thread .gw-card');
     expect(card().textContent).not.toContain('Where should the agent work?');
     expect(card().querySelector('.gw-skeleton')).toBeTruthy();
-    expect(host.textContent).not.toContain('No matching project');
     rows({ value: { issues: [row], partial: false } });
     await settled(() => expect(card().textContent).toContain('Where should the agent work?'));
-    expect(root.projectHint).toContain('No matching project');
   });
 
   it('picks the only matching project of a ticket that is not in the list', async () => {
