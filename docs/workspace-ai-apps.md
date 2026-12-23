@@ -12,7 +12,7 @@ GateRook opens the selected desktop app at the start of a new conversation for C
 
 | Workspace selection | Managed runner | Checks before use |
 | --- | --- | --- |
-| Codex | Codex app-server 0.173.0 | Signed executable, private profile, provider account and model list |
+| Codex | Codex app-server 0.173.0 | Signed executable with its signed tool host, private profile, provider account and model list |
 | Claude Desktop | Explicitly selected Claude Code CLI | Claude Desktop app, signed CLI, first-party account and matching stream identity |
 | Cursor | Cursor Agent CLI 2026.12.15-99da7c2 on Apple Silicon | Cursor app, signed Node interpreter and pinned contents of the official CLI package |
 | Antigravity | Antigravity CLI 1.5.25 | Antigravity or Antigravity IDE app, Google-signed CLI, account identity and isolated session worker |
@@ -22,7 +22,9 @@ GateRook opens the selected desktop app at the start of a new conversation for C
 
 Use **Locate** to select an installed application or compatible runner. A matching filename alone is not enough: an application needs the right bundle identifier, a runner the signature of its provider. For Cursor, select the original `cursor-agent` entry in the supported version's package. GateRook uses its verified interpreter and package directly. A command alias that points to a different product is ineligible.
 
-GateRook checks the signature of a runner before its first use and again when its file changes. This includes the runner inside the Codex application. The signature of a desktop application itself is not checked. GateRook only asks macOS to open it, so that check is left to macOS and to you.
+Codex calls its tools through a second program, `codex-code-mode-host`, which has to be in the folder of the runner. If it is missing, install Codex 0.173.0 again and choose **Scan again**.
+
+GateRook checks the signature of a runner before its first use and again when its file changes. This includes the runner inside the Codex application and the tool host. The signature of a desktop application itself is not checked. GateRook only asks macOS to open it, so that check is left to macOS and to you.
 
 Before and after each tool call GateRook makes sure that the runner still has the same account. It asks the runner at the start of each message, and again when the login on this Mac changes or ends. A message to Codex stops instead. The answer of Cursor, Antigravity and GitHub Copilot comes from their service and counts for five minutes at most. GateRook can miss a change made only at the service, such as a revoked login, for that long.
 
@@ -77,24 +79,42 @@ The new agent starts its own session. With your next message it receives the tas
 
 If the account of a conversation is no longer in use, switch back to it or choose the agent that goes on. Without a choice GateRook sends nothing.
 
+## Choose what an agent may do
+
 **Permissions** decides what an agent may do in the project without asking you. A change counts from the next edit or command, also during a turn.
 
-| Mode | Text edits | Commands |
-| --- | --- | --- |
-| **Manual** | You review each one | None |
-| **Auto** | Applied after one system confirmation | None |
-| **Bypass** | Applied after one system confirmation | Run after the same confirmation |
+| Mode | Text edits | Changes with `git` and `gh` | Other commands |
+| --- | --- | --- | --- |
+| **Manual** | You review each one | You allow each one | None |
+| **Auto** | Applied after one system confirmation | You allow each one | None |
+| **Bypass** | Applied after one system confirmation | Run after the same confirmation | Run after the same confirmation |
 
-The modes count for the folders of the run. A change in a [trusted folder](workspace.md#trust-folders) outside the run waits for your answer in each of them.
+The modes count for the folders of the run. A change in a [trusted folder](workspace.md#trust-folders) outside the run waits for your answer in each of them, also a change with `git` or `gh`.
 
-In **Bypass** an agent can run shell commands, for example to build and test the project. Choose it only for work and sources that you trust.
+### Let an agent use Git and GitHub
+
+Every AI app can use Git and the GitHub CLI in the folders of its run and in the folders that you trust. GateRook starts [the copies that it uses itself](workspace.md#folders-git-and-github). GitHub sees the account that is signed in to the GitHub CLI.
+
+- A command that only reads runs at once, for example `git log`, `git diff`, `gh pr view` or `gh run list`. Git runs in a sandbox that opens this repository alone, changes nothing and has no network. The GitHub CLI reads the repositories of the run and that of the trusted folder.
+- Any other command waits for you, for example `git commit`, `git push` or `gh pr create`. The conversation shows the exact command and its folder, and your answer counts for this command alone. It then runs with your user rights. Agents are told to commit, push, merge or open a pull request only when you ask for it.
+- Hooks of a repository do not run with a command that you allow, because the agent can have changed what they start. For the same reason Git takes no bare repository that lies among the files of a project.
+- Files that can hold secrets, such as `.env`, `.npmrc` and keys, stay closed to a command that only reads. A diff, a search and the patch of a pull request leave out what is in them, whatever the project says in `.gitattributes`. A command that could show or test their contents waits for you, for example `git show HEAD:.env` or `git log -S`.
+- A request to the GitHub API waits for you when the answer can contain files, patches or tokens.
+- Commands about a sign-in do not run. Only `gh auth status` does, once you allow it. GateRook hides GitHub tokens and sign-ins that stand in an address when one of these commands prints them.
+- The agent writes one plain command at a time, without pipes, variables or other programs.
+- A command has at most 10 minutes. **Stop** ends it, but a `gh` command ends by itself, because it can be renewing your sign-in at that moment.
+
+### Let an agent run any command
+
+In **Bypass** an agent can run shell commands, for example to build and test the project. Git and the GitHub CLI are then commands like any other, and hooks run with them. Choose it only for work and sources that you trust.
 
 - A command starts in a folder of the run, so a chat without a project has none. It has your user rights, also outside that folder and on the network. It can change or delete files and read keys and sign-ins of other tools. The AI app and its provider receive its output.
 - On macOS a sandbox keeps commands away from the private data of GateRook and GRAI, other runs, other applications and the screen. Requests to services still wait for their approvals in GRAI. The sandbox stops accidents. It does not hold back a program that sets out to escape it.
 - `sudo`, `ps` and tools that start a sandbox of their own do not work inside it.
 - A command runs in a login `zsh` without a terminal or input, for at most 10 minutes. When it ends, or when you choose **Stop**, everything that it started ends too, unless a program detached itself. Taking Bypass back stops the next command, not one at work.
 - The conversation shows the first 200 characters of each command. GateRook does not keep the output.
-- Codex conversations keep the tools that they started with. Start a new run if an older one says that it cannot run commands or reach your trusted folders.
+
+Codex conversations keep the tools that they started with. Start a new run if an older one says that it cannot use Git, run commands or reach your trusted folders.
 
 ## Follow subagents
 
@@ -117,7 +137,7 @@ In a [test](workspace.md#let-the-agent-test-the-work) the agent has fewer rights
 | | Test on Dev | Check of Production |
 | --- | --- | --- |
 | Project files | Reads them | Reads them |
-| Commands | Only in **Bypass** | None |
+| Commands | `git` and `gh` that only read. In **Bypass** any | None |
 | Connections in GRAI | Those that are marked `dev` or `stage`, with their usual approvals | All, but only with tools that read |
 | [Allowed sites](#let-an-agent-use-a-site) | Uses them as in other work | Reads them and opens their addresses |
 | Mac windows | Uses them as in other work | None |
@@ -148,7 +168,7 @@ The app receives only the words of your request and your answer. It gets no proj
 - Cursor works only in a folder that it trusts. GateRook gives it this trust for the new empty folder in which each run starts, never for a project.
 - If GitHub reports that MCP servers are turned off for the account, Copilot does not connect to the tool channel. GateRook then stops the message before sending it.
 - GateRook checks the selected model and effort against the current ACP session before sending the prompt. A missing option or rejected configuration stops the request. A successful protocol handshake alone does not establish an authenticated account. If an identity probe omits the required account details, check the runner's sign-in and scan again.
-- Each managed turn has a separate service channel. GRAI applies its current discovery, authorization and approval rules on the default endpoint. File tools use the folders of the run and those that you [trust](workspace.md#trust-folders), and enforce text and revision limits. The command tool refuses every call unless the run is in **Bypass**. A chat without a project has no project file tools and reaches only the trusted folders. When a runner asks for permission to call one of these tools, GateRook allows that single call, and the approval rules of GRAI and of project files still apply. Claude Code can also start subagents. GateRook declines every other permission request, such as one for the runner's own commands. The ACP client exposes no general terminal or filesystem callbacks. Personal browser and window controls remain limited to Codex with an explicit live grant.
+- Each managed turn has a separate service channel. GRAI applies its current discovery, authorization and approval rules on the default endpoint. File tools use the folders of the run and those that you [trust](workspace.md#trust-folders), and enforce text and revision limits. The command tool starts `git` and `gh` [under their own rules](#let-an-agent-use-git-and-github) and anything else only in **Bypass**. A chat without a project has no project file tools and reaches only the trusted folders. When a runner asks for permission to call one of these tools, GateRook allows that single call, and the approval rules of GRAI and of project files still apply. Claude Code can also start subagents. GateRook declines every other permission request, such as one for the runner's own commands. The ACP client exposes no general terminal or filesystem callbacks. Personal browser and window controls remain limited to Codex with an explicit live grant.
 - A [request in GRAI](workspace.md#decide-what-grai-asks) belongs to its run. The core asks GRAI how it stands and takes no word of the agent for it. An agent can ask only about the requests of its own run. The window learns the action and how the request ended, but neither its handle nor the result of the action. The agent gets both and can repeat them in its answer. A handle only opens the request and cannot approve it.
 - **Stop** cancels the active turn. Check its transcript and working files before continuing. Confirm any uncertain service outcome in GRAI before issuing another request.
 
@@ -192,7 +212,7 @@ cd backend
 go test -race ./internal/agents ./internal/workspace
 ```
 
-For the optional checks below, use a Mac with the applications and compatible runners in the table. Supply a trusted Copilot CLI executable and its original npm archive. The checks use disposable profiles, verify the archive and probe the runner protocols without contacting a model provider or launching a sign-in. The Claude Code check runs its turns against a stand-in for the model on the same computer.
+For the optional checks below, use a Mac with the applications and compatible runners in the table. Supply a trusted Copilot CLI executable and its original npm archive. The checks use disposable profiles, verify the archive and probe the runner protocols without contacting a model provider or launching a sign-in. The checks of Codex and Claude Code run their turns against a stand-in for the model on the same computer.
 
 ```sh
 GATEROOK_TEST_CODEX=1 \

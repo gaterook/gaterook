@@ -311,6 +311,8 @@ describe('A run under test', { timeout: 20_000 }, () => {
     expect(document.activeElement).toBe(page.named('Stop test'));
     // Nothing else can be done with the work now, and the next message waits for the end.
     expect(page.mains()).toEqual(['Queue message']);
+    // The card says what the agent does.
+    expect(page.host.querySelector('#agent-working')).toBeNull();
     expect(page.named('More')).toBeUndefined();
     expect(page.named('Review changes')).toBeTruthy();
 
@@ -393,7 +395,8 @@ describe('A run under test', { timeout: 20_000 }, () => {
     const page = await open('#task/b.10001/r1');
     await page.settled(() => expect(page.title()).toBe('Codex is testing on Dev'));
     await page.settled(() => expect(page.named('Review changes')).toBeTruthy());
-    expect(page.mains()).toEqual(['Queue message']);
+    // Without a message the button of the message box stops the agent.
+    expect(page.mains()).toEqual([]);
     // Each result raises the revision, and the work stays the same.
     core.report('Dev', { checks: checks.map(good) });
     await page.root.poll();
@@ -456,7 +459,8 @@ describe('A run under test', { timeout: 20_000 }, () => {
     page.press('Ask Codex to fix it');
     await page.settled(() => expect(page.title()).toBe('Codex is fixing the problem'));
     expect(page.text()).toBe('The reason is empty.');
-    expect(page.mains()).toEqual(['Queue message']);
+    expect(page.mains()).toEqual([]);
+    expect(page.words(page.host.querySelector('#agent-working'))).toBe('Codex is working…');
     await vi.waitFor(() => expect(document.activeElement).toBe(page.named('Review changes')));
     core.commit('bbb');
     core.report('Dev', { fixing: false }, 'In review');

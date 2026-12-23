@@ -69,6 +69,10 @@ type acpSession struct {
 	req     Request
 	emit    func(Event)
 	size    int
+	// The message of the last text, and whether the next text begins another
+	// one, as after a tool call. Not every app names its messages.
+	message string
+	fresh   bool
 	// Cursor's sessions of subagents, the names of their tasks by the call that
 	// started them, and its to-do list.
 	children sync.Map
@@ -102,7 +106,7 @@ func (p providerSpec) startACP(ctx context.Context, cmd *exec.Cmd, cancel contex
 		in.Close()
 		return nil, unavailable
 	}
-	s := &acpSession{spec: p, cmd: cmd, in: in, out: bufio.NewScanner(out), cancel: cancel, seen: map[string]bool{}, apart: map[string]bool{}, tasks: map[string]string{}}
+	s := &acpSession{spec: p, cmd: cmd, in: in, out: bufio.NewScanner(out), cancel: cancel, fresh: true, seen: map[string]bool{}, apart: map[string]bool{}, tasks: map[string]string{}}
 	s.out.Buffer(make([]byte, 8192), 4<<20)
 	kill := cmd.Cancel
 	cmd.Cancel = func() error {
@@ -348,7 +352,14 @@ func (s *acpSession) update(raw []byte) error {
 		if s.size > 1<<20 {
 			return protocolError
 		}
-		s.emit(Event{Kind: "delta", Text: text})
+		kind := "delta"
+		if s.fresh || p.Update.MessageID != s.message {
+			kind = "message"
+		}
+		s.fresh, s.message = false, p.Update.MessageID
+		s.emit(Event{Kind: kind, Text: text})
+	case "tool_call":
+		s.fresh = true
 	case "usage_update":
 		// What fills the context is not what the session used. The cost covers
 		// the session so far. No supported agent reports the tokens of a session.
@@ -485,6 +496,9 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 	}
 	if req.Trusted != nil {
 		guide += TrustedGuide
+	}
+	if req.commands(len(req.Directories)) {
+		guide += GitGuide
 	}
 	prompt := guide + "\n\nDeveloper request:\n" + req.Prompt
 	if req.Once {

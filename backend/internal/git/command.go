@@ -141,6 +141,14 @@ func parse(list string) []setting {
 // ones of the repository, also those of this worktree alone. The ones that it
 // returns go to the calls that read and write files.
 func configured(ctx context.Context, root string) ([]string, error) {
+	personal, err := preferred(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	return given(personal), nil
+}
+
+func preferred(ctx context.Context, root string) ([]setting, error) {
 	list, err := start(ctx, root, nil, "config", "--includes", "--show-scope", "--null", "--list")
 	if err != nil {
 		return nil, err
@@ -161,7 +169,7 @@ func configured(ctx context.Context, root string) ([]string, error) {
 		}
 	}
 	// What the repository says itself counts more.
-	return given(slices.DeleteFunc(personal, func(s setting) bool { return local[s.name()] })), nil
+	return slices.DeleteFunc(personal, func(s setting) bool { return local[s.name()] }), nil
 }
 
 // given hands settings to a call without naming them in its arguments.

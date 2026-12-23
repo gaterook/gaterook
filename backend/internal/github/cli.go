@@ -65,18 +65,37 @@ func Copies(ctx context.Context) iter.Seq[*CLI] {
 // answer counts too: the first request that needs it says what is wrong.
 func HasAccount(ctx context.Context) bool {
 	for p := range programs.All(ctx, "gh") {
-		limited, cancel := context.WithTimeout(ctx, 10*time.Second)
-		said := new(heard)
-		cmd := command(limited, p, "config", "get", "--host", "github.com", "user")
-		cmd.Stdout = said
-		err := cmd.Run()
-		cancel()
-		var exit *exec.ExitError
-		if nobody := err == nil && !bool(*said) || errors.As(err, &exit) && exit.ExitCode() == 1; !nobody {
+		if hasAccount(ctx, p) {
 			return true
 		}
 	}
 	return false
+}
+
+func hasAccount(ctx context.Context, p programs.Program) bool {
+	limited, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	said := new(heard)
+	cmd := command(limited, p, "config", "get", "--host", "github.com", "user")
+	cmd.Stdout = said
+	err := cmd.Run()
+	var exit *exec.ExitError
+	nobody := err == nil && !bool(*said) || errors.As(err, &exit) && exit.ExitCode() == 1
+	return !nobody
+}
+
+// Program returns the copy that an AI app may use, and its variables. A copy with
+// an account comes before one without.
+func Program(ctx context.Context) (programs.Program, error) {
+	for p := range programs.All(ctx, "gh") {
+		if hasAccount(ctx, p) {
+			p.Env = append(p.Env, quiet...)
+			return p, nil
+		}
+	}
+	p, err := programs.First(ctx, "gh")
+	p.Env = append(p.Env, quiet...)
+	return p, err
 }
 
 // heard notes that a program said something, and not what.

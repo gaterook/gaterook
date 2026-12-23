@@ -81,17 +81,23 @@ func (c closedFolders) has(st os.FileInfo) bool {
 
 var refused = errors.New("File access denied. Check the selected root, file type, revision or permission.")
 
-func allowedPart(part string) bool {
+// Names and endings of files and folders that can hold secrets. They stay closed,
+// and so does every name that begins with .env.
+var (
+	closedNames   = []string{".ssh", ".aws", ".kube", ".grai", ".gaterook", ".codex", ".claude", ".npmrc", ".netrc", "auth.json", "credentials", "id_rsa", "id_ed25519"}
+	closedEndings = []string{".pem", ".key", ".pfx", ".p12", ".jks"}
+)
+
+// secret tells whether a name is closed for what it can hold.
+func secret(part string) bool {
 	lower := strings.ToLower(part)
-	if strings.IndexFunc(part, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf) }) >= 0 || part == "" || part == "." || part == ".." || !utf8.ValidString(part) || strings.ContainsAny(part, "\\:\r\n\x00") || strings.HasPrefix(lower, ".env") || strings.HasPrefix(lower, ".git") || strings.TrimSpace(part) != part {
-		return false
-	}
-	for _, ext := range []string{".pem", ".key", ".pfx", ".p12", ".jks"} {
-		if strings.HasSuffix(lower, ext) {
-			return false
-		}
-	}
-	return !slices.Contains([]string{".ssh", ".aws", ".kube", ".grai", ".gaterook", ".codex", ".claude", ".npmrc", ".netrc", "auth.json", "credentials", "id_rsa", "id_ed25519"}, lower)
+	return strings.HasPrefix(lower, ".env") || slices.Contains(closedNames, lower) ||
+		slices.ContainsFunc(closedEndings, func(ending string) bool { return strings.HasSuffix(lower, ending) })
+}
+
+func allowedPart(part string) bool {
+	return !secret(part) && strings.IndexFunc(part, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf) }) < 0 && part != "" && part != "." && part != ".." && utf8.ValidString(part) &&
+		!strings.ContainsAny(part, "\\:\r\n\x00") && !strings.HasPrefix(strings.ToLower(part), ".git") && strings.TrimSpace(part) == part
 }
 
 func subfolder(root *os.Root, name string, closed closedFolders) (*os.Root, error) {

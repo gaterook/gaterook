@@ -208,6 +208,25 @@ func TestAnAccountIsKnownWithoutTheNetwork(t *testing.T) {
 	}
 }
 
+// An AI app gets the copy with the account of the developer, and one that asks nothing.
+func TestTheProgramOfAnAIApp(t *testing.T) {
+	without := stand(t, "exit 1\n")
+	with := stand(t, "echo octo-dev\n")
+	programs.Places = func() []string { return []string{without, with} }
+	p, err := Program(t.Context())
+	if err != nil || p.Path != filepath.Join(with, "gh") || !slices.Contains(p.Env, "GH_PROMPT_DISABLED=1") {
+		t.Fatal(p, err)
+	}
+	programs.Places = func() []string { return []string{without} }
+	if p, err := Program(t.Context()); err != nil || p.Path != filepath.Join(without, "gh") {
+		t.Fatal(p, err)
+	}
+	programs.Places = func() []string { return nil }
+	if _, err := Program(t.Context()); !errors.Is(err, programs.Missing("gh")) {
+		t.Fatal(err)
+	}
+}
+
 // The GitHub CLI can be renewing the sign-in when nobody waits any more.
 func TestARequestNobodyWaitsForEndsByItself(t *testing.T) {
 	dir := stand(t, `for path in "$@"; do :; done

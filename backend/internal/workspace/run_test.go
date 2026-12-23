@@ -694,14 +694,27 @@ func TestTranscriptKeepsTheDevelopersWords(t *testing.T) {
 		t.Fatal(bytes)
 	}
 	questions := []agents.Question{{ID: "one", Title: "Which key?"}, {ID: "two", Title: "Which rule?"}}
-	list := answered("codex", questions, map[string]string{"one": "Provider and event", "two": "Newest first"}, false, at)
+	list := answered("codex", questions, map[string]string{"one": "Provider and event", "two": "Newest first"}, "", at)
 	if len(list) != 4 || list[0].Role != "codex" || list[0].Text != "Which key?" || list[1].Role != "You" || list[1].Text != "Provider and event" || list[3].Text != "Newest first" || !list[3].Time.Equal(at) {
 		t.Fatal(list)
 	}
-	review := []agents.Question{{ID: "consent-one", Title: "Review file change: worker.ts\nBefore\nprivate old text\nAfter\nprivate new text"}}
-	list = answered("codex", review, map[string]string{"consent-one": "Deny"}, true, at)
-	if len(list) != 2 || list[0].Text != "Review file change: worker.ts" || list[1].Text != "Deny" {
-		t.Fatal("consent history", list)
+	r := &run{summary: summary{Checkouts: []checkout{{Name: "web"}, {Name: "api"}}}}
+	for _, tc := range []struct {
+		edit        agents.Edit
+		title, kept string
+	}{
+		{agents.Edit{Title: "worker.ts", Before: "private old text", After: "private new text"}, "Review file change: worker.ts\nBefore\nprivate old text\nAfter\nprivate new text", "Review file change: worker.ts"},
+		{agents.Edit{Command: "git commit -m 'Fix `pay` and\n*this*'", Root: 1}, "Run this command in api?\ngit commit -m 'Fix `pay` and\n*this*'", "Run this command in api?\n\n```\ngit commit -m 'Fix `pay` and\n*this*'\n```"},
+		{agents.Edit{Command: "git commit -m '```` x'", Title: "work/orders", Root: -1, Outside: true}, "Run this command outside this run, in work/orders?\ngit commit -m '```` x'", "Run this command outside this run, in work/orders?\n\n`````\ngit commit -m '```` x'\n`````"},
+	} {
+		title, kept := r.consent(tc.edit)
+		if title != tc.title || kept != tc.kept {
+			t.Errorf("%q\n%q", title, kept)
+		}
+		list = answered("codex", []agents.Question{{ID: "consent-one", Title: title}}, map[string]string{"consent-one": "Deny"}, kept, at)
+		if len(list) != 2 || list[0].Text != tc.kept || list[1].Text != "Deny" {
+			t.Fatal("consent history", list)
+		}
 	}
 }
 

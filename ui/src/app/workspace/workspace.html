@@ -1194,12 +1194,20 @@
       @if (!browser) {
         <gw-web-peek [runId]="r.id" [revision]="r.revision" (ready)="follow()" (show)="showBrowser(true)" />
       }
-      @if (hiddenSubagents; as n) {
-        <div
-          ><button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" id="subagents-working" (click)="showDetails(true)"
-            ><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>{{ plural(n, 'subagent') }} working</button
-          ></div
-        >
+      @let working = r.status === 'Running' && r.test?.state !== 'running';
+      @if (working || hiddenSubagents) {
+        <div class="gw-toolbar">
+          @if (working) {
+            <p class="studio-meta gw-text-small gw-fg-secondary" id="agent-working" role="status"
+              ><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>{{ agentName(r.agent) }} is working…</p
+            >
+          }
+          @if (hiddenSubagents; as n) {
+            <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" id="subagents-working" (click)="showDetails(true)"
+              >@if (!working) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}{{ plural(n, 'subagent') }} working</button
+            >
+          }
+        </div>
       }
       @if (questions.length) {
         <gw-questions [questions]="questions" [busy]="busy" (answer)="answer($event)" (custom)="focus()" />
@@ -1728,18 +1736,18 @@
               type="submit"
               id="send"
               class="gw-btn"
-              [class.gw-btn--primary]="!leads"
+              [class.gw-btn--primary]="!leads && !stops"
               [class.gw-btn--icon]="!starting"
-              [disabled]="!app || occupied || (queues && files.length > 0)"
+              [disabled]="!stops && (!app || occupied || (queues && files.length > 0))"
               [attr.aria-busy]="busy && !occupied ? 'true' : null"
-              [attr.aria-label]="sendLabel"
-              [title]="appCheck || sendLabel + ' (Enter)'"
-              [attr.aria-describedby]="app ? null : appCheck ? 'app-check' : 'app-needed'"
-              (click)="send()"
+              [attr.aria-label]="stops ? 'Stop' : sendLabel"
+              [title]="stops ? 'Stop' : appCheck || sendLabel + ' (Enter)'"
+              [attr.aria-describedby]="app || stops ? null : appCheck ? 'app-check' : 'app-needed'"
+              (click)="press($event)"
               >@if (sending) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}{{
                 starting ? sendLabel : ''
               }}@if (!sending) {<svg
-                [lucideIcon]="starting && draft.project === undecided ? 'chevron-down' : 'arrow-up'"
+                [lucideIcon]="stops ? 'circle-stop' : starting && draft.project === undecided ? 'chevron-down' : 'arrow-up'"
                 class="gw-icon gw-icon--lg"
               ></svg>}</button
             >

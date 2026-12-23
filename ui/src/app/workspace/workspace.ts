@@ -164,8 +164,8 @@ const RECENT = 6;
 const SEARCH = 'Search workspace';
 /** The permission modes, each with what it lets the agent do. */
 const permissions = [
-  ['manual', 'Manual', 'You approve every edit. No commands.'],
-  ['auto', 'Auto', 'Edits apply at once. No commands.'],
+  ['manual', 'Manual', 'You approve every edit and each change with git or gh.'],
+  ['auto', 'Auto', 'Edits apply at once. You approve each change with git or gh.'],
   ['bypass', 'Bypass', 'Edits and shell commands run without asking.'],
 ] as const;
 /** The menu moves its check on its own. New rows put it back where the setting is. */
@@ -278,6 +278,8 @@ export class Workspace {
   private outgoing = '';
   /** That takes a moment, as when a run prepares its folders. */
   private slow = false;
+  /** The last press on the button of the message box stopped the agent. */
+  private stopped = false;
   /** The browser or Details covers the message box, and an error above it with that. */
   private covered = false;
   scanFailed = false;
@@ -2391,6 +2393,14 @@ export class Workspace {
       if (!e.repeat) void this.send();
     }
   }
+  /** The button of the message box sends or stops. A double click never does both, and it stops once. */
+  press({ detail }: MouseEvent) {
+    const { stops } = this;
+    if (detail > 1 && (stops || this.stopped)) return;
+    this.stopped = stops;
+    if (stops) this.stop();
+    else void this.send();
+  }
   /** `from` is the page where the person sent the message. A run that starts from it opens only there. */
   async send(from = this.path) {
     if (this.busy) return;
@@ -2622,6 +2632,10 @@ export class Workspace {
    */
   get continues() {
     return !!this.run && !active(this.run) && !this.draft.text.trim();
+  }
+  /** The agent works and there is no text to send, so the button of the message box stops the agent. */
+  get stops() {
+    return this.run?.status === 'Running' && !this.draft.text.trim() && this.outgoing !== this.draftID;
   }
   /** The conversation has a main button of its own, so Send is not another one. */
   get leads() {

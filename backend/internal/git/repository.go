@@ -1,5 +1,6 @@
 // Package git owns the narrow local repository boundary. It accepts native,
-// previously granted roots and pinned commits, never command strings.
+// previously granted roots and pinned commits, never command strings. Only
+// Reader takes the words of an AI app, for its caller to confine.
 package git
 
 import (
@@ -79,53 +80,65 @@ func Inspect(ctx context.Context, path string) (Repository, error) {
 	return inspect(ctx, path, true)
 }
 
+// locate finds where a checkout keeps its history. A folder that names the history
+// of another checkout, which does not know this one, is refused.
+func locate(ctx context.Context, path string) (string, error) {
+	if !rootPath(path) {
+		return "", invalid
+	}
+	marker, err := os.Lstat(filepath.Join(path, ".git"))
+	if err != nil || (!marker.IsDir() && !marker.Mode().IsRegular()) {
+		return "", invalid
+	}
+	if _, err := programs.First(ctx, "git"); err != nil {
+		return "", err
+	}
+	if !same(answer(ctx, path, "rev-parse", "--show-toplevel"), path) {
+		return "", invalid
+	}
+	common := filepath.FromSlash(answer(ctx, path, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+	gitDir := filepath.FromSlash(answer(ctx, path, "rev-parse", "--absolute-git-dir"))
+	if !rootPath(common) || !rootPath(gitDir) {
+		return "", invalid
+	}
+	if marker.IsDir() {
+		if !same(common, filepath.Join(path, ".git")) || gitDir != common {
+			return "", invalid
+		}
+		return common, nil
+	}
+	if filepath.Dir(gitDir) != filepath.Join(common, "worktrees") {
+		return "", invalid
+	}
+	b, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
+	back := filepath.FromSlash(strings.TrimSuffix(string(b), "\n"))
+	if !filepath.IsAbs(back) {
+		back = filepath.Join(gitDir, back)
+	}
+	if err != nil || !same(back, filepath.Join(path, ".git")) {
+		return "", invalid
+	}
+	return common, nil
+}
+
+// answer is what Git says about its own records, and nothing after an error.
+func answer(ctx context.Context, path string, args ...string) string {
+	out, err := command(ctx, path, args...)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(out, "\n")
+}
+
 // Index probes must never ask Git to inspect the contents of working files. A
 // repository that cannot be used still says which one it is.
 func inspect(ctx context.Context, path string, statusNeeded bool) (Repository, error) {
 	r := Repository{Root: path}
-	if !rootPath(path) {
-		return r, invalid
-	}
-	marker, err := os.Lstat(filepath.Join(path, ".git"))
-	if err != nil || (!marker.IsDir() && !marker.Mode().IsRegular()) {
-		return r, invalid
-	}
-	if _, err := programs.First(ctx, "git"); err != nil {
+	var err error
+	if r.common, err = locate(ctx, path); err != nil {
 		return r, err
 	}
-	get := func(args ...string) string {
-		out, err := command(ctx, path, args...)
-		if err != nil {
-			return ""
-		}
-		return strings.TrimSuffix(out, "\n")
-	}
-	if !same(get("rev-parse", "--show-toplevel"), path) {
-		return r, invalid
-	}
-	common := filepath.FromSlash(get("rev-parse", "--path-format=absolute", "--git-common-dir"))
-	gitDir := filepath.FromSlash(get("rev-parse", "--absolute-git-dir"))
-	if !rootPath(common) || !rootPath(gitDir) {
-		return r, invalid
-	}
-	if marker.IsDir() {
-		if !same(common, filepath.Join(path, ".git")) || gitDir != common {
-			return r, invalid
-		}
-	} else {
-		if filepath.Dir(gitDir) != filepath.Join(common, "worktrees") {
-			return r, invalid
-		}
-		b, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
-		back := filepath.FromSlash(strings.TrimSuffix(string(b), "\n"))
-		if !filepath.IsAbs(back) {
-			back = filepath.Join(gitDir, back)
-		}
-		if err != nil || !same(back, filepath.Join(path, ".git")) {
-			return r, invalid
-		}
-	}
-	r.common = common
+	get := func(args ...string) string { return answer(ctx, path, args...) }
 	if r.settings, err = configured(ctx, path); err != nil {
 		return r, err
 	}
