@@ -85,10 +85,10 @@ describe('RunReviews', () => {
       direct: false,
       changed: !!patch,
     }));
-  // The digest covers the content and the revision of the run, as in the core.
+  // The digest covers the content of all repositories and the revision of the run, as in the core.
   const digest = (folder: string) => {
-    const { head, dirty, patch } = repos[folder];
-    return [folder, head, dirty, patch, revision].join('|');
+    const content = Object.values(repos).map(({ head, dirty, patch }) => [head, dirty, patch]);
+    return [folder, content, revision].join('|');
   };
 
   beforeEach(() => {
@@ -366,6 +366,8 @@ describe('RunReviews', () => {
       merge: () => reviews.merge(run(), [shown()], 'Retry refunds'),
       publish: () => reviews.publish(run(), shown(), text),
     };
+    /** The checklists are about all repositories together. */
+    const save = () => reviews.check(run(), 'Dev', ['revision', 'behavior']);
     const refused = (act: () => Promise<unknown>) =>
       act().then(
         () => {
@@ -486,9 +488,10 @@ describe('RunReviews', () => {
 
     it('says what was merged before, and merges the rest with the next try', async () => {
       const merge = window.workspace!['review.execute'];
-      window.workspace!['review.execute'] = (input) => {
+      window.workspace!['review.execute'] = async (input) => {
+        const reply = await merge(input);
         Object.assign(repos['web'], { dirty: true, patch: patchOf('app.ts', 'mine') });
-        return merge(input);
+        return reply;
       };
       const e = await refused(() => reviews.merge(run(), reviews.repos(run()), 'Retry refunds'));
       expect(e.message).toBe(
@@ -553,7 +556,7 @@ describe('RunReviews', () => {
     /** Makes the core answer that it cannot show the whole change of a repository. */
     const cut = (id: string) => {
       const diff = window.workspace!['review.diff'];
-      const { patch } = repos[id];
+      const { patch, dirty } = repos[id];
       repos[id].patch +=
         'diff --git a/logo.png b/logo.png\nnew file mode 100644\nBinary files /dev/null and b/logo.png differ\n';
       repos[id].dirty = true;
@@ -563,7 +566,7 @@ describe('RunReviews', () => {
         return { value: { ...value, diff: { ...value.diff, truncated } } };
       };
       return () => {
-        repos[id].patch = patch;
+        Object.assign(repos[id], { patch, dirty });
         window.workspace!['review.diff'] = diff;
       };
     };
@@ -589,13 +592,13 @@ describe('RunReviews', () => {
       for (let n = 0; n < 2; n++) {
         const e = await refused(acts['commit']);
         expect([e.code, e.message]).toEqual(['STALE', text]);
-        // The page has neither the other content nor a digest that would stand for it.
         expect(shown()).toEqual(before);
-        await expect(reviews.check(run(), 'Dev', [])).rejects.toMatchObject({ code: 'STALE' });
       }
       undo();
+      // The page has kept the digest too, which counts again now.
+      await save();
       await acts['commit']();
-      expect(actions().at(-1)).toBe('commit api "Retry refunds"');
+      expect(actions()).toEqual(['check Dev revision,behavior at 0', 'commit api "Retry refunds"']);
     });
 
     it('goes on with the other repositories', async () => {
@@ -610,10 +613,84 @@ describe('RunReviews', () => {
       expect(actions()).toEqual(['merge web into master']);
     });
 
+    it.each([
+      [
+        'a file',
+        () => add('api'),
+        'by-hand.ts in API changed in the meantime. Check the changes and the steps, then try again.',
+      ],
+      [
+        'a repository without changes',
+        () => add('docs'),
+        'by-hand.ts in Docs changed in the meantime. Check the changes and the steps, then try again.',
+      ],
+      [
+        'one repository back',
+        () => Object.assign(repos['web'], { head: 'reset', patch: '' }),
+        'app.ts in Web changed in the meantime. Check the changes and the steps, then try again.',
+      ],
+      [
+        'only the commits',
+        () => Object.assign(repos['api'], { head: 'theirs', dirty: false }),
+        'The files are the same, but the commits of this run changed in the meantime. Check the commit, then try again.',
+      ],
+      [
+        'nothing that is on screen',
+        () => Object.assign(repos['docs'], { dirty: true }),
+        'The folder of this run changed at that moment. Try again.',
+      ],
+    ])('saves a checklist with the next try after somebody changed %s', async (_, change, why) => {
+      change();
+      const e = await refused(save);
+      expect([e.code, e.message]).toEqual(['STALE', why]);
+      expect(actions()).toEqual([]);
+      await save();
+      expect(actions()).toEqual(['check Dev revision,behavior at 0']);
+      expect(reviews.done(run(), 'Dev')).toEqual(['revision', 'behavior']);
+    });
+
+    it.each([
+      [
+        'cannot be checked here',
+        () => cut('docs'),
+        'logo.png in Docs changed in the meantime, and GateRook cannot check that here. Undo it and try again.',
+      ],
+      [
+        'is gone',
+        () => {
+          const patches = Object.values(repos).map((repo) => [repo, repo.patch] as const);
+          for (const [repo] of patches) repo.patch = '';
+          return () => patches.forEach(([repo, patch]) => (repo.patch = patch));
+        },
+        'The changes in API and Web are not in the folder of this run anymore. Put them back, then try again.',
+      ],
+    ])('keeps no checklist while the change of a run %s', async (_, change, why) => {
+      const before = reviews.repos(run());
+      const undo = change();
+      for (let n = 0; n < 2; n++) {
+        const e = await refused(save);
+        expect([e.code, e.message]).toEqual(['STALE', why]);
+        expect(reviews.repos(run())).toEqual(before);
+      }
+      undo();
+      await save();
+      expect(actions()).toEqual(['check Dev revision,behavior at 0']);
+    });
+
+    it('says why a run with a change that cannot be checked has no checklist', async () => {
+      cut('web');
+      await reviews.load(run(), true);
+      expect((await refused(save)).message).toBe(
+        'The change in Web has a binary file or is too large to check here, so GateRook keeps no checklist for this run.',
+      );
+      expect(actions()).toEqual([]);
+    });
+
     it('reads nothing again after a refusal that has another reason', async () => {
       calls = [];
-      failing = { 'commit api': 'AUTHOR_REQUIRED' };
+      failing = { 'commit api': 'AUTHOR_REQUIRED', 'check api': 'BUSY' };
       await expect(acts['commit']()).rejects.toMatchObject({ code: 'AUTHOR_REQUIRED' });
+      await expect(save()).rejects.toMatchObject({ code: 'BUSY' });
       expect(calls).toEqual(['read api']);
     });
   });

@@ -1033,6 +1033,31 @@ describe('Finished run', () => {
         },
       );
 
+      it('keeps the steps of a checklist, which the next press saves for the new lines', async () => {
+        const why =
+          'by-hand.ts changed in the meantime. Check the changes and the steps, then try again.';
+        const now = { dirty: true, ...both };
+        reviews.rows.set([repo('api')]);
+        reviews.check.mockImplementationOnce(refuse(now, new Changed(why, changedFiles(added))));
+        const { fixture, dialog, confirm, send } = await show({ kind: 'check', env: 'Dev' });
+        const boxes = Array.from(dialog.querySelectorAll<HTMLInputElement>('#test-steps input'));
+        boxes[0].click();
+        boxes[2].click();
+        fixture.detectChanges();
+        confirm().focus();
+        await send();
+        expect([alert(dialog), listed(dialog)]).toEqual([why, [['by-hand.ts', 2]]]);
+        expect(boxes.map((box) => box.checked)).toEqual([true, false, true]);
+        expect([label(confirm()), confirm().disabled]).toEqual(['Save progress', false]);
+        expect(document.activeElement).toBe(confirm());
+        expect(toasts()).toEqual([]);
+        await send();
+        await vi.waitFor(() => expect(dialog.open).toBe(false));
+        const saved = [run, 'Dev', ['revision', 'regression']];
+        expect(reviews.check.mock.calls).toEqual([saved, saved]);
+        expect(toasts()).toEqual(['Checklist saved for this run']);
+      });
+
       it('goes on to the text of a pull request when the person made the commit', async () => {
         const why = 'The files are the same, but the commits of this run changed.';
         reviews.rows.set([repo('api', { dirty: true })]);
