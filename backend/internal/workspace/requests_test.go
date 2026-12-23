@@ -379,9 +379,6 @@ func TestExpiredRequestAsksTheDeveloperOnce(t *testing.T) {
 		if err := answer(d, q.ID, "Approve"); !errors.Is(err, invalid) {
 			d.Error("decided in the conversation", err)
 		}
-		if err := d.do("run.send", command{Text: "Yes", Queue: true}); err == nil {
-			d.Error("queued a message without a turn")
-		}
 		change(d.T, d.s, func(st *state) { st.Drafts["run"] = draft{Text: "a note", Revision: 3} })
 		if err := answer(d, q.ID, askAgain); err != nil {
 			d.Fatal(err)

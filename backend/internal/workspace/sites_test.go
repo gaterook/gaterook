@@ -413,7 +413,7 @@ func TestSiteAccessEndsWithTheApp(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = s.queue(command{ID: "run", Revision: st.find("run").Revision, Text: "Next", Queue: true})
+		_, err = s.queue(t.Context(), command{ID: "run", Revision: st.find("run").Revision, Text: "Next", Queue: true})
 		return err
 	})
 	if news := s.news(); len(news.Grants) != 0 {

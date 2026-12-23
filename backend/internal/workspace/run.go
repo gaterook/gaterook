@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -133,10 +134,11 @@ type run struct {
 	Earlier map[string]int64 `json:"earlier,omitempty"`
 }
 type turn struct {
-	personal  personalTurn
-	finishing bool
-	cancel    context.CancelFunc
-	answer    chan map[string]string
+	personal personalTurn
+	// The agent has finished its part, or was told to stop. A stopped turn never goes on.
+	finishing, stopped bool
+	cancel             context.CancelFunc
+	answer             chan map[string]string
 	// Ends one subagent, when the app can do that.
 	halt func(string) error
 	// Tells a turn that waits for GRAI to look again.
@@ -152,7 +154,7 @@ func (t *turn) nudge() {
 
 // end stops a turn at once. The caller holds s.mu.
 func (t *turn) end() {
-	t.finishing = true
+	t.finishing, t.stopped = true, true
 	t.answer = nil
 	t.personal.bind(nil, "", nil)
 	t.cancel()
@@ -342,7 +344,11 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		}
 	}
 	if m == "run.send" && (p.Queue || p.Action != "") {
-		return s.queue(p)
+		// The page learns a moment late that the agent has finished. A message that it
+		// sends until then starts the next turn.
+		if changed, err := s.queue(ctx, p); !errors.Is(err, turnOver) {
+			return changed, err
+		}
 	}
 	start := m == "run.start"
 	st, _, e := s.read()
@@ -353,7 +359,7 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		return nil, stale
 	}
 	present := func(r *run) bool {
-		return r != nil && (r.Revision == p.Revision || own != nil && r.heard(p.Revision))
+		return r != nil && (r.Revision == p.Revision || (own != nil || p.Queue) && r.heard(p.Revision))
 	}
 	if !start {
 		s.mu.Lock()
@@ -1077,11 +1083,46 @@ func (r *run) reopen() {
 	}
 }
 
+// An app needs a moment to end, and the changes in a large repository take seconds to read.
+const maxEnding = 20 * time.Second
+
+// awaitEnd lets a message wait while the turn of a run ends. Only then it shows whether the
+// turn is over or goes on, for example with an earlier message. A stop meanwhile counts for
+// the message as well. The caller holds s.mu, which is free during the wait.
+func (s *Service) awaitEnd(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, maxEnding)
+	defer cancel()
+	t := s.turns[id]
+	for stopped := t != nil && t.stopped; t != nil && t.finishing; t = s.turns[id] {
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-time.After(50 * time.Millisecond):
+		}
+		s.mu.Lock()
+		if t.stopped != stopped {
+			return stale
+		}
+		if ctx.Err() != nil {
+			return busy
+		}
+	}
+	return nil
+}
+
+var turnOver = errors.New("The turn is over. Nothing was queued.")
+
 // Queue actions target the persisted recipient. A queued turn never changes
-// accounts, implicitly reuses an attachment or answers a pending request.
-func (s *Service) queue(p command) (any, error) {
+// accounts, implicitly reuses an attachment or answers a pending request. The error is
+// turnOver when no turn is left that a message could wait for.
+func (s *Service) queue(ctx context.Context, p command) (any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if p.Queue {
+		if err := s.awaitEnd(ctx, p.ID); err != nil {
+			return nil, err
+		}
+	}
 	st, n, err := s.read()
 	if err != nil {
 		return nil, err
@@ -1095,7 +1136,13 @@ func (s *Service) queue(p command) (any, error) {
 		if !validDraft(st, p, false) {
 			return nil, stale
 		}
-		if p.Action != "" || text == "" || len(r.Queued) >= 12 || s.turns[p.ID] == nil || s.turns[p.ID].finishing || !st.Connected[r.Agent] || r.Binding == "" || st.Bindings[r.Agent] != r.Binding || !r.listens() {
+		if p.Action != "" || text == "" {
+			return nil, invalid
+		}
+		if s.turns[p.ID] == nil {
+			return nil, turnOver
+		}
+		if len(r.Queued) >= 12 || !st.Connected[r.Agent] || r.Binding == "" || st.Bindings[r.Agent] != r.Binding {
 			return nil, invalid
 		}
 		r.Queued = append(r.Queued, queued{rand.Text(), text})
@@ -1144,8 +1191,8 @@ func (s *Service) queue(p command) (any, error) {
 	return r.summary, nil
 }
 
-// listens tells whether a message can go to the agent of a turn. A question takes an
-// answer in its place. A request in GRAI waits on beside the conversation.
+// listens tells whether a queued message can go to the agent of a turn. It waits beside an
+// open question, which takes an answer. A request in GRAI waits on beside the conversation.
 func (r *run) listens() bool {
 	return r.Status == "Running" || r.Status == "Needs you" && len(r.Questions) == 0
 }
