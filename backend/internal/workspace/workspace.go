@@ -53,7 +53,10 @@ type Service struct {
 	sites        siteDesk
 	tools        tools
 	serves       func(context.Context, int) (bool, error)
-	jobs         sync.WaitGroup
+	// The requests in GRAI that somebody follows. A test follows them itself.
+	watched map[string]bool
+	follow  func(context.Context, string, grai.Request, func(string))
+	jobs    sync.WaitGroup
 }
 type Project struct {
 	ID      string   `json:"id"`
@@ -119,7 +122,7 @@ func (s *Service) Recover() error {
 		return e
 	}
 	s.restoreModels(st)
-	dirty := false
+	dirty, now := false, time.Now().UTC()
 	for i := range st.Runs {
 		r := &st.Runs[i]
 		// Version 3 began with one number for each app that a run had left.
@@ -131,9 +134,12 @@ func (s *Service) Recover() error {
 		if r.correct() {
 			dirty = true
 		}
-		if r.Status == "Running" || r.Status == "Needs you" {
+		// The question about an expired request has no turn, so it stays.
+		if r.Status == "Running" || r.Status == "Needs you" && r.again(now) == nil {
 			r.Status = "Interrupted"
 			r.Questions, r.Waiting = nil, time.Time{}
+			r.passOver(now)
+			r.letGo(now)
 			s.change(r)
 			r.Revision++
 			dirty = true
@@ -452,6 +458,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			s.hub.start(s.Ctx, &s.jobs, func(ctx context.Context) grai.Status {
 				return grai.Connect(ctx, s.Root, s.hub.report)
 			})
+			s.watchLeft()
 			return true, nil
 		case "migration.inspect":
 			return migration.WithResults(s.DB, migration.Inspect(ctx, s.Legacy))
@@ -466,6 +473,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.setCheckouts(ctx, b)
 	case "run.subagent.stop":
 		return s.stopSubagent(b)
+	case "private.run.request":
+		return s.requestHandle(b)
 	case "review.commit", "review.diff", "review.execute", "checklist.get", "checklist.save":
 		return s.review(ctx, m, b)
 	case "context.pick":
@@ -622,7 +631,10 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if r == nil {
 			return nil, denied
 		}
-		view := map[string]any{"run": r.summary, "messages": r.Messages, "questions": r.Questions, "plan": r.Plan}
+		view := map[string]any{"run": r.summary, "messages": r.Messages, "questions": r.open(time.Now()), "plan": r.Plan}
+		if len(r.Requests) > 0 {
+			view["request"], view["decisions"] = r.request(), r.decisions()
+		}
 		if len(r.Subagents) > 0 {
 			view["subagents"], view["stoppable"] = r.Subagents, s.halt(r.ID) != nil
 			// They never crowd out the conversation.

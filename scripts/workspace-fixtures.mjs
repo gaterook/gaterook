@@ -270,6 +270,11 @@ const views = {
     opens: "dialog[open] .gw-kv",
   },
   "question-populated": { task: "PAY-311", query: "", ready: "#questions" },
+  "request-populated": {
+    task: "SUP-1182",
+    query: "",
+    ready: ".gw-approval-request",
+  },
   "review-populated": { task: "ORD-482", query: "", ready: "#review-actions" },
 };
 export const populatedRoutes = Object.keys(views);
@@ -556,6 +561,16 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       details: asked.choices.map((choice) => asked.descriptions?.[choice]),
       by: asked.by,
     };
+    // What GRAI holds. The minutes last until the page is drawn.
+    const held = i.request && {
+      id: i.request.id,
+      connection: i.request.connection,
+      tool: i.request.tool,
+      change: true,
+      deadline: new Date(
+        now + (parseInt(i.request.left, 10) + 0.75) * 60000,
+      ).toISOString(),
+    };
     threads[id] = {
       messages: i.messages.map((m) => ({
         role: m.by === "you" ? "You" : agent,
@@ -564,6 +579,19 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
         steps: steps(m, i.files ?? []),
       })),
       questions: question ? [question] : null,
+      ...(held
+        ? {
+            request: {
+              ...held,
+              environment: i.request.env,
+              endpoint: i.request.endpoint,
+              policy: i.request.policy,
+              language: i.request.language.toLowerCase(),
+              text: i.request.action,
+            },
+            decisions: {},
+          }
+        : {}),
       plan: i.steps?.map(({ text, state }) => ({ text, state })) ?? null,
       subagents: more ? undefined : i.subagents?.map(helper),
       stoppable: ["claude-desktop", "codex"].includes(agent),
@@ -609,7 +637,13 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       updated: revision(i.ago),
       asked: revision((recent.indexOf(i.key) + 1 || 99) + "m"),
       ...(i.stateLabel === "Needs you"
-        ? { waits: { since: revision(i.ago), question: asked?.title } }
+        ? {
+            waits: {
+              since: revision(i.ago),
+              question: asked?.title,
+              request: held,
+            },
+          }
         : {}),
     };
   }

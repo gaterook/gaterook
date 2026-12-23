@@ -137,6 +137,35 @@ export interface Waits {
   readonly since: string;
   /** The first line of what the agent asks. */
   readonly question?: string;
+  /** What the person has to decide first in GRAI. */
+  readonly request?: Requested;
+}
+/** An action that GRAI holds until the person decides there. */
+export interface Requested {
+  readonly id: string;
+  readonly connection: string;
+  readonly tool: string;
+  /** It changes data. */
+  readonly change?: boolean;
+  /** When GRAI declines it on its own. */
+  readonly deadline?: string;
+}
+/** The same with the exact action, which only GRAI's own page can approve. */
+export interface ApprovalRequest extends Requested {
+  readonly environment: string;
+  readonly endpoint: string;
+  /** The rule that asks for the decision. */
+  readonly policy?: string;
+  readonly language?: string;
+  readonly text?: string;
+  /** GRAI shows more than this text. */
+  readonly partial?: boolean;
+  /** The text has characters that nobody sees or takes for others. */
+  readonly unusual?: boolean;
+  /** It changed after the agent asked for it. */
+  readonly altered?: boolean;
+  /** How many more requests of the run wait. */
+  readonly more?: number;
 }
 export type TransferSection = 'services' | 'trackers' | 'history';
 export interface TransferCounts {
@@ -246,6 +275,8 @@ export interface Message {
   files?: string[];
   /** What the agent did before it wrote the text. */
   steps?: Step[];
+  /** A line of GateRook itself that reports no failure. */
+  note?: boolean;
 }
 /** A helper that an agent sent off, as its app reported it last. */
 export interface Subagent {
@@ -264,6 +295,10 @@ export interface Thread {
   run: Run;
   messages: Message[];
   questions: Question[] | null;
+  /** What waits for the person in GRAI. */
+  request?: ApprovalRequest | null;
+  /** How the other requests of the run stand, by their ids. Only the core can tell. */
+  decisions?: Readonly<Record<string, string>>;
   plan?: PlanStep[] | null;
   subagents?: Subagent[];
   /** The app can stop one of them now and go on without it. */

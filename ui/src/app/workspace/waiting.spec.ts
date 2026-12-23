@@ -1,7 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Announcer } from '../kit/announcer';
 import { workspaceIcons } from './icons';
-import type { Question, Run, Snapshot } from './model';
+import type { ApprovalRequest, Question, Run, Snapshot, Thread } from './model';
 import type { Issue } from './tickets/tickets-store';
 import { Workspace } from './workspace';
 
@@ -47,6 +48,8 @@ describe('Work that waits for the person', () => {
   const bell = '[data-action="inbox"]';
   let snapshot: Snapshot;
   let questions: Record<string, Question[]>;
+  /** What the core tells about the requests of a run. */
+  let requests: Record<string, Pick<Thread, 'request' | 'decisions'>>;
   let items: ReturnType<typeof vi.fn<(input: object) => Promise<{ value: unknown }>>>;
 
   beforeEach(() => {
@@ -91,10 +94,12 @@ describe('Work that waits for the person', () => {
       c1: [{ ...question('Review file change: queue.ts\nBefore\na\nAfter\nb'), id: 'consent-1' }],
       r3: [question('Which queue?')],
     };
+    requests = {};
     items = vi.fn(async (input) => {
       const { id } = input as { id: string };
       const value = snapshot.runs.find((r) => r.id === id);
-      return { value: { run: value, messages: [], questions: questions[id] ?? null, plan: null } };
+      const asked = { questions: questions[id] ?? null, ...requests[id] };
+      return { value: { run: value, messages: [], ...asked, plan: null } };
     });
     const ok = (value: unknown) => async () => ({ value });
     window.workspace = {
@@ -327,5 +332,149 @@ describe('Work that waits for the person', () => {
     await settled(() =>
       expect(document.activeElement).toBe(get('dialog[open] .gw-dialog__footer .gw-btn')),
     );
+  });
+
+  describe('for a decision in GRAI', () => {
+    const console = vi.fn<NonNullable<Window['workspaceGrai']>>();
+    const asks: ApprovalRequest = {
+      id: 'Q1',
+      connection: 'orders-dev',
+      tool: 'sql_execute',
+      change: true,
+      environment: 'dev',
+      endpoint: 'default',
+      language: 'sql',
+      text: 'DELETE FROM carts;',
+    };
+    const change = (id: string, over: Partial<Run>) => {
+      const runs = snapshot.runs.map((r) =>
+        r.id === id ? { ...r, ...over, revision: r.revision + 1 } : r,
+      );
+      snapshot = { ...snapshot, runs };
+    };
+
+    beforeEach(() => {
+      const deadline = new Date(Date.now() + 285_000).toISOString();
+      const request = { ...asks, deadline };
+      const waits = { since: at(40), request };
+      snapshot.runs = snapshot.runs.map((r) => (r.id === 'r1' ? { ...r, waits } : r));
+      delete questions['r1'];
+      requests['r1'] = { request, decisions: {} };
+      window.workspace!['services.status'] = async () => ({
+        value: { state: 'ready', count: 1, message: 'Ready' },
+      });
+      vi.stubGlobal('workspaceGrai', console.mockReset().mockResolvedValue({ value: true }));
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        return this.id === 'web-page' ? new DOMRect(240, 56, 700, 600) : new DOMRect();
+      });
+    });
+    const title = () => document.querySelector('.gw-titlebar .gw-text-h3')?.textContent;
+    /** What the native view of GRAI shows. */
+    const shown = () => console.mock.calls.filter(([action]) => action === 'show').at(-1)?.[2];
+
+    it('stands first and leads to the exact request', async () => {
+      const { root, host, settled, get, click, waiting } = await open();
+      const [first, second] = waiting('#waiting');
+      expect(first).toEqual([
+        'Retry the webhooks PAY-311 · Wants to change orders-dev · auto-deny in 4 min',
+        '#task/b.PAY-311/r1',
+      ]);
+      expect(second[0]).toBe('Not in the lists PAY-9 · Waiting for your answer');
+      const buttons = Array.from(host.querySelectorAll('#waiting .gw-btn'), (a) => [
+        a.textContent!.trim(),
+        a.classList.contains('gw-btn--primary'),
+      ]);
+      expect(buttons).toEqual([
+        ['Review', true],
+        ['Answer', false],
+        ['Answer', false],
+      ]);
+      click(bell);
+      click('dialog[open] a[aria-label="Review the request: Retry the webhooks"]');
+      expect(root.dialog).toBe('');
+      await settled(() => expect(root.page).toBe('grai'));
+      expect(location.hash).toBe('#grai/request/Q1');
+      expect(title()).toBe('Review request');
+      expect(get('main h1').textContent).toBe('Review request');
+      const back = get('.gw-titlebar a[aria-label="Back to PAY-311"]');
+      expect(back.getAttribute('href')).toBe('#task/b.PAY-311/r1');
+      await settled(() => expect(shown()).toBe('r1/Q1'));
+    });
+
+    it('returns to the task with the outcome that the core reports', async () => {
+      const said = vi.spyOn(TestBed.inject(Announcer), 'announce');
+      const ends = [
+        ['running', 'Approved in GRAI.'],
+        ['completed', 'Approved in GRAI.'],
+        ['failed', 'Approved in GRAI.'],
+        ['rejected', 'Declined in GRAI.'],
+        ['expired', 'The request expired.'],
+        ['cancelled', 'GRAI withdrew the request.'],
+        ['unknown', 'The request no longer waits.'],
+      ];
+      const { root, settled } = await open('#grai/request/Q1');
+      for (const [n, [state, words]] of ends.entries()) {
+        const id = 'Q' + (n + 1);
+        await settled(() => expect(root.requested?.request).toBe(id));
+        await settled(() => expect(shown()).toBe('r1/' + id));
+        // The next request of the same run waits already.
+        const request = { ...asks, id: 'Q' + (n + 2) };
+        requests['r1'] = { request, decisions: { [id]: state } };
+        change('r1', { waits: { since: at(41), request } });
+        said.mockClear();
+        await root.poll();
+        await settled(() => expect(root.run?.id).toBe('r1'));
+        expect(location.hash).toBe('#task/b.PAY-311/r1');
+        expect(said).toHaveBeenCalledExactlyOnceWith(`${words} Back in PAY-311.`);
+        await settled(() => expect(root.approval?.id).toBe(request.id));
+        location.hash = '#grai/request/' + request.id;
+      }
+    });
+
+    it('stays with a request that its run has left behind', async () => {
+      const { root, settled } = await open('#grai/request/Q1');
+      await settled(() => expect(shown()).toBe('r1/Q1'));
+      change('r1', { status: 'Stopped', waits: undefined });
+      requests['r1'] = { request: null, decisions: { Q1: 'left' } };
+      await root.poll();
+      expect(location.hash).toBe('#grai/request/Q1');
+      expect(root.back).toEqual(['task/b.PAY-311/r1', 'PAY-311']);
+      // Another run changes nothing here.
+      change('c1', { status: 'Stopped', waits: undefined });
+      items.mockClear();
+      await root.poll();
+      expect(items).not.toHaveBeenCalled();
+    });
+
+    it('takes the outcome from the core alone', async () => {
+      const { root, settled } = await open('#grai/request/Q1');
+      await settled(() => expect(shown()).toBe('r1/Q1'));
+      const claim = { type: 'grai:request', id: 'Q1', state: 'approved' };
+      window.dispatchEvent(new MessageEvent('message', { data: claim, origin: location.origin }));
+      // A reply or a question of the agent is no decision either.
+      change('r1', { title: 'PAY-311 · Approved in GRAI', messages: 9 });
+      await root.poll();
+      expect(location.hash).toBe('#grai/request/Q1');
+      expect(root.requested?.run.id).toBe('r1');
+    });
+
+    it('opens the list of approvals for a request that no longer waits', async () => {
+      const { root, settled } = await open('#grai/request/OLD');
+      await settled(() => expect(shown()).toBe('/'));
+      expect(title()).toBe('GRAI');
+      expect(root.back).toEqual(['home', 'Home']);
+      // The same page of GRAI goes on, without another sign-in.
+      location.hash = '#grai/request/Q1';
+      await settled(() => expect(shown()).toBe('r1/Q1'));
+      location.hash = '#grai';
+      await settled(() => expect(shown()).toBe(''));
+      expect(console.mock.calls.map(([action]) => action)).toEqual(['show', 'show', 'show']);
+      for (const path of ['request', 'request/', 'request/a%20b', 'request/Q1/more', 'other/Q1']) {
+        location.hash = '#grai/' + path;
+        await settled(() => expect(location.hash, path).toBe('#grai'));
+      }
+    });
   });
 });

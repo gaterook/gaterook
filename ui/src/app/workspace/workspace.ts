@@ -37,6 +37,7 @@ import { folderIcon } from './folders';
 import { Questions } from './questions';
 import { Transcript } from './transcript';
 import { GraiConsole } from './grai-console';
+import { ApprovalRequestCard } from './approval-request';
 import { Formatted } from './formatted';
 import { AgentMark, Loading, RunState, SourceMark, agentName } from './parts';
 import { ProjectPicker, UNDECIDED } from './project-picker';
@@ -105,6 +106,15 @@ const MODEL_TTL_MS = 60 * 60_000;
 const MODEL_REFRESH_AFTER_MS = MODEL_TTL_MS - 5 * 60_000;
 /** What a plan has left is asked for again after this time, when the person comes back to it. */
 const USAGE_TTL_MS = 10 * 60_000;
+/** How a request in GRAI ended, by its state in the core. */
+const outcomes: Readonly<Record<string, string>> = {
+  running: 'Approved in GRAI.',
+  completed: 'Approved in GRAI.',
+  failed: 'Approved in GRAI.',
+  rejected: 'Declined in GRAI.',
+  cancelled: 'GRAI withdrew the request.',
+  expired: 'The request expired.',
+};
 
 function modelAge(app: Agent) {
   const now = Date.now();
@@ -176,6 +186,7 @@ interface Setup {
     GwModelPicker,
     GwToasts,
     GraiConsole,
+    ApprovalRequestCard,
     Loading,
     ProjectForm,
     ProjectPage,
@@ -342,6 +353,8 @@ export class Workspace {
   private arriving = '';
   /** The run whose question gets the focus as soon as it is on screen. */
   private toAnswer = '';
+  /** The request on the page of GRAI: the run that waits for it, and what that one is called here. */
+  requested?: { readonly run: Run; readonly request: string; readonly name: string; seen?: number };
   private failedWrites = new Set<string>();
   private dirtyDrafts = new Map<string, number>();
   private drafts = new Map<string, Draft>();
@@ -1454,6 +1467,7 @@ export class Workspace {
       if (this.run) this.lastRun = new Map(this.lastRun).set(this.id, this.run.id);
       this.panel = !!this.run && wide();
     } else this.redirect();
+    this.requested = this.page === 'grai' ? this.waitingFor(decode(tab)) : undefined;
     this.thread = this.run && this.threads.get(this.run.id);
     this.showSubagents();
     this.threadFailed = '';
@@ -1467,10 +1481,8 @@ export class Workspace {
     this.useDraft(this.run?.id ?? (this.tab === 'new' ? TASK + this.id : 'launch'));
     this.followTicket();
     if (this.page === 'task' || this.run) this.remember(this.page === 'task' ? TASK + this.id : this.id);
-    if (this.run) {
-      this.toEnd();
-      void this.poll();
-    }
+    if (this.run) this.toEnd();
+    if (this.run || this.requested) void this.poll();
     this.renewUsage(this.page !== last.page);
     this.entitle();
     if (this.page === 'new' || (this.arriving && [this.tab, this.id].includes(this.arriving))) this.focus();
@@ -1487,10 +1499,48 @@ export class Workspace {
     let path = this.path;
     if (this.page === 'project' ? !this.project : this.page === 'chat' ? !this.run : !titles[this.page]) path = 'home';
     else if (['settings', 'usage'].includes(this.page) && !sections.includes(path)) path = this.page;
+    // The desktop shows GRAI only on these two pages.
+    else if (this.page === 'grai' && !/^grai(\/request\/[\w-]{1,64})?$/.test(path)) path = this.page;
     if (path === this.path) return;
     this.path = path;
     [this.page, this.id = ''] = path.split('/');
     history.replaceState(history.state, '', '#' + path);
+  }
+  /** The run that waits for a request. Nothing waits for one that is decided or made up. */
+  private waitingFor(request: string) {
+    const run = this.state?.runs.find(
+      (r) => r.waits?.request && [r.waits.request.id, this.threads.get(r.id)?.request?.id].includes(request),
+    );
+    if (!run) return undefined;
+    const name = run.ticket ? this.known(run.ticket)?.key || splitTitle(run.title).key || 'Task' : run.title;
+    return { run, request, name };
+  }
+  /** What the page of GRAI shows. Without a run that waits for the request, that is the list of approvals. */
+  get graiTarget() {
+    if (this.page !== 'grai' || this.id !== 'request') return '';
+    const { run, request } = this.requested ?? {};
+    return (run?.id ?? '') + '/' + (request ?? '');
+  }
+  /** The page of a request is done as soon as the core reports how it ended. The conversation shows what follows. */
+  private async leaveRequest() {
+    const { requested } = this;
+    const run = requested && this.state?.runs.find((r) => r.id === requested.run.id);
+    if (!run || run.revision === requested.seen) return;
+    const t = await request<Thread>('run.items', { id: run.id });
+    this.keepThread(t);
+    if (requested !== this.requested) return;
+    requested.seen = run.revision;
+    const state = t.decisions?.[requested.request];
+    // GRAI still holds a request that its run has left behind.
+    if (!state || state === 'left') return;
+    this.announcer.announce(`${outcomes[state] ?? 'The request no longer waits.'} Back in ${requested.name}.`);
+    location.replace('#' + runPath(run));
+  }
+  /** The link in the title bar that leads back. */
+  get back(): readonly [path: string, name: string] {
+    if (this.requested) return [runPath(this.requested.run), this.requested.name];
+    const name = this.page === 'task' ? 'Tasks' : this.run ? 'Chats' : 'Home';
+    return [name.toLowerCase(), name];
   }
   /** Shows the latest messages of a run. */
   toEnd() {
@@ -1737,6 +1787,7 @@ export class Workspace {
         }
         if (over && before === 'Running') void this.tell(run, review);
       }
+      await this.leaveRequest();
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Unavailable. Try again.';
       if (id && id === this.run?.id && !this.thread) this.threadFailed = message;
@@ -1751,7 +1802,8 @@ export class Workspace {
     if (run.id !== this.run?.id) return;
     const done = finished(run);
     const changed = done && this.reviews.repos(run).some((r) => r.files.length);
-    const news = run.status === 'Needs you' ? 'needs your answer.' : done ? 'has finished.' : 'has stopped.';
+    const asks = run.waits?.request && !run.waits.question ? 'needs your decision in GRAI.' : 'needs your answer.';
+    const news = run.status === 'Needs you' ? asks : done ? 'has finished.' : 'has stopped.';
     this.announcer.announce(`${agentName(run.agent)} ${news}${changed ? ' Changes are ready for review.' : ''}`);
   }
   private keepThread(t: Thread) {
@@ -1767,6 +1819,7 @@ export class Workspace {
   }
   title() {
     if (this.page === 'task') return this.taskKey || 'Task';
+    if (this.requested) return 'Review request';
     return this.run?.title ?? this.project?.name ?? titles[this.page] ?? '';
   }
   private entitle() {
@@ -2297,7 +2350,7 @@ export class Workspace {
       this.focus();
       return;
     }
-    if (r?.status === 'Needs you') {
+    if (this.answering) {
       const question = this.question;
       if (!question || this.files.length) {
         document.querySelector<HTMLElement>('#questions button, #questions input')?.focus();
@@ -2310,7 +2363,7 @@ export class Workspace {
       }
       return;
     }
-    if (r?.status === 'Running' && this.files.length) {
+    if (this.queues && this.files.length) {
       this.error = 'Wait for this turn to finish before sending files.';
       return;
     }
@@ -2396,7 +2449,7 @@ export class Workspace {
       ticket: d.ticket,
       text: d.text,
       files: this.files.map((f) => f.id),
-      ...(r ? { queue: r.status === 'Running' } : {}),
+      ...(r ? { queue: this.queues } : {}),
       checkouts: r
         ? []
         : this.selectedRows.map(({ id, base, direct, repo }) => ({
@@ -2472,10 +2525,30 @@ export class Workspace {
   get questions() {
     return (this.run?.status === 'Needs you' && this.thread?.questions) || [];
   }
+  /** What waits for the person in GRAI. A question of the agent comes first. */
+  get approval() {
+    return (this.run?.status === 'Needs you' && !this.questions.length && this.thread?.request) || undefined;
+  }
   /** The question that the message box can answer. A decision or several questions need their own card. */
   get question() {
-    const [question, ...more] = this.questions;
+    const [question, ...more] = this.answering ? this.questions : [];
     return question && !more.length && !question.id.startsWith('consent-') ? question : undefined;
+  }
+  /**
+   * The agent waits for an answer. It has finished when GateRook asks what to do about an expired request, so any
+   * other text goes on with the conversation.
+   */
+  private get answering() {
+    return this.run?.status === 'Needs you' && !this.queues && !this.questions[0]?.id.startsWith('again-');
+  }
+  /** A message waits for the agent, which works or waits for a decision in GRAI. */
+  get queues() {
+    const { status, waits } = this.run ?? {};
+    return status === 'Running' || (status === 'Needs you' && !!waits?.request && !waits.question);
+  }
+  /** The conversation has a main button of its own, so Send is not another one. */
+  get leads() {
+    return !!this.approval || this.questions.length > 1 || !!this.questions[0]?.id.startsWith('consent-');
   }
   /** The page has a message box in sight. An error shows above it instead of moving the page. */
   get composing() {
@@ -2489,9 +2562,8 @@ export class Workspace {
     return !this.run && !!this.draft.ticket;
   }
   get sendLabel() {
-    const status = this.run?.status;
-    if (status === 'Running') return 'Queue message';
-    if (status === 'Needs you') return this.question ? 'Send answer' : 'Go to the question';
+    if (this.queues) return 'Queue message';
+    if (this.answering) return this.question ? 'Send answer' : 'Go to the question';
     if (this.run) return 'Send message';
     if (this.draft.project === UNDECIDED) return 'Choose project';
     if (this.draft.ticket) return 'Start agent';

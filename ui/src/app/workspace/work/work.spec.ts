@@ -200,6 +200,18 @@ describe('A list of work', () => {
     expect(ids(waitingOf(runs, (ticket) => ticket.startsWith('b.')))).toEqual(['first', 'chat']);
     expect(ids(waitingOf(runs))).toEqual(['lost', 'first', 'chat']);
     expect(ids(runs)).toEqual(['chat', 'later', 'first', 'works', 'lost']);
+    // GRAI declines a request on its own when its time is over, so that one cannot wait.
+    const held = (deadline?: string) => ({
+      since: at(20),
+      request: { id: 'q', connection: 'orders-dev', tool: 'sql_execute', deadline },
+    });
+    const requests = [
+      ...runs,
+      waiting('soon', 0, { waits: held(at(25)) }),
+      waiting('open', 0, { waits: held() }),
+      waiting('sooner', 0, { waits: held(at(24)) }),
+    ];
+    expect(ids(waitingOf(requests))).toEqual(['sooner', 'soon', 'lost', 'first', 'chat', 'open']);
   });
   it('leaves out what stands in the list above, unless another run is in work', () => {
     const ask = (id: string, over: Partial<Run>) => run(id, { status: 'Needs you', ...over });

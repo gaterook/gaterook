@@ -12,12 +12,11 @@
         >
       } @else {
         @if (page !== 'home') {
-          @let parent = page === 'task' ? 'Tasks' : run ? 'Chats' : 'Home';
           <a
-            [href]="'#' + parent.toLowerCase()"
+            [href]="'#' + back[0]"
             class="gw-btn gw-btn--sm gw-btn--ghost"
-            [attr.aria-label]="'Back to ' + parent"
-            ><svg lucideIcon="arrow-left" class="gw-icon gw-icon--sm"></svg>{{ parent }}</a
+            [attr.aria-label]="'Back to ' + back[1]"
+            ><svg lucideIcon="arrow-left" class="gw-icon gw-icon--sm"></svg>{{ back[1] }}</a
           >
           @if (!desktopTitlebar) {
             <svg lucideIcon="chevron-right" class="gw-icon studio-path gw-icon--sm"></svg>
@@ -514,7 +513,13 @@
             (create)="newTicket()"
           ></div>
         } @else if (page === 'grai') {
-          <gw-grai-console [status]="hub" [checking]="connecting" (retry)="probe()" />
+          <gw-grai-console
+            [status]="hub"
+            [checking]="connecting"
+            [heading]="requested ? 'Review request' : 'GRAI console'"
+            [target]="graiTarget"
+            (retry)="probe()"
+          />
         } @else if (page === 'settings') {
           <div class="gw-page gw-page--narrow studio-catalog studio-settings">
             <header class="gw-page-header"
@@ -1200,6 +1205,10 @@
       }
       @if (questions.length) {
         <gw-questions [questions]="questions" [busy]="busy" (answer)="answer($event)" (custom)="focus()" />
+      } @else if (approval; as q) {
+        @defer (on immediate) {
+          <gw-approval-request [request]="q" [agent]="agentName(r.agent)" (ready)="follow()" />
+        }
       } @else if (changed) {
         @if (finished(r)) {
           <gw-review-actions
@@ -1703,9 +1712,10 @@
             <button
               type="submit"
               id="send"
-              class="gw-btn gw-btn--primary"
+              class="gw-btn"
+              [class.gw-btn--primary]="!leads"
               [class.gw-btn--icon]="!starting"
-              [disabled]="!app || occupied || (run?.status === 'Running' && files.length > 0)"
+              [disabled]="!app || occupied || (queues && files.length > 0)"
               [attr.aria-busy]="busy && !occupied ? 'true' : null"
               [attr.aria-label]="sendLabel"
               [title]="sendLabel + ' (Enter)'"

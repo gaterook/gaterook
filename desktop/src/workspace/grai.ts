@@ -11,7 +11,14 @@ import {
 import { randomInt, randomUUID } from 'node:crypto';
 import { APP_URL } from '../main/app-protocol.ts';
 import type { Core } from './core.ts';
-import { graiBounds, graiPage, graiRequest, graiSession } from './grai-policy.ts';
+import {
+  graiBounds,
+  graiPage,
+  graiPlace,
+  graiRequest,
+  graiRoute,
+  graiSession,
+} from './grai-policy.ts';
 
 const channel = 'workspace:grai';
 const page = APP_URL + '#grai';
@@ -23,16 +30,30 @@ interface ConsoleView {
   attached?: boolean;
   loading?: Promise<void>;
   abort?: () => void;
+  // Opens another page of GRAI with the same sign-in.
+  visit?: (path: string) => Promise<void>;
+  // What the window asks for, and what the view shows: all of GRAI, or one request.
+  wanted: string;
+  shown?: string;
 }
 
 export function installGrai(win: BrowserWindow, core: Pick<Core, 'call'>) {
   const owner = win.webContents;
   let current: ConsoleView | undefined;
-  const here = () => !win.isDestroyed() && !owner.isDestroyed() && owner.getURL() === page;
+  const here = () => !win.isDestroyed() && !owner.isDestroyed() && graiRoute(page, owner.getURL());
+  function detach(item: ConsoleView) {
+    if (item.attached && item.view && !win.isDestroyed()) {
+      const { webContents } = item.view;
+      const typing = !webContents.isDestroyed() && webContents.isFocused();
+      win.contentView.removeChildView(item.view);
+      // The keyboard goes on in the window once GRAI leaves it.
+      if (typing && !owner.isDestroyed()) owner.focus();
+    }
+    item.attached = false;
+  }
   function hide(item: ConsoleView) {
     item.bounds = undefined;
-    if (item.attached && item.view && !win.isDestroyed()) win.contentView.removeChildView(item.view);
-    item.attached = false;
+    detach(item);
   }
   function close() {
     const item = current;
@@ -160,30 +181,48 @@ export function installGrai(win: BrowserWindow, core: Pick<Core, 'call'>) {
     wc.on('did-navigate', (_event, url, status) => {
       if (status !== 200 || (url !== signin && !graiPage(origin, url))) failed(item);
     });
+    const load = (address: string, arrival: string) =>
+      new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => failed(item), 20000);
+        const loaded = () => {
+          if (!valid() || wc.getURL() !== arrival) return;
+          clearTimeout(timeout);
+          wc.off('did-finish-load', loaded);
+          item.abort = undefined;
+          resolve();
+        };
+        item.abort = () => {
+          clearTimeout(timeout);
+          reject(new Error('UNAVAILABLE'));
+        };
+        wc.on('did-finish-load', loaded);
+        void wc.loadURL(address).catch(() => {
+          // location.replace can abort the first navigation.
+          if (valid() && wc.getURL() !== signin && !graiPage(origin, wc.getURL())) failed(item);
+        });
+      });
     // GRAI stores its own CSRF token and replaces the sign-in document. Wait for
     // the authenticated console before exposing the view, including on slow starts.
-    await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => failed(item), 20000);
-      item.abort = () => {
-        clearTimeout(timeout);
-        reject(new Error('UNAVAILABLE'));
-      };
-      const loaded = () => {
-        if (!valid() || wc.getURL() !== origin + '/console') return;
-        clearTimeout(timeout);
-        wc.off('did-finish-load', loaded);
-        item.abort = undefined;
-        resolve();
-      };
-      wc.on('did-finish-load', loaded);
-      void wc.loadURL(signin).catch(() => {
-        // location.replace can abort the first navigation.
-        if (valid() && wc.getURL() !== signin && !graiPage(origin, wc.getURL())) failed(item);
-      });
-    });
+    await load(signin, origin + '/console');
+    item.shown = '';
+    item.visit = (path) => load(origin + path, origin + path);
   }
 
-  ipcMain.handle(channel, async (event, action: unknown, bounds: unknown) => {
+  // The window can ask for something else while a page still loads.
+  async function arrive(item: ConsoleView) {
+    if (!item.view) await open(item);
+    while (current === item && item.shown !== item.wanted) {
+      const { wanted } = item;
+      detach(item);
+      const path = await graiPlace(wanted, (method, params) => core.call(method, params));
+      if (current !== item || !here()) throw new Error('CANCELLED');
+      if (item.wanted !== wanted) continue;
+      await item.visit?.(path);
+      item.shown = wanted;
+    }
+  }
+
+  ipcMain.handle(channel, async (event, action: unknown, bounds: unknown, target: unknown) => {
     if (!here() || event.sender !== owner || event.senderFrame !== owner.mainFrame)
       return { error: 'DENIED' };
     if (action === 'close') close();
@@ -195,12 +234,13 @@ export function installGrai(win: BrowserWindow, core: Pick<Core, 'call'>) {
       const [width = 0, height = 0] = win.getContentSize();
       const rect = graiBounds(bounds, width, height, owner.getZoomFactor());
       if (!rect) return { error: 'DENIED' };
-      const item = (current ??= {});
+      const item = (current ??= { wanted: '' });
       item.bounds = rect;
+      item.wanted = typeof target === 'string' ? target : '';
       try {
+        if (!item.loading && item.shown !== item.wanted) item.loading = arrive(item);
         // Refresh the current tab without starting another development confirmation.
-        if (action === 'reload' && !item.loading) item.view?.webContents.reload();
-        if (!item.view && !item.loading) item.loading = open(item);
+        else if (action === 'reload' && !item.loading) item.view?.webContents.reload();
         if (item.loading) await item.loading;
         if (current !== item || !here()) return { error: 'CANCELLED' };
         item.loading = undefined;
@@ -223,7 +263,7 @@ export function installGrai(win: BrowserWindow, core: Pick<Core, 'call'>) {
   powerMonitor.on('lock-screen', lock);
   powerMonitor.on('suspend', lock);
   owner.on('did-start-navigation', (e) => {
-    if (e.isMainFrame && (!e.isSameDocument || e.url !== page)) close();
+    if (e.isMainFrame && (!e.isSameDocument || !graiRoute(page, e.url))) close();
   });
   owner.on('did-navigate-in-page', () => {
     if (!here()) close();

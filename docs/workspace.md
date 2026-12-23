@@ -55,7 +55,7 @@ A task opens at once with what the task list already knows. The description, com
 - **Add context** adds up to 10 text files to a message. Browse for them or drop them in the window. A file can have up to 64 KB, and the files of one message up to 96 KB together. GateRook accepts UTF-8 text and follows no links. The files stay on this computer until you send the message to the selected agent. If a file changes or its access expires after 30 minutes, remove it from the message and add it again.
 - Each reply starts with the files and tools that the agent used. GateRook records only their names. You can read the changes while the agent waits for an answer. You can choose another [model, effort](workspace-ai-apps.md#choose-a-model-and-effort) or [agent](workspace-ai-apps.md#change-the-agent-of-a-conversation) for the next message at any time. A new approval mode counts from the next edit.
 - **Details** lists the [subagents](workspace-ai-apps.md#follow-subagents) of a run with their steps and answers. The line under the message field shows its [context, tokens and cost](workspace-ai-apps.md#check-usage-and-limits).
-- **Waiting for you** on **Home** lists every task and chat that cannot go on without you, the longest wait first. Each row says what the agent asks, and **Answer** leads to the question. The bell opens the same list on any page. Its number and the one beside **Home** count this work. Nothing is answered or approved in the list itself.
+- **Waiting for you** on **Home** lists every task and chat that cannot go on without you. What GRAI declines first on its own is at the top, then what waits longest. Each row says what the agent asks. **Answer** leads to the question, and **Review** to the [request in GRAI](#decide-what-grai-asks). The bell opens the same list on any page. Its number and the one beside **Home** count this work. Nothing is answered or approved in the list itself.
 - **Browser** opens a separate browser for the selected run beside its conversation. A link that asks for a window of its own opens a new tab there. On macOS, **Import cookies** copies the sign-ins of the sites that you select from a browser profile. An agent has no access to a page there until you [allow its site](workspace-ai-apps.md#let-an-agent-use-a-site).
 
 ## Organize projects
@@ -121,6 +121,23 @@ When you choose a folder for the first time, for a project, for a task or in Set
 Choose **GRAI** in the left sidebar to manage connections, AI app access and approvals inside GateRook. Open **Settings → GRAI** for its status, to retry a failed installation and for repository indexing. **Manage** beside a repository allows or removes its index and finds files by name. Use **Tab** to enter the console and **Shift+Escape** to return to the sidebar. Leaving the page, locking the screen or suspending the computer closes the isolated session.
 
 Embedded sign-in requires macOS and a signed GRAI CLI and daemon. When launched with `npm run run:v3`, GateRook displays six digits when opening a session. Only enter them in the GRAI dialog if you just opened the console and recognize the displayed core path. GateRook sends the single-use sign-in ticket directly to the local daemon. The workspace page never receives it.
+
+### Decide what GRAI asks
+
+GRAI can hold an action of an agent until you decide, for example a change in a database. The run then says **Needs you**. Its conversation shows the exact action, the connection and its environment, the policy that asks for your decision and the minutes until GRAI declines the action on its own. **Review in GRAI** opens this request, and you decide on that page. A message in the conversation approves nothing, whoever writes it.
+
+GateRook learns the outcome from GRAI and returns to the conversation.
+
+| Outcome | What happens |
+| --- | --- |
+| Approved | The action runs once. The agent reads the result and goes on |
+| Declined | Nothing runs, and the run stops. Tell the agent how to continue |
+| Expired | Nothing runs. GateRook asks what to do. **Ask again** lets the agent make a new request with a new deadline |
+
+- Messages that you send in the meantime wait for the agent.
+- An agent can have several requests at once. The conversation shows the one that expires first and how many more wait. The run stops after a refusal only when nothing else waits for you.
+- After **Stop**, or when you close GateRook, GRAI still holds the request. If you approve it there, it still runs. The conversation says so, and later how it ended.
+- If GateRook cannot tell how an action ended, check **Activity** in GRAI before you try again.
 
 ## Check a migration copy
 

@@ -148,6 +148,10 @@ export class RichText {
             <p class="studio-meta gw-text-small gw-fg-danger">
               <svg class="gw-icon gw-icon--sm" lucideIcon="circle-alert"></svg>{{ m.text }}
             </p>
+          } @else if (m.by === 'note') {
+            <p class="studio-meta gw-text-small gw-fg-secondary">
+              <svg class="gw-icon gw-icon--sm" lucideIcon="info"></svg>{{ m.text }}
+            </p>
           } @else if (m.text) {
             <gw-message-text [text]="m.text" />
           }

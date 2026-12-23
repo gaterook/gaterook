@@ -87,6 +87,8 @@ type message struct {
 	Files   []string  `json:"files,omitempty"`
 	// What the agent did before it wrote the text.
 	Steps []agents.Step `json:"steps,omitempty"`
+	// A status that is no failure.
+	Note bool `json:"note,omitempty"`
 }
 
 // A longer list says no more, and every reader of the conversation loads it.
@@ -107,7 +109,9 @@ type run struct {
 	// Repositories that the developer took out of the run.
 	Removed   []removed `json:",omitempty"`
 	Questions []agents.Question
-	Checks    map[string]checklist
+	// What GRAI held for the developer, the oldest first.
+	Requests []request `json:",omitempty"`
+	Checks   map[string]checklist
 	// What subagents used, where the app leaves them out of its totals.
 	Helped agents.Tokens `json:",omitzero"`
 	// What this session had used by the end of each earlier day.
@@ -125,6 +129,23 @@ type turn struct {
 	answer    chan map[string]string
 	// Ends one subagent, when the app can do that.
 	halt func(string) error
+	// Tells a turn that waits for GRAI to look again.
+	wake chan struct{}
+}
+
+func (t *turn) nudge() {
+	select {
+	case t.wake <- struct{}{}:
+	default:
+	}
+}
+
+// end stops a turn at once. The caller holds s.mu.
+func (t *turn) end() {
+	t.finishing = true
+	t.answer = nil
+	t.personal.bind(nil, "", nil)
+	t.cancel()
 }
 
 // live returns the run of a turn that still goes on with the app and the account
@@ -209,50 +230,69 @@ func (r *run) heard(revision int64) bool {
 	return r.Since <= revision && revision <= r.Revision
 }
 
+// answer stops a run or gives it an answer. It returns true when a new turn has to ask
+// for an approval again.
+func (s *Service) answer(m string, p command) (again bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.turns[p.ID]
+	if t == nil {
+		return s.reply(m, p)
+	}
+	if t.finishing && m == "run.answer" {
+		return false, stale
+	}
+	st, _, err := s.read()
+	if err != nil {
+		return false, err
+	}
+	r := st.find(p.ID)
+	if r == nil || !r.heard(p.Revision) {
+		return false, stale
+	}
+	if m == "run.stop" {
+		t.end()
+		return false, nil
+	}
+	if r.Status != "Needs you" || len(r.Questions) == 0 || len(p.Answers) != len(r.Questions) {
+		return false, stale
+	}
+	for _, q := range r.Questions {
+		a := p.Answers[q.ID]
+		if strings.HasPrefix(q.ID, "consent-") && a != "Approve" && a != "Deny" || strings.TrimSpace(a) == "" || len(a) > 8000 {
+			return false, invalid
+		}
+	}
+	select {
+	case t.answer <- p.Answers:
+		t.answer = nil
+		return false, nil
+	default:
+		return false, stale
+	}
+}
+
 func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error) {
+	return s.direct(ctx, m, raw, agents.InspectApp, agents.Run)
+}
+
+// direct carries out a command for a run. A test stands in for the apps.
+func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func(context.Context, string, ...string) agents.App, begin func(context.Context, agents.Request, func(agents.Event)) error) (any, error) {
 	var p command
 	if ipc.Decode(raw, &p) != nil || utf8.RuneCountInString(p.Text) > 10000 {
 		return nil, invalid
 	}
+	again := false
 	if m == "run.stop" || m == "run.answer" {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		t := s.turns[p.ID]
-		if t == nil || t.finishing && m == "run.answer" {
-			return nil, stale
+		var err error
+		if again, err = s.answer(m, p); err != nil {
+			return nil, err
 		}
-
-		st, _, e := s.read()
-		if e != nil {
-			return nil, e
-		}
-		r := st.find(p.ID)
-		if m == "run.stop" {
-			if r == nil || !r.heard(p.Revision) {
-				return nil, stale
-			}
-			t.finishing = true
-			t.answer = nil
-			t.personal.bind(nil, "", nil)
-			t.cancel()
+		if !again {
 			return true, nil
 		}
-		if r == nil || !r.heard(p.Revision) || r.Status != "Needs you" || len(r.Questions) == 0 || len(p.Answers) != len(r.Questions) {
-			return nil, stale
-		}
-		for _, q := range r.Questions {
-			a := p.Answers[q.ID]
-			if strings.HasPrefix(q.ID, "consent-") && a != "Approve" && a != "Deny" || strings.TrimSpace(a) == "" || len(a) > 8000 {
-				return nil, invalid
-			}
-		}
-		select {
-		case t.answer <- p.Answers:
-			t.answer = nil
-			return true, nil
-		default:
-			return nil, stale
-		}
+		// What the developer wrote meanwhile stays a draft.
+		p = command{ID: p.ID, Revision: p.Revision, Answers: p.Answers}
 	}
 	if m == "run.send" && (p.Queue || p.Action != "") {
 		return s.queue(p)
@@ -262,8 +302,11 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 	if e != nil {
 		return nil, e
 	}
-	if !validDraft(st, p, start) {
+	if !again && !validDraft(st, p, start) {
 		return nil, stale
+	}
+	present := func(r *run) bool {
+		return r != nil && (r.Revision == p.Revision || again && r.heard(p.Revision))
 	}
 	if !start {
 		s.mu.Lock()
@@ -273,7 +316,7 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 			return nil, busy
 		}
 		r := st.find(p.ID)
-		if r == nil || r.Revision != p.Revision {
+		if !present(r) {
 			return nil, stale
 		}
 		p.Agent = r.Agent
@@ -285,10 +328,10 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 		return nil, denied
 	}
 	if start {
-		if !s.offered(ctx, choice{p.Agent, p.Model, p.Effort, p.Fast, p.Ultra}, binding, agents.InspectApp) {
+		if !s.offered(ctx, choice{p.Agent, p.Model, p.Effort, p.Fast, p.Ultra}, binding, inspect) {
 			return nil, denied
 		}
-	} else if app := agents.InspectApp(ctx, p.Agent, agents.ProfileForBinding(s.agentProfile(), binding)); !app.Ready || app.Binding != binding {
+	} else if app := inspect(ctx, p.Agent, agents.ProfileForBinding(s.agentProfile(), binding)); !app.Ready || app.Binding != binding {
 		return nil, denied
 	}
 	prompt, title, first := opening(p.Text, nil)
@@ -301,7 +344,7 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 			prompt, title, first = opening(p.Text, &issue)
 		}
 	}
-	if prompt == "" || len(prompt) > 128000 {
+	if prompt == "" && !again || len(prompt) > 128000 {
 		return nil, invalid
 	}
 	s.mu.Lock()
@@ -313,14 +356,16 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 	if e != nil {
 		return nil, e
 	}
-	if !st.Connected[p.Agent] || st.Bindings[p.Agent] != binding || !validDraft(st, p, start) {
+	if !st.Connected[p.Agent] || st.Bindings[p.Agent] != binding || !again && !validDraft(st, p, start) {
 		return nil, stale
 	}
 	names, contextText, e := s.attach(p.Files)
 	if e != nil {
 		return nil, e
 	}
-	first.Files = names
+	now := time.Now().UTC()
+	first.Files, first.Time = names, now
+	said := []message{first}
 	r := st.find(p.ID)
 	if start {
 		if p.ID != "" || p.Queue || p.Action != "" || !validMode(p.Mode) || len(p.Model) > 128 || len(p.Effort) > 24 {
@@ -334,25 +379,34 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 			st.Assignments[r.Ticket] = r.Project
 		}
 	} else {
-		if r == nil || r.Binding != "" && r.Binding != binding || r.Revision != p.Revision || s.turns[p.ID] != nil || s.publishing[r.ID] {
+		if !present(r) || r.Binding != "" && r.Binding != binding || s.turns[p.ID] != nil || s.publishing[r.ID] {
 			return nil, stale
 		}
 		r.Binding = binding
 		if err := s.resume(ctx, st, r); err != nil {
 			return nil, err
 		}
+		if again {
+			q := r.again(now)
+			if q == nil || p.Answers[q.ID] != askAgain {
+				return nil, stale
+			}
+			said = answered(r.Agent, []agents.Question{*q}, p.Answers, false, now)
+			prompt = r.repeat()
+		}
+		r.passOver(now)
 		if r.Session == "" {
 			prompt = r.history() + prompt
 		}
+		prompt += r.tell()
 	}
 	prompt += contextText + st.surroundings(r)
-	r.Status = "Running"
-	r.Updated = time.Now().UTC()
+	r.Status, r.Waiting = "Running", time.Time{}
+	r.Updated = now
 	r.Revision++
 	r.Since = r.Revision
-	r.endSubagents(r.Updated)
-	first.Time = r.Updated
-	r.Messages = append(r.Messages, first)
+	r.endSubagents(now)
+	r.Messages = append(r.Messages, said...)
 	if start {
 		st.Runs = append(st.Runs, *r)
 	}
@@ -366,10 +420,10 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 		delete(s.files, id)
 	}
 	job, cancel := context.WithCancel(s.Ctx)
-	t := &turn{cancel: cancel}
+	t := &turn{cancel: cancel, wake: make(chan struct{}, 1)}
 	s.turns[r.ID] = t
 	s.jobs.Add(1)
-	go s.work(job, *r, t, prompt, agents.Run)
+	go s.work(job, *r, t, prompt, begin)
 	return r.summary, nil
 }
 
@@ -411,6 +465,8 @@ type wait struct {
 	Since time.Time `json:"since"`
 	// The first line of what the agent asks, as far as it fits in a list.
 	Question string `json:"question,omitempty"`
+	// What the developer has to decide first in GRAI.
+	Request *awaited `json:"request,omitempty"`
 }
 
 // The conversation shows a question in full.
@@ -420,7 +476,7 @@ const maxListedQuestion = 200
 // on once nothing is. Only a turn that is under way can wait.
 func (r *run) await(at time.Time) {
 	switch {
-	case len(r.Questions) == 0:
+	case len(r.Questions) == 0 && len(r.undecided()) == 0:
 		r.Status, r.Waiting = "Running", time.Time{}
 	case r.Status != "Needs you":
 		r.Status, r.Waiting = "Needs you", at
@@ -433,8 +489,12 @@ func (r *run) waits() *wait {
 		return nil
 	}
 	w := &wait{Since: r.Waiting}
-	if len(r.Questions) > 0 {
-		title, _, _ := strings.Cut(strings.TrimSpace(r.Questions[0].Title), "\n")
+	if list := r.undecided(); len(list) > 0 {
+		first := list[0].awaited()
+		w.Request = &first
+	}
+	if questions := r.open(time.Now()); len(questions) > 0 {
+		title, _, _ := strings.Cut(strings.TrimSpace(questions[0].Title), "\n")
 		if line := []rune(title); len(line) > maxListedQuestion {
 			title = string(line[:maxListedQuestion]) + "…"
 		}
@@ -568,13 +628,25 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		answer, err := ask(call, []agents.Question{{ID: id, By: e.By, Title: title + e.Title + "\nBefore\n" + e.Before + "\nAfter\n" + e.After, Options: []string{"Deny", "Approve"}}}, true)
 		return err == nil && answer[id] == "Approve" && call.Err() == nil
 	}
+	id := r.ID
+	held := func(q grai.Request) {
+		edit(func(entry *run) {
+			entry.meet(q, time.Now().UTC())
+			s.watch(id, q)
+		})
+	}
+	heard := func(handle, state string) { s.decided(id, handle, state, true) }
 	if r.Session == "" && len(r.Messages) == 1 {
 		r.settle(ctx, 0)
 	}
 	for {
+		services := &grai.Client{Profile: s.Root, Held: held, Heard: heard}
+		for _, q := range r.Requests {
+			services.Resume(q.Request)
+		}
 		req := agents.Request{Binding: r.Binding, Directories: r.directories(), Profile: agents.ProfileForBinding(s.agentProfile(), r.Binding), Agent: r.Agent, Directory: r.Directory, Session: r.Session, Model: r.Model, Effort: r.Effort, Fast: r.Fast, Ultra: r.Ultra, Prompt: prompt, Ask: func(call context.Context, questions []agents.Question) (map[string]string, error) {
 			return ask(call, questions, false)
-		}, Confirm: confirm, Commands: func() bool { return s.mode(r.ID, t) == "bypass" }, Private: s.private(), Services: &grai.Client{Profile: s.Root}}
+		}, Confirm: confirm, Commands: func() bool { return s.mode(r.ID, t) == "bypass" }, Private: s.private(), Services: services}
 		if r.Agent == "codex" {
 			req.Browser = s.browser(ctx, r.ID, t)
 		}
@@ -614,7 +686,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		t.finishing = true
 		s.mu.Unlock()
 		if err == nil && ctx.Err() == nil {
-			if next, text := s.advance(ctx, r.ID, t); next != nil {
+			if next, text := s.goOn(ctx, r.ID, t); next != nil {
 				r, prompt = *next, text
 				continue
 			}
@@ -624,17 +696,24 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			result = s.outcome(ctx, r.ID)
 		}
 		edit(func(entry *run) {
+			now := time.Now().UTC()
 			entry.Questions, entry.Waiting = nil, time.Time{}
 			switch {
 			case ctx.Err() != nil:
 				entry.Status = "Stopped"
-				entry.endSubagents(time.Now().UTC())
+				entry.endSubagents(now)
+				entry.passOver(now)
 			case err != nil:
 				entry.Status = "Failed"
-				entry.Messages = append(entry.Messages, message{Role: "Status", Text: "The turn failed. Check the AI app and its sign-in before resuming.", Time: time.Now().UTC()})
+				entry.Messages = append(entry.Messages, message{Role: "Status", Text: "The turn failed. Check the AI app and its sign-in before resuming.", Time: now})
+				entry.passOver(now)
+			case len(entry.expired()) > 0:
+				// The developer says whether the agent asks for the approval again.
+				entry.Status, entry.Waiting = "Needs you", now
 			default:
 				entry.Status = result
 			}
+			entry.letGo(now)
 			s.change(entry)
 		})
 		break
@@ -939,7 +1018,7 @@ func (s *Service) queue(p command) (any, error) {
 		if !validDraft(st, p, false) {
 			return nil, stale
 		}
-		if p.Action != "" || text == "" || len(r.Queued) >= 12 || s.turns[p.ID] == nil || s.turns[p.ID].finishing || !st.Connected[r.Agent] || r.Binding == "" || st.Bindings[r.Agent] != r.Binding || r.Status != "Running" {
+		if p.Action != "" || text == "" || len(r.Queued) >= 12 || s.turns[p.ID] == nil || s.turns[p.ID].finishing || !st.Connected[r.Agent] || r.Binding == "" || st.Bindings[r.Agent] != r.Binding || !r.listens() {
 			return nil, invalid
 		}
 		r.Queued = append(r.Queued, queued{rand.Text(), text})
@@ -979,20 +1058,33 @@ func (s *Service) queue(p command) (any, error) {
 	r.Revision++
 	r.Since = r.Revision
 	r.Updated = time.Now().UTC()
-	return r.summary, s.DB.Put("state", n, st)
+	if err := s.DB.Put("state", n, st); err != nil {
+		return nil, err
+	}
+	if p.Queue {
+		s.turns[p.ID].nudge()
+	}
+	return r.summary, nil
+}
+
+// listens tells whether a message can go to the agent of a turn. A question takes an
+// answer in its place. A request in GRAI waits on beside the conversation.
+func (r *run) listens() bool {
+	return r.Status == "Running" || r.Status == "Needs you" && len(r.Questions) == 0
 }
 
 // Move one queued item to the transcript before dispatch. An interrupted
 // process cannot replay that message when the application next starts. It goes
 // out to the app and with the model that the run has by then: the run and the
-// prompt of its next turn, or nil when there is none.
+// prompt of its next turn, or nil when there is none. An action that GRAI ran for
+// the agent starts a turn as well, with the app that waits for it.
 func (s *Service) advance(ctx context.Context, id string, t *turn) (*run, string) {
 	st, _, err := s.read()
 	if err != nil {
 		return nil, ""
 	}
 	current := st.find(id)
-	if current == nil || len(current.Queued) == 0 {
+	if current == nil || len(current.Queued) == 0 && !current.ran() {
 		return nil, ""
 	}
 	if current.Ticket != "" {
@@ -1007,21 +1099,27 @@ func (s *Service) advance(ctx context.Context, id string, t *turn) (*run, string
 		return nil, ""
 	}
 	r := st.find(id)
-	if r == nil || r.Status != "Running" || r.Session == "" || len(r.Queued) == 0 || s.turns[id] != t || ctx.Err() != nil {
+	if r == nil || !r.listens() || r.Session == "" || len(r.Queued) == 0 && !r.ran() || s.turns[id] != t || ctx.Err() != nil {
 		return nil, ""
 	}
-	s.change(r)
+	if len(r.Queued) > 0 {
+		s.change(r)
+	}
 	if !st.Connected[r.Agent] || r.Binding == "" || st.Bindings[r.Agent] != r.Binding || s.resume(ctx, st, r) != nil {
 		return nil, ""
 	}
-	text := r.Queued[0].Text
-	prompt := text
-	if r.Session == "" {
-		prompt = r.history() + text + st.surroundings(r)
-	}
-	r.Queued = r.Queued[1:]
 	r.Updated = time.Now().UTC()
-	r.Messages = append(r.Messages, message{Role: "You", Text: text, Time: r.Updated})
+	prompt := "Go on with the task."
+	if len(r.Queued) > 0 {
+		prompt = r.Queued[0].Text
+		said := message{Role: "You", Text: prompt, Time: r.Updated}
+		if r.Session == "" {
+			prompt = r.history() + prompt + st.surroundings(r)
+		}
+		r.Queued = r.Queued[1:]
+		r.Messages = append(r.Messages, said)
+	}
+	prompt += r.tell()
 	r.Revision++
 	if s.DB.Put("state", n, st) != nil {
 		return nil, ""

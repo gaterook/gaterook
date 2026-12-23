@@ -1,4 +1,5 @@
 @for (row of rows(); track row.run.ticket || row.run.id) {
+  @let request = row.run.waits?.request;
   <li>
     <gw-source-mark [source]="row.source" />
     <a class="studio-subject" [href]="row.href" (click)="leave.emit()">
@@ -9,15 +10,35 @@
         } @else {
           {{ row.run.ticket ? 'Task' : 'Chat' }}
         }
-        · {{ row.run.waits?.question || 'Waiting for your answer' }}</span
-      >
+        ·
+        @if (request) {
+          Wants to
+          {{ request.change ? 'change' : 'run ' + request.tool + ' on' }} {{ request.connection }}
+          @if (request.deadline; as deadline) {
+            · auto-deny in <gw-time-left [until]="deadline" />
+          }
+        } @else {
+          {{ row.run.waits?.question || 'Waiting for your answer' }}
+        }
+      </span>
     </a>
-    <a
-      class="gw-btn gw-btn--sm"
-      [href]="row.href"
-      [attr.aria-label]="'Answer: ' + row.title"
-      (click)="leave.emit(); answer.emit(row.run)"
-      >Answer</a
-    >
+    @if (request) {
+      <a
+        class="gw-btn gw-btn--sm"
+        [class.gw-btn--primary]="$first"
+        [href]="'#' + requestPath(request)"
+        [attr.aria-label]="'Review the request: ' + row.title"
+        (click)="leave.emit()"
+        >Review</a
+      >
+    } @else {
+      <a
+        class="gw-btn gw-btn--sm"
+        [href]="row.href"
+        [attr.aria-label]="'Answer: ' + row.title"
+        (click)="leave.emit(); answer.emit(row.run)"
+        >Answer</a
+      >
+    }
   </li>
 }

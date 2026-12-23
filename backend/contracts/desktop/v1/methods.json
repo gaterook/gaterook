@@ -60,6 +60,7 @@
   "private.program.install": "write",
   "private.program.offer": "read",
   "private.repository.path": "read",
+  "private.run.request": "read",
   "private.services.console": "write",
   "private.services.start": "write",
   "private.sites.allow": "write",

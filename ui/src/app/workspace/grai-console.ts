@@ -24,6 +24,7 @@ declare global {
     workspaceGrai?: (
       action: 'show' | 'hide' | 'close' | 'reload' | 'focus',
       bounds?: Bounds,
+      target?: string,
     ) => Promise<{ value?: true; error?: string }>;
     onGraiFailure?: (listener: (code: string) => void) => () => void;
     onGraiPairing?: (listener: (code: string) => void) => () => void;
@@ -53,6 +54,9 @@ function failureMessage(code?: string) {
 export class GraiConsole {
   readonly status = input.required<Status>();
   readonly checking = input(false);
+  readonly heading = input('GRAI console');
+  /** One request as "run/request". Without it, all of GRAI opens. */
+  readonly target = input('');
   readonly retry = output<void>();
   readonly available = computed(() => ['ready', 'authorization'].includes(this.status().state));
   readonly loading = signal(true);
@@ -67,6 +71,14 @@ export class GraiConsole {
     afterRenderEffect((cleanup) => {
       if (!this.available()) return;
       untracked(() => cleanup(this.attach()));
+    });
+    // Another page of GRAI opens in the same view, without another sign-in.
+    let last: string | undefined;
+    afterRenderEffect(() => {
+      const target = this.target();
+      const other = last !== undefined && last !== target;
+      last = target;
+      if (other && this.available()) untracked(() => this.reopen());
     });
   }
 
@@ -115,6 +127,13 @@ export class GraiConsole {
       stopPairing?.();
       void window.workspaceGrai?.('close').catch(() => {});
     };
+  }
+
+  private reopen() {
+    this.visible = undefined;
+    this.loading.set(true);
+    this.error.set('');
+    this.position();
   }
 
   private fail(code?: string) {
@@ -169,7 +188,8 @@ export class GraiConsole {
   private async show(reload: boolean, bounds: Bounds) {
     const request = ++this.generation;
     try {
-      const result = await window.workspaceGrai?.(reload ? 'reload' : 'show', bounds);
+      const action = reload ? 'reload' : 'show';
+      const result = await window.workspaceGrai?.(action, bounds, this.target());
       if (request !== this.generation) return;
       if (!result?.value) return this.fail(result?.error);
       this.pairing.set('');

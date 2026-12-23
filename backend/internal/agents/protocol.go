@@ -631,9 +631,8 @@ func tools(count int, personal, sites, commands, trusted bool) []fields {
 		}
 		add(name, description, fields{"connection": text, "tool": text, "arguments": fields{"type": "object", "additionalProperties": true}}, "connection", "tool", "arguments")
 	}
-	for _, name := range []string{"approval_status", "approval_card"} {
-		add(name, "Check a GRAI approval returned to this turn. Only the developer can approve in GRAI.", fields{"handle": text}, "handle")
-	}
+	add("approval_status", "Check a GRAI approval returned to this run. GateRook shows the request to the developer, and only the developer can approve it in GRAI. Set wait_seconds to wait for the decision instead of asking again and again.", fields{"handle": text, "wait_seconds": fields{"type": "integer", "minimum": 0, "maximum": 30}}, "handle")
+	add("approval_card", "Read what a GRAI approval returned to this run asks for.", fields{"handle": text}, "handle")
 	if sites {
 		name, description, properties := siteTool()
 		add(name, description, properties, "action")

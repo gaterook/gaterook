@@ -195,6 +195,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"tags","size":24,"node":[["path",{"d":"M13.172 2a2 2 0 0 1 1.414.586l6.71 6.71a2.4 2.4 0 0 1 0 3.408l-4.592 4.592a2.4 2.4 0 0 1-3.408 0l-6.71-6.71A2 2 0 0 1 6 9.172V3a1 1 0 0 1 1-1z","key":"16rjxf"}],["path",{"d":"M2 7v6.172a2 2 0 0 0 .586 1.414l6.71 6.71a2.4 2.4 0 0 0 3.191.193","key":"178nd4"}],["circle",{"cx":"10.5","cy":"6.5","r":".5","fill":"currentColor","key":"12ikhr"}]]},
   // LucideTextAlignStart
   {"name":"text-align-start","size":24,"node":[["path",{"d":"M21 5H3","key":"1fi0y6"}],["path",{"d":"M15 12H3","key":"6jk70r"}],["path",{"d":"M17 19H3","key":"z6ezky"}]],"aliases":["text","align-left"]},
+  // LucideTimer
+  {"name":"timer","size":24,"node":[["line",{"x1":"10","x2":"14","y1":"2","y2":"2","key":"14vaq8"}],["line",{"x1":"12","x2":"15","y1":"14","y2":"11","key":"17fdiu"}],["circle",{"cx":"12","cy":"14","r":"8","key":"1e1u0o"}]]},
   // LucideTrash
   {"name":"trash","size":24,"node":[["path",{"d":"M10 11v6","key":"nco0om"}],["path",{"d":"M14 11v6","key":"outv1u"}],["path",{"d":"M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6","key":"miytrc"}],["path",{"d":"M3 6h18","key":"d0wm0j"}],["path",{"d":"M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2","key":"e791ji"}]],"aliases":["trash-2"]},
   // LucideTriangleAlert

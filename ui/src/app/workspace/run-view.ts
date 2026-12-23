@@ -3,6 +3,7 @@ import {
   type Branches,
   type Message,
   type Project,
+  type Requested,
   type Review,
   type Run,
   type Step,
@@ -68,6 +69,8 @@ export function briefOf(text: string) {
 /** Where a run opens: a tab of its task, or a chat of its own. */
 export const runPath = (run: Pick<Run, 'id' | 'ticket'>) =>
   run.ticket ? 'task/' + encodeURIComponent(run.ticket) + '/' + run.id : 'chat/' + run.id;
+/** Where GRAI shows one request of a run. */
+export const requestPath = ({ id }: Pick<Requested, 'id'>) => 'grai/request/' + id;
 
 /** The core creates branches only under this name, and commits only on them. */
 const WORK = 'update/';
@@ -250,7 +253,8 @@ export function repoChanges(reviews: readonly Review[], folders: readonly string
 
 /** One message in the conversation of a run. */
 export interface Entry {
-  readonly by: 'you' | 'agent' | 'failure';
+  /** A failure and a note come from GateRook itself. */
+  readonly by: 'you' | 'agent' | 'failure' | 'note';
   readonly agent: string;
   readonly text: string;
   readonly time?: string;
@@ -317,7 +321,8 @@ export function conversation(messages: readonly Message[], agent: string): Entry
         brief = { key: key || 'Task', title, text: rest.join('\n').trim() };
       }
       if (!joined && (text || files.length)) say({ by: 'you', agent: '', text, time, files });
-    } else if (m.role === 'Status') say({ by: 'failure', agent, text, time, files });
+    } else if (m.role === 'Status')
+      say({ by: m.note ? 'note' : 'failure', agent, text, time, files });
     else {
       say({ by: 'agent', agent: m.role, text, time, files, brief, activity: activityOf(m.steps) });
       brief = undefined;

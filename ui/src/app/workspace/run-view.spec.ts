@@ -164,6 +164,7 @@ describe('conversation', () => {
         { role: 'codex', text: 'Done' },
         { role: 'You', text: 'Thanks', files: ['log.txt'] },
         { role: 'Status', text: 'The turn failed.' },
+        { role: 'Status', text: 'Declined in GRAI.', note: true },
       ],
       'codex',
     );
@@ -172,6 +173,7 @@ describe('conversation', () => {
       ['agent', 'Done', false],
       ['you', 'Thanks', false],
       ['failure', 'The turn failed.', false],
+      ['note', 'Declined in GRAI.', false],
     ]);
     expect(list[0].brief).toEqual({ key: 'PAY-1', title: 'Retry refunds', text: 'First\nSecond' });
     expect(list[1].brief).toBeUndefined();

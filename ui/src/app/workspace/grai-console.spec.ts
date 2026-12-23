@@ -59,7 +59,7 @@ describe('GRAI console', () => {
   it('opens the native console for access recovery and keeps the session across status changes', async () => {
     const f = setup('authorization');
     await f.whenStable();
-    expect(call.mock.calls).toEqual([['show', bounds]]);
+    expect(call.mock.calls).toEqual([['show', bounds, '']]);
     f.componentRef.setInput('status', { state: 'ready', count: 2, message: 'Ready' });
     f.detectChanges();
     resize();
@@ -86,6 +86,32 @@ describe('GRAI console', () => {
     expect(unsubscribe).toHaveBeenCalledTimes(3);
   });
 
+  it('opens one request, and the next page of GRAI in the same view', async () => {
+    const f = TestBed.createComponent(GraiConsole);
+    f.componentRef.setInput('status', { state: 'ready', count: 0, message: 'Ready' });
+    f.componentRef.setInput('heading', 'Review request');
+    f.componentRef.setInput('target', 'run/Q1');
+    f.detectChanges();
+    await f.whenStable();
+    expect(call.mock.calls).toEqual([['show', bounds, 'run/Q1']]);
+    expect(f.nativeElement.querySelector('h1').textContent).toBe('Review request');
+    let finish!: () => void;
+    call.mockImplementationOnce(
+      () => new Promise((resolve) => (finish = () => resolve({ value: true }))),
+    );
+    f.componentRef.setInput('target', '');
+    f.detectChanges();
+    // The view is not closed, so GRAI needs no other sign-in.
+    expect(call.mock.calls.slice(1)).toEqual([['show', bounds, '']]);
+    f.detectChanges();
+    expect(f.nativeElement.textContent).toContain('Opening GRAI…');
+    finish();
+    await vi.waitFor(() => {
+      f.detectChanges();
+      expect(f.nativeElement.textContent.trim()).toBe('Review request');
+    });
+  });
+
   it('hides behind dialogs and fits beside an expanded sidebar while resizing', async () => {
     const dialog = document.createElement('dialog');
     const sidebar = document.createElement('aside');
@@ -96,20 +122,20 @@ describe('GRAI console', () => {
     try {
       const f = setup();
       await f.whenStable();
-      expect(call).toHaveBeenLastCalledWith('show', bounds);
+      expect(call).toHaveBeenLastCalledWith('show', bounds, '');
       dialog.showModal();
       await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith('hide'));
       edge = 240;
       dialog.close();
       resize();
-      expect(call).toHaveBeenLastCalledWith('show', { ...bounds, x: 240, width: 680 });
+      expect(call).toHaveBeenLastCalledWith('show', { ...bounds, x: 240, width: 680 }, '');
       edge = 220;
       vi.spyOn(
         f.componentInstance.viewport().nativeElement,
         'getBoundingClientRect',
       ).mockReturnValue(new DOMRect(bounds.x, bounds.y, 618.5, 500.3));
       resize();
-      expect(call).toHaveBeenLastCalledWith('show', { ...bounds, width: 618, height: 500 });
+      expect(call).toHaveBeenLastCalledWith('show', { ...bounds, width: 618, height: 500 }, '');
     } finally {
       dialog.remove();
       sidebar.remove();
@@ -133,7 +159,7 @@ describe('GRAI console', () => {
     resize();
     expect(call).toHaveBeenLastCalledWith('hide');
     f.nativeElement.querySelector('.studio-web-start button').click();
-    expect(call).toHaveBeenLastCalledWith('reload', bounds);
+    expect(call).toHaveBeenLastCalledWith('reload', bounds, '');
     await f.whenStable();
     expect(f.nativeElement.querySelector('[role="alert"]')).toBeNull();
   });
@@ -143,7 +169,7 @@ describe('GRAI console', () => {
     const f = setup();
     await vi.waitFor(() => expect(f.nativeElement.textContent).toContain('Update GRAI'));
     resize();
-    expect(call.mock.calls).toEqual([['show', bounds], ['hide']]);
+    expect(call.mock.calls).toEqual([['show', bounds, ''], ['hide']]);
   });
 
   it('names the installation or update that GateRook is waiting for', () => {
@@ -166,7 +192,7 @@ describe('GRAI console', () => {
     expect(call).not.toHaveBeenCalled();
     f.componentRef.setInput('status', { state: 'ready', count: 2, message: 'Ready' });
     f.detectChanges();
-    expect(call).toHaveBeenLastCalledWith('show', bounds);
+    expect(call).toHaveBeenLastCalledWith('show', bounds, '');
     f.componentRef.setInput('status', { state: 'offline', count: 0, message: 'Offline' });
     f.detectChanges();
     expect(call).toHaveBeenLastCalledWith('close');

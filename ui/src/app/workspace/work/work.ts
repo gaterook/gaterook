@@ -69,9 +69,11 @@ export interface Work {
 
 const latest = (times: readonly string[]) => Math.max(...times.map((t) => Date.parse(t) || 0));
 const waitsSince = (run: Run) => Date.parse(run.waits?.since ?? '') || 0;
+const waitsUntil = (run: Run) => Date.parse(run.waits?.request?.deadline ?? '') || Infinity;
 /**
- * The runs that cannot go on without the person, one for each ticket and chat. What waits longest
- * comes first. A ticket out of reach has no page that leads to the question.
+ * The runs that cannot go on without the person, one for each ticket and chat. What GRAI declines
+ * first on its own comes first, then what waits longest. A ticket out of reach has no page that
+ * leads to the question.
  */
 export function waitingOf(
   runs: readonly Run[],
@@ -80,7 +82,10 @@ export function waitingOf(
   const listed = new Set<string>();
   return runs
     .filter((run) => run.status === 'Needs you' && (!run.ticket || reachable(run.ticket)))
-    .sort((a, b) => waitsSince(a) - waitsSince(b))
+    .sort((a, b) => {
+      const [first, second] = [waitsUntil(a), waitsUntil(b)];
+      return first === second ? waitsSince(a) - waitsSince(b) : first - second;
+    })
     .filter(({ ticket, id }) => !listed.has(ticket || id) && listed.add(ticket || id));
 }
 

@@ -73,10 +73,13 @@ describe('Transcript', () => {
       { role: 'codex', text: 'Reading.' },
       { role: 'codex', text: 'Done.' },
       { role: 'Status', text: 'The turn failed.' },
+      { role: 'Status', text: 'Declined in GRAI.', note: true },
     ]);
-    expect(host.querySelectorAll('.studio-answer')).toHaveLength(3);
+    expect(host.querySelectorAll('.studio-answer')).toHaveLength(4);
     expect(host.querySelectorAll('gw-agent-mark')).toHaveLength(1);
     expect(host.querySelector('.gw-fg-danger')?.textContent?.trim()).toBe('The turn failed.');
+    // A plain fact does not look like a failure.
+    expect(host.querySelector('.gw-fg-secondary')?.textContent?.trim()).toBe('Declined in GRAI.');
   });
 });
 
