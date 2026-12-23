@@ -780,6 +780,12 @@ export class Workspace {
     if (!agent || this.scanning || this.scanFailed || !this.found) return '';
     return this.apps.some((a) => a.id === agent && a.installed) ? '' : agent;
   }
+  /** What the message box still waits for before it can send. A notice above the text shows its own progress. */
+  get appCheck() {
+    if (this.app || !this.scanning || this.pickerNotice || this.run?.accountMismatch) return '';
+    const { pickerApp } = this;
+    return pickerApp ? `Checking your ${pickerApp.name} account…` : 'Looking for apps…';
+  }
   canConnect(a: Agent) {
     return a.installed && !a.runnerIssue && (a.id === 'codex' || (a.desktop && a.runner)) &&
       (a.canSignIn || (a.ready && (a.id === 'codex' || !!a.account)));
