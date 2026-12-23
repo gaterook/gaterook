@@ -72,7 +72,7 @@ A project can use any folder. In a Git repository with a local branch, a run get
 
 GateRook does not open folders that hold keys or its own data, such as `.git`, `.ssh`, `.aws`, `.gnupg` and `.kube`. Your home folder and `Library` need a folder inside them. Synchronized drives in `Library` work.
 
-Git comes from this computer. GateRook looks where Homebrew, MacPorts, Nix, the Git installer and Xcode put it, and takes the first copy with version 2.38 or later. Your name and email address, line endings, ignored files and filters such as Git LFS count as they do in a terminal. Hooks, password helpers and commit signatures do not run, and a local operation never connects to another computer. When the settings of a repository start programs or lead to other files, GateRook uses the folder without Git, so opening somebody else's folder starts nothing.
+Git comes from this computer. GateRook looks where Homebrew, MacPorts, Nix, the Git installer and Xcode put it, and takes the first copy with version 2.38 or later. Your name and email address, line endings, ignored files and filters such as Git LFS count as they do in a terminal. Hooks, password helpers and commit signatures do not run, and a local operation never connects to another computer. A Git LFS file whose content is not on this computer yet therefore stays a pointer. When the settings of a repository start programs or lead to other files, GateRook uses the folder without Git, so opening somebody else's folder starts nothing.
 
 Pull requests go through the GitHub CLI, version 2.40 or later, with the account that is signed in there. GateRook never reads that sign-in. A GitHub account from **Settings → Ticket systems** counts when the GitHub CLI has none for the repository.
 

@@ -11,6 +11,10 @@ import (
 
 // The tests do not depend on the Git settings of the person who runs them.
 func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == "lfs" {
+		filter(os.Args[2])
+		return
+	}
 	home, err := os.MkdirTemp("", "git-home-")
 	if err != nil {
 		panic(err)
@@ -44,6 +48,16 @@ func TestSettingsOfOneWorktree(t *testing.T) {
 	}
 	if _, err := Inspect(ctx, root); err != nil {
 		t.Fatal("the settings of another worktree count", err)
+	}
+}
+
+// Git LFS starts these programs for each file that it reads or writes.
+func TestExtensionsOfGitLFSFromARepositoryAreRefused(t *testing.T) {
+	gittest.Full(t)
+	root, _, run := sample(t)
+	run("config", "lfs.extension.mine.clean", "touch mark")
+	if _, err := Inspect(t.Context(), root); err != risky {
+		t.Fatal(err)
 	}
 }
 
