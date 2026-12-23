@@ -22,6 +22,8 @@ type Reading struct {
 	Tracked []string
 }
 
+const noAttributes = "core.attributesFile=" + os.DevNull
+
 // Reader prepares such a command for a folder in root, where files that match one of
 // the closed patterns stay shut. Git looks for no repository above root, and the
 // history of one is not among the places.
@@ -35,6 +37,9 @@ func Reader(ctx context.Context, root, folder string, closed []string, args ...s
 	settings, _ := preferred(ctx, folder)
 	settings = slices.DeleteFunc(settings, func(s setting) bool { return strings.HasPrefix(s.name(), "filter.") })
 	env := append(isolated[:len(isolated):len(isolated)], given(settings)...)
+	// Files of a project that have the shape of a repository are none, and a submodule
+	// shows no more than its commits.
+	args = append([]string{"-c", noAttributes, "-c", "core.quotePath=false", "-c", "color.ui=false", "-c", "safe.bareRepository=explicit", "-c", "diff.submodule=short"}, args...)
 	r.Cmd, err = prepare(ctx, folder, append(env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(root)), args...)
 	if err != nil {
 		return r, err
@@ -77,30 +82,83 @@ func Reader(ctx context.Context, root, folder string, closed []string, args ...s
 	return r, nil
 }
 
-// Unnamed tells whether one of these words stands for a file or a folder of the
-// history by its hash alone. Nobody sees from such a word which one it is.
-func Unnamed(ctx context.Context, folder string, words []string) bool {
-	var list strings.Builder
-	for _, word := range words {
+// Enforce makes a list of attributes stronger than any other. Everybody who changes the
+// files of a repository can change its .gitattributes as well, and that is stronger than
+// a setting. The strongest list lies in the folder that the checkouts of a repository
+// share, so Git gets a folder with links to all that is in there, and a list of its own.
+// The command needs the empty folder to its end.
+func (r *Reading) Enforce(ctx context.Context, empty, attributes string) error {
+	list := filepath.Join(empty, "attributes")
+	r.Args[slices.Index(r.Args, noAttributes)] = "core.attributesFile=" + list
+	if err := os.WriteFile(list, []byte(attributes), 0600); err != nil {
+		return err
+	}
+	shared := filepath.FromSlash(answer(ctx, r.Dir, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+	if shared == "" {
+		// Without a repository there is no history.
+		return nil
+	}
+	links := filepath.Join(empty, "shared")
+	for _, name := range []string{"", "info"} {
+		entries, err := os.ReadDir(filepath.Join(shared, name))
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.Mkdir(filepath.Join(links, name), 0700); err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if path := filepath.Join(name, e.Name()); path != "info" && path != filepath.Join("info", "attributes") {
+				if err := os.Symlink(filepath.Join(shared, path), filepath.Join(links, path)); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	own, err := os.ReadFile(filepath.Join(shared, "info", "attributes"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	r.Env = append(r.Env, "GIT_COMMON_DIR="+links)
+	return os.WriteFile(filepath.Join(links, "info", "attributes"), []byte(string(own)+"\n"+attributes), 0600)
+}
+
+// Unnamed tells whether a command names a file or a folder of the history in a way that
+// does not say which one it is, such as by its hash. A search in a folder of a commit
+// counts too: Git looks up no attributes there.
+func Unnamed(ctx context.Context, folder string, command ...string) bool {
+	var names []string
+	for _, word := range command[1:] {
 		if strings.Contains(word, "\n") {
 			return true
 		}
-		if strings.HasPrefix(word, "-") || strings.Contains(word, ":") {
-			continue
-		}
-		for _, name := range strings.Split(strings.ReplaceAll(word, "...", ".."), "..") {
-			list.WriteString(strings.TrimPrefix(name, "^") + "\n")
+		switch {
+		case strings.HasPrefix(word, "-"):
+		case strings.Contains(word, ":"):
+			if command[0] == "grep" {
+				names = append(names, word)
+			}
+		default:
+			for _, name := range strings.Split(strings.ReplaceAll(word, "...", ".."), "..") {
+				// A tag can stand for a file as well.
+				names = append(names, strings.TrimPrefix(name, "^")+"^{}")
+			}
 		}
 	}
-	if list.Len() == 0 {
+	if names == nil {
 		return false
 	}
-	kinds, err := run(ctx, folder, strings.NewReader(list.String()), isolated, "cat-file", "--batch-check=%(objecttype)")
+	kinds, err := run(ctx, folder, strings.NewReader(strings.Join(names, "\n")+"\n"), isolated, "cat-file", "--batch-check=%(objecttype)")
 	if err != nil {
 		// Without a repository there is no history.
 		return answer(ctx, folder, "rev-parse", "--git-dir") != ""
 	}
-	return slices.ContainsFunc(strings.Split(kinds, "\n"), func(kind string) bool { return kind == "blob" || kind == "tree" })
+	for i, kind := range strings.Split(kinds, "\n") {
+		if kind == "tree" || kind == "blob" && !strings.Contains(names[i], ":") {
+			return true
+		}
+	}
+	return false
 }
 
 // inside tells whether a path is a folder or lies in it.

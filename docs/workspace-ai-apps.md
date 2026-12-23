@@ -97,8 +97,9 @@ Every AI app can use Git and the GitHub CLI in the folders of its run and in the
 
 - A command that only reads runs at once, for example `git log`, `git diff`, `gh pr view` or `gh run list`. Git runs in a sandbox that opens this repository alone, changes nothing and has no network. The GitHub CLI reads the repositories of the run and that of the trusted folder.
 - Any other command waits for you, for example `git commit`, `git push` or `gh pr create`. The conversation shows the exact command and its folder, and your answer counts for this command alone. It then runs with your user rights. Agents are told to commit, push, merge or open a pull request only when you ask for it.
-- Hooks of a repository do not run with a command that you allow, because the agent can have changed what they start.
-- Files that can hold secrets, such as `.env`, `.npmrc` and keys, stay closed to a command that only reads. A diff leaves out what is in them. A command that asks for one of them in the history waits for you. A pull request shows them as GitHub does.
+- Hooks of a repository do not run with a command that you allow, because the agent can have changed what they start. For the same reason Git takes no bare repository that lies among the files of a project.
+- Files that can hold secrets, such as `.env`, `.npmrc` and keys, stay closed to a command that only reads. A diff, a search and the patch of a pull request leave out what is in them, whatever the project says in `.gitattributes`. A command that could show or test their contents waits for you, for example `git show HEAD:.env` or `git log -S`.
+- A request to the GitHub API waits for you when the answer can contain files, patches or tokens.
 - Commands about a sign-in do not run. Only `gh auth status` does, once you allow it. GateRook hides GitHub tokens and sign-ins that stand in an address when one of these commands prints them.
 - The agent writes one plain command at a time, without pipes, variables or other programs.
 - A command has at most 10 minutes. **Stop** ends it, but a `gh` command ends by itself, because it can be renewing your sign-in at that moment.

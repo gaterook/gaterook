@@ -37,7 +37,7 @@ const (
 var commandTime = 10 * time.Minute
 
 var (
-	commandsOff = errors.New("Nothing ran. This takes one plain git or gh command: no other program, pipe, redirection, variable, substitution or unquoted pattern. " +
+	commandsOff = errors.New("Nothing ran. This takes one plain git or gh command: no other program, pipe, redirection, variable, substitution, comment or unquoted pattern. " +
 		"Put a message in single quotes, also one with several lines. Any other command needs a folder of the run and the Bypass permission, which only the developer can choose.")
 	commandInvalid  = errors.New("Check the folder and the command. Nothing ran.")
 	commandUnknown  = errors.New("The command could not start on this computer. Nothing ran.")
@@ -317,7 +317,7 @@ func runCommand(ctx context.Context, req Request, args json.RawMessage) (string,
 		if err := req.allows(ctx, at, words, strings.TrimSpace(p.Command)); err != nil {
 			return "", err
 		}
-		r.start = changing(req, at, tools, words, noHooks...)
+		r.start = changing(req, at, tools, words, asShown...)
 	}
 	if r.at = at; r.out == nil {
 		r.out = new(tail)
@@ -361,11 +361,16 @@ func (r running) carry(ctx context.Context) (string, error) {
 	// Git takes back its locks and unfinished files when it is asked to end.
 	cmd.Cancel, cmd.WaitDelay = func() error { return askGroup(cmd) }, time.Second
 	cmd.Stdout, cmd.Stderr = r.out, r.out
-	if r.may != nil && !r.may() {
+	switch {
+	case r.may != nil && !r.may():
 		err = commandsOff
-	} else if ctx.Err() != nil || !r.at.open() {
+	case ctx.Err() != nil:
 		err = commandInvalid
-	} else if cmd.Start() != nil {
+	case !r.at.open():
+		if err = commandInvalid; r.at.root < 0 {
+			err = trustEnded
+		}
+	case cmd.Start() != nil:
 		err = commandUnknown
 	}
 	if err != nil {

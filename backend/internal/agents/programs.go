@@ -31,8 +31,11 @@ var (
 	noSignIn  = errors.New("Only the developer uses commands about a sign-in. Nothing ran.")
 
 	// An agent can have written what a hook starts, for example a script of the
-	// project. The developer who allows a commit does not see that.
-	noHooks = []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=" + os.DevNull}
+	// project. The files of a project can also have the shape of a repository, whose
+	// settings give a word of a command another meaning. The developer who allows a
+	// command sees neither.
+	asShown = []string{"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=" + os.DevNull,
+		"GIT_CONFIG_KEY_1=safe.bareRepository", "GIT_CONFIG_VALUE_1=explicit"}
 )
 
 // single splits a command of git or gh into its words like a shell. It returns
@@ -77,7 +80,7 @@ func single(command string) []string {
 			if begun {
 				list, word, begun = append(list, string(word)), nil, false
 			}
-		case strings.ContainsRune("|&;<>()\n*?[", c) || c == '~' && !begun || c == '{' && expands(all[i:]):
+		case strings.ContainsRune("|&;<>()\n*?[", c) || (c == '~' || c == '#') && !begun || c == '{' && expands(all[i:]):
 			return nil
 		default:
 			word, begun = append(word, c), true
@@ -148,7 +151,7 @@ func (r Request) reading(ctx context.Context, at place, tools []programs.Program
 	if words[0] == "git" {
 		folder, rest, ok := readsGit(at.dir, words[1:])
 		// The rules of the sandbox take no quotation mark.
-		if !ok || strings.Contains(at.dir, `"`) || gitPrints.MatchString(rest[0]) && git.Unnamed(ctx, folder, rest[1:]) {
+		if !ok || strings.Contains(at.dir, `"`) || gitPrints.MatchString(rest[0]) && git.Unnamed(ctx, folder, rest...) {
 			return running{}
 		}
 		return running{out: new(head), hint: " It could change nothing, and files that can hold secrets, such as .env, were closed to it.",
@@ -160,7 +163,11 @@ func (r Request) reading(ctx context.Context, at place, tools []programs.Program
 	}) || len(own()) == 0 {
 		return running{}
 	}
-	return running{start: func(ctx context.Context) (*exec.Cmd, func(), error) {
+	var out kept = new(tail)
+	if words[1] == "pr" && words[2] == "diff" {
+		out = &patches{}
+	}
+	return running{out: out, start: func(ctx context.Context) (*exec.Cmd, func(), error) {
 		env, err := commandEnv(tools)
 		cmd := exec.CommandContext(ctx, tools[0].Path, words[1:]...)
 		cmd.Dir, cmd.Env = at.dir, append(env, "GH_REPO=github.com/"+own()[0])
@@ -199,10 +206,14 @@ var (
 		"worktree": regexp.MustCompile(`^list$`),
 	}
 	gitChanges = regexp.MustCompile(`^reflog (?:delete|drop|expire|write)$`)
-	// Subcommands that print what is in files, and the options with which they print
-	// a closed one, or a file outside of the history.
-	gitPrints = regexp.MustCompile(`^(?:annotate|blame|diff|diff-(?:files|index|tree)|grep|log|range-diff|reflog|show|stash|whatchanged)$`)
-	gitWhole  = regexp.MustCompile(`^(?:-[^-SLOe]*[af].*|--(?:bi|con|no-in|te).*)$`)
+	// Subcommands that print what is in files.
+	gitPrints = regexp.MustCompile(`^(?:annotate|blame|diff|diff-(?:files|index|tree)|grep|log|range-diff|reflog|show|stash|status|whatchanged)$`)
+	// The options with which a subcommand prints a closed file, or one outside of the
+	// history, tells whether some text is in it, or reads it as a list. Git takes the
+	// beginning of a long option for all of it.
+	gitWhole = regexp.MustCompile(`^(?:(?:annotate|blame) (?:-[^-L]*[CS]|--(?:con|ignore-revs|te))|` +
+		`(?:diff|diff-(?:files|index|tree)|log|range-diff|reflog|show|stash|whatchanged) (?:-[^-GILX]*[aOS]|--(?:bi|no-in|su[^=]*=d|te))|` +
+		`grep (?:-[^-ABCem]*[afO]|--(?:no-in|no-te|op|te))|ls-files (?:-[^-x]*X|--exclude-[fp]))`)
 	// Those of them that ask another program about a file.
 	gitPatches = regexp.MustCompile(`^(?:annotate|blame|diff|diff-(?:files|index|tree)|log|show|stash|whatchanged)$`)
 )
@@ -238,7 +249,7 @@ func readsGit(dir string, words []string) (folder string, rest []string, ok bool
 	for _, word := range words[1:] {
 		parts := strings.FieldsFunc(word, func(r rune) bool { return r == '/' || r == ':' })
 		switch {
-		case gitPrints.MatchString(command) && gitWhole.MatchString(word),
+		case gitWhole.MatchString(command + " " + word),
 			// A colon stands before the name of a file in a commit.
 			(blame || strings.Contains(word, ":")) && slices.ContainsFunc(parts, secret),
 			// Outside of a repository this compares any two files.
@@ -246,22 +257,35 @@ func readsGit(dir string, words []string) (folder string, rest []string, ok bool
 			return "", nil, false
 		}
 	}
-	// A setting of the repository can name a program that compares two files or turns
-	// one into text.
-	if at := 1; gitPatches.MatchString(command) {
+	switch {
+	case command == "grep":
+		// A search passes over the closed files, and does not say what it found there.
+		words = slices.Insert(slices.Clone(words), 1, "-I")
+	case gitPatches.MatchString(command):
+		// A setting of the repository can name a program that compares two files or turns
+		// one into text.
+		at := 1
 		if command == "stash" {
 			at = 2
 		}
-		words = slices.Concat(words[:at], []string{"--no-ext-diff", "--no-textconv"}, words[at:])
+		words = slices.Insert(slices.Clone(words), at, "--no-ext-diff", "--no-textconv")
 	}
 	return folder, words, true
 }
 
 var (
 	ghReads = regexp.MustCompile(`^(?:(?:pr|issue|run|workflow|release) (?:view|list)|pr (?:diff|checks|status)|issue status|label list|repo view)$`)
-	// An address, a full reference and a search can lead to other repositories.
-	ghElsewhere = regexp.MustCompile(`(?i)://|[\w.-]/[\w.-]+#\d|\b(?:repo|org|user|owner):`)
+	// An address, a full reference and a search can lead to other repositories. gh adds
+	// the repository to a search, and an alternative or a parenthesis could leave it out.
+	ghElsewhere = regexp.MustCompile(`(?i)://|[\w.-]/[\w.-]+#\d|\b(?:repo|org|user|owner):|[()\\]|\bor\b|^[^"]*(?:"[^"]*"[^"]*)*"[^"]*$`)
 	ghAddress   = regexp.MustCompile(`^[\w.,:@=&?+/{}-]+$`)
+	ghShapes    = []string{"--jq", "-q", "--template", "-t"}
+	// What the API tells about a repository without what is in its files. Others of its
+	// addresses return a file, a patch, a whole copy, a token for one or a secret that
+	// GitHub has found.
+	ghTells = regexp.MustCompile(`^(?:(?:branches|check-runs|check-suites|comments|deployments|issues|labels|milestones|releases|statuses|tags)(?:/.+)?|` +
+		`commits(?:/.+/(?:check-runs|check-suites|comments|pulls|status|statuses))?|pulls(?:/\d+(?:/(?:comments|commits|reviews)(?:/.+)?)?)?|` +
+		`git/(?:commits|matching-refs|ref|refs|tags|trees)/.+|actions/(?:jobs|runs|workflows)(?:/.+)?)$`)
 )
 
 // readsGitHub tells whether a command of gh only reads, and names no other
@@ -280,6 +304,11 @@ func readsGitHub(words []string, known func(string) bool) bool {
 		name, value, joined := strings.Cut(words[i], "=")
 		long, short := strings.HasPrefix(name, "--"), strings.HasPrefix(name, "-") && !strings.HasPrefix(name, "--")
 		switch {
+		// They only shape the answer.
+		case slices.Contains(ghShapes, name):
+			if !joined {
+				i++
+			}
 		case ghElsewhere.MatchString(words[i]):
 			return false
 		case name == "--repo" && joined:
@@ -290,8 +319,9 @@ func readsGitHub(words []string, known func(string) bool) bool {
 			if i++; i == len(words) || !known(words[i]) {
 				return false
 			}
-		// They open the browser of the developer, or wait for as long as something runs.
-		case name == "--web" || name == "--watch" || short && strings.ContainsAny(name, "Rw"):
+		// They open the browser of the developer, wait for as long as something runs, or
+		// disguise the names in a patch.
+		case name == "--web" || name == "--watch" || name == "--color" || short && strings.ContainsAny(name, "Rw"):
 			return false
 		// A single word is a repository here, also one of the developer's own by its
 		// name alone. Each option has a value.
@@ -308,25 +338,54 @@ func readsGitHub(words []string, known func(string) bool) bool {
 func readsAPI(words []string, known func(string) bool) bool {
 	address := ""
 	for i := 0; i < len(words); i++ {
-		switch words[i] {
-		case "--paginate", "--slurp", "--include", "-i", "--silent":
-		case "--jq", "-q", "--template", "-t":
-			i++
-		case "--method", "-X":
-			if i++; i == len(words) || words[i] != "GET" {
+		name, value, joined := strings.Cut(words[i], "=")
+		if method := name == "--method" || name == "-X"; method || slices.Contains(ghShapes, name) {
+			if !joined {
+				if i++; i == len(words) {
+					return false
+				}
+				value = words[i]
+			}
+			if method && value != "GET" {
 				return false
 			}
-		default:
-			if address != "" || strings.HasPrefix(words[i], "-") {
+		} else if !slices.Contains([]string{"--paginate", "--slurp", "--include", "-i", "--silent"}, words[i]) {
+			if address != "" || strings.HasPrefix(name, "-") {
 				return false
 			}
 			address = words[i]
 		}
 	}
 	path, _, _ := strings.Cut(strings.TrimPrefix(address, "/"), "?")
-	parts := strings.Split(path, "/")
-	return ghAddress.MatchString(address) && len(parts) > 2 && parts[0] == "repos" && !slices.Contains(parts, "..") && !slices.ContainsFunc(parts[3:], secret) &&
-		(parts[1] == "{owner}" && parts[2] == "{repo}" || known(parts[1]+"/"+parts[2]))
+	parts := strings.SplitN(path, "/", 4)
+	return ghAddress.MatchString(address) && len(parts) == 4 && parts[0] == "repos" && (parts[1] == "{owner}" && parts[2] == "{repo}" || known(parts[1]+"/"+parts[2])) &&
+		ghTells.MatchString(parts[3]) && !slices.Contains(strings.Split(parts[3], "/"), "..")
+}
+
+// patches keeps the beginning of a patch that gh prints, without the changes in closed
+// files. Git leaves those out by itself.
+type patches struct{ head }
+
+func (p *patches) Write(b []byte) (int, error) {
+	p.head.Write(b)
+	return len(b), nil
+}
+
+func (p *patches) text() string {
+	var shown strings.Builder
+	open := true
+	for line := range strings.Lines(p.head.text()) {
+		// Each line of a file has a sign before it, so no file can begin another one.
+		if strings.HasPrefix(line, "diff --") {
+			if open = !slices.ContainsFunc(strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune("/\" \r\n", r) }), secret); !open {
+				shown.WriteString(line + "This file can hold secrets. Its changes are not shown.\n")
+			}
+		}
+		if open {
+			shown.WriteString(line)
+		}
+	}
+	return shown.String()
 }
 
 // What only reads can start nothing but Git, change nothing and reach nobody. The
@@ -352,18 +411,17 @@ func (r Request) readGit(ctx context.Context, dir, folder string, words []string
 		return nil, nil, err
 	}
 	clear := func() { os.RemoveAll(work) }
-	attributes := filepath.Join(work, "attributes")
-	err = os.WriteFile(attributes, []byte(hidden()), 0600)
-	if err == nil {
-		attributes, err = filepath.EvalSymlinks(attributes)
-	}
 	var names []string
 	for _, name := range closed("*") {
 		names = append(names, ":(glob)**/"+name, ":(glob)**/"+name+"/**")
 	}
 	var reader git.Reading
-	if err == nil {
-		reader, err = git.Reader(ctx, dir, folder, names, append([]string{"-c", "core.attributesFile=" + attributes, "-c", "core.quotePath=false", "-c", "color.ui=false"}, words...)...)
+	if work, err = filepath.EvalSymlinks(work); err == nil {
+		reader, err = git.Reader(ctx, dir, folder, names, words...)
+	}
+	// Others tell where the records of the repository are, and would name the copy.
+	if err == nil && gitPrints.MatchString(words[0]) {
+		err = reader.Enforce(ctx, work, hidden())
 	}
 	if err != nil {
 		clear()
@@ -373,7 +431,7 @@ func (r Request) readGit(ctx context.Context, dir, folder string, words []string
 	for _, path := range reader.Programs {
 		rules.rule("(allow process-exec file-read* file-map-executable (literal (param %q)))", path)
 	}
-	rules.rule("(allow file-read* (literal (param %q)))", attributes)
+	rules.rule("(allow file-read* (subpath (param %q)))", work)
 	rules.rule("(allow file-read* (subpath (param %q)))", dir)
 	rules.text += "(deny file-read-data (regex #\"^" + regexp.QuoteMeta(dir) + "/(.*/)?(" + strings.Join(closed("[^/]*"), "|") + ")(/|$)\"))\n"
 	// Git compares the files that it tracks with the history. What is in them stays

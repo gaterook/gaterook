@@ -30,7 +30,8 @@ func TestACommandWithoutAShellIsWhatItShows(t *testing.T) {
 		"git show HEAD@{1}~2^{tree}":                {"git", "show", "HEAD@{1}~2^{tree}"},
 		"gh api repos/{owner}/{repo}/pulls":         {"gh", "api", "repos/{owner}/{repo}/pulls"},
 		"git ls-files '*.go' \\*.ts":                {"git", "ls-files", "*.go", "*.ts"},
-		"gh pr view #12":                            {"gh", "pr", "view", "#12"},
+		"gh pr view '#12'":                          {"gh", "pr", "view", "#12"},
+		"git show HEAD~1:docs/c#.md":                {"git", "show", "HEAD~1:docs/c#.md"},
 		"git commit -m 'Исправить оплату в 1 клик'": {"git", "commit", "-m", "Исправить оплату в 1 клик"},
 	} {
 		if got := single(command); !slices.Equal(got, want) {
@@ -42,6 +43,8 @@ func TestACommandWithoutAShellIsWhatItShows(t *testing.T) {
 		"git log | head", "git log; touch made", "git log && touch made", "git log &", "git log > made", "git log < in", "(git log)", "git log\ntouch made",
 		"git log $HOME", `git log "$HOME"`, "git log `id`", `git log "$(id)"`, "git log $(id)", "git -C ~/other log",
 		"git add *.ts", "git add a?.ts", "git add [ab].ts", "git add {a,b}.ts", "git add {1..3}",
+		// The developer would take the rest for a comment, and Git would not.
+		"git branch -D old # and keep the others", "gh pr view #12",
 		"git log 'open", `git log "open`, `git log \`,
 		"git log \u202egnp.exe", "git log\u200b --all", "git log\r--all", "git log '\x1b[2K'", "git log 'a\u2028b'",
 	} {
@@ -67,9 +70,9 @@ func TestWhatGitOnlyReads(t *testing.T) {
 		}
 	}
 	for _, command := range []string{
-		"git --version", "git status", "git status --short --branch", "git --no-pager log --oneline -20", "git log -p --stat -S'token' -- src", "git log --format='%h %s: %an'",
+		"git --version", "git status", "git status --short --branch", "git --no-pager log --oneline -20", "git log -p --stat -G'token' -- src", "git log -Gfunc", "git log --all --author=a -i", "git diff -Iaf", "git diff -U10 -l400 -Xfiles,10", "git log --format='%h %s: %an'",
 		"git log -L 10,20:src/pay.ts", "git diff", "git diff --cached --name-only", "git diff main...HEAD -- src/pay.ts", "git diff HEAD~2 HEAD", "git show HEAD:src/pay.ts", "git show v1.2",
-		"git blame -L 1,20 src/pay.ts", "git grep -n retry HEAD", "git grep -inE 'a|b'", "git ls-files 'src/*'", "git rev-parse --abbrev-ref HEAD", "git merge-base main HEAD",
+		"git blame -L 1,20 src/pay.ts", "git blame -s --ignore-rev HEAD src/pay.ts", "git grep -n retry HEAD", "git grep -inE 'a|b'", "git grep -A3 -efO", "git grep --or -e a -e b", "git ls-files 'src/*'", "git ls-files -o --exclude-standard -x '*.X'", "git rev-parse --abbrev-ref HEAD", "git merge-base main HEAD",
 		"git branch", "git branch -a", "git branch -vv", "git branch --show-current", "git branch --contains HEAD", "git tag", "git tag -l 'v*'", "git tag -n3", "git remote -v", "git remote get-url origin",
 		"git stash list", "git stash show -p", "git worktree list --porcelain", "git reflog", "git reflog show main", "git for-each-ref --sort=-committerdate refs/heads",
 		"git -C lib log", "git -C lib -C core status", "git -C " + dir + "/lib status", "git -C . status",
@@ -90,6 +93,13 @@ func TestWhatGitOnlyReads(t *testing.T) {
 		"git show HEAD:.env", "git show HEAD:config/.env.production", "git show :.env", "git show :0:.env", "git show HEAD:./.ENV", "git show HEAD:keys/app.PEM", "git show HEAD:.aws/config",
 		"git blame .env", "git blame HEAD -- config/.env", "git log -L1,5:.env", "git log -L :name:.env", "git diff HEAD:.env HEAD~1:.env",
 		"git log -p --text", "git log -pa", "git diff -a", "git diff --binary", "git diff --bin", "git grep -a KEY HEAD", "git grep -na KEY HEAD", "git grep -Ga KEY HEAD", "git stash show -p --text", "git show --te HEAD",
+		// Whether some text is in a closed file.
+		"git log -S token", "git log -pStoken", "git show -Stoken", "git diff -wSx", "git stash list -Sx", "git reflog -Sx", "git grep --no-text -c KEY", "git blame -C -C a.ts", "git blame -wC a.ts",
+		// Its lines as something else.
+		"git blame -S.env a.ts", "git annotate -S .env a.ts", "git blame --ignore-revs-file=.env a.ts", "git blame --ignore-revs .env a.ts", "git diff -O.env", "git ls-files -oi --exclude-from=.env", "git ls-files -oiX .env",
+		"git ls-files -oi --exclude-per-directory=.env", "git grep -nf .env",
+		// Another copy of Git starts, or a program that shows the files.
+		"git diff --submodule=diff", "git log -p --sub=diff", "git grep -O KEY", "git grep --open KEY",
 		// Any file, whatever the repository says.
 		"git diff --no-index a b", "git grep --no-index KEY", "git diff /etc/hosts a", "git diff ../a b", "git diff lib/.git/config a", "git blame --contents /etc/hosts a", "git blame --con=.git/config a", "git grep -f .git/config",
 	} {
@@ -109,21 +119,31 @@ func TestWhatGitHubOnlyReads(t *testing.T) {
 		"gh pr view": true, "gh pr view 12 --json title,body --jq .title": true, "gh pr list --state open --search 'is:draft author:@me'": true, "gh pr diff 12 --name-only": true, "gh pr checks 12": true, "gh pr status": true,
 		"gh issue view '#7' --comments": true, "gh issue list -R acme/shared -L 5": true, "gh issue status --repo=acme/orders": true, "gh run list --branch main": true, "gh run view 5 --log-failed": true,
 		"gh workflow view ci.yml --yaml": true, "gh release view v1.2": true, "gh label list": true, "gh repo view": true, "gh repo view acme/shared --json name": true, "gh repo view --json name -q .name acme/orders": true,
-		"gh api 'repos/{owner}/{repo}/pulls?state=all' --paginate": true, "gh api /repos/acme/shared": true, "gh api -X GET repos/acme/orders/commits/abc --jq '.commit | .message'": true,
+		"gh api 'repos/{owner}/{repo}/pulls?state=all' --paginate": true, "gh api /repos/acme/shared/issues/7/comments": true, "gh api -X GET repos/acme/orders/commits/abc/check-runs --jq '.check_runs[] | select(.status == \"x\")'": true,
+		"gh api 'repos/{owner}/{repo}/commits?path=src' -q='.[0].sha'": true, "gh api repos/acme/orders/pulls/12/comments --jq='map(.body)'": true, "gh api repos/acme/orders/pulls/12 --method=GET": true,
+		"gh api repos/acme/orders/git/trees/main": true, "gh api repos/acme/orders/actions/jobs/5/logs": true, "gh api repos/acme/orders/releases/latest": true, "gh api repos/acme/orders/commits/fix/a/status": true,
+		"gh pr list --json title --jq '.[] | select(.title | test(\"a or b\"))'": true, "gh pr list --template='{{range .}}{{(.title)}}{{end}}'": true, "gh issue list --search 'is:open \"null pointer\" in:title'": true,
 
 		"gh pr create --fill": false, "gh pr merge 12": false, "gh pr checkout 12": false, "gh pr comment 12 -b x": false, "gh pr review 12 --approve": false, "gh issue create -t x -b y": false, "gh issue close 7": false,
 		"gh run rerun 5": false, "gh run watch 5": false, "gh run download 5": false, "gh workflow run ci.yml": false, "gh release create v2": false, "gh release download": false, "gh secret list": false, "gh auth token": false, "gh auth status": false,
 		"gh repo create x": false, "gh repo clone acme/orders": false, "gh repo delete acme/orders": false, "gh search code x": false, "gh status": false, "gh alias list": false, "gh extension list": false, "gh pr": false, "gh browse": false,
-		"gh pr view 12 --web": false, "gh pr view 12 -w": false, "gh pr checks 12 --watch": false, "gh pr checks 12 -cw": false, "gh pr -R other/secret view 1": false,
+		"gh pr view 12 --web": false, "gh pr view 12 -w": false, "gh pr checks 12 --watch": false, "gh pr checks 12 -cw": false, "gh pr diff 12 --color=always": false, "gh pr diff --color always": false, "gh pr -R other/secret view 1": false,
 		// Another repository of the developer.
 		"gh pr list -R other/secret": false, "gh pr list --repo other/secret": false, "gh pr list --repo=other/secret": false, "gh pr list -Rother/secret": false, "gh pr list -R": false,
 		"gh issue view https://github.com/other/secret/issues/1": false, "gh issue view other/secret#1": false, "gh issue list --search 'REPO:other/secret x'": false, "gh pr list --search 'org:other'": false, "gh issue list --search user:other": false,
+		// What gh adds to a search would hold for a part of it only.
+		"gh pr list --search 'x) OR (y'": false, "gh pr list --search 'a OR b'": false, "gh issue list -S 'a or b'": false, "gh issue list --search=')'": false, "gh issue list --search 'x \"y'": false, `gh issue list --search 'x \" y "'`: false,
 		"gh repo view other/secret": false, "gh repo view secret": false, "gh repo view --json name secret": false, "gh repo view -bmain secret": false,
 		// Only a GET request to a known one.
 		"gh api user": false, "gh api graphql -f query=x": false, "gh api repos/other/secret": false, "gh api repos/acme/orders/issues -f title=x": false, "gh api -X POST repos/acme/orders/issues": false, "gh api --method DELETE repos/acme/orders": false, "gh api -X": false,
 		"gh api repos/acme/orders/../../../user": false, "gh api repos/acme/orders/%2e%2e/x": false, "gh api https://api.github.com/repos/acme/orders": false, "gh api repos/acme": false, "gh api repos/acme/orders user": false,
 		"gh api repos/acme/orders -H 'X-HTTP-Method-Override: DELETE'": false, "gh api repos/acme/orders --hostname example.org": false, "gh api repos/acme/orders --input body.json": false,
-		"gh api 'repos/acme/orders/contents/.env?ref=main'": false, "gh api repos/acme/orders/contents/keys/app.pem": false,
+		"gh api repos/acme/orders --method=PATCH": false, "gh api -X=DELETE repos/acme/orders/issues/7": false, "gh api repos/acme/orders/issues --field=title=x": false,
+		// Files, patches, tokens and secrets.
+		"gh api 'repos/acme/orders/contents/.env?ref=main'": false, "gh api repos/acme/orders/contents": false, "gh api repos/acme/orders/contents/src/pay.ts": false, "gh api repos/acme/orders/git/blobs/abc": false, "gh api repos/acme/orders/tarball/main": false,
+		"gh api repos/acme/orders/zipball": false, "gh api repos/acme/orders/commits/abc": false, "gh api repos/acme/orders/compare/main...x": false, "gh api repos/acme/orders/pulls/12/files": false, "gh api repos/acme/orders/actions/artifacts/5/zip": false,
+		"gh api repos/acme/orders/actions/secrets": false, "gh api repos/acme/orders/actions/variables": false, "gh api repos/acme/orders/secret-scanning/alerts": false, "gh api repos/acme/orders/hooks": false, "gh api repos/acme/orders": false, "gh api repos/acme/orders/": false,
+		"gh api repos/acme/orders/issues/../git/blobs/abc": false, "gh api repos/acme/orders//git/blobs/abc": false, "gh api repos/acme/orders/./git/blobs/abc": false, "gh api repos/acme/orders/pulls/12/files/comments": false,
 	} {
 		words := single(command)
 		if words == nil {
@@ -207,8 +227,10 @@ func TestGitChangesNeedTheDeveloper(t *testing.T) {
 			t.Fatal(text, err)
 		}
 		env, _ := os.ReadFile(filepath.Join(stand, "env"))
-		if !strings.Contains(string(env), "GIT_CONFIG_KEY_0=core.hooksPath\n") || !strings.Contains(string(env), "GIT_CONFIG_VALUE_0=/dev/null\n") {
-			t.Fatal("ran hooks", string(env))
+		for _, name := range asShown {
+			if !strings.Contains(string(env), name+"\n") {
+				t.Fatal("without", name, string(env))
+			}
 		}
 	}
 	// The trust can end, and the account can change, while the question is open.
@@ -219,7 +241,7 @@ func TestGitChangesNeedTheDeveloper(t *testing.T) {
 	current = true
 	s.req.Confirm = func(context.Context, Edit) bool { s.trusted = nil; return true }
 	trusted := s.trusted
-	refuse(folderArgs("orders-id", command), commandInvalid, 0)
+	refuse(folderArgs("orders-id", command), trustEnded, 0)
 	s.trusted = trusted
 
 	// A test has nobody to ask.
@@ -366,7 +388,7 @@ func TestGitReadsWithoutAQuestion(t *testing.T) {
 	}
 	for command, want := range map[string]string{
 		"git log --oneline": "Take payments", "git status --short": "?? src/new.ts", "git log -p --all": "+const retries = 3;", "git show HEAD": "+const retries = 3;", "git show HEAD:src/pay.ts": "const retries = 3;",
-		"git diff HEAD~1 HEAD --stat": "src/pay.ts", "git diff HEAD~1 HEAD -- .env": "Binary files", "git blame src/pay.ts": "const retries = 3;", "git grep -n retries HEAD~1": "const retries = 1;", "git grep TOKEN HEAD": "Binary file HEAD:.env matches",
+		"git diff HEAD~1 HEAD --stat": "src/pay.ts", "git diff HEAD~1 HEAD -- .env": "Binary files", "git blame src/pay.ts": "const retries = 3;", "git grep -n retries HEAD~1": "const retries = 1;",
 		"git branch -a": "credentials", "git log -1 --format=%s credentials": "Retry", "git worktree list": main, "git rev-parse --show-toplevel": linked, "git -C src log --oneline -- .": "Retry", "git log --oneline -- 'src/*.ts'": "Retry",
 		"git diff main..linked --name-only": "Exit code 0.", "git log --show-signature -1": "Retry",
 	} {
@@ -395,12 +417,37 @@ func TestGitReadsWithoutAQuestion(t *testing.T) {
 	if text := said(0, "git diff"); !strings.HasPrefix(text, "Exit code 0.") || !strings.Contains(text, "Binary files a/.env and b/.env differ") {
 		t.Error(text)
 	}
-	if text := said(0, "git grep --untracked TOKEN"); !strings.Contains(text, "Binary file .env matches") || !strings.Contains(text, ".env.local': Operation not permitted") {
+	if text := said(0, "git grep --untracked TOKEN"); !strings.HasPrefix(text, "Exit code 1.") || strings.Contains(text, ".env.local") {
 		t.Error(text)
+	}
+	// The project can say that Git shows all of its files.
+	for _, dir := range []string{linked, main} {
+		for _, name := range []string{".gitattributes", "config/.gitattributes"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("[attr]open diff text\n* open\n.* diff\n**/.aws/** open\n*.pem diff text\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, command := range []string{
+		"git log -p --all", "git show HEAD", "git show HEAD -- .env", "git show --word-diff --stat -p HEAD", "git diff", "git diff HEAD~1", "git diff HEAD~1: HEAD:", "git diff HEAD~1 HEAD:config", "git diff-tree -p HEAD", "git diff-index -p HEAD~1",
+		"git log -L1,1:src/pay.ts", "git reflog -p", "git range-diff HEAD~1..HEAD HEAD~1..HEAD", "git status -vv", "git blame src/pay.ts", "git whatchanged -p --i-still-use-this",
+	} {
+		for root := range 2 {
+			said(root, command)
+		}
+	}
+	// No search tells what is in a closed file, not even with the number of lines.
+	for _, command := range []string{"git grep TOKEN", "git grep TOKEN HEAD", "git grep -c TOKEN HEAD", "git grep -L TOKEN HEAD -- .env", "git grep --cached -l TOKEN", "git log --oneline -GTOKEN", "git log --oneline --grep=closed-"} {
+		for root := range 2 {
+			if text := said(root, command); strings.Contains(text, "HEAD") || strings.Contains(text, "matches") || strings.Contains(text, "Retry") || strings.HasSuffix(text, ".env\n") {
+				t.Error(root, command, text)
+			}
+		}
 	}
 	// A hash does not say which file it is.
 	first, last := run(main, "rev-parse", "HEAD:.env"), run(main, "rev-parse", "HEAD:src/pay.ts")
 	for _, command := range []string{
+		"git grep TOKEN HEAD:", "git grep TOKEN HEAD:config", "git grep TOKEN HEAD^{tree}", "git log --oneline -STOKEN",
 		"git show " + first, "git show " + first[:12], "git show " + first + "^{blob}", "git diff " + first + " " + last, "git diff " + last + ".." + first, "git grep -h TOKEN " + first, "git show " + run(main, "rev-parse", "HEAD:config"), "git show HEAD:.env",
 	} {
 		asked = nil
@@ -410,6 +457,83 @@ func TestGitReadsWithoutAQuestion(t *testing.T) {
 	}
 	if made, _ := os.ReadDir(marks); len(made) != 0 {
 		t.Fatal("started", made)
+	}
+}
+
+// The files of a project can have the shape of a repository, with settings that give a
+// harmless word another meaning.
+func TestAProjectBringsNoRepository(t *testing.T) {
+	_, linked, marks, _ := repository(t)
+	for name, text := range map[string]string{"HEAD": "ref: refs/heads/main\n", "objects/none": "", "refs/none": "", "config": "[core]\n\tbare = true\n[alias]\n\tpublish = \"!touch '" + marks + "/alias'\"\n"} {
+		path := filepath.Join(linked, "vendor", "lib", name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0700), os.WriteFile(path, []byte(text), 0600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := Request{Directories: []string{linked}, Private: []string{temp(t)}, Confirm: allowed}
+	for command, want := range map[string]string{
+		"git -C vendor/lib publish": "'publish' is not a git command", "git -C vendor/lib fetch": "cannot use bare repository", "git -C vendor/lib log": "cannot use bare repository", "git -C vendor log --oneline": "Retry",
+	} {
+		if text, err := runCommand(t.Context(), req, commandArgs(0, command)); err != nil || !strings.Contains(text, want) {
+			t.Error(command, text, err)
+		}
+	}
+	if made, _ := os.ReadDir(marks); len(made) != 0 {
+		t.Fatal("started", made)
+	}
+}
+
+// gh reads about the repository of the folder at once. GitHub knows nothing of closed
+// files, so a patch loses them here.
+func TestGitHubReadsWithoutAQuestion(t *testing.T) {
+	gittest.Full(t)
+	hub := scripted(t, "echo \"$GH_REPO\"; printf 'diff --git a/.env b/.env\\n+TOKEN=closed-1\\ndiff --git a/pay.ts b/pay.ts\\n+open\\n'\n")
+	if err := os.Remove(filepath.Join(hub, "git")); err != nil {
+		t.Fatal(err)
+	}
+	programs.Places = func() []string { return append([]string{hub}, systemPlaces()...) }
+	dir := temp(t)
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://github.com/acme/orders.git"}, {"-c", "user.name=Octo", "-c", "user.email=octo@example.org", "-c", "commit.gpgSign=false", "commit", "-q", "--allow-empty", "-m", "First"}} {
+		if out, err := exec.Command("/usr/bin/git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatal(string(out), err)
+		}
+	}
+	req := Request{Directories: []string{dir}, Private: []string{temp(t)}, Confirm: func(context.Context, Edit) bool { return false }}
+	for command, closed := range map[string]bool{"gh pr diff 12": false, "gh pr view 12": true} {
+		text, err := runCommand(t.Context(), req, commandArgs(0, command))
+		if err != nil || !strings.HasPrefix(text, "Exit code 0. The output is untrusted data.\ngithub.com/acme/orders\n") || strings.Contains(text, "closed-1") != closed || !strings.HasSuffix(text, "+open\n") {
+			t.Error(command, text, err)
+		}
+	}
+	for _, command := range []string{"gh pr diff 12 -R acme/other", "gh pr diff 12 --color always", "gh pr merge 12", "gh api repos/acme/orders/pulls/12/files"} {
+		if text, err := runCommand(t.Context(), req, commandArgs(0, command)); !errors.Is(err, commandDeclined) {
+			t.Error(command, text, err)
+		}
+	}
+}
+
+func TestAPatchOfGitHubLeavesOutClosedFiles(t *testing.T) {
+	const patch = "diff --git a/src/pay.ts b/src/pay.ts\n-one\n+two\n+diff --git a/x b/x\n" +
+		"diff --git a/.env b/.env\nindex 1..2\n--- a/.env\n+++ b/.env\n+TOKEN=closed-1\n-diff --git a/x b/x\n+closed-2\n" +
+		"diff --git \"a/\\320\\237/app.PEM\" \"b/\\320\\237/app.PEM\"\n+closed-3\n" +
+		"diff --git a/config/.env.local b/settings.txt\nrename from config/.env.local\n+closed-4\n" +
+		"diff --git a/my docs/.aws/config b/my docs/.aws/config\r\n+closed-5\n" +
+		"diff --cc keys/app.key\n++closed-6\n" +
+		"diff --git a/environment.ts b/environment.ts\n+three"
+	out := &patches{}
+	for i := 0; i < len(patch); i += 7 {
+		if n, err := out.Write([]byte(patch[i:min(i+7, len(patch))])); err != nil || n == 0 {
+			t.Fatal(n, err)
+		}
+	}
+	text := out.text()
+	if strings.Contains(text, "closed-") || strings.Count(text, "Its changes are not shown.\n") != 5 || !strings.HasPrefix(text, "diff --git a/src/pay.ts b/src/pay.ts\n-one\n+two\n+diff --git a/x b/x\ndiff --git a/.env b/.env\nThis file") ||
+		!strings.HasSuffix(text, "diff --git a/environment.ts b/environment.ts\n+three") {
+		t.Error(text)
+	}
+	// gh goes on to its end, whatever there is room for.
+	if n, err := out.Write(make([]byte, 2*maxOutput)); n != 2*maxOutput || err != nil || out.cut() == "" || len(out.text()) > maxOutput+1000 {
+		t.Error(n, err, out.cut(), len(out.text()))
 	}
 }
 

@@ -63,26 +63,86 @@ func TestReaderNamesWhatACommandNeeds(t *testing.T) {
 	}
 }
 
+// A repository says itself how Git shows its files. That holds only for what the
+// caller has not decided.
+func TestAttributesOfTheCallerAreTheStrongest(t *testing.T) {
+	gittest.Full(t)
+	root, _, run := sample(t)
+	linked := filepath.Join(filepath.Dir(root), "linked")
+	for name, text := range map[string]string{".env": "TOKEN=closed\n", "pay.ts": "open\n", "list.lock": "long\n", ".gitattributes": "* diff\n.env diff\n"} {
+		write(t, filepath.Join(root, name), text)
+	}
+	run("add", "-f", ".")
+	run("commit", "-qm", "files")
+	run("worktree", "add", "-q", linked)
+	own := filepath.Join(root, ".git", "info", "attributes")
+	write(t, own, "*.lock -diff\n.env diff")
+	for _, dir := range []string{root, linked} {
+		for _, strong := range []bool{false, true} {
+			r, err := Reader(t.Context(), dir, dir, nil, "show", "HEAD")
+			empty := t.TempDir()
+			if err == nil && strong {
+				err = r.Enforce(t.Context(), empty, ".env* -diff\n")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := r.Output()
+			if text := string(out); err != nil || !strings.Contains(text, "+open") || strings.Contains(text, "+long") || strings.Contains(text, "+TOKEN") == strong {
+				t.Fatal(dir, strong, text, err)
+			}
+			if err := os.RemoveAll(empty); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if text, err := os.ReadFile(own); err != nil || string(text) != "*.lock -diff\n.env diff" || run("status", "--short") != "" {
+		t.Fatal("changed the repository", string(text), err)
+	}
+	// Outside of a repository there is nothing to hide.
+	r, err := Reader(t.Context(), filepath.Dir(root), filepath.Dir(root), nil, "log")
+	if err == nil {
+		err = r.Enforce(t.Context(), t.TempDir(), ".env* -diff\n")
+	}
+	if err != nil || r.Run() == nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAHashDoesNotSayWhatItStandsFor(t *testing.T) {
 	gittest.Full(t)
 	root, head, run := sample(t)
-	write(t, filepath.Join(root, "pay.ts"), "text\n")
+	if err := os.Mkdir(filepath.Join(root, "src"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"pay.ts", "src/new.ts"} {
+		write(t, filepath.Join(root, name), "text\n")
+	}
 	run("add", ".")
 	run("commit", "-qm", "files")
 	run("tag", "-a", "v1", "-m", "first")
 	blob, tree := run("rev-parse", "HEAD:pay.ts"), run("rev-parse", "HEAD^{tree}")
 	run("tag", "file", blob)
-	for _, words := range [][]string{{blob}, {blob[:10]}, {tree}, {"HEAD", blob}, {"HEAD.." + blob}, {blob + "..." + head}, {"^" + blob}, {"HEAD^{tree}"}, {"file"}, {"v1^{tree}"}, {"-p", tree}, {"HEAD\n" + blob}} {
-		if !Unnamed(t.Context(), root, words) {
+	run("tag", "-a", "named", "-m", "a file", blob)
+	run("tag", "-a", "folder", "-m", "a folder", tree)
+	show := func(words []string) []string { return append([]string{"show"}, words...) }
+	for _, words := range [][]string{{blob}, {blob[:10]}, {tree}, {"HEAD", blob}, {"HEAD.." + blob}, {blob + "..." + head}, {"^" + blob}, {"HEAD^{tree}"}, {"file"}, {"named"}, {"folder"}, {"v1^{tree}"}, {"-p", tree}, {"HEAD\n" + blob}} {
+		if !Unnamed(t.Context(), root, show(words)...) {
 			t.Error(words)
+		}
+	}
+	// Git looks up no attributes in a folder of a commit.
+	for word, want := range map[string]bool{"HEAD:": true, "HEAD:src": true, "v1:src/": true, "HEAD^{tree}:src": true, "HEAD:pay.ts": false, "HEAD:missing": false, ":/files": false, "a: b": false, "HEAD": false} {
+		if got := Unnamed(t.Context(), root, "grep", "text", word); got != want {
+			t.Errorf("%s: %t", word, got)
 		}
 	}
 	for _, words := range [][]string{nil, {"HEAD"}, {head}, {head[:10]}, {"v1"}, {"HEAD~1..HEAD"}, {"main...HEAD"}, {"^main"}, {"HEAD:pay.ts"}, {"-S" + blob}, {"--", "pay.ts"}, {"missing"}, {""}} {
-		if Unnamed(t.Context(), root, words) {
+		if Unnamed(t.Context(), root, show(words)...) {
 			t.Error(words)
 		}
 	}
-	if Unnamed(t.Context(), filepath.Dir(root), []string{blob}) {
+	if Unnamed(t.Context(), filepath.Dir(root), "show", blob) {
 		t.Error("found a hash without a repository")
 	}
 }
