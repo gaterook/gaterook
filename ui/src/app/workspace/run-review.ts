@@ -9,6 +9,7 @@ import {
   effect,
   inject,
   input,
+  linkedSignal,
   output,
   signal,
   viewChild,
@@ -96,13 +97,21 @@ function open(repos: readonly RepoChanges[]) {
 function away(repos: readonly RepoChanges[]) {
   return repos.some((r) => r.removed);
 }
-/** Why the open pull request of a finished run differs from it, and whether a push helps. */
-function lag(run: Run, repo: RepoChanges | undefined, pull: Pull | undefined) {
+/** Why the open pull request of a finished run differs from it, and what GateRook can do next. */
+function lag(
+  run: Run,
+  repo: RepoChanges | undefined,
+  pull: Pull | undefined,
+): { readonly why: string; readonly next?: 'commit' | 'push' } | undefined {
   if (!repo || repo.removed || pull?.state !== 'open' || !finished(run)) return undefined;
-  if (repo.dirty)
-    return {
-      why: 'This run has changes that are not committed. Commit them in its worktree, then push them to this PR.',
-    };
+  if (repo.dirty) {
+    const why = 'This run has changes that are not committed. ';
+    if (repo.truncated)
+      return {
+        why: why + 'They are too large to check here, so commit and push them in your Git client.',
+      };
+    return { why: why + 'Commit them first, then push them to this PR.', next: 'commit' };
+  }
   if (repo.head === pull.headSHA) return undefined;
   if (pull.ahead)
     return {
@@ -115,7 +124,7 @@ function lag(run: Run, repo: RepoChanges | undefined, pull: Pull | undefined) {
     };
   if (!pull.pushable)
     return { why: why + 'Without a sign-in in the GitHub CLI, push the branch yourself.' };
-  return { why: why + 'Push them to update this PR.', push: true };
+  return { why: why + 'Push them to update this PR.', next: 'push' };
 }
 /** Whether a merge is left: the branch that the run started from does not have the work yet. */
 function apart(repo: RepoChanges) {
@@ -312,9 +321,9 @@ export class RunChanges {
     if (!finished(this.run())) return 'Change this PR on GitHub.';
     return '';
   }
-  /** Whether GateRook can push the new commits of a repository to its open pull request. */
-  protected pushes(repo: RepoChanges, pull: Pull) {
-    return !!lag(this.run(), repo, pull)?.push;
+  /** What GateRook can do next so that an open pull request gets the newest work. */
+  protected next(repo: RepoChanges, pull: Pull) {
+    return lag(this.run(), repo, pull)?.next;
   }
   protected choose(key: string, value: string) {
     const mode = pullModes.find(([id]) => id === value)?.[0];
@@ -528,6 +537,21 @@ export class RunDialogs {
     const repo = this.repos().find((r) => r.id === this.folder());
     return this.step().kind === 'view' ? lag(this.run(), repo, this.pull()) : undefined;
   });
+  /**
+   * The changes that the window of a pull request asks to commit. They stay the ones that it began
+   * with, so that later ones are not committed before the person has looked at them.
+   */
+  protected readonly asked = linkedSignal<
+    { readonly step: ReviewStep; readonly repo?: RepoChanges },
+    RepoChanges | undefined
+  >({
+    source: () => ({
+      step: this.step(),
+      repo: this.behind()?.next === 'commit' ? this.shown()[0] : undefined,
+    }),
+    computation: ({ step, repo }, before) =>
+      repo && before?.source.step === step ? (before.value ?? repo) : repo,
+  });
   /** Whether a window waits for a decision about the changes that it opened with. */
   readonly deciding = computed(() => this.dialog().isOpen() && this.step().kind !== 'view');
   protected readonly environment = computed(() => {
@@ -581,9 +605,10 @@ export class RunDialogs {
         const pull = this.pull();
         if (!pull) return { title: 'Pull request' };
         const name = pull.scope.split('/').at(-1);
+        const next = this.behind()?.next;
         return {
           title: `${name} #${pull.number} · ${pullLook(pull).label}`,
-          confirm: this.behind()?.push ? 'Push new commits' : undefined,
+          confirm: next && { commit: 'Commit changes', push: 'Push new commits' }[next],
         };
       }
       case 'check': {
@@ -600,7 +625,7 @@ export class RunDialogs {
   protected readonly blocked = computed(() => {
     const { kind } = this.step();
     if (this.busy()) return true;
-    if (kind === 'manual') return !this.message().trim();
+    if (kind === 'manual' || this.asked()) return !this.message().trim();
     if (kind !== 'merge' && kind !== 'pull') return false;
     return !this.chosen().length || (this.uncommitted().length > 0 && !this.message().trim());
   });
@@ -703,11 +728,14 @@ export class RunDialogs {
         if (folder && mode === 'manual' && shown()) this.open({ kind: 'manual', folder });
       } else if (step.kind === 'view') {
         const [repo] = this.shown();
-        const pushed = pushedPull(await this.reviews.update(run, repo), repo);
-        // The window stays and shows the new commit.
+        const asked = this.asked();
+        const done = asked
+          ? await this.record(run, asked)
+          : pushedPull(await this.reviews.update(run, repo), repo);
+        // The window stays and shows the new commit, before it goes to GitHub and after.
         finished = false;
-        if (shown()) news = pushed;
-        else this.toasts.report(pushed);
+        if (shown()) news = done;
+        else this.toasts.report(done);
       } else news = await this.publish(run, step.kind === 'manual');
       if (finished && shown()) this.close();
       if (news) this.announcer.announce(news);
@@ -719,6 +747,17 @@ export class RunDialogs {
       this.work(run.id, false);
       if (!this.destroyRef.destroyed) this.changed.emit();
     }
+  }
+  /** Commits what an open pull request does not have yet. The person pushes it in the next step. */
+  private async record(run: Run, repo: RepoChanges) {
+    try {
+      await this.reviews.commit(run, [repo], this.message());
+    } catch (e) {
+      // The changes can be different by now. The person finds them behind the window.
+      await this.reviews.refresh(run);
+      throw e;
+    }
+    return `Committed the changes in ${repo.name}`;
   }
   private work(id: string, on: boolean) {
     this.working.update((all) => {
