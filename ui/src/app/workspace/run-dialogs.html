@@ -238,11 +238,20 @@
                 <dt class="gw-kv__key">Commit</dt>
                 <dd class="gw-kv__value">{{ pr.headSHA.slice(0, 12) }}</dd>
               </div>
+              @if (behind()?.push) {
+                <div class="gw-kv__row">
+                  <dt class="gw-kv__key">New commit</dt>
+                  <dd class="gw-kv__value">{{ shown()[0].head.slice(0, 12) }}</dd>
+                </div>
+              }
               <div class="gw-kv__row">
                 <dt class="gw-kv__key">Base</dt>
                 <dd class="gw-kv__value gw-wrap-anywhere">{{ pr.base }}</dd>
               </div>
             </dl>
+            @if (behind(); as behind) {
+              <p class="gw-text-caption gw-fg-muted">{{ behind.why }}</p>
+            }
           }
         }
         @case ('check') {
@@ -297,7 +306,7 @@
       [attr.autofocus]="kind === 'manual' ? null : ''"
       (click)="close()"
     >
-      {{ frame.confirm ? 'Cancel' : 'Close' }}
+      {{ frame.confirm && kind !== 'view' ? 'Cancel' : 'Close' }}
     </button>
     @if (frame.confirm; as label) {
       <button

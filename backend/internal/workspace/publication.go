@@ -68,6 +68,8 @@ func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, err
 	var p struct {
 		ID, Folder, Digest, Title, Body, Preview string
 		Draft                                    bool
+		// Update is about the pull request that the run already has, and about no other.
+		Update bool
 		// Push repeats that the person agreed to send the commit.
 		Push bool
 	}
@@ -106,6 +108,12 @@ func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, err
 		if commit := git.Fetched(ctx, g.Root, row.Base); commit != "" {
 			target.Before = append(target.Before, commit)
 		}
+		if p.Update {
+			// The page cannot choose the number. It comes from the run's own record.
+			if target.Number = row.Pull; target.Number <= 0 {
+				return nil, denied
+			}
+		}
 		v, e := trackers.PreviewPull(ctx, bindings, target, from)
 		if e != nil {
 			return nil, e
@@ -126,7 +134,11 @@ func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, err
 		return map[string]any{"preview": id, "pull": v}, nil
 	}
 	plan := s.pending
-	if method != "pull.create" || plan.ID == "" || plan.ID != p.Preview || plan.Run != r.ID || plan.Folder != row.ID || plan.Digest != p.Digest || plan.BindingRevision != rev || plan.RunRevision != r.Revision || plan.Target.Scope != scope || plan.Target.HeadSHA != row.Head || plan.Target.Base != row.Base || plan.Target.Head != row.Branch || time.Now().After(plan.Expiry) {
+	if method != "pull.create" || plan.ID == "" || plan.ID != p.Preview || plan.Run != r.ID || plan.Folder != row.ID || plan.Digest != p.Digest || plan.BindingRevision != rev || plan.RunRevision != r.Revision || plan.Target.Scope != scope || plan.Target.HeadSHA != row.Head || plan.Target.Head != row.Branch || time.Now().After(plan.Expiry) {
+		return nil, stale
+	}
+	// An open pull request has the base that GitHub names.
+	if plan.Target.Number == 0 && plan.Target.Base != row.Base {
 		return nil, stale
 	}
 	fresh, _, err := s.read()
@@ -233,6 +245,10 @@ func (s *Service) openedPull(ctx context.Context, method string, raw []byte) (an
 	}
 	if now, err := s.DB.Get("bindings", &bindings); reading && (err != nil || now != rev) {
 		return nil, stale
+	}
+	if reading && pull.State == "open" {
+		// Somebody can have pushed to the branch, or updated it from its base on GitHub.
+		pull.Ahead = git.Lacks(ctx, g.Directory, pull.HeadSHA)
 	}
 	return pull, nil
 }

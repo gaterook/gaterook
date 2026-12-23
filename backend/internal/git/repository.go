@@ -312,6 +312,14 @@ func Holds(ctx context.Context, root, tip, commit string) bool {
 	return err == nil
 }
 
+// Lacks tells whether the newest work of a checkout does not continue a commit.
+// The repository may never have seen that commit. A folder that cannot be read
+// tells nothing, so it lacks nothing.
+func Lacks(ctx context.Context, root, commit string) bool {
+	head, err := command(ctx, root, "rev-parse", "--verify", "HEAD^{commit}")
+	return err == nil && !Holds(ctx, root, strings.TrimSpace(head), commit)
+}
+
 // Fork returns the newest commit that two histories have in common.
 func Fork(ctx context.Context, root, one, two string) (string, error) {
 	if !object.MatchString(one) || !object.MatchString(two) {

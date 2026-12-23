@@ -631,6 +631,8 @@ export class Workspace {
     if (this.run) {
       void this.reviews.readPulls(this.run, 30_000);
       void this.reviews.readOrigins(this.run);
+      // A window that is open keeps the changes that the person decides about.
+      if (!this.dialogs()?.deciding()) void this.reviews.refresh(this.run);
     }
     this.renewUsage();
   }

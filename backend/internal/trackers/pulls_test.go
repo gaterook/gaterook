@@ -64,7 +64,7 @@ func (f *pullFixture) serve(r *http.Request) (*http.Response, error) {
 	if f.wrongRepo {
 		repo = 8
 	}
-	pull := fmt.Sprintf(`{"number":15,"state":"open","html_url":"https://invalid.example","title":"Improve lookup","body":"Reviewed details","draft":%t,"user":{"id":5},"head":{"ref":"work/issue","sha":"%s","repo":{"id":%d,"full_name":"example/app"}},"base":{"ref":"main","sha":"%s","repo":{"id":3,"full_name":"example/app"}}}`, !f.wrongMode, f.target.HeadSHA, repo, f.remoteBase)
+	pull := fmt.Sprintf(`{"number":15,"node_id":"PR_1","state":"open","merged":false,"html_url":"https://invalid.example","title":"Improve lookup","body":"Reviewed details","draft":%t,"user":{"id":5},"head":{"ref":"work/issue","sha":"%s","repo":{"id":%d,"full_name":"example/app"}},"base":{"ref":"main","sha":"%s","repo":{"id":3,"full_name":"example/app"}}}`, !f.wrongMode, f.remoteHead, repo, f.remoteBase)
 	switch r.Method + " " + r.URL.Path {
 	case "GET /user":
 		return ok(`{"id":5,"login":"developer"}`)
@@ -177,6 +177,27 @@ func TestPullRejectsUnknownBranchesAndStaleAuthority(t *testing.T) {
 	f.bindings = nil
 	if _, e = f.run(preview.PullTarget, true); e != denied || f.posted != 0 {
 		t.Fatal("disconnected account accepted")
+	}
+}
+
+// Only the GitHub CLI signs Git in. With an account of the settings the person
+// brings new commits to a pull request, and GateRook finds them there.
+func TestTheSettingsCannotUpdateAPull(t *testing.T) {
+	f := testPull(t)
+	older := strings.Repeat("c", 40)
+	f.existing, f.remoteHead, f.from.history, f.target.Number = true, older, []string{older}, 15
+	if _, e := f.run(f.target, false); e != stale {
+		t.Fatal(e)
+	}
+	f.remoteHead = f.target.HeadSHA
+	found, e := f.run(f.target, false)
+	if e != nil || found.Number != 15 || found.Push || found.Pushable || found.HeadSHA != f.target.HeadSHA {
+		t.Fatal(found, e)
+	}
+	target := found.PullTarget
+	target.HeadSHA, target.Push, f.remoteHead = strings.Repeat("e", 40), true, older
+	if _, e := f.run(target, true); e != stale || len(f.from.accounts) != 0 || f.posted != 0 {
+		t.Fatal(e, f.from.accounts, f.posted)
 	}
 }
 
@@ -320,7 +341,7 @@ func TestReadOpenedPull(t *testing.T) {
 			if err != nil || p.State != test.state || p.Method != test.method || p.Draft != f.draft || p.HeadSHA != f.headSHA || p.Base != f.base {
 				t.Fatal(p, err)
 			}
-			if p.Number != 15 || p.URL != "https://github.com/example/app/pull/15" || p.Account != "developer" || p.Scope != "example/app" || p.Title != "Improve lookup" {
+			if p.Number != 15 || p.URL != "https://github.com/example/app/pull/15" || p.Account != "developer" || p.Scope != "example/app" || p.Title != "Improve lookup" || p.Pushable {
 				t.Fatal(p)
 			}
 			if len(f.writes()) != 0 {

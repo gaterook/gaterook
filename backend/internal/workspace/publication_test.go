@@ -40,7 +40,9 @@ on() { "$git" --git-dir="$bare" "$@" 2>/dev/null; }
 say() { printf 'HTTP/2.0 200 OK\r\n\r\n%s' "$1"; exit; }
 none() { printf 'HTTP/2.0 404 Not Found\r\n\r\n{}'; exit 1; }
 side() { printf '{"ref":"%s","sha":"%s","repo":{"id":3,"full_name":"example/app"}}' "$1" "$(on rev-parse "refs/heads/$1")"; }
-opened() { printf '{"number":15,"state":"open","title":"Work","body":"","draft":false,"user":{"id":5},"head":%s,"base":%s}' "$(side update/safe123)" "$(side main)"; }
+state=open base=main
+[ ! -e "$bare/changed" ] || . "$bare/changed"
+opened() { printf '{"number":15,"node_id":"PR_1","state":"%s","merged":false,"title":"Work","body":"","draft":false,"user":{"id":5},"head":%s,"base":%s}' "$state" "$(side update/safe123)" "$(side "$base")"; }
 case "$method $path" in
 "GET /user") say '{"id":5,"login":"'"$login"'"}';;
 "GET /repos/example/app") say '{"id":3,"full_name":"example/app","permissions":{"push":true}}';;
@@ -52,7 +54,7 @@ case "$method $path" in
   pair=${path#*/compare/}
   sha=$(on merge-base "${pair%...*}" "${pair#*...}") || none
   say '{"merge_base_commit":{"sha":"'"$sha"'"}}';;
-"GET /repos/example/app/pulls") [ -e "$bare/opened" ] && say "[$(opened)]"; say '[]';;
+"GET /repos/example/app/pulls") [ -e "$bare/opened" ] && [ "$state $base" = 'open main' ] && say "[$(opened)]"; say '[]';;
 "POST /repos/example/app/pulls") cat > "$bare/opened"; say "$(opened)";;
 "GET /repos/example/app/pulls/15") say "$(opened)";;
 esac
@@ -101,6 +103,29 @@ func (p *published) preview() (string, trackers.PullPreview, error) {
 		return "", trackers.PullPreview{}, err
 	}
 	return v.(map[string]any)["preview"].(string), v.(map[string]any)["pull"].(trackers.PullPreview), nil
+}
+
+// update previews later work for the pull request that the run already has.
+func (p *published) update() (string, trackers.PullPreview, error) {
+	p.T.Helper()
+	v, err := p.act("pull.preview", map[string]any{"update": true})
+	if err != nil {
+		return "", trackers.PullPreview{}, err
+	}
+	return v.(map[string]any)["preview"].(string), v.(map[string]any)["pull"].(trackers.PullPreview), nil
+}
+
+// commit adds work to the run, as a later turn and a review do.
+func (p *published) commit(title string) string {
+	p.T.Helper()
+	worktree := p.run.directories()[0]
+	if err := os.WriteFile(filepath.Join(worktree, "work"), []byte(title), 0600); err != nil {
+		p.T.Fatal(err)
+	}
+	if _, err := p.act("review.commit", map[string]any{"title": title}); err != nil {
+		p.T.Fatal(err)
+	}
+	return p.Git(worktree, "rev-parse", "HEAD")
 }
 
 func (p *published) create(preview string, push bool) (any, error) {
@@ -164,6 +189,119 @@ func TestAPullRequestPushesTheReviewedBranch(t *testing.T) {
 	}
 	if v, err = p.create(id, true); err != nil || v.(trackers.PullPreview).Number != 15 || !strings.HasSuffix(p.remote(), " "+p.Git(worktree, "rev-parse", "HEAD")) {
 		t.Fatal(v, err, p.remote())
+	}
+}
+
+func TestLaterWorkGoesToThePullOfTheRun(t *testing.T) {
+	p := publishedRun(t)
+	first := p.Git(p.run.directories()[0], "rev-parse", "HEAD")
+	base := p.remote()
+	// Without a pull request there is nothing to update, and none is opened instead.
+	if _, _, err := p.update(); err != denied || p.remote() != base {
+		t.Fatal(err, p.remote())
+	}
+	id, _, err := p.preview()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.create(id, true); err != nil {
+		t.Fatal(err)
+	}
+	has := func(name, head string) {
+		t.Helper()
+		if got := p.remote(); got != base+"\nupdate/safe123 "+head {
+			t.Fatal(name, got)
+		}
+	}
+	has("the first push", first)
+	send := func(name, onto, head string) {
+		t.Helper()
+		id, plan, err := p.update()
+		if err != nil || !plan.Push || !plan.Pushable || plan.Number != 15 || plan.Base != onto || plan.HeadSHA != head || plan.Earlier != 0 {
+			t.Fatal(name, plan, err)
+		}
+		if _, err := p.create(id, false); err != denied {
+			t.Fatal(name, "pushed without a question", err)
+		}
+		v, err := p.create(id, true)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if pull := v.(trackers.PullPreview); pull.Number != 15 || pull.HeadSHA != head || pull.Push || pull.State != "open" {
+			t.Fatal(name, pull)
+		}
+		has(name, head)
+	}
+	ahead := func(name string, want bool) {
+		t.Helper()
+		v, err := p.s.Handle(t.Context(), "pull.read", encodeRun(t, map[string]any{"id": p.run.ID, "folder": "one"}))
+		if err != nil || v.(trackers.PullPreview).Ahead != want {
+			t.Fatal(name, v, err)
+		}
+	}
+	ahead("the first push", false)
+	second := p.commit("second")
+	ahead("a commit that is only here", false)
+	send("later work", "main", second)
+	// GitHub merged the base into the branch, so the run has nothing to send until it has that too.
+	merged := p.Git(p.bare, "commit-tree", second+"^{tree}", "-p", second, "-p", "main", "-m", "theirs")
+	p.Git(p.bare, "update-ref", "refs/heads/update/safe123", merged)
+	ahead("a commit that is only on GitHub", true)
+	if _, _, err := p.update(); err != git.Diverged {
+		t.Fatal(err)
+	}
+	p.commit("beside it")
+	ahead("commits on both sides", true)
+	worktree := p.run.directories()[0]
+	p.Git(worktree, "fetch", "--quiet", p.bare, "update/safe123")
+	p.Git(worktree, "reset", "--quiet", "--hard", "HEAD~1")
+	p.Git(worktree, "merge", "--quiet", "--ff-only", "FETCH_HEAD")
+	ahead("the run has it now", false)
+	second = merged
+	// GitHub has everything, so nothing is left to ask.
+	if _, plan, err := p.update(); err != nil || plan.Push || plan.HeadSHA != second {
+		t.Fatal(plan, err)
+	}
+	says := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(p.bare, "changed"), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Somebody gave the pull request another base on GitHub.
+	p.Git(p.bare, "branch", "develop", "main")
+	base = strings.TrimSuffix(p.remote(), "\nupdate/safe123 "+second)
+	says("base=develop\n")
+	third := p.commit("third")
+	send("another base", "develop", third)
+	// A file that is not committed stays here, and so does the commit under it.
+	fourth := p.commit("fourth")
+	loose := filepath.Join(worktree, "loose")
+	if err := os.WriteFile(loose, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := p.update(); err != stale {
+		t.Fatal(err)
+	}
+	if err := os.Remove(loose); err != nil {
+		t.Fatal(err)
+	}
+	// Nor does a pull request that was closed get more, not even with an earlier consent.
+	id, plan, err := p.update()
+	if err != nil || plan.HeadSHA != fourth {
+		t.Fatal(plan, err)
+	}
+	says("state=closed\n")
+	if _, err := p.create(id, true); err == nil || err.Error() != "CONFLICT" {
+		t.Fatal(err)
+	}
+	if _, _, err := p.update(); err == nil || err.Error() != "CONFLICT" {
+		t.Fatal(err)
+	}
+	has("closed", third)
+	// The work can still have a new one, which is another question.
+	if _, plan, err := p.preview(); err != nil || plan.Number != 0 || !plan.Push || plan.Base != "main" {
+		t.Fatal(plan, err)
 	}
 }
 

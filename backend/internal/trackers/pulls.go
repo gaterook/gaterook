@@ -28,7 +28,8 @@ type PullTarget struct {
 	Title     string `json:"title"`
 	Body      string `json:"body"`
 	Draft     bool   `json:"draft"`
-	// Number names the open pull request that the branch already has.
+	// Number names the open pull request that the branch already has. A target that
+	// comes with one is about this pull request alone, and about its base on GitHub.
 	Number int `json:"number"`
 	// Push says that GitHub does not have the reviewed commit on this branch yet.
 	// A confirmed publication sends it first.
@@ -51,6 +52,12 @@ type PullPreview struct {
 	Shared string `json:"-"`
 	// Earlier counts the commits before the reviewed ones that its base does not have.
 	Earlier int `json:"earlier,omitempty"`
+	// Pushable says that the account comes from the GitHub CLI, which signs Git in.
+	// With an account of the settings the person pushes the branch.
+	Pushable bool `json:"pushable,omitempty"`
+	// Ahead says that GitHub has commits that the run does not have. The workspace
+	// compares them with the checkout when it reads an open pull request.
+	Ahead bool `json:"ahead,omitempty"`
 }
 
 // Source is the checkout that has the reviewed commit.
@@ -211,6 +218,28 @@ func (c *client) shared(base string, commits ...string) (string, error) {
 	return "", err
 }
 
+// branchPull returns the open pull request of the branch, and an empty one when it
+// has none. A target with a number gets that pull request or an error.
+func (c *client) branchPull(t PullTarget, path string) (p pullResponse, err error) {
+	if t.Number > 0 {
+		if p, err = c.openedPull(PullRef{Scope: t.Scope, Head: t.Head, Number: t.Number}); err == nil && p.State != "open" {
+			err = conflict
+		}
+		return p, err
+	}
+	var list []pullResponse
+	if err = c.call("GET", path, nil, &list); err != nil {
+		return p, err
+	}
+	if list == nil || len(list) > 1 {
+		return p, conflict
+	}
+	if len(list) == 1 {
+		p = list[0]
+	}
+	return p, nil
+}
+
 // send pushes the reviewed commit. Where Git got no answer, GitHub's own record
 // says whether the commit arrived.
 func (c *client) send(t PullTarget, from Source, cli *github.CLI) error {
@@ -228,12 +257,14 @@ func (c *client) send(t PullTarget, from Source, cli *github.CLI) error {
 }
 
 func (c *client) pull(bindings []Binding, t PullTarget, from Source, create bool) (PullPreview, error) {
-	if !validScope("github", t.Scope) || !safeBranch(t.Head) || !safeBranch(t.Base) || t.Head == t.Base ||
+	// A pull request that is open already keeps the text that it has on GitHub.
+	worded := t.Number > 0 || (!create || strings.TrimSpace(t.Title) != "") &&
+		utf8.RuneCountInString(t.Title) <= 256 && !strings.ContainsAny(t.Title, "\r\n\x00") &&
+		utf8.RuneCountInString(t.Body) <= 32000 && !strings.ContainsRune(t.Body, 0)
+	if !worded || !validScope("github", t.Scope) || !safeBranch(t.Head) || !safeBranch(t.Base) || t.Head == t.Base ||
 		!oid.MatchString(t.HeadSHA) || (create || t.BaseSHA != "") && !oid.MatchString(t.BaseSHA) ||
 		slices.ContainsFunc(t.Before, func(sha string) bool { return !oid.MatchString(sha) }) ||
-		create && (t.BindingID == "" || strings.TrimSpace(t.Title) == "") ||
-		utf8.RuneCountInString(t.Title) > 256 || strings.ContainsAny(t.Title, "\r\n\x00") ||
-		utf8.RuneCountInString(t.Body) > 32000 || strings.ContainsRune(t.Body, 0) {
+		create && t.BindingID == "" {
 		return PullPreview{}, invalid
 	}
 	t.Scope = strings.ToLower(t.Scope)
@@ -241,24 +272,26 @@ func (c *client) pull(bindings []Binding, t PullTarget, from Source, create bool
 	owner, _, _ := strings.Cut(t.Scope, "/")
 	params := url.Values{"state": {"open"}, "head": {owner + ":" + t.Head}, "base": {t.Base}, "per_page": {"2"}}
 	opened, refs := path+"?"+params.Encode(), []string{refPath(t.Scope, t.Base), refPath(t.Scope, t.Head)}
+	if t.Number > 0 {
+		opened = path + "/" + strconv.Itoa(t.Number)
+	}
 	if err := c.selectRepository(bindings, t.Scope, t.BindingID, append(refs, opened)...); err != nil {
 		return PullPreview{}, err
 	}
 	t.BindingID = c.ID
-	var existing []pullResponse
-	if err := c.call("GET", opened, nil, &existing); err != nil {
+	p, err := c.branchPull(t, opened)
+	if err != nil {
 		return PullPreview{}, err
 	}
-	if existing == nil || len(existing) > 1 {
-		return PullPreview{}, conflict
+	if t.Number > 0 && !create {
+		// Its base can have changed on GitHub since the run opened it.
+		t.Base = p.Base.Ref
 	}
 	head, err := c.refs(&t)
 	if err != nil {
 		return PullPreview{}, err
 	}
-	var p pullResponse
-	if len(existing) == 1 {
-		p = existing[0]
+	if p.Number > 0 {
 		// Until a push the pull request still has the older commit.
 		was := t
 		was.HeadSHA = head
@@ -268,16 +301,16 @@ func (c *client) pull(bindings []Binding, t PullTarget, from Source, create bool
 	}
 	push, planned := head != t.HeadSHA, t
 	t.Number, t.Push = p.Number, false
-	result := PullPreview{PullTarget: t, Account: c.Account.Account}
+	// Only the GitHub CLI can sign Git in. With an account of the settings the
+	// person pushes the branch.
+	cli, _ := c.transport.(*github.CLI)
+	result := PullPreview{PullTarget: t, Account: c.Account.Account, Pushable: cli != nil}
 	show := func(p pullResponse) PullPreview {
 		result.Title, result.Body, result.Draft = p.Title, p.Body, *p.Draft
 		result.Number, result.URL, result.State = p.Number, c.pullURL(p.Number), "open"
 		return result
 	}
 	if push {
-		// Only the GitHub CLI can sign Git in. With an account of the settings the
-		// person pushes the branch.
-		cli, _ := c.transport.(*github.CLI)
 		switch {
 		case head != "" && !from.Holds(c.ctx, head):
 			return PullPreview{}, git.Diverged
@@ -316,6 +349,10 @@ func (c *client) pull(bindings []Binding, t PullTarget, from Source, create bool
 			show(p)
 		}
 		return result, nil
+	}
+	if planned.Number > 0 {
+		// GitHub got the commit in another way, so nothing is left to send.
+		return show(p), nil
 	}
 	posted := p.Number == 0
 	if posted {
@@ -391,9 +428,10 @@ func (c *client) shown(p pullResponse) PullPreview {
 	if *p.Merged {
 		state = "merged"
 	}
+	_, cli := c.transport.(*github.CLI)
 	return PullPreview{
 		PullTarget: PullTarget{BindingID: c.ID, Scope: c.scope, Head: p.Head.Ref, HeadSHA: p.Head.SHA, Base: p.Base.Ref, BaseSHA: p.Base.SHA, Title: p.Title, Body: p.Body, Draft: *p.Draft, Number: p.Number},
-		Account:    c.Account.Account, URL: c.pullURL(p.Number), State: state, Method: c.mergeMethod,
+		Account:    c.Account.Account, URL: c.pullURL(p.Number), State: state, Method: c.mergeMethod, Pushable: cli,
 	}
 }
 

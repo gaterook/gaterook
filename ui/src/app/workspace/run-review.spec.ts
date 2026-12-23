@@ -57,6 +57,10 @@ const pull: Pull = {
   base: 'main',
 };
 
+/** The run went on after its pull request was opened, and the GitHub CLI can push. */
+const newer = { head: 'fe12dc34ba56' };
+const waiting: Pull = { ...pull, pushable: true };
+
 /** Stands in for the store: the components only show it and call its actions. */
 class Reviews {
   readonly rows = signal<readonly RepoChanges[]>([]);
@@ -92,6 +96,11 @@ class Reviews {
       draft,
     }),
   );
+  readonly update = vi.fn(async (_run: Run, { id, head }: RepoChanges): Promise<Pull> => {
+    const updated = { ...this.open()[id], headSHA: head };
+    this.open.update((all) => ({ ...all, [id]: updated }));
+    return updated;
+  });
   readonly readPulls = vi.fn(async (..._args: unknown[]) => undefined);
   readonly changePull = vi.fn(async (..._args: unknown[]) => undefined);
   readonly check = vi.fn(async (..._args: unknown[]) => undefined);
@@ -373,8 +382,8 @@ describe('Finished run', () => {
       ['the agent asks', { status: 'Needs you' }, {}, 'Answer the agent first'],
       ['the agent works', { status: 'Running' }, {}, 'when the agent finishes'],
       ['the run was stopped', { status: 'Stopped' }, {}, 'Change this PR on GitHub.'],
-      ['there is newer work', {}, { head: 'another' }, 'has changed since this PR'],
-      ['a file changed', {}, { dirty: true }, 'has changed since this PR'],
+      ['there is newer work', {}, { head: 'another' }, 'push the branch yourself.'],
+      ['a file changed', {}, { dirty: true }, 'Commit them in its worktree, then push them'],
       ['the repository left', {}, { removed: true }, 'back to the run to change this PR'],
     ])('leaves an open pull request alone when %s', (_when, over, change, reason) => {
       reviews.rows.set([repo('api', change)]);
@@ -383,6 +392,94 @@ describe('Finished run', () => {
       expect(host.querySelector('.studio-repo-changes > p')?.textContent).toContain(reason);
       expect(items(host)).not.toContain('Merge PR');
       expect(items(host)).not.toContain('Convert to draft');
+      expect(named(host, 'Push new commits')).toBeUndefined();
+    });
+
+    it.each([
+      ['it is open', 'In review', waiting, newer, true],
+      ['it is a draft', 'In review', { ...waiting, draft: true }, newer, true],
+      ['a local branch has the work already', 'Merged', waiting, { ...newer, merged: true }, true],
+      ['it has the newest commit', 'In review', waiting, {}, false],
+      ['GitHub has other commits', 'In review', { ...waiting, ahead: true }, newer, false],
+      ['it is merged', 'In review', { ...waiting, state: 'merged' as const }, newer, false],
+      ['it is closed', 'In review', { ...waiting, state: 'closed' as const }, newer, false],
+      ['a file is not committed', 'In review', waiting, { ...newer, dirty: true }, false],
+      ['the change was cut', 'In review', waiting, { ...newer, truncated: true }, false],
+      ['the repository left the run', 'In review', waiting, { ...newer, removed: true }, false],
+      ['the agent works', 'Running', waiting, newer, false],
+      ['the agent asks', 'Needs you', waiting, newer, false],
+      ['the run was stopped', 'Stopped', waiting, newer, false],
+      ['the account is one of the settings', 'In review', pull, newer, false],
+    ])(
+      'knows whether a pull request can get new commits when %s',
+      (_when, status, open, change, offered) => {
+        reviews.rows.set([repo('api', change)]);
+        reviews.open.set({ api: open });
+        const { host } = show({ status });
+        const push = named(host, 'Push new commits');
+        expect(!!push).toBe(offered);
+        if (!offered) return;
+        const reason = host.querySelector('#' + push.getAttribute('aria-describedby'));
+        expect(reason?.textContent).toBe('This run has new commits. Push them to update this PR.');
+        expect(items(host)).not.toContain('Merge PR');
+      },
+    );
+
+    it('pushes new commits, and lets the pull request be merged again', async () => {
+      reviews.rows.set([repo('api', newer), repo('web', newer)]);
+      reviews.open.set({ api: waiting, web: { ...waiting, number: 8 } });
+      const { fixture, host } = show();
+      const say = vi.spyOn(TestBed.inject(Announcer), 'announce');
+      const [api, web] = Array.from(host.querySelectorAll<HTMLElement>('.studio-repo-changes'));
+      const push = (at: HTMLElement) => named(at, 'Push new commits');
+      let refuse = (_reason: Error) => {};
+      reviews.update.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+      push(api).focus();
+      push(api).click();
+      fixture.detectChanges();
+      expect(push(api).getAttribute('aria-busy')).toBe('true');
+      expect(push(web).getAttribute('aria-disabled')).toBe('true');
+      push(web).click();
+      push(api).click();
+      expect(reviews.update).toHaveBeenCalledExactlyOnceWith(run, reviews.rows()[0]);
+      refuse(new Error('GitHub refused update/r1.'));
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(api.querySelector('[role="alert"]')?.textContent).toBe('GitHub refused update/r1.');
+      });
+      expect(web.querySelector('[role="alert"]')).toBeNull();
+      // A closed question leaves everything as it was, without a message.
+      reviews.update.mockRejectedValueOnce(refusal('Cancelled.', 'CANCELLED'));
+      push(api).click();
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(push(api).getAttribute('aria-busy')).toBeNull();
+      });
+      expect(api.querySelector('[role="alert"]')).toBeNull();
+      expect(document.activeElement).toBe(push(api));
+      push(api).click();
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(push(api)).toBeUndefined();
+        expect(document.activeElement).toBe(api.querySelector('[data-pr="more"]'));
+      });
+      expect(say.mock.calls.flat()).toContain('PR #7 in api has commit fe12dc34ba56 now');
+      expect(items(api)).toContain('Merge PR');
+      expect(items(web)).not.toContain('Merge PR');
+    });
+
+    it('offers new commits also for a pull request that the person dismissed', async () => {
+      reviews.rows.set([repo('api', newer)]);
+      reviews.open.set({ api: waiting });
+      const { fixture, host } = show();
+      pick(host, 'Dismiss');
+      fixture.detectChanges();
+      named(host, 'Push new commits').click();
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(document.activeElement).toBe(named(host, 'Show PR'));
+      });
+      expect(named(host, 'Push new commits')).toBeUndefined();
     });
 
     it('changes an open pull request and says why GitHub refused', async () => {
@@ -705,9 +802,7 @@ describe('Finished run', () => {
       reviews.rows.set([repo('api', { dirty: true }), repo('web')]);
       const { fixture, dialog, confirm, send } = await show({ kind: 'pull' });
       expect(confirm().textContent?.trim()).toBe('Commit changes');
-      expect(notes(dialog)).toEqual([
-        'Commit the changes first. Then create the pull request.',
-      ]);
+      expect(notes(dialog)).toEqual(['Commit the changes first. Then create the pull request.']);
       type(dialog.querySelector('input:not([type])')!, 'Show the reason');
       await send();
       expect(reviews.commit).toHaveBeenCalledExactlyOnceWith(
@@ -850,6 +945,139 @@ describe('Finished run', () => {
         ['Commit', '0f3c9d2b7a6e'],
         ['Base', 'main'],
       ]);
+    });
+
+    const facts = (dialog: HTMLElement) =>
+      Array.from(dialog.querySelectorAll('.gw-kv__row'), (row) =>
+        Array.from(row.children, (cell) => cell.textContent!.trim()).join(': '),
+      ).slice(2);
+
+    it('pushes new commits to an open pull request and shows them there', async () => {
+      reviews.rows.set([repo('api', newer), repo('web', newer)]);
+      reviews.open.set({ api: waiting });
+      const { fixture, dialog, confirm, changed } = await show({ kind: 'view', folder: 'api' });
+      const say = vi.spyOn(TestBed.inject(Announcer), 'announce');
+      expect(confirm().textContent?.trim()).toBe('Push new commits');
+      expect(facts(dialog)).toEqual([
+        'Commit: 0f3c9d2b7a6e',
+        'New commit: fe12dc34ba56',
+        'Base: main',
+      ]);
+      expect(notes(dialog)).toEqual(['This run has new commits. Push them to update this PR.']);
+      const settled = async (check: () => void) => {
+        await vi.waitFor(() => {
+          fixture.detectChanges();
+          check();
+        });
+      };
+      reviews.update.mockRejectedValueOnce(refusal('Cancelled.', 'CANCELLED'));
+      confirm().focus();
+      confirm().click();
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+      fixture.detectChanges();
+      expect(dialog.querySelector('[role="alert"]')).toBeNull();
+      expect(document.activeElement).toBe(confirm());
+      reviews.update.mockRejectedValueOnce(new Error('GitHub refused update/r1.'));
+      confirm().click();
+      await settled(() =>
+        expect(dialog.querySelector('[role="alert"]')?.textContent).toBe(
+          'GitHub refused update/r1.',
+        ),
+      );
+      confirm().click();
+      await settled(() => expect(confirm()).toBeNull());
+      expect(reviews.update).toHaveBeenLastCalledWith(run, reviews.rows()[0]);
+      // The window stays, with the new commit and with the focus.
+      expect(dialog.open).toBe(true);
+      expect(dialog.querySelector('[role="alert"]')).toBeNull();
+      expect(facts(dialog)).toEqual(['Commit: fe12dc34ba56', 'Base: main']);
+      expect(notes(dialog)).toEqual([]);
+      await settled(() =>
+        expect((document.activeElement as HTMLElement).textContent?.trim()).toBe('Close'),
+      );
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(say.mock.calls.flat()).toContain('PR #7 in api has commit fe12dc34ba56 now');
+      expect(toasts()).toEqual([]);
+    });
+
+    it('tells about a push that ends after its window was closed', async () => {
+      reviews.rows.set([repo('api', newer)]);
+      reviews.open.set({ api: waiting });
+      const { fixture, dialog, confirm, changed } = await show({ kind: 'view', folder: 'api' });
+      let finish = (_updated: Pull) => {};
+      reviews.update.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+      confirm().click();
+      fixture.detectChanges();
+      named(dialog, 'Close').click();
+      await vi.waitFor(() => expect(dialog.open).toBe(false));
+      finish({ ...pull, headSHA: newer.head });
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+      expect(toasts()).toEqual(['PR #7 in api has commit fe12dc34ba56 now']);
+    });
+
+    it.each([
+      ['there is nothing new', { pushable: true }, {}, {}, []],
+      ['it is merged', { state: 'merged' as const, pushable: true }, newer, {}, []],
+      ['it is closed', { state: 'closed' as const, pushable: true }, newer, {}, []],
+      ['the agent works', { pushable: true }, newer, { status: 'Running' }, []],
+      [
+        'GitHub has other commits',
+        { pushable: true, ahead: true },
+        newer,
+        {},
+        ['This PR has commits that this run does not have. Pull them in its worktree first.'],
+      ],
+      [
+        'a file is not committed',
+        { pushable: true },
+        { ...newer, dirty: true },
+        {},
+        [
+          'This run has changes that are not committed. Commit them in its worktree, then push them to this PR.',
+        ],
+      ],
+      [
+        'the change was cut',
+        { pushable: true },
+        { ...newer, truncated: true },
+        {},
+        [
+          'This run has new commits. The change is too large to check here, so push the branch in your Git client.',
+        ],
+      ],
+      [
+        'only the settings have an account',
+        {},
+        newer,
+        {},
+        [
+          'This run has new commits. Without a sign-in in the GitHub CLI, push the branch yourself.',
+        ],
+      ],
+    ])('pushes nothing from the pull request when %s', async (_when, open, change, over, why) => {
+      reviews.rows.set([repo('api', change)]);
+      reviews.open.set({ api: { ...pull, ...open } });
+      const { dialog, confirm } = await show({ kind: 'view', folder: 'api' }, over);
+      expect(confirm()).toBeNull();
+      expect(facts(dialog)).toEqual(['Commit: 0f3c9d2b7a6e', 'Base: main']);
+      expect(notes(dialog)).toEqual(why);
+    });
+
+    it('waits for a decision about its changes only while a window asks for one', async () => {
+      reviews.rows.set([repo('api', newer)]);
+      reviews.open.set({ api: waiting });
+      const { fixture, dialog } = await show({ kind: 'view', folder: 'api' });
+      const { componentInstance: windows } = fixture;
+      expect(windows.deciding()).toBe(false);
+      windows.close();
+      windows.open({ kind: 'merge' });
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(dialog.open).toBe(true);
+      });
+      expect(windows.deciding()).toBe(true);
+      windows.close();
+      expect(windows.deciding()).toBe(false);
     });
 
     it('saves a checklist step by step and never marks it done by itself', async () => {

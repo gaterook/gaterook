@@ -20,6 +20,10 @@ export interface Pull {
   readonly base: string;
   /** GitHub does not have the reviewed commit yet. GateRook pushes it once the person agrees. */
   readonly push?: boolean;
+  /** The account comes from the GitHub CLI. With one from the settings the person pushes. */
+  readonly pushable?: boolean;
+  /** GitHub had commits that the run did not have when the pull request was read. */
+  readonly ahead?: boolean;
 }
 interface Reading {
   readonly repos: readonly RepoChanges[];
@@ -86,6 +90,19 @@ const publishRefusals: Readonly<Record<string, (repo: RepoChanges, scope: string
   PULL_MISSING: ({ branch }) =>
     `${branch} is on GitHub now, but it has no pull request yet. Try again.`,
 };
+/** Why later commits did not get to the pull request that a run has already. */
+const updateRefusals: typeof publishRefusals = {
+  ...publishRefusals,
+  DENIED: (_, scope) => `Your GitHub account cannot push to ${scope}.`,
+  CONFLICT: ({ branch }) =>
+    `This pull request is not open for ${branch} anymore, so GateRook pushed nothing.`,
+};
+/** Also the answer to a confirmation that came too late. */
+const moved = () =>
+  refusal(
+    'GateRook pushed nothing. The changes are different now, or the question was open for too long. Check them, then push again.',
+    'STALE',
+  );
 /** Another account can have the access that this one lacks. */
 const access = (code: string) => (code === 'DENIED' ? 'GITHUB_ACCESS' : code);
 
@@ -194,6 +211,21 @@ export class RunReviews {
   }
 
   /**
+   * Reads the changes of a run with a pull request again. The next commits for it can come from a
+   * terminal, which does not change the revision of the run. They can also go to GitHub from there.
+   */
+  async refresh(run: Run) {
+    if (run.status === 'Running') return;
+    if (!checkoutsOf(run).some((c) => this.pullNumber(run, c.id))) return;
+    await this.load(run, true);
+    const apart = this.repos(run).flatMap((repo) => {
+      const pull = this.pull(run, repo.id);
+      return pull?.state === 'open' && pull.headSHA !== repo.head ? pull : [];
+    });
+    // The run can have by now what only GitHub had, so such an answer is not used again.
+    if (apart.length) await this.readPulls(run, apart.some((pull) => pull.ahead) ? 0 : 5_000);
+  }
+  /**
    * Reads the changes once for each revision of the run, and tells whether there is a new reading.
    * They cannot be read while the agent works.
    */
@@ -292,17 +324,37 @@ export class RunReviews {
     repo: RepoChanges,
     text: { title: string; body: string; draft: boolean },
   ) {
+    const { pull, isNew } = await this.send(run, repo, text, publishRefusals);
+    return isNew ? pull : undefined;
+  }
+  /**
+   * Pushes the newest commits of a run to its open pull request and returns it. The system asks the
+   * person first. The backend knows which pull request that is, and opens no other one.
+   */
+  async update(run: Run, repo: RepoChanges) {
+    try {
+      return (await this.send(run, repo, { update: true }, updateRefusals)).pull;
+    } catch (e) {
+      const code = codeOf(e);
+      if (code === 'CANCELLED') throw e;
+      // Something can have changed here or on GitHub. The person sees that together with the reason.
+      void this.readPull(run, repo.id);
+      await this.load(run, true);
+      throw code === 'STALE' ? moved() : e;
+    }
+  }
+  private async send(run: Run, repo: RepoChanges, what: object, reasons: typeof publishRefusals) {
     const { digest } = (await this.unchanged(run, repo)).diff;
     const target = { id: run.id, folder: repo.id, digest };
     const refused = (e: unknown) => {
       const code = codeOf(e);
       const scope = this.origins.known().get(repo.id) || 'this repository';
-      const reason = publishRefusals[code]?.(repo, scope);
+      const reason = reasons[code]?.(repo, scope);
       return reason ? refusal(reason, access(code)) : e;
     };
     let found: { preview: string; pull: Pull };
     try {
-      found = await request('pull.preview', { ...target, ...text });
+      found = await request('pull.preview', { ...target, ...what });
     } catch (e) {
       if (codeOf(e) !== 'STALE') throw refused(e);
       // An account of the settings cannot push.
@@ -318,7 +370,7 @@ export class RunReviews {
             throw refused(e);
           });
     this.keepPull(run.id + '/' + repo.id, pull);
-    return number ? undefined : pull;
+    return { pull, isNew: !number };
   }
   async check(run: Run, environment: Environment, done: readonly string[]) {
     const reading = this.readings().get(run.id);

@@ -261,12 +261,13 @@ func TestAPushNeedsWhatThePersonConfirmed(t *testing.T) {
 }
 
 // opened adds a pull request with a commit of the branch. The base has moved on
-// since then.
-func (g signedInCLI) opened(f *pullFixture, head string) {
+// since then. The edits are pairs of what GitHub says and what it says instead.
+func (g signedInCLI) opened(f *pullFixture, head string, edits ...string) {
 	g.has(branch, head)
 	f.from.history = []string{head}
-	pull := `{"number":15,"state":"open","title":"Their title","body":"Their text","draft":false,"user":{"id":9},"head":{"ref":"work/issue","sha":"` + head + `","repo":{"id":3,"full_name":"example/app"}},"base":{"ref":"main","sha":"` + strings.Repeat("9", 40) + `","repo":{"id":3,"full_name":"example/app"}}}`
-	g.answer("GET /repos/example/app/pulls", "["+pull+"]")
+	pull := strings.NewReplacer(edits...).Replace(`{"number":15,"node_id":"PR_1","state":"open","merged":false,"title":"Their title","body":"Their text","draft":false,"user":{"id":9},"head":{"ref":"work/issue","sha":"` + head + `","repo":{"id":3,"full_name":"example/app"}},"base":{"ref":"main","sha":"` + strings.Repeat("9", 40) + `","repo":{"id":3,"full_name":"example/app"}}}`)
+	// A list does not say which of its pull requests are merged.
+	g.answer("GET /repos/example/app/pulls", "["+strings.Replace(pull, `"merged":false,`, "", 1)+"]")
 	g.answer("GET /repos/example/app/pulls/15", pull)
 }
 
@@ -285,6 +286,105 @@ func TestAPushBringsNewCommitsToAnOpenPull(t *testing.T) {
 	found, err := f.viaCLI(f.target, false)
 	if err != nil || found.Number != 15 || found.Push || found.BaseSHA != f.remoteBase || len(f.from.accounts) != 1 {
 		t.Fatal(found, err, f.from.accounts)
+	}
+}
+
+// A run that has its pull request brings later commits to that one, and to no other.
+func TestNewCommitsStayWithTheirPull(t *testing.T) {
+	const theirs = "/repos/example/app/pulls/15"
+	older := strings.Repeat("c", 40)
+	for name, test := range map[string]struct {
+		edits []string
+		// What a new preview says, and what the earlier plan ends with.
+		preview, create string
+	}{
+		"closed":             {[]string{`"state":"open"`, `"state":"closed"`}, "CONFLICT", "CONFLICT"},
+		"merged":             {[]string{`"state":"open"`, `"state":"closed"`, `"merged":false`, `"merged":true`}, "CONFLICT", "CONFLICT"},
+		"for another branch": {[]string{`"ref":"work/issue"`, `"ref":"work/other"`}, "CONFLICT", "CONFLICT"},
+		"from a fork":        {[]string{`"repo":{"id":3,"full_name":"example/app"}},"base"`, `"repo":{"id":8,"full_name":"other/app"}},"base"`}, "CONFLICT", "CONFLICT"},
+		"another number":     {[]string{`"number":15`, `"number":16`}, "CONFLICT", "CONFLICT"},
+		"for another base":   {[]string{`"ref":"main"`, `"ref":"develop"`}, "", "CONFLICT"},
+		"as it was":          {nil, "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, g := unpushed(t)
+			g.has("/repos/example/app/git/ref/heads/develop", older)
+			g.answer("GET /repos/example/app/compare/"+older+"..."+f.target.Before[1], `{"merge_base_commit":{"sha":"`+f.shared+`"}}`)
+			g.opened(f, older)
+			f.target.Number = 15
+			plan, err := f.viaCLI(f.target, false)
+			if err != nil || !plan.Push || !plan.Pushable || plan.Number != 15 || plan.Base != "main" || plan.Title != "Their title" || plan.HeadSHA != f.target.HeadSHA {
+				t.Fatal(plan, err)
+			}
+			g.opened(f, older, test.edits...)
+			said := func(err error) string {
+				if err == nil {
+					return ""
+				}
+				return err.Error()
+			}
+			next, err := f.viaCLI(f.target, false)
+			if said(err) != test.preview {
+				t.Fatal("preview", next, err)
+			}
+			updated, err := f.viaCLI(plan.PullTarget, true)
+			if said(err) != test.create {
+				t.Fatal("create", updated, err)
+			}
+			pushes := 0
+			if test.create == "" {
+				pushes = 1
+				if updated.Number != 15 || updated.HeadSHA != f.target.HeadSHA || updated.Push || !updated.Pushable || updated.State != "open" {
+					t.Fatal(updated)
+				}
+			}
+			if len(f.from.accounts) != pushes || strings.Contains(g.calls(), "POST ") {
+				t.Fatal("pushed", f.from.accounts, g.calls())
+			}
+		})
+	}
+	// The base can have changed on GitHub, and the text can be longer than one that
+	// GateRook writes.
+	f, g := unpushed(t)
+	g.has("/repos/example/app/git/ref/heads/develop", older)
+	g.answer("GET /repos/example/app/compare/"+older+"..."+f.target.Before[1], `{"merge_base_commit":{"sha":"`+f.shared+`"}}`)
+	g.opened(f, older, `"ref":"main"`, `"ref":"develop"`, "Their text", strings.Repeat("ж", 40000))
+	g.answer("GET /repos/example/app/pulls", `[]`)
+	f.target.Number = 15
+	plan, err := f.viaCLI(f.target, false)
+	if err != nil || plan.Number != 15 || plan.Base != "develop" || plan.BaseSHA != older || plan.Shared != f.shared {
+		t.Fatal(plan, err)
+	}
+	// Somebody pushed the same commit in the meantime, and then closed the pull
+	// request. The person agreed to new commits, and not to another pull request.
+	g.opened(f, f.target.HeadSHA, `"state":"open"`, `"state":"closed"`, `"ref":"main"`, `"ref":"develop"`)
+	if _, err := f.viaCLI(plan.PullTarget, true); err != conflict {
+		t.Fatal(err)
+	}
+	// GitHub closes a pull request whose base goes away. That is what has to be said.
+	g.forget("GET /repos/example/app/git/ref/heads/develop")
+	if _, err := f.viaCLI(f.target, false); err != conflict {
+		t.Fatal(err)
+	}
+	g.has("/repos/example/app/git/ref/heads/develop", older)
+	// While it is open, nothing is left to do, whatever its text says by now.
+	g.opened(f, f.target.HeadSHA, "Their title", "A new title", `"ref":"main"`, `"ref":"develop"`)
+	for _, create := range []bool{false, true} {
+		target := f.target
+		if create {
+			target = plan.PullTarget
+		}
+		found, err := f.viaCLI(target, create)
+		if err != nil || found.Number != 15 || found.Push || found.HeadSHA != f.target.HeadSHA || found.Title != "A new title" {
+			t.Fatal(create, found, err)
+		}
+	}
+	g.forget("GET " + theirs)
+	if _, err := f.viaCLI(f.target, false); err != denied {
+		t.Fatal(err)
+	}
+	if len(f.from.accounts) != 0 || strings.Contains(g.calls(), "POST ") {
+		t.Fatal(f.from.accounts, g.calls())
 	}
 }
 
@@ -448,7 +548,7 @@ func TestTheGitHubCLIActsOnAnOpenedPull(t *testing.T) {
 	ref := f.ref
 	ref.Number = 15
 	v, err := c.readPull(nil, ref)
-	if err != nil || v.Method != "squash" || v.State != "open" || v.Account != "developer" {
+	if err != nil || v.Method != "squash" || v.State != "open" || v.Account != "developer" || !v.Pushable {
 		t.Fatal(v, err)
 	}
 	// The stand-in merges when it is told to.
