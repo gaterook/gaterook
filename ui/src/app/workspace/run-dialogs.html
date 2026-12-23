@@ -52,7 +52,8 @@
             @if (repo.truncated) {
               <p class="studio-meta gw-text-small gw-fg-warning">
                 <svg class="gw-icon gw-icon--sm" lucideIcon="triangle-alert"></svg>The change in
-                {{ repo.name }} is too large to show in full. Review it in your Git client.
+                {{ repo.name }} has a binary file or is too large to show in full. Review it in your
+                Git client.
               </p>
             }
           }
@@ -215,7 +216,7 @@
                 <dt class="gw-kv__key">Commit</dt>
                 <dd class="gw-kv__value">{{ pr.headSHA.slice(0, 12) }}</dd>
               </div>
-              @if (behind()?.next && shown()[0].head !== pr.headSHA) {
+              @if (behind()?.next && !pr.ahead && shown()[0].head !== pr.headSHA) {
                 <div class="gw-kv__row">
                   <dt class="gw-kv__key">New commit</dt>
                   <dd class="gw-kv__value">{{ shown()[0].head.slice(0, 12) }}</dd>

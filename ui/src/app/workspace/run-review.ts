@@ -109,7 +109,7 @@ function lag(
     const why = 'This run has changes that are not committed. ';
     if (repo.truncated)
       return {
-        why: why + 'They are too large to check here, so commit and push them in your Git client.',
+        why: why + 'GateRook cannot check them here, so commit and push them in your Git client.',
       };
     return { why: why + 'Commit them first, then push them to this PR.', next: 'commit' };
   }
@@ -121,7 +121,7 @@ function lag(
   const why = 'This run has new commits. ';
   if (repo.truncated)
     return {
-      why: why + 'The change is too large to check here, so push the branch in your Git client.',
+      why: why + 'GateRook cannot check the change here, so push the branch in your Git client.',
     };
   if (!pull.pushable)
     return { why: why + 'Without a sign-in in the GitHub CLI, push the branch yourself.' };
@@ -302,7 +302,7 @@ export class RunChanges {
     if (!this.reviews.hosted(repo.id)) return 'This repository has no remote on GitHub.';
     if (repo.direct) return 'Choose a source branch different from the PR target.';
     if (repo.truncated)
-      return 'This change is too large to check here. Create the PR in your Git client.';
+      return 'GateRook cannot check this change here. Create the PR in your Git client.';
     if (this.run().status === 'Needs you') return 'Answer the agent first to finish this run.';
     if (!finished(this.run())) return 'Create a PR when the agent finishes.';
     return '';

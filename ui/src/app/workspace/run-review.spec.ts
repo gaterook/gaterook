@@ -62,8 +62,8 @@ const newer = { head: 'fe12dc34ba56' };
 const waiting: Pull = { ...pull, pushable: true };
 const uncommitted =
   'This run has changes that are not committed. Commit them first, then push them to this PR.';
-const tooLarge =
-  'This run has changes that are not committed. They are too large to check here, so commit and push them in your Git client.';
+const unchecked =
+  'This run has changes that are not committed. GateRook cannot check them here, so commit and push them in your Git client.';
 
 /** Stands in for the store: the components only show it and call its actions. */
 class Reviews {
@@ -251,7 +251,7 @@ describe('Finished run', () => {
       ['the agent asks', { status: 'Needs you' }, [], {}, 'Answer the agent first'],
       ['the agent works', { status: 'Running' }, [], {}, 'when the agent finishes'],
       ['the edits are direct', {}, [], { direct: true }, 'Choose a source branch different'],
-      ['the change was cut', {}, [], { truncated: true }, 'too large to check here'],
+      ['the change was cut', {}, [], { truncated: true }, 'GateRook cannot check this'],
       ['the repository left', {}, [], { removed: true }, 'Add this repository back to the run'],
       ['its origin is unread after it left', {}, ['api'], { removed: true }, 'back to the run'],
     ])('says why there is no pull request when %s', (_when, over, local, change, reason) => {
@@ -412,7 +412,7 @@ describe('Finished run', () => {
       ['the run was stopped', { status: 'Stopped' }, {}, 'Change this PR on GitHub.'],
       ['there is newer work', {}, { head: 'another' }, 'push the branch yourself.'],
       ['a file changed', {}, { dirty: true }, uncommitted],
-      ['a large change is not committed', {}, { dirty: true, truncated: true }, tooLarge],
+      ['a large change is not committed', {}, { dirty: true, truncated: true }, unchecked],
       ['the repository left', {}, { removed: true }, 'back to the run to change this PR'],
     ])('leaves an open pull request alone when %s', (_when, over, change, reason) => {
       reviews.rows.set([repo('api', change)]);
@@ -1293,12 +1293,17 @@ describe('Finished run', () => {
     it('names the commit of a run that has open changes as well', async () => {
       reviews.rows.set([repo('api', { ...newer, dirty: true })]);
       reviews.open.set({ api: waiting });
-      const { dialog, confirm } = await show({ kind: 'view', folder: 'api' });
+      const { fixture, dialog, confirm } = await show({ kind: 'view', folder: 'api' });
       expect(facts(dialog)).toEqual([
         'Commit: 0f3c9d2b7a6e',
         'New commit: fe12dc34ba56',
         'Base: main',
       ]);
+      expect(confirm().textContent?.trim()).toBe('Commit changes');
+      // After "Update branch" on GitHub the commit of the run can be the older one.
+      reviews.open.set({ api: { ...waiting, ahead: true } });
+      fixture.detectChanges();
+      expect(facts(dialog)).toEqual(['Commit: 0f3c9d2b7a6e', 'Base: main']);
       expect(confirm().textContent?.trim()).toBe('Commit changes');
     });
 
@@ -1363,7 +1368,7 @@ describe('Finished run', () => {
         { pushable: true },
         { ...newer, dirty: true, truncated: true },
         {},
-        [tooLarge],
+        [unchecked],
       ],
       [
         'the change was cut',
@@ -1371,7 +1376,7 @@ describe('Finished run', () => {
         { ...newer, truncated: true },
         {},
         [
-          'This run has new commits. The change is too large to check here, so push the branch in your Git client.',
+          'This run has new commits. GateRook cannot check the change here, so push the branch in your Git client.',
         ],
       ],
       [
