@@ -418,6 +418,17 @@ describe('RunReviews', () => {
       ]);
     });
 
+    it('names what a window did not show, although the page has read it since', async () => {
+      const began = shown();
+      add('api');
+      await reviews.load(run(), true);
+      const e = await refused(() => reviews.commit(run(), [began], 'Retry refunds'));
+      expect(e.files?.map(({ path }) => path)).toEqual(['by-hand.ts in API']);
+      expect(actions()).toEqual([]);
+      await acts['commit']();
+      expect(actions()).toEqual(['commit api "Retry refunds"']);
+    });
+
     it('counts the files when there are many', async () => {
       for (const n of [1, 2, 3, 4, 5]) repos['api'].patch += patchOf(n + '.ts', 'mine');
       const e = await refused(acts['commit']);
@@ -448,6 +459,7 @@ describe('RunReviews', () => {
       expect(e.message).toBe(
         'The files are the same, but the commits of this run changed in the meantime. Check the commit, then try again.',
       );
+      expect([e.code, e.files]).toEqual(['STALE', []]);
       expect(shown()).toMatchObject({ head: 'theirs', dirty: false });
       await acts['merge']();
       expect(actions()).toEqual(['merge api into main']);

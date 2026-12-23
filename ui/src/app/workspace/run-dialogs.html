@@ -215,7 +215,7 @@
                 <dt class="gw-kv__key">Commit</dt>
                 <dd class="gw-kv__value">{{ pr.headSHA.slice(0, 12) }}</dd>
               </div>
-              @if (behind()?.push) {
+              @if (behind()?.next && shown()[0].head !== pr.headSHA) {
                 <div class="gw-kv__row">
                   <dt class="gw-kv__key">New commit</dt>
                   <dd class="gw-kv__value">{{ shown()[0].head.slice(0, 12) }}</dd>
@@ -227,6 +227,9 @@
               </div>
             </dl>
             @if (behind(); as behind) {
+              @if (asked()) {
+                <ng-container *ngTemplateOutlet="commit" />
+              }
               <p class="gw-text-caption gw-fg-muted">{{ behind.why }}</p>
             }
           }

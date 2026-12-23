@@ -88,7 +88,12 @@ If something is missing, the window offers it where you need it:
 
 GateRook sends exactly this commit to the branch of the run. It never pushes the base branch, a tag or another branch, and it never forces a push. If the branch on GitHub has commits that the run does not have, GateRook stops and says so. If somebody has already opened a pull request for the branch, that one gets the new commits.
 
-A run can go on after its pull request was opened. **View PR** and **Changes** in Details then offer **Push new commits**, with the same confirmation and the same limits. They offer it while the pull request is open, the agent has finished and everything is committed. Commit open changes in the worktree of the run first. If GitHub has commits that the run does not have, for example after **Update branch** there, pull them in the worktree first. GateRook notices commits from a terminal when its window regains focus. After the push you can merge the pull request again. A merged or closed pull request gets no more commits.
+A run can go on after its pull request was opened. While the pull request is open and the agent has finished, **View PR** and **Changes** in Details offer the next step:
+
+1. **Commit changes** when the run has changes that are not committed. The window of the pull request asks for a message. The commit stays on this computer. If the files change while that window is open, it first shows what changed.
+2. **Push new commits** when everything is committed, with the same confirmation and the same limits as above.
+
+When a change is too large to check here, commit and push it in your Git client. If GitHub has commits that the run does not have, for example after **Update branch** there, pull them in the worktree first. GateRook notices commits from a terminal when its window regains focus. After the push you can merge the pull request again. A merged or closed pull request gets no more commits.
 
 - The push goes to `https://github.com` with the account that is signed in to the GitHub CLI. The GitHub CLI hands its token to Git for this one command. GateRook does not see it.
 - An origin with an SSH address works too, but it only names the repository. GateRook uses no SSH key for the push.

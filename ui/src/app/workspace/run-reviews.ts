@@ -50,13 +50,13 @@ const outdated = () =>
   refusal('The folder of this run changed at that moment. Try again.', 'STALE');
 const NOT_LOADED =
   'The changes did not load. Check that the folder of this run is still there, on its branch and without new links or very large files. Then try again.';
-/** An action stopped because of files that changed after the person saw them. */
+/** An action stopped because the run changed after the person saw it. */
 export class Changed extends Error {
   readonly code = 'STALE';
   constructor(
     message: string,
-    /** Those files, as they are now. */
-    readonly files: readonly ChangedFile[],
+    /** The files that are different, as they are now. There are none when only the commits are. */
+    readonly files: readonly ChangedFile[] = [],
   ) {
     super(message);
   }
@@ -510,9 +510,8 @@ export class RunReviews {
       return repo && (repo.head !== head || repo.dirty !== dirty);
     });
     return moved
-      ? refusal(
+      ? new Changed(
           'The files are the same, but the commits of this run changed in the meantime. Check the commit, then try again.',
-          'STALE',
         )
       : undefined;
   }
