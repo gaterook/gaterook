@@ -29,7 +29,12 @@ var (
 	quiet = []string{"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1", "GH_TELEMETRY=false", "GH_SPINNER_DISABLED=1", "NO_COLOR=1"}
 )
 
-const maxAnswer = 9 << 20
+const (
+	maxAnswer = 9 << 20
+	// Before a request the GitHub CLI can wait a minute for another copy, and two
+	// more for a new token.
+	longest = 5 * time.Minute
+)
 
 // CLI sends requests to the API of github.com with one copy of the GitHub CLI.
 type CLI struct {
@@ -101,7 +106,13 @@ func (c *CLI) RoundTrip(r *http.Request) (*http.Response, error) {
 	return c.send(r.Context(), r.Method, path, r.Header, r.Body)
 }
 
+// send waits for the answer no longer than ctx lasts, but the program always ends
+// by itself. It can be renewing the sign-in of the person, and a program that is
+// killed at that moment loses it.
 func (c *CLI) send(ctx context.Context, method, path string, header http.Header, body io.Reader) (*http.Response, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	args := []string{"api", "--hostname", "github.com", "--include", "--method", method}
 	for name, values := range header {
 		for _, v := range values {
@@ -113,15 +124,24 @@ func (c *CLI) send(ctx context.Context, method, path string, header http.Header,
 	if body != nil {
 		args = append(args, "--input", "-")
 	}
-	cmd := command(ctx, c.program, append(args, path)...)
+	running, cancel := context.WithTimeout(context.WithoutCancel(ctx), longest)
+	cmd := command(running, c.program, append(args, path)...)
 	cmd.Stdin = body
 	out := &limited{}
 	cmd.Stdout = out
-	err := cmd.Run()
+	ended := make(chan error, 1)
+	go func() {
+		defer cancel()
+		ended <- cmd.Run()
+	}()
+	var err error
+	select {
+	case err = <-ended:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	var exit *exec.ExitError
 	switch {
-	case ctx.Err() != nil:
-		return nil, ctx.Err()
 	case out.full:
 		return nil, unavailable
 	case err == nil:

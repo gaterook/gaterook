@@ -72,6 +72,9 @@ func TestTheFirstCopyThatIsNewEnough(t *testing.T) {
 	if starts(old) != 1 || starts(good) != 1 {
 		t.Fatal("a program says its version once", starts(old), starts(good))
 	}
+	if p, err := First(t.Context(), "git"); err != nil || !p.Since(2, 54) || !p.Since(1, 90) || p.Since(2, 55) || p.Since(3, 0) {
+		t.Fatal("the version of a copy", p, err)
+	}
 	// Everybody on this computer could replace it.
 	if err := os.Chmod(good, 0777); err != nil {
 		t.Fatal(err)

@@ -72,14 +72,14 @@ A project can use any folder. In a Git repository with a local branch, a run get
 
 GateRook does not open folders that hold keys or its own data, such as `.git`, `.ssh`, `.aws`, `.gnupg` and `.kube`. Your home folder and `Library` need a folder inside them. Synchronized drives in `Library` work.
 
-Git comes from this computer. GateRook looks where Homebrew, MacPorts, Nix, the Git installer and Xcode put it, and takes the first copy with version 2.38 or later. Your name and email address, line endings, ignored files and filters such as Git LFS count as they do in a terminal. Hooks, password helpers and commit signatures do not run, and a local operation never connects to another computer. When the settings of a repository start programs or lead to other files, GateRook uses the folder without Git, so opening somebody else's folder starts nothing.
+Git comes from this computer. GateRook looks where Homebrew, MacPorts, Nix, the Git installer and Xcode put it, and takes the first copy with version 2.38 or later. Your name and email address, line endings, ignored files and filters such as Git LFS count as they do in a terminal. Hooks, password helpers and commit signatures do not run, and a local operation never connects to another computer. A Git LFS file whose content is not on this computer yet therefore stays a pointer. When the settings of a repository start programs or lead to other files, GateRook uses the folder without Git, so opening somebody else's folder starts nothing.
 
 Pull requests go through the GitHub CLI, version 2.40 or later, with the account that is signed in there. GateRook never reads that sign-in. A GitHub account from **Settings → Ticket systems** counts when the GitHub CLI has none for the repository.
 
 If something is missing, the window offers it where you need it:
 
 - **Download Git** and **Download GitHub CLI** name the version, the size and the source, then ask. Git comes from the build that GitHub Desktop uses, and the GitHub CLI from GitHub. GateRook checks the download against a hash that ships with the application and keeps the copy in its own folder. An installation of your own takes over as soon as it is there.
-- **Sign in to GitHub** shows a code and opens GitHub in your browser. Enter the code there and approve the GitHub CLI. With an installed GitHub CLI the sign-in counts in your terminal too. GateRook's own copy keeps its sign-in apart.
+- **Sign in to GitHub** shows a code and opens GitHub in your browser. Enter the code there and approve the GitHub CLI. With an installed GitHub CLI the sign-in counts in your terminal too. GateRook's own copy has a sign-in of its own. All copies keep their tokens under the same names in the keychain, so an older GitHub CLI, or one in a folder where GateRook does not look, may then ask you to sign in again.
 - **Add without Git** uses a repository as a plain folder until Git is there.
 
 ## Trust folders

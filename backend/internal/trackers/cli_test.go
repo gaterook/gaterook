@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/github"
 	"github.com/gaterook/gaterook/backend/internal/programs"
@@ -30,7 +31,7 @@ func testCLI(t *testing.T, dir string) signedInCLI {
 	if err := os.MkdirAll(filepath.Join(dir, "answers"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\ncd '" + dir + `'
+	script := "#!/bin/sh\ncd '" + dir + `' || exit
 if [ "$1" = --version ]; then echo 'gh version 2.95.0 (2026-06-17)'; exit; fi
 method=$6
 for path in "$@"; do :; done
@@ -74,7 +75,13 @@ func copiesOn(t *testing.T, names ...string) []string {
 	}
 	places, own := programs.Places, programs.Dir
 	programs.Places, programs.Dir = func() []string { return dirs }, ""
-	t.Cleanup(func() { programs.Places, programs.Dir = places, own })
+	t.Cleanup(func() {
+		programs.Places, programs.Dir = places, own
+		// A read that nobody waits for ends by itself and can still write here.
+		for i := 0; os.RemoveAll(root) != nil && i < 500; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 	return dirs
 }
 
