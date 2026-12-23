@@ -322,12 +322,21 @@ func Fork(ctx context.Context, root, one, two string) (string, error) {
 }
 
 // Missing counts the commits up to tip that the history of another commit does
-// not have.
-func Missing(ctx context.Context, root, tip, other string) (int, error) {
-	if !object.MatchString(tip) || !object.MatchString(other) {
+// not have. The first of the others that this repository has counts. Without one
+// all commits are missing.
+func Missing(ctx context.Context, root, tip string, others ...string) (int, error) {
+	if !object.MatchString(tip) {
 		return 0, invalid
 	}
-	count, err := command(ctx, root, "rev-list", "--count", tip, "^"+other)
+	args := []string{"rev-list", "--count", tip}
+	for _, other := range others {
+		// A commit that is here belongs to its own history.
+		if Holds(ctx, root, other, other) {
+			args = append(args, "^"+other)
+			break
+		}
+	}
+	count, err := command(ctx, root, args...)
 	if err != nil {
 		return 0, err
 	}

@@ -29,21 +29,24 @@ npm start
 
 The development build keeps its profile in `desktop/.dev/workspace-dev`, apart from an installed GateRook and its data. Rebuild after source changes with `npm run build`. The [workspace guide](docs/workspace.md) describes the first start, tasks and reviews.
 
-Run the relevant checks:
+Run the tests of the most important functions before a build or a merge:
 
 ```bash
-npm test                          # Everything below at the same time, and the build scripts
+npm test                          # The tests that scripts/essential-tests.json names
+```
+
+All other tests are off by default. Run the ones of the part you changed:
+
+```bash
 npm run test:v3                   # Go core
 npm test -w desktop               # Electron type checking and unit tests
 npm test -w ui                    # Angular component and behavior tests
-```
-
-Two slow groups stay out of `npm test`. Run them after a change in their area and before a release:
-
-```bash
 npm run test:git                  # All tests that start Git
 npm run test:native               # The macOS window helper, compiled from Swift
+npm run test:all                  # All of them, after an upgrade of Go, Node.js, Angular or Electron
 ```
+
+The [workspace guide](docs/workspace.md#tests) shows how to run a single package or file.
 
 A local build does not verify a signed installer or published release.
 

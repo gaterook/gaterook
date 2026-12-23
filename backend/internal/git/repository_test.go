@@ -194,11 +194,30 @@ func TestWhatTwoHistoriesShare(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"", "main", "--all", strings.Repeat("a", 40)} {
-		if _, err := Missing(ctx, root, two, name); err == nil || Holds(ctx, root, two, name) || Holds(ctx, root, name, two) {
+		if _, err := Missing(ctx, root, name, two); err == nil || Holds(ctx, root, two, name) || Holds(ctx, root, name, two) {
 			t.Fatal("accepted", name)
+		}
+		// What nobody knows here says nothing about the history, so all of it counts.
+		if n, err := Missing(ctx, root, two, name); err != nil || n != 3 {
+			t.Fatal(name, n, err)
+		}
+		if n, err := Missing(ctx, root, two, name, other, two); err != nil || n != 2 {
+			t.Fatal("the first known one decides", name, n, err)
 		}
 		if _, err := Fork(ctx, root, two, name); err == nil {
 			t.Fatal("accepted", name)
+		}
+	}
+}
+
+func TestWhatTheLastFetchFound(t *testing.T) {
+	gittest.Full(t)
+	root, base, run := sample(t)
+	run("update-ref", "refs/remotes/origin/main", base)
+	run("branch", "local", base)
+	for branch, want := range map[string]string{"main": base, "local": "", "": "", "../../heads/local": ""} {
+		if got := Fetched(t.Context(), root, branch); got != want {
+			t.Error(branch, got)
 		}
 	}
 }

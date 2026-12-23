@@ -1,16 +1,39 @@
 package trackers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/gaterook/gaterook/backend/internal/git"
+	"github.com/gaterook/gaterook/backend/internal/github"
 )
+
+// checkout is a stand-in for the reviewed branch on this computer.
+type checkout struct {
+	// The commits that the reviewed one continues.
+	history []string
+	// What a push does. Its account is the one that signs in.
+	push     func() error
+	accounts []string
+}
+
+func (c *checkout) Holds(_ context.Context, commit string) bool {
+	return slices.Contains(c.history, commit)
+}
+func (c *checkout) Push(_ context.Context, _ *github.CLI, account string) error {
+	c.accounts = append(c.accounts, account)
+	return c.push()
+}
 
 type pullFixture struct {
 	t                                                  *testing.T
+	from                                               checkout
 	bindings                                           []Binding
 	target                                             PullTarget
 	remoteBase, remoteHead, shared                     string
@@ -29,7 +52,7 @@ func testPull(t *testing.T) *pullFixture {
 func (f *pullFixture) run(target PullTarget, create bool) (PullPreview, error) {
 	f.t.Helper()
 	c := client{ctx: f.t.Context(), transport: transport(f.serve)}
-	return c.pull(f.bindings, target, create)
+	return c.pull(f.bindings, target, &f.from, create)
 }
 
 func (f *pullFixture) serve(r *http.Request) (*http.Response, error) {
@@ -134,8 +157,17 @@ func TestPullRejectsUnknownBranchesAndStaleAuthority(t *testing.T) {
 		t.Fatal("changed binding accepted")
 	}
 	f.remoteHead = strings.Repeat("c", 40)
-	if _, e = f.run(preview.PullTarget, true); e != stale {
-		t.Fatal("moved head accepted")
+	if _, e = f.run(preview.PullTarget, true); e != git.Diverged {
+		t.Fatal("moved head accepted", e)
+	}
+	// An account of the settings cannot sign Git in, so the person pushes.
+	f.from.history = []string{f.remoteHead}
+	for _, create := range []bool{false, true} {
+		target := preview.PullTarget
+		target.Push = true
+		if _, e = f.run(target, create); e != stale || len(f.from.accounts) != 0 {
+			t.Fatal("pushed without the GitHub CLI", e)
+		}
 	}
 	f.remoteHead = f.target.HeadSHA
 	f.remoteBase = strings.Repeat("c", 40)

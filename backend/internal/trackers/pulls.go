@@ -9,12 +9,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	"github.com/gaterook/gaterook/backend/internal/git"
+	"github.com/gaterook/gaterook/backend/internal/github"
 )
 
-// PullTarget only describes a same-repository publication. The workspace
-// derives the repository and source from the reviewed checkout. The remote
-// branch must already exist. No API in this adapter updates a Git reference.
+// PullTarget describes a publication inside one repository. The workspace
+// derives the repository and the branch from the reviewed checkout.
 type PullTarget struct {
 	BindingID string `json:"bindingId"`
 	Scope     string `json:"scope"`
@@ -25,21 +28,38 @@ type PullTarget struct {
 	Title     string `json:"title"`
 	Body      string `json:"body"`
 	Draft     bool   `json:"draft"`
+	// Number names the open pull request that the branch already has.
+	Number int `json:"number"`
+	// Push says that GitHub does not have the reviewed commit on this branch yet.
+	// A confirmed publication sends it first.
+	Push bool `json:"push,omitempty"`
+	// Before lists commits from before the reviewed ones, the likeliest that
+	// GitHub knows first. They stand in for a reviewed commit that is only here.
+	Before []string `json:"-"`
 }
 
 type PullPreview struct {
 	PullTarget
 	Account string `json:"account"`
 	URL     string `json:"url"`
-	Number  int    `json:"number"`
 	// State is "open", "merged" or "closed" for a pull request that exists.
 	State string `json:"state,omitempty"`
 	// Method is how this repository merges: "merge", "squash" or "rebase".
 	Method string `json:"method,omitempty"`
-	// Shared is the newest commit that a new pull request has in common with its base.
+	// Shared is the newest commit that the branch has in common with its base. It
+	// is empty when GitHub has none of the commits that could tell.
 	Shared string `json:"-"`
 	// Earlier counts the commits before the reviewed ones that its base does not have.
 	Earlier int `json:"earlier,omitempty"`
+}
+
+// Source is the checkout that has the reviewed commit.
+type Source interface {
+	// Holds tells whether the reviewed commit continues another one.
+	Holds(ctx context.Context, commit string) bool
+	// Push sends the reviewed commit to its branch, with the sign-in that a copy of
+	// the GitHub CLI has for this account.
+	Push(ctx context.Context, cli *github.CLI, account string) error
 }
 
 // PullRef names a pull request that the workspace opened. The number comes from
@@ -54,15 +74,17 @@ type PullRef struct {
 func (r PullRef) path() string { return "/repos/" + r.Scope + "/pulls/" + strconv.Itoa(r.Number) }
 
 // PreviewPull resolves the current GitHub account and the base SHA if omitted.
-// Number and URL identify an existing open PR for this exact pair of refs.
-func PreviewPull(ctx context.Context, bindings []Binding, target PullTarget) (PullPreview, error) {
-	return publisher(ctx).pull(bindings, target, false)
+// Number and URL identify an existing open PR for this exact pair of refs. It
+// also says whether the reviewed commit has to be pushed.
+func PreviewPull(ctx context.Context, bindings []Binding, target PullTarget, from Source) (PullPreview, error) {
+	return publisher(ctx).pull(bindings, target, from, false)
 }
 
 // CreatePull is called only after desktop confirmation. It requires the binding
-// and both commit IDs from the preview. Never replay an uncertain POST.
-func CreatePull(ctx context.Context, bindings []Binding, target PullTarget) (PullPreview, error) {
-	return publisher(ctx).pull(bindings, target, true)
+// and both commit IDs from the preview, and pushes only when the preview said so.
+// Never replay an uncertain POST.
+func CreatePull(ctx context.Context, bindings []Binding, target PullTarget, from Source) (PullPreview, error) {
+	return publisher(ctx).pull(bindings, target, from, true)
 }
 
 // ReadPull returns what GitHub has now.
@@ -84,6 +106,11 @@ var (
 	branchName = regexp.MustCompile("^[A-Za-z0-9_][A-Za-z0-9._/-]{0,254}$")
 	oid        = regexp.MustCompile("^[0-9a-f]{40}$")
 	conflict   = errors.New("CONFLICT")
+	noBase     = errors.New("BASE_MISSING")
+	// The branch arrived, but its pull request is not open.
+	unopened = errors.New("PULL_MISSING")
+	// How long GitHub can need until it opens a pull request for a new branch.
+	settling = []time.Duration{time.Second, 2 * time.Second}
 )
 
 func safeBranch(name string) bool {
@@ -114,68 +141,96 @@ type pullResponse struct {
 	Head, Base         pullSide
 }
 
+// matches tells whether an open pull request belongs to these branches. The commit
+// of its base does not count: GitHub can name an older one after the base has moved.
 func (c *client) matches(p pullResponse, t PullTarget) bool {
 	return p.Number > 0 && p.State == "open" && p.Draft != nil &&
-		p.Head.Ref == t.Head && p.Head.SHA == t.HeadSHA && p.Base.Ref == t.Base && p.Base.SHA == t.BaseSHA &&
+		p.Head.Ref == t.Head && p.Head.SHA == t.HeadSHA && p.Base.Ref == t.Base &&
 		p.Head.Repo.ID.String() == c.container && p.Base.Repo.ID.String() == c.container &&
 		strings.EqualFold(p.Head.Repo.FullName, c.scope) && strings.EqualFold(p.Base.Repo.FullName, c.scope)
 }
 
 func refPath(scope, name string) string { return "/repos/" + scope + "/git/ref/heads/" + name }
 
-func (c *client) remoteRef(name, expected string) (string, error) {
+// remoteRef returns the commit of a branch on GitHub, and nothing when there is no
+// such branch. The account sees the repository, so what it cannot find is not
+// there. An empty repository answers with a conflict.
+func (c *client) remoteRef(name string) (string, error) {
 	var ref struct {
 		Ref    string
 		Object struct{ Type, SHA string }
 	}
 	err := c.call("GET", refPath(c.scope, name), nil, &ref)
+	if err == denied || err == stale {
+		return "", nil
+	}
 	if err != nil {
 		return "", err
 	}
-	if ref.Ref != "refs/heads/"+name || ref.Object.Type != "commit" ||
-		!oid.MatchString(ref.Object.SHA) || expected != "" && ref.Object.SHA != expected {
-		return "", stale
+	if ref.Ref != "refs/heads/"+name || ref.Object.Type != "commit" || !oid.MatchString(ref.Object.SHA) {
+		return "", unavailable
 	}
 	return ref.Object.SHA, nil
 }
 
-func (c *client) refs(t *PullTarget) error {
-	var err error
-	// The account sees the repository, so what it cannot find is not there.
-	if t.BaseSHA, err = c.remoteRef(t.Base, t.BaseSHA); err == denied {
-		return stale
-	} else if err != nil {
-		return err
-	}
-	if _, err = c.remoteRef(t.Head, t.HeadSHA); err == denied {
-		return stale
-	} else if err != nil {
-		return err
-	}
-	if t.BaseSHA == t.HeadSHA {
-		return conflict
-	}
-	return nil
-}
-
-// shared returns the newest commit that both sides of a pull request have.
-func (c *client) shared(t PullTarget) (string, error) {
-	var v struct {
-		MergeBase struct{ SHA string } `json:"merge_base_commit"`
-	}
-	// Only the first page lists the files, and it can be large.
-	if err := c.call("GET", "/repos/"+c.scope+"/compare/"+t.BaseSHA+"..."+t.HeadSHA+"?per_page=1&page=2", nil, &v); err != nil {
+// refs returns the commit that GitHub has on the branch. The base has to be there
+// too, and still be the one that the person has seen.
+func (c *client) refs(t *PullTarget) (string, error) {
+	base, err := c.remoteRef(t.Base)
+	switch {
+	case err != nil:
 		return "", err
+	case base == "":
+		return "", noBase
+	case t.BaseSHA != "" && t.BaseSHA != base:
+		return "", stale
+	case base == t.HeadSHA:
+		return "", conflict
 	}
-	if !oid.MatchString(v.MergeBase.SHA) {
-		return "", unavailable
-	}
-	return v.MergeBase.SHA, nil
+	t.BaseSHA = base
+	return c.remoteRef(t.Head)
 }
 
-func (c *client) pull(bindings []Binding, t PullTarget, create bool) (PullPreview, error) {
+// shared returns the newest commit that the base has in common with the first of
+// these commits that GitHub knows.
+func (c *client) shared(base string, commits ...string) (string, error) {
+	err := denied
+	for _, commit := range commits {
+		var v struct {
+			MergeBase struct{ SHA string } `json:"merge_base_commit"`
+		}
+		// Only the first page lists the files, and it can be large.
+		if err = c.call("GET", "/repos/"+c.scope+"/compare/"+base+"..."+commit+"?per_page=1&page=2", nil, &v); err == denied {
+			continue
+		}
+		if err == nil && !oid.MatchString(v.MergeBase.SHA) {
+			err = unavailable
+		}
+		return v.MergeBase.SHA, err
+	}
+	return "", err
+}
+
+// send pushes the reviewed commit. Where Git got no answer, GitHub's own record
+// says whether the commit arrived.
+func (c *client) send(t PullTarget, from Source, cli *github.CLI) error {
+	err := from.Push(c.ctx, cli, c.Account.Account)
+	if err != git.Unsent {
+		return err
+	}
+	switch head, e := c.remoteRef(t.Head); {
+	case e != nil:
+		return unknown
+	case head == t.HeadSHA:
+		return nil
+	}
+	return err
+}
+
+func (c *client) pull(bindings []Binding, t PullTarget, from Source, create bool) (PullPreview, error) {
 	if !validScope("github", t.Scope) || !safeBranch(t.Head) || !safeBranch(t.Base) || t.Head == t.Base ||
 		!oid.MatchString(t.HeadSHA) || (create || t.BaseSHA != "") && !oid.MatchString(t.BaseSHA) ||
+		slices.ContainsFunc(t.Before, func(sha string) bool { return !oid.MatchString(sha) }) ||
 		create && (t.BindingID == "" || strings.TrimSpace(t.Title) == "") ||
 		utf8.RuneCountInString(t.Title) > 256 || strings.ContainsAny(t.Title, "\r\n\x00") ||
 		utf8.RuneCountInString(t.Body) > 32000 || strings.ContainsRune(t.Body, 0) {
@@ -197,34 +252,96 @@ func (c *client) pull(bindings []Binding, t PullTarget, create bool) (PullPrevie
 	if existing == nil || len(existing) > 1 {
 		return PullPreview{}, conflict
 	}
-	if err := c.refs(&t); err != nil {
+	head, err := c.refs(&t)
+	if err != nil {
 		return PullPreview{}, err
 	}
-	result := PullPreview{PullTarget: t, Account: c.Account.Account}
 	var p pullResponse
-	posted := false
 	if len(existing) == 1 {
 		p = existing[0]
-		if !c.matches(p, t) {
+		// Until a push the pull request still has the older commit.
+		was := t
+		was.HeadSHA = head
+		if !c.matches(p, was) {
 			return PullPreview{}, conflict
 		}
-	} else if !create {
-		var err error
-		result.Shared, err = c.shared(t)
-		return result, err
-	} else {
-		payload := map[string]any{"head": t.Head, "base": t.Base, "title": t.Title, "body": t.Body, "draft": t.Draft}
-		if err := c.call("POST", path, payload, &p); err != nil {
+	}
+	push, planned := head != t.HeadSHA, t
+	t.Number, t.Push = p.Number, false
+	result := PullPreview{PullTarget: t, Account: c.Account.Account}
+	show := func(p pullResponse) PullPreview {
+		result.Title, result.Body, result.Draft = p.Title, p.Body, *p.Draft
+		result.Number, result.URL, result.State = p.Number, c.pullURL(p.Number), "open"
+		return result
+	}
+	if push {
+		// Only the GitHub CLI can sign Git in. With an account of the settings the
+		// person pushes the branch.
+		cli, _ := c.transport.(*github.CLI)
+		switch {
+		case head != "" && !from.Holds(c.ctx, head):
+			return PullPreview{}, git.Diverged
+		case cli == nil || create && (!planned.Push || planned.Number != p.Number):
+			return PullPreview{}, stale
+		case !c.pushes:
+			return PullPreview{}, denied
+		}
+		if create {
+			if err := c.send(t, from, cli); err != nil {
+				return PullPreview{}, err
+			}
+			if p.Number > 0 {
+				return show(p), nil
+			}
+			// The base can move while Git sends a large branch.
+			c.ahead(refs...)
+			if now, err := c.refs(&t); err != nil || now != t.HeadSHA {
+				return PullPreview{}, unopened
+			}
+		}
+	}
+	if !create && (push || p.Number == 0) {
+		known := []string{t.HeadSHA}
+		if push {
+			known = t.Before
+		}
+		result.Push = push
+		if result.Shared, err = c.shared(t.BaseSHA, known...); push && err == denied {
+			err = nil
+		}
+		if err != nil {
 			return PullPreview{}, err
 		}
-		posted = true
-		if !c.matches(p, t) {
+		if p.Number > 0 {
+			show(p)
+		}
+		return result, nil
+	}
+	posted := p.Number == 0
+	if posted {
+		payload := map[string]any{"head": t.Head, "base": t.Base, "title": t.Title, "body": t.Body, "draft": t.Draft}
+		err := c.call("POST", path, payload, &p)
+		if push {
+			// GitHub may not know a branch yet that has just arrived. It says so
+			// clearly, so the same request can go again.
+			for i := 0; i < len(settling) && err == invalid; i++ {
+				time.Sleep(settling[i])
+				err = c.call("POST", path, payload, &p)
+			}
+			if err != nil && err != unknown {
+				err = unopened
+			}
+		}
+		if err != nil {
+			return PullPreview{}, err
+		}
+		if !c.matches(p, t) || p.Base.SHA != t.BaseSHA {
 			return PullPreview{}, unknown
 		}
 		c.ahead(append(refs, path+"/"+strconv.Itoa(p.Number))...)
 	}
 	var current pullResponse
-	err := c.call("GET", path+"/"+strconv.Itoa(p.Number), nil, &current)
+	err = c.call("GET", path+"/"+strconv.Itoa(p.Number), nil, &current)
 	if err != nil || !c.matches(current, t) || current.Number != p.Number {
 		if posted {
 			return PullPreview{}, unknown
@@ -237,16 +354,15 @@ func (c *client) pull(bindings []Binding, t PullTarget, create bool) (PullPrevie
 	if posted {
 		// GitHub's create API has no compare-and-set parameter. Re-read both
 		// branches and actor before returning any success to the caller.
-		if current.User.identity() != c.Principal || *current.Draft != t.Draft ||
-			current.Title != t.Title || current.Body != t.Body || c.refs(&t) != nil {
+		now, err := c.refs(&t)
+		if err != nil || now != t.HeadSHA || current.User.identity() != c.Principal || *current.Draft != t.Draft ||
+			current.Title != t.Title || current.Body != t.Body {
 			return PullPreview{}, unknown
 		}
 	} else if create && (*current.Draft != t.Draft || current.Title != t.Title || current.Body != t.Body) {
 		return PullPreview{}, conflict
 	}
-	result.Title, result.Body, result.Draft = current.Title, current.Body, *current.Draft
-	result.Number, result.URL, result.State = current.Number, c.pullURL(current.Number), "open"
-	return result, nil
+	return show(current), nil
 }
 
 // Never pass through an arbitrary URL from a provider response.
@@ -276,8 +392,8 @@ func (c *client) shown(p pullResponse) PullPreview {
 		state = "merged"
 	}
 	return PullPreview{
-		PullTarget: PullTarget{BindingID: c.ID, Scope: c.scope, Head: p.Head.Ref, HeadSHA: p.Head.SHA, Base: p.Base.Ref, BaseSHA: p.Base.SHA, Title: p.Title, Body: p.Body, Draft: *p.Draft},
-		Account:    c.Account.Account, URL: c.pullURL(p.Number), Number: p.Number, State: state, Method: c.mergeMethod,
+		PullTarget: PullTarget{BindingID: c.ID, Scope: c.scope, Head: p.Head.Ref, HeadSHA: p.Head.SHA, Base: p.Base.Ref, BaseSHA: p.Base.SHA, Title: p.Title, Body: p.Body, Draft: *p.Draft, Number: p.Number},
+		Account:    c.Account.Account, URL: c.pullURL(p.Number), State: state, Method: c.mergeMethod,
 	}
 }
 

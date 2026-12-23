@@ -1,0 +1,184 @@
+{
+  "core": {
+    "internal/agents": [
+      "TestFilesRequireApprovalAndStableRevision",
+      "TestDeniedCapabilities",
+      "TestRevisionAfterConsent",
+      "TestCommandsNeedBypassAtTheMomentOfTheCall",
+      "TestCommandsStayOutOfPrivateData",
+      "TestTrustedCallsStayInsideTheFolder",
+      "TestACPSafePermissionAndStructuredInput",
+      "TestACPResumeAndNoReplay",
+      "TestTurnBridgeRechecksRecipientAndDeniesReplay",
+      "TestClaudeOnlyManagedTools",
+      "TestClaudeSessionIsolation",
+      "TestCLIProfileCredentialIsolation",
+      "TestLocalAuthRejectsSubstitution",
+      "TestProviderIdentityAndPinnedDownload",
+      "TestStream"
+    ],
+    "internal/git": [
+      "TestFoldersThatAgentsNeverGet",
+      "TestHooksFromTheSettingsOfARepositoryAreRefused",
+      "TestIsolationAndReview",
+      "TestReviewedCommit"
+    ],
+    "internal/github": [
+      "TestSignIn"
+    ],
+    "internal/grai": [
+      "TestRevocationAndApprovalScope",
+      "TestReleaseSignature",
+      "TestAutomaticRegistration"
+    ],
+    "internal/ipc": [
+      "TestMalformed"
+    ],
+    "internal/migration": [
+      "TestLegacyTransfer",
+      "TestLegacyRefusesUnverifiedKey"
+    ],
+    "internal/migration/broker": [
+      "TestApprovalLifecycle"
+    ],
+    "internal/programs": [
+      "TestOnlyThePublishedArchiveIsInstalled"
+    ],
+    "internal/store": [
+      "TestWriter"
+    ],
+    "internal/trackers": [
+      "TestCallbackRequiresLocalExactSingleUseState",
+      "TestBrokerRejectsUntrustedResponses",
+      "TestImportChecksPrincipalAndScopeBeforeGrant",
+      "TestRefreshRotatesOnlyVerifiedActiveJira",
+      "TestBindingReviewReplacementAndRevocation",
+      "TestRejectUntrustedTargets",
+      "TestRejectTamperStatusAndForeignComment",
+      "TestJiraScopeAndCreate",
+      "TestEditKeepsUntouchedFormatting",
+      "TestStrictRequestAndUnknownOutcome",
+      "TestPreviewCreateAndReuseSameRepositoryPull",
+      "TestAPushNeedsWhatThePersonConfirmed",
+      "TestActOnOpenedPull"
+    ],
+    "internal/workspace": [
+      "TestConnectAgent",
+      "TestRunFolderGrantsAndReview",
+      "TestReviewedWorkGoesIntoTheChosenBranch",
+      "TestPrivateFoldersStayClosed",
+      "TestAChangeOutsideTheRunIsAlwaysAsked",
+      "TestConsentReplyCannotBeReused",
+      "TestRevocationDiscardsPendingAccess",
+      "TestNativeCommandsBindToOneGrantAndNeverRedeliver",
+      "TestInputRequiresLiveExplicitAppGrant",
+      "TestSiteNeedsApprovalOfTheExactOrigin",
+      "TestSiteAccessBelongsToOneRun",
+      "TestQueueDispatchAndInterruption",
+      "TestDraftOwnershipAndRestart",
+      "TestTranscriptKeepsTheDevelopersWords"
+    ]
+  },
+  "desktop": {
+    "test/app-protocol.test.ts": [
+      "answers no request under /api or /internal",
+      "refuses encoded traversal: app://gw/..%2f is 404",
+      "puts a fresh nonce into index.html and its CSP"
+    ],
+    "test/after-pack.test.mjs": [
+      "uses the same metadata for directory-only and installer targets",
+      "makes read-only JRE resources writable while preserving contents and other permission bits"
+    ],
+    "test/verify-mac-update-permissions.test.mjs": [
+      "rejects read-only directories and resources outside Contents/Resources"
+    ],
+    "test/browser-sign-ins.test.ts": [
+      "an import keeps the chosen sites only; the page sees counts, the disk no plain value, the log no value"
+    ],
+    "test/workspace-core.test.ts": [
+      "workspace private transport, process restart and profile isolation"
+    ],
+    "test/workspace-access.test.ts": [
+      "selection needs fresh native confirmation, both OS permissions and a verified process instance",
+      "only a pinned window and a fresh decision on this command can receive input",
+      "the pairing secret never reaches the renderer and only the approved origin can attach once"
+    ],
+    "test/workspace-programs.test.ts": [
+      "a download needs an answer that names its version, size and source"
+    ],
+    "test/workspace-review-actions.test.ts": [
+      "only automatic edits of a known run need consent, and no spelling goes around it",
+      "a local merge names the branch, the repository and the run, with Cancel as the default",
+      "merging a pull request asks about what GitHub has and acts on exactly that",
+      "only the question decides about a push, and no spelling goes around it"
+    ],
+    "test/workspace-runner.test.ts": [
+      "a connection accepts only a verified account for the requested app and live window",
+      "untrusted renderer input, substituted accounts, changed identities and stale windows fail closed"
+    ],
+    "test/workspace-sites.test.ts": [
+      "an approval counts once, for the page that the person was asked about",
+      "a revocation while the core answers is the last word",
+      "a picture hides card details and other sites, or there is none",
+      "an action never reaches a tab of another site",
+      "a password, a card number and a code go only to a page of this computer",
+      "nothing leaves a page that moved to another site during the action"
+    ],
+    "test/workspace-transfer.test.ts": [
+      "the reviewed scope and trusted counts reach the private transfer only after consent"
+    ]
+  },
+  "ui": {
+    "src/app/code/code.spec.ts": [
+      "escapes what a diff line hides: bidi, zero width, tabs, trailing spaces"
+    ],
+    "src/app/workspace/browser/browser.spec.ts": [
+      "allows the exact site after a question that names the app and the account"
+    ],
+    "src/app/workspace/questions.spec.ts": [
+      "sends the answer as the agent wrote it, and explains each one",
+      "asks for a decision about a file and offers no other answer"
+    ],
+    "src/app/workspace/run-reviews.spec.ts": [
+      "acts only on the content that was reviewed",
+      "commits what is open and merges each repository into the branch it started from",
+      "says what was merged when a later repository stops",
+      "creates a pull request, or shows the one that is open already"
+    ],
+    "src/app/workspace/task-page.spec.ts": [
+      "opens from the list row at once and fills in the rest without moving the person",
+      "prepares another run on the task itself, with its own draft and settings"
+    ],
+    "src/app/workspace/tickets/new-ticket.spec.ts": [
+      "drafts a request in the chosen app and creates what the person has reviewed"
+    ],
+    "src/app/workspace/tickets/ticket-changes.spec.ts": [
+      "saves an edit into its own ticket although another one is open by then",
+      "posts a comment once, whatever the person looks at in the meantime",
+      "keeps unsent text when the tracker refuses a change but still shows the ticket"
+    ],
+    "src/app/workspace/tickets/tickets.spec.ts": [
+      "blocks duplicate create requests after an unknown outcome",
+      "keeps summaries on a brief outage and clears them on revocation"
+    ],
+    "src/app/workspace/transcript.spec.ts": [
+      "shows the words of both sides exactly as they were written",
+      "never turns a message into markup, a link or a picture"
+    ],
+    "src/app/workspace/workspace.spec.ts": [
+      "requires a verified desktop and a current runner account before a conversation",
+      "keeps earlier chats on their original account after a switch",
+      "waits for a deliberate tracking choice and sends once even when the hub is offline",
+      "keeps a single unsent draft across Home and New chat",
+      "starts the work with the ticket alone, in the chosen project",
+      "blocks stale saves and preserves the user input",
+      "asks before it disconnects an app, and needs no other scan for it"
+    ]
+  },
+  "scripts": {
+    "scripts/ui-assets.test.mjs": [
+      "the build carries every image and script that the interface loads by URL",
+      "every icon that a template names is registered"
+    ]
+  }
+}

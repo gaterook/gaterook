@@ -18,6 +18,8 @@ export interface Pull {
   readonly head: string;
   readonly headSHA: string;
   readonly base: string;
+  /** GitHub does not have the reviewed commit yet. GateRook pushes it once the person agrees. */
+  readonly push?: boolean;
 }
 interface Reading {
   readonly repos: readonly RepoChanges[];
@@ -64,6 +66,25 @@ const pullRefusals: Readonly<Record<string, string>> = {
     'Your GitHub account cannot change this pull request. Check its access to the repository.',
   OUTCOME_UNKNOWN:
     'GitHub did not confirm the change. Check the pull request before you try again.',
+};
+/** Why the work of a run did not get to GitHub, or did not get a pull request there. */
+const publishRefusals: Readonly<Record<string, (repo: RepoChanges, scope: string) => string>> = {
+  DENIED: (_, scope) =>
+    `Your GitHub account cannot push to ${scope} or open a pull request there.`,
+  BRANCH_DIVERGED: ({ branch }) =>
+    `GitHub has commits on ${branch} that this run does not have, so GateRook pushed nothing. Pull them in the worktree of this run, then review the changes again.`,
+  BASE_MISSING: ({ base }, scope) =>
+    `GitHub has no branch ${base} in ${scope}. Push it yourself, then try again. GateRook pushes only the branch of this run.`,
+  PUSH_REFUSED: ({ branch }) =>
+    `GitHub refused ${branch}. A rule of the repository or a check of its commits does not allow it. Push the branch in a terminal to see the reason.`,
+  PUSH_WORKFLOW: () =>
+    'This branch changes a GitHub Actions workflow, which the sign-in of the GitHub CLI does not allow. Push the branch in a terminal, then try again.',
+  PUSH_LFS: () =>
+    'This branch has Git LFS files that GitHub does not have. Push the branch in a terminal, which uploads them, then try again.',
+  PUSH_FAILED: ({ branch }) =>
+    `${branch} did not reach GitHub. Check your connection, then try again. If that does not help, push the branch in a terminal.`,
+  PULL_MISSING: ({ branch }) =>
+    `${branch} is on GitHub now, but it has no pull request yet. Try again.`,
 };
 /** Another account can have the access that this one lacks. */
 const access = (code: string) => (code === 'DENIED' ? 'GITHUB_ACCESS' : code);
@@ -262,7 +283,10 @@ export class RunReviews {
       await this.reread(run, writes);
     }
   }
-  /** Opens a pull request and returns it. Finds nothing new when one is open for this commit already. */
+  /**
+   * Opens a pull request and returns it, or nothing when the branch has one already. The system asks
+   * the person before GitHub gets the branch or the pull request.
+   */
   async publish(
     run: Run,
     repo: RepoChanges,
@@ -271,27 +295,30 @@ export class RunReviews {
     const { digest } = (await this.unchanged(run, repo)).diff;
     const target = { id: run.id, folder: repo.id, digest };
     const refused = (e: unknown) => {
-      if (codeOf(e) !== 'DENIED') return e;
+      const code = codeOf(e);
       const scope = this.origins.known().get(repo.id) || 'this repository';
-      const reason = `Your GitHub account has no access to pull requests in ${scope}.`;
-      return refusal(reason, access('DENIED'));
+      const reason = publishRefusals[code]?.(repo, scope);
+      return reason ? refusal(reason, access(code)) : e;
     };
     let found: { preview: string; pull: Pull };
     try {
       found = await request('pull.preview', { ...target, ...text });
     } catch (e) {
       if (codeOf(e) !== 'STALE') throw refused(e);
+      // An account of the settings cannot push.
       throw new Error(
         `GitHub does not have this commit on ${repo.branch}. Push the branch, then try again.`,
       );
     }
-    const pull = found.pull.number
-      ? found.pull
-      : await request<Pull>('pull.create', { ...target, preview: found.preview }).catch((e) => {
-          throw refused(e);
-        });
+    const { number, push } = found.pull;
+    const pull =
+      number && !push
+        ? found.pull
+        : await request<Pull>('pull.create', { ...target, preview: found.preview }).catch((e) => {
+            throw refused(e);
+          });
     this.keepPull(run.id + '/' + repo.id, pull);
-    return found.pull.number ? undefined : pull;
+    return number ? undefined : pull;
   }
   async check(run: Run, environment: Environment, done: readonly string[]) {
     const reading = this.readings().get(run.id);

@@ -544,6 +544,12 @@ describe('Finished run', () => {
       (field as HTMLInputElement).value = value;
       field.dispatchEvent(new Event('input'));
     };
+    const notes = (dialog: HTMLElement) =>
+      Array.from(dialog.querySelectorAll('p.gw-text-caption'), (note) =>
+        note.textContent!.replace(/\s+/g, ' ').trim(),
+      );
+    const pushes =
+      'If GitHub does not have this commit yet, GateRook pushes the branch after you confirm. Without the GitHub CLI, push it yourself first.';
 
     it('shows every changed line and quotes it in the chat', async () => {
       reviews.rows.set([repo('api'), repo('web')]);
@@ -699,6 +705,9 @@ describe('Finished run', () => {
       reviews.rows.set([repo('api', { dirty: true }), repo('web')]);
       const { fixture, dialog, confirm, send } = await show({ kind: 'pull' });
       expect(confirm().textContent?.trim()).toBe('Commit changes');
+      expect(notes(dialog)).toEqual([
+        'Commit the changes first. Then create the pull request.',
+      ]);
       type(dialog.querySelector('input:not([type])')!, 'Show the reason');
       await send();
       expect(reviews.commit).toHaveBeenCalledExactlyOnceWith(
@@ -711,6 +720,7 @@ describe('Finished run', () => {
       reviews.rows.set([repo('api'), repo('web')]);
       fixture.detectChanges();
       expect(confirm().textContent?.trim()).toBe('Create 2 PRs');
+      expect(notes(dialog)).toEqual([pushes]);
       dialog.querySelector<HTMLInputElement>('#pull-1')!.click();
       fixture.detectChanges();
       await send();
@@ -770,6 +780,7 @@ describe('Finished run', () => {
       await send();
       expect(dialog.open).toBe(true);
       expect(confirm().textContent?.trim()).toBe(label);
+      expect(notes(dialog)).toEqual([pushes]);
       if (mode === 'manual') {
         expect(dialog.querySelector('h2')?.textContent).toBe('Manually create PR');
         type(dialog.querySelector('input')!, 'Refund reason');

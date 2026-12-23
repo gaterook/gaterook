@@ -628,7 +628,7 @@ export class RunDialogs {
         await this.reviews.check(run, step.env, this.checked());
         this.toasts.report('Checklist saved for this run');
       } else if (step.kind === 'pull' && this.uncommitted().length) {
-        // The branch has to reach GitHub before a pull request can point at it.
+        // The person sees the new commit before it goes to GitHub.
         await this.reviews.commit(run, this.uncommitted(), this.message());
         finished = false;
         const { folder, mode } = step;
