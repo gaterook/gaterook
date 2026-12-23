@@ -172,6 +172,8 @@ npm run build -w ui
 
 Go repeats the result of a package whose code and inputs are unchanged, so a second run takes seconds. `-count=1` turns that off. Use it only when you doubt a result.
 
+Go keeps its build cache in a folder of your account and never limits its size. To keep it in the repository instead, set `GOCACHE` to the absolute path of `.cache/go-build` in the main checkout. Git ignores that folder, and all worktrees can share it.
+
 Some checks belong to one area. Run them after a change there and before a release:
 
 | Command | After a change to |
