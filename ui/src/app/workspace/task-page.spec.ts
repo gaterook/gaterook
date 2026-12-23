@@ -1026,7 +1026,7 @@ describe('Task page', () => {
     await settled(() => expect(document.activeElement).toBe(step(host, 'Review changes')));
     // The branch that the run started from has the work, so no merge is left.
     expect(step(host, 'Merge to…')).toBeUndefined();
-    expect(mains(host)).toEqual(['Send message']);
+    expect(mains(host)).toEqual(['Continue']);
     expect(get('#review-actions [role="status"]').textContent).toContain('Merged · API → main');
     expect(get('#check-title').textContent).toBe('Verify on Production');
   });
@@ -1068,7 +1068,7 @@ describe('Task page', () => {
     step(host, 'Move ticket to Done').click();
     await settled(() => expect(document.activeElement).toBe(step(host, 'Review changes')));
     expect(move).toHaveBeenCalledExactlyOnceWith({ id: row.id, revision: '1', status: '31' });
-    expect(mains(host)).toEqual(['Send message']);
+    expect(mains(host)).toEqual(['Continue']);
   });
 
   it.each([
@@ -1097,7 +1097,7 @@ describe('Task page', () => {
     await settled(() => expect(step(host, 'Review changes')).toBeTruthy());
     await vi.waitFor(() => expect(issue).toHaveBeenCalled());
     await settled(() => expect(root.tickets.detail(row.id)).toBeTruthy());
-    expect(mains(host)).toEqual(['Send message']);
+    expect(mains(host)).toEqual(['Continue']);
   });
 
   it('leads back to the repository that left the run with its work', async () => {

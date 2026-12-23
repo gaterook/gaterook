@@ -2398,7 +2398,7 @@ export class Workspace {
       if (picker?.getAttribute('aria-expanded') === 'false') picker.click();
       return;
     }
-    if (!d.ticket && !d.text.trim()) {
+    if (!d.ticket && !d.text.trim() && !this.continues) {
       this.focus();
       return;
     }
@@ -2499,7 +2499,7 @@ export class Workspace {
       project: d.project,
       projectRevision: this.selected?.revision ?? 0,
       ticket: d.ticket,
-      text: d.text,
+      text: this.continues ? 'Continue' : d.text,
       files: this.files.map((f) => f.id),
       ...(r ? { queue: this.queues } : {}),
       checkouts: r
@@ -2610,6 +2610,13 @@ export class Workspace {
     const { status, waits } = this.run ?? {};
     return status === 'Running' || (status === 'Needs you' && !!waits?.request && !waits.question);
   }
+  /**
+   * The agent has stopped, so a message without text tells it to go on. While it works or asks something, an empty
+   * message box sends nothing.
+   */
+  get continues() {
+    return !!this.run && !active(this.run) && !this.draft.text.trim();
+  }
   /** The conversation has a main button of its own, so Send is not another one. */
   get leads() {
     const [question, ...more] = this.questions;
@@ -2649,7 +2656,7 @@ export class Workspace {
   get sendLabel() {
     if (this.queues) return 'Queue message';
     if (this.answering) return this.question ? 'Send answer' : 'Go to the question';
-    if (this.run) return 'Send message';
+    if (this.run) return this.continues ? 'Continue' : 'Send message';
     if (this.draft.project === UNDECIDED) return 'Choose project';
     if (this.draft.ticket) return 'Start agent';
     return this.canTrack && !this.choosing ? 'Choose how to start' : 'Send message';
@@ -2664,7 +2671,10 @@ export class Workspace {
   }
   get placeholder() {
     // An answer goes to the agent that asked, any other message to the one that is next.
-    if (this.run) return 'Message ' + agentName(this.question ? this.run.agent : this.draft.agent) + '…';
+    if (this.run) {
+      const name = agentName(this.question ? this.run.agent : this.draft.agent);
+      return `Message ${name}${this.continues ? ' or press Enter to continue' : ''}…`;
+    }
     if (this.draft.ticket) return 'Add instructions (optional) or start with the task as written…';
     return this.canTrack
       ? 'Ask a question, describe a task, or paste an issue link…'
