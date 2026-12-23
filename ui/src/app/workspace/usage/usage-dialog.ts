@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   Component,
   afterNextRender,
@@ -10,7 +11,7 @@ import {
 } from '@angular/core';
 import { GwDialog } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
-import type { Account, Run } from '../model';
+import type { Account, Run, Share } from '../model';
 import { AgentMark } from '../parts';
 import { contextLeft, count, runPath } from '../run-view';
 import { TicketsStore } from '../tickets/tickets-store';
@@ -25,15 +26,15 @@ import {
   ownerOf,
   ownersOf,
   readingOf,
-  sharesOf,
   splitOf,
+  usedBy,
   windowsOf,
 } from './usage';
 
 /** Everything that is known about the tokens and the price of a run, and the limits of the account that goes on. */
 @Component({
   selector: 'gw-usage-dialog',
-  imports: [AgentMark, GwDialog, GwIcon, Quota],
+  imports: [AgentMark, GwDialog, GwIcon, NgTemplateOutlet, Quota],
   templateUrl: './usage-dialog.html',
 })
 export class UsageDialog {
@@ -62,14 +63,14 @@ export class UsageDialog {
     return place + ' · ' + title;
   });
   private readonly owners = computed(() => ownersOf(this.accounts(), this.runs()));
-  protected readonly shares = computed(() =>
-    sharesOf(this.run()).map((share) => ({
-      ...share,
-      account: ownerLabel(ownerOf(share, this.owners())),
-      model: this.modelLabel()(share.agent, share.model),
-      parts: splitOf(share),
-    })),
-  );
+  private readonly used = computed(() => usedBy(this.run()));
+  protected readonly current = computed(() => this.card(this.used().current));
+  protected readonly others = computed(() => this.used().others.map((share) => this.card(share)));
+  /** The totals began with another model or an earlier session, and the context that goes on is not known yet. */
+  protected readonly waiting = computed(() => {
+    const { tokens, cost } = this.used().current;
+    return !!this.run().unmeasured && !!(tokens || cost);
+  });
   private readonly owner = computed(() => ownerOf(answering(this.run()), this.owners()));
   protected readonly agent = computed(() => this.owner().agent);
   protected readonly account = computed(() => ownerLabel(this.owner()));
@@ -87,6 +88,14 @@ export class UsageDialog {
 
   constructor() {
     afterNextRender(() => this.dialog().open());
+  }
+  private card(share: Share) {
+    return {
+      ...share,
+      account: ownerLabel(ownerOf(share, this.owners())),
+      model: this.modelLabel()(share.agent, share.model),
+      parts: splitOf(share),
+    };
   }
   protected close() {
     this.dialog().close();
