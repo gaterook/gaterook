@@ -49,7 +49,9 @@ Preserve runtime behavior, dependency relationships, resources, and third-party 
 - **Never commit anything in `ai/`. Never force-add it, remove its ignore rule, or move internal AI material elsewhere to commit it.** Verify the staged file list before every commit.
 - Keep the ignore rule anchored at the root: `/ai/`, not `ai/`.
 - `docs/research/` contains the curated product research explicitly requested for publication. New working research belongs in `ai/`; create or update public documentation only when it is an intentional deliverable, after removing internal notes and sensitive information.
-- Build tools may use their established ignored output directories. Do not commit generated runtime homes, logs, private keys, installed dependencies, or build outputs.
+- Keep builds and caches in the ignored folders of the repository: `/.cache/` for caches, `/build/`, `/dist/` and the established output folders of the build tools for builds, `ai/` for one-off builds, downloads and test homes. Do not create them in the home directory, in `~/.cache` or in the system's temporary folder. A test that needs a short path, such as one with a Unix socket, may use a temporary folder and removes it when it ends.
+- Create linked worktrees inside the repository, in `.claude/worktrees/` or `ai/`. When the commits of a worktree you created are merged and nothing runs in it, move its notes to the `ai/` folder of the main checkout and remove it with `git worktree remove`. Its branch stays.
+- Do not commit generated runtime homes, logs, private keys, installed dependencies, or build outputs.
 
 ## Design and documentation
 

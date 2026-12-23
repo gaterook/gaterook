@@ -14,6 +14,7 @@ target/
 /dist/
 /build/
 /coverage/
+/.cache/
 /desktop/dist/
 /desktop/stage/
 /desktop/release/
