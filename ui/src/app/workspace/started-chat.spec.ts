@@ -402,6 +402,7 @@ describe('A started chat', () => {
         return { value: apply(input) };
       });
       const { root, fixture, settled, get, click, text } = await open();
+      root.draft.text = 'Then add a test';
       expect(text(modelButton)).toBe('Model and effort: Sol 6 · Low');
       expect(get(modelButton).title).toBe('Changes apply after this turn');
       get(modelButton).focus();
@@ -629,6 +630,141 @@ describe('A started chat', () => {
     });
   });
 
+  describe('while the agent works', () => {
+    const line = '#agent-working';
+    let send: ReturnType<typeof vi.fn<(input: object) => Promise<Reply>>>;
+    let stop: ReturnType<typeof vi.fn<(input: object) => Promise<Reply>>>;
+    /** The core reports another state of the run. */
+    const report = (over: Partial<Run>) => {
+      const [run] = snapshot.runs;
+      snapshot = { ...snapshot, runs: [{ ...run, revision: run.revision + 1, ...over }] };
+      return { value: snapshot.runs[0] };
+    };
+    const press = (button: HTMLElement, detail = 1) =>
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail }));
+    const write = (box: HTMLTextAreaElement, words: string) => {
+      box.value = words;
+      box.dispatchEvent(new Event('input'));
+    };
+
+    beforeEach(() => {
+      snapshot.runs = [started({ status: 'Running' })];
+      send = vi.fn(async () => report({ status: 'Running' }));
+      stop = vi.fn(async () => report({ status: 'Stopped' }));
+      window.workspace!['run.send'] = send;
+      window.workspace!['run.stop'] = stop;
+    });
+
+    it('says so at the end of the conversation until the agent ends or asks', async () => {
+      const { root, host, settled, get, text } = await open();
+      await settled(() => expect(text(line)).toBe('Codex is working…'));
+      expect(get(line).getAttribute('role')).toBe('status');
+      expect(get(line).querySelector('.gw-spinner')).toBeTruthy();
+      const transcript = get('gw-transcript');
+      const { DOCUMENT_POSITION_FOLLOWING: after } = Node;
+      expect(transcript.compareDocumentPosition(get(line)) & after).toBeTruthy();
+      for (const status of ['Needs you', 'In review', 'Stopped', 'Failed', 'Interrupted']) {
+        report({ status });
+        await root.poll();
+        await settled(() => expect(host.querySelector(line)).toBeNull());
+        report({ status: 'Running' });
+        await root.poll();
+        await settled(() => expect(host.querySelector(line)).toBeTruthy());
+      }
+      // The agent of the next message is another one. This turn is still the first one's.
+      report({ next: nextMessage });
+      await root.poll();
+      await settled(() => expect(root.run?.next?.agent).toBe('claude-desktop'));
+      expect(text(line)).toBe('Codex is working…');
+    });
+
+    it('offers Stop in place of Send until the person writes something', async () => {
+      const { settled, get } = await open();
+      const button = get('#send');
+      const box = get<HTMLTextAreaElement>('#prompt');
+      const offers = (name: string, icon: string, main: boolean) =>
+        settled(() => {
+          expect(button.getAttribute('aria-label')).toBe(name);
+          expect(button.querySelector(`svg.lucide-${icon}`)).toBeTruthy();
+          expect(button.classList.contains('gw-btn--primary')).toBe(main);
+          expect(button.disabled).toBe(false);
+        });
+      await offers('Stop', 'circle-stop', false);
+      expect(button.title).toBe('Stop');
+      write(box, 'Then add a test');
+      await offers('Queue message', 'arrow-up', true);
+      write(box, ' \n');
+      await offers('Stop', 'circle-stop', false);
+      // It stays the same button, so the keyboard does not lose its place.
+      expect(get('#send')).toBe(button);
+    });
+
+    it('stops the agent with one press and never with Enter', async () => {
+      const { root, host, settled, get } = await open();
+      const button = get('#send');
+      await settled(() => expect(button.getAttribute('aria-label')).toBe('Stop'));
+      get('#prompt').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
+      await root.send();
+      expect(stop).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      // The person keeps the agent working in the window that asks. That is no error.
+      stop.mockResolvedValueOnce({ error: 'CANCELLED' });
+      press(button);
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+      await settled(() => expect(button.getAttribute('aria-label')).toBe('Stop'));
+      expect(root.error).toBe('');
+      const { revision } = snapshot.runs[0];
+      press(button);
+      press(button, 2);
+      await settled(() => expect(button.getAttribute('aria-label')).toBe('Continue'));
+      expect(host.querySelector(line)).toBeNull();
+      // The agent has stopped, and the rest of a double click does not make it go on.
+      press(button, 2);
+      await settled(() => expect(root.busy).toBe(false));
+      expect(stop).toHaveBeenCalledTimes(2);
+      expect(stop).toHaveBeenLastCalledWith({ id: 'r1', revision });
+      expect(send).not.toHaveBeenCalled();
+      press(button);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    });
+
+    it('does not stop with the second click on Send', async () => {
+      report({ status: 'In review' });
+      const { settled, get } = await open();
+      write(get<HTMLTextAreaElement>('#prompt'), 'Then add a test');
+      await settled(() => expect(get('#send').getAttribute('aria-label')).toBe('Send message'));
+      press(get('#send'));
+      await settled(() => expect(get('#send').getAttribute('aria-label')).toBe('Stop'));
+      press(get('#send'), 2);
+      expect(stop).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledOnce();
+    });
+
+    it('offers Stop beside files, which wait for the end of the turn', async () => {
+      const { root, settled, get } = await open();
+      root.files = [{ id: 'f1', name: 'notes.md' }] as typeof root.files;
+      await root.poll();
+      await settled(() => expect(get('#send').getAttribute('aria-label')).toBe('Stop'));
+      expect(get('#send').disabled).toBe(false);
+      root.draft.text = 'See this file';
+      await root.poll();
+      await settled(() => expect(get('#send').getAttribute('aria-label')).toBe('Queue message'));
+      expect(get('#send').disabled).toBe(true);
+    });
+
+    it('offers Stop also when the AI app cannot take a message', async () => {
+      const { root, settled, get } = await open();
+      apps = [app('codex', 'Codex', { ...catalog, ready: false, connected: false }), claude()];
+      root.apps = apps;
+      await root.poll();
+      await settled(() => expect(root.app).toBeUndefined());
+      await settled(() => expect(get('#send').getAttribute('aria-label')).toBe('Stop'));
+      expect(get('#send').disabled).toBe(false);
+      press(get('#send'));
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+    });
+  });
+
   describe('without a message', () => {
     let send: ReturnType<typeof vi.fn<(input: object) => Promise<Reply>>>;
     const enter = (box: HTMLElement) =>
@@ -661,11 +797,9 @@ describe('A started chat', () => {
           queue: false,
         }),
       );
-      // The agent works now, so another press has nothing to say.
+      // The agent works now, so another Enter has nothing to say.
       await settled(() => expect(root.busy).toBe(false));
-      expect(get('#send').getAttribute('aria-label')).toBe('Queue message');
       enter(get('#prompt'));
-      click('#send');
       await settled(() => expect(root.busy).toBe(false));
       expect(send).toHaveBeenCalledOnce();
     });
@@ -736,8 +870,8 @@ describe('A started chat', () => {
       row.querySelector('.gw-menu__hint')?.textContent,
     ]);
     expect(rows).toEqual([
-      ['Manual', 'You approve every edit. No commands.'],
-      ['Auto', 'Edits apply at once. No commands.'],
+      ['Manual', 'You approve every edit and each change with git or gh.'],
+      ['Auto', 'Edits apply at once. You approve each change with git or gh.'],
       ['Bypass', 'Edits and shell commands run without asking.'],
     ]);
   });
