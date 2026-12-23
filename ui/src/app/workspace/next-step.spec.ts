@@ -167,7 +167,7 @@ describe('Next step of finished work', () => {
       [repo('api', { truncated: true })],
       {},
       'none',
-      'These changes are too large to check here. Finish them in your Git client.',
+      'GateRook cannot check these changes here. Finish them in your Git client.',
     ],
     ['nothing changed', [], {}, 'none', ''],
   ])('knows the stage when %s', (_when, repos, known, stage, note) => {

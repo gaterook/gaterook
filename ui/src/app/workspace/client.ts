@@ -30,6 +30,8 @@ const errors: Record<string, string> = {
   INCOMPATIBLE: 'This action is unavailable on this system.',
   OUTCOME_UNKNOWN: 'The result is unknown. Check the destination before trying again.',
   AUTHOR_REQUIRED: 'Git needs your name and email for a commit. Set user.name and user.email, then try again.',
+  CHANGES_STAGED:
+    'The folder of this run has staged changes. Commit or unstage them in your Git client, then try again.',
   GIT_REQUIRED: 'This needs Git, and this computer has no recent version of it.',
   GITHUB_CLI_REQUIRED: 'GateRook opens pull requests with the GitHub CLI, and this computer has no recent version of it.',
   GITHUB_SIGN_IN: 'Sign in to GitHub to work with pull requests.',

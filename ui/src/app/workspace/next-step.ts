@@ -61,7 +61,7 @@ export function lag(
     const why = 'This run has changes that are not committed. ';
     if (repo.truncated)
       return {
-        why: why + 'They are too large to check here, so commit and push them in your Git client.',
+        why: why + 'GateRook cannot check them here, so commit and push them in your Git client.',
       };
     return { why: why + 'Commit them first, then update this PR.', next: 'commit' };
   }
@@ -73,7 +73,7 @@ export function lag(
   const why = 'This run has new commits. ';
   if (repo.truncated)
     return {
-      why: why + 'The change is too large to check here, so push the branch in your Git client.',
+      why: why + 'GateRook cannot check the change here, so push the branch in your Git client.',
     };
   if (!pull.pushable)
     return { why: why + 'Without a sign-in in the GitHub CLI, push the branch yourself.' };
@@ -195,7 +195,7 @@ function noteOf(run: Run, stage: Stage, state: State) {
       else if (others) notes.push(`${others}.`);
     }
     if (stage === 'none' && left.length)
-      notes.push('These changes are too large to check here. Finish them in your Git client.');
+      notes.push('GateRook cannot check these changes here. Finish them in your Git client.');
   }
   if (gone.length)
     notes.push(

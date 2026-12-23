@@ -50,6 +50,7 @@ var (
 	// These reach the person as codes. The page explains each of them.
 	stale    = errors.New("STALE")
 	unsigned = errors.New("AUTHOR_REQUIRED")
+	staged   = errors.New("CHANGES_STAGED")
 	// Refusals of Merge. It has changed nothing when it returns one of them.
 	conflict = errors.New("CONFLICT")
 	behind   = errors.New("TARGET_BEHIND")

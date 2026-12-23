@@ -1166,6 +1166,78 @@ describe('Task page', () => {
     );
   });
 
+  it('goes on with what came from an editor or a terminal, without another turn', async () => {
+    const part = (path: string) =>
+      `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-a\n+b\n`;
+    // Only what GateRook does here gives the run another revision.
+    const folder = { head: 'aaa', dirty: true, patch: part('x.ts') };
+    const digest = () => JSON.stringify(folder);
+    const review = vi.fn(async () => {
+      const { patch, ...state } = folder;
+      const diff = { ...changes.diff, patch, digest: digest() };
+      return { value: { ...committed({ ...state, github: true }), ...state, diff } };
+    });
+    const commit = vi.fn(async (_input: object) => {
+      Object.assign(folder, { head: 'bbb', dirty: false });
+      snapshot.runs = [started('r1', { checkouts, revision: 2 })];
+      return { value: folder.head };
+    });
+    const pull = {
+      ...{ number: 0, state: 'open', url: '', title: 'Show it', body: '', draft: false },
+      ...{ scope: 'acme/api', account: 'alex', head: 'update/r1', headSHA: 'ccc', base: 'main' },
+    };
+    const create = vi.fn(async (_input: object) => ({ value: { ...pull, number: 7 } }));
+    Object.assign(window.workspace!, {
+      'review.diff': review,
+      'review.commit': commit,
+      'pull.preview': async () => ({ value: { preview: 'p1', pull } }),
+      'pull.create': create,
+    });
+    snapshot.runs = [started('r1', { checkouts })];
+    const { host, get, settled } = await open('#task/b.10001/r1');
+    const action = (name: string) => step(host, name);
+    const main = () => get('dialog[open] .gw-btn--primary');
+    const refused = (path: string) =>
+      settled(() => {
+        expect(get('dialog[open] [role="alert"]')?.textContent).toBe(
+          path + ' changed in the meantime. Check the changes, then try again.',
+        );
+        const files = host.querySelectorAll('dialog[open] .gw-diff__filename');
+        expect(Array.from(files, (file) => file.textContent)).toEqual([path]);
+        expect(main().getAttribute('aria-busy')).not.toBe('true');
+      });
+    await settled(() => expect(action('Create PR')).toBeTruthy());
+    action('Create PR').click();
+    await settled(() => expect(main()?.textContent?.trim()).toBe('Commit changes'));
+
+    folder.patch += part('by-hand.ts');
+    const read = review.mock.calls.length;
+    window.dispatchEvent(new Event('focus'));
+    expect(review).toHaveBeenCalledTimes(read);
+    expect(action('Review changes').textContent).toContain('+1−1');
+    main().click();
+    await refused('by-hand.ts');
+    expect(commit).not.toHaveBeenCalled();
+    expect(action('Review changes').textContent).toContain('+2−2');
+    const seen = digest();
+    main().click();
+    await settled(() => expect(main()?.textContent?.trim()).toBe('Create PR'));
+    expect(commit).toHaveBeenCalledExactlyOnceWith({
+      ...{ id: 'r1', folder: 'api', digest: seen },
+      title: 'PAY-318 · Show the refund reason',
+    });
+
+    Object.assign(folder, { head: 'ccc', patch: folder.patch + part('late.ts') });
+    main().click();
+    await refused('late.ts');
+    expect(create).not.toHaveBeenCalled();
+    main().click();
+    await settled(() => expect(get('dialog[open]')).toBeNull());
+    expect(create).toHaveBeenCalledExactlyOnceWith({
+      ...{ id: 'r1', folder: 'api', digest: digest(), preview: 'p1' },
+    });
+  });
+
   it('reads the changes of a run that waits for an answer, but not of one that works', async () => {
     snapshot.runs = [started('r1', { status: 'Running', checkouts })];
     const review = vi.fn(async () => ({ value: changes }));

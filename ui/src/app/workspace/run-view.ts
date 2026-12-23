@@ -24,6 +24,8 @@ export interface ChangedFile {
   /** Git reports that the content differs, not how. */
   readonly binary: boolean;
   readonly lines: readonly DiffLine[];
+  /** The file was a part of the change before. */
+  readonly gone?: boolean;
 }
 /** One repository of a run, with the patch the person can review. */
 export interface RepoChanges {
@@ -263,6 +265,27 @@ export function repoChanges(reviews: readonly Review[], folders: readonly string
 /** Whether a merge is left: the branch that the run started from does not have the work yet. */
 export function apart(repo: RepoChanges) {
   return !repo.merged || (repo.into ?? repo.base) !== repo.base;
+}
+
+/** What a patch says about each file. A commit adds hashes to a new file, which stays the same. */
+const parts = (repo?: RepoChanges) =>
+  (repo?.patch.split(/(?<=\n)(?=diff --git )/) ?? []).map((text) =>
+    text.replace(/\nindex [^\n]*/, ''),
+  );
+
+/** The files of a repository that are not what an earlier reading had, as they are now. */
+export function changedSince(before?: RepoChanges, now?: RepoChanges): ChangedFile[] {
+  // One commit has one content. Git can still show it in another way, such as with a renamed file.
+  if (before?.head === now?.head && !before?.dirty && !now?.dirty) return [];
+  const known = new Set(parts(before));
+  const next = parts(now);
+  const changed = now?.files.filter((_, i) => !known.has(next[i])) ?? [];
+  // A merge takes files out of the change, and one that was cut short does not have them all.
+  const whole = before && apart(before) && !now?.truncated;
+  const paths = new Set(now?.files.map((file) => file.path));
+  const gone = whole ? before.files.filter(({ path }) => !paths.has(path)) : [];
+  const nothing = { added: 0, removed: 0, binary: false, lines: [], gone: true };
+  return [...changed, ...gone.map(({ path }) => ({ path, ...nothing }))];
 }
 
 /** One message in the conversation of a run. */

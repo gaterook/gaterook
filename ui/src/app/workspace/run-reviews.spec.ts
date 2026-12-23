@@ -1,7 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Run } from './model';
+import type { Review, Run } from './model';
 import { RunReviews, type Pull } from './run-reviews';
+import type { ChangedFile } from './run-view';
 
 interface Repo {
   name: string;
@@ -340,7 +341,7 @@ describe('RunReviews', () => {
       () => reviews.commit(run(), reviewed, 'Retry refunds'),
       () => reviews.publish(run(), reviewed[0], { title: 'Retry', body: '', draft: false }),
     ])
-      await expect(act()).rejects.toThrow('Close this window and review them again.');
+      await expect(act()).rejects.toThrow('retry.ts in API changed in the meantime.');
     expect(actions()).toEqual([]);
     // The commit itself must be the one that was made, too.
     repos['api'].patch = reviewed[0].patch;
@@ -350,8 +351,271 @@ describe('RunReviews', () => {
       repos['api'].head = 'another';
       return reply;
     };
-    await expect(reviews.merge(run(), reviewed, 'Retry refunds')).rejects.toThrow('out of date');
+    await expect(reviews.merge(run(), reviewed, 'Retry refunds')).rejects.toThrow(
+      'the commits of this run changed in the meantime',
+    );
     expect(actions()).toEqual(['commit api "Retry refunds"']);
+  });
+
+  describe('when the run changes outside GateRook', () => {
+    const text = { title: 'Retry refunds', body: '', draft: false };
+    const shown = (id = 'api') => reviews.repos(run()).find((repo) => repo.id === id)!;
+    /** The three actions, each on what the page shows at that moment. */
+    const acts: Record<string, () => Promise<unknown>> = {
+      commit: () => reviews.commit(run(), [shown()], 'Retry refunds'),
+      merge: () => reviews.merge(run(), [shown()], 'Retry refunds'),
+      publish: () => reviews.publish(run(), shown(), text),
+    };
+    const refused = (act: () => Promise<unknown>) =>
+      act().then(
+        () => {
+          throw new Error('The action went on.');
+        },
+        (e: Error & { code?: string; files?: readonly ChangedFile[] }) => e,
+      );
+    const byHand = patchOf('by-hand.ts', 'mine');
+    /** Another file, which is not committed unless the person did that too. */
+    const add = (id: string, state: Partial<Repo> = { dirty: true }) =>
+      Object.assign(repos[id], { patch: repos[id].patch + byHand }, state);
+    beforeEach(() => reviews.load(run()));
+
+    it.each([
+      ['commit', { dirty: true }, ['commit api "Retry refunds"']],
+      ['merge', { dirty: true }, ['commit api "Retry refunds"', 'merge api into main']],
+      ['publish', { head: 'theirs' }, ['preview api', 'create api p1']],
+    ])(
+      'shows the new content before the next try to %s, without another turn',
+      async (name, state, done) => {
+        repos['api'].dirty = name !== 'publish';
+        await reviews.load(run(), true);
+        add('api', state);
+        const e = await refused(acts[name]);
+        expect(e.message).toBe(
+          'by-hand.ts in API changed in the meantime. Check the changes, then try again.',
+        );
+        expect(e.code).toBe('STALE');
+        // The lines are there to be checked, and the file that is the same is not among them.
+        expect(e.files).toMatchObject([{ path: 'by-hand.ts in API', added: 1, removed: 1 }]);
+        expect(actions()).toEqual([]);
+        expect(shown().files.map((file) => file.path)).toEqual(['retry.ts', 'by-hand.ts']);
+        await acts[name]();
+        expect(actions()).toEqual(done);
+      },
+    );
+
+    it('names what changed in the other repositories too, which the next try can take along', async () => {
+      add('api');
+      Object.assign(repos['docs'], { dirty: true, patch: patchOf('guide.md', 'mine') });
+      Object.assign(repos['web'], { head: 'reset', patch: '' });
+      const e = await refused(acts['commit']);
+      expect(e.message).toBe(
+        'by-hand.ts in API, app.ts in Web, and guide.md in Docs changed in the meantime. Check the changes, then try again.',
+      );
+      expect(e.files?.map(({ path, gone }) => [path, !!gone])).toEqual([
+        ['by-hand.ts in API', false],
+        ['app.ts in Web', true],
+        ['guide.md in Docs', false],
+      ]);
+    });
+
+    it('names what a window did not show, although the page has read it since', async () => {
+      const began = shown();
+      add('api');
+      await reviews.load(run(), true);
+      const e = await refused(() => reviews.commit(run(), [began], 'Retry refunds'));
+      expect(e.files?.map(({ path }) => path)).toEqual(['by-hand.ts in API']);
+      expect(actions()).toEqual([]);
+      await acts['commit']();
+      expect(actions()).toEqual(['commit api "Retry refunds"']);
+    });
+
+    it('counts the files when there are many', async () => {
+      for (const n of [1, 2, 3, 4, 5]) repos['api'].patch += patchOf(n + '.ts', 'mine');
+      const e = await refused(acts['commit']);
+      expect(e.message).toContain('1.ts in API, 2.ts in API, and 3 more files changed');
+      expect(e.files).toHaveLength(5);
+    });
+
+    it.each([
+      ['merge', 'review.execute'],
+      ['publish', 'pull.create'],
+    ])('notices it while the system asks before a %s', async (name, method) => {
+      repos['api'].dirty = false;
+      await reviews.load(run(), true);
+      const act = window.workspace![method];
+      window.workspace![method] = (input) => {
+        add('api');
+        return act(input);
+      };
+      const e = await refused(acts[name]);
+      expect(e.message).toContain('by-hand.ts in API changed in the meantime.');
+      expect(shown()).toMatchObject({ dirty: true, files: [{}, { path: 'by-hand.ts' }] });
+      expect(actions()).toEqual(name === 'merge' ? [] : ['preview api']);
+    });
+
+    it('goes on from a commit that the person made in a terminal', async () => {
+      Object.assign(repos['api'], { head: 'theirs', dirty: false });
+      const e = await refused(acts['merge']);
+      expect(e.message).toBe(
+        'The files are the same, but the commits of this run changed in the meantime. Check the commit, then try again.',
+      );
+      expect([e.code, e.files]).toEqual(['STALE', []]);
+      expect(shown()).toMatchObject({ head: 'theirs', dirty: false });
+      await acts['merge']();
+      expect(actions()).toEqual(['merge api into main']);
+    });
+
+    it('keeps the commit it made and shows what came after it', async () => {
+      const commit = window.workspace!['review.commit'];
+      window.workspace!['review.commit'] = async (input) => {
+        const reply = await commit(input);
+        add('api');
+        return reply;
+      };
+      const e = await refused(acts['merge']);
+      expect(e.message).toContain('by-hand.ts in API changed in the meantime.');
+      expect(e.files).toHaveLength(1);
+      window.workspace!['review.commit'] = commit;
+      await acts['merge']();
+      expect(actions()).toEqual([
+        'commit api "Retry refunds"',
+        'commit api "Retry refunds"',
+        'merge api into main',
+      ]);
+    });
+
+    it('says what was merged before, and merges the rest with the next try', async () => {
+      const merge = window.workspace!['review.execute'];
+      window.workspace!['review.execute'] = (input) => {
+        Object.assign(repos['web'], { dirty: true, patch: patchOf('app.ts', 'mine') });
+        return merge(input);
+      };
+      const e = await refused(() => reviews.merge(run(), reviews.repos(run()), 'Retry refunds'));
+      expect(e.message).toBe(
+        'Merged API → main. The rest stopped: app.ts in Web changed in the meantime. Check the changes, then try again.',
+      );
+      expect(e.files?.map((file) => file.path)).toEqual(['app.ts in Web']);
+      expect(shown().merged).toBe(true);
+      window.workspace!['review.execute'] = merge;
+      await reviews.merge(run(), [shown('web')], 'Retry refunds');
+      expect(actions()).toEqual([
+        'commit api "Retry refunds"',
+        'merge api into main',
+        'commit web "Retry refunds"',
+        'merge web into master',
+      ]);
+    });
+
+    it.each([
+      [
+        'commit',
+        'commit',
+        'STALE',
+        'Git could not commit this. If a merge, a rebase or another Git',
+      ],
+      ['commit', 'commit', 'CHANGES_STAGED', 'staged changes. Commit or unstage them in your Git'],
+      ['merge', 'merge', 'STALE', 'main changed at that moment, or it is not there anymore. Try'],
+      ['publish', 'create', 'STALE', 'GateRook sent nothing to GitHub. The question was open for'],
+    ])(
+      'explains why a %s stopped after %s ended with %s, although the files are the same',
+      async (name, step, code, why) => {
+        failing = { [step + ' api']: code };
+        const e = await refused(acts[name]);
+        expect([e.code, e.message]).toEqual([code, expect.stringContaining(why)]);
+        failing = {};
+        await expect(acts[name]()).resolves.not.toThrow();
+      },
+    );
+
+    it('goes on when Git only lists the same files in another way', async () => {
+      const { patch } = repos['api'];
+      repos['api'].patch = patch.replace('\n---', '\nindex 1..2 100644\n---');
+      const e = await refused(acts['commit']);
+      expect(e.message).toBe('The folder of this run changed at that moment. Try again.');
+      await acts['commit']();
+      expect(actions()).toEqual(['commit api "Retry refunds"']);
+    });
+
+    it('waits until the folder can be read again', async () => {
+      failing = { 'diff api': 'STALE' };
+      const e = await refused(acts['commit']);
+      expect(e.message).toBe(
+        'The changes did not load. Check that the folder of this run is still there, on its branch and without new links or very large files. Then try again.',
+      );
+      expect(reviews.failure(run())).toBe('STALE');
+      expect(shown().files).toHaveLength(1);
+      failing = {};
+      await acts['commit']();
+      expect(actions()).toEqual(['commit api "Retry refunds"']);
+      expect(reviews.failure(run())).toBe('');
+    });
+
+    /** Makes the core answer that it cannot show the whole change of a repository. */
+    const cut = (id: string) => {
+      const diff = window.workspace!['review.diff'];
+      const { patch } = repos[id];
+      repos[id].patch +=
+        'diff --git a/logo.png b/logo.png\nnew file mode 100644\nBinary files /dev/null and b/logo.png differ\n';
+      repos[id].dirty = true;
+      window.workspace!['review.diff'] = async (input) => {
+        const { value } = (await diff(input)) as { value: Review };
+        const truncated = (input as { folder: string }).folder === id;
+        return { value: { ...value, diff: { ...value.diff, truncated } } };
+      };
+      return () => {
+        repos[id].patch = patch;
+        window.workspace!['review.diff'] = diff;
+      };
+    };
+
+    it.each([
+      [
+        'cannot be checked here',
+        () => cut('api'),
+        'logo.png in API changed in the meantime, and GateRook cannot check that here. Undo it and try again, or finish in your Git client.',
+      ],
+      [
+        'is gone',
+        () => {
+          const { patch } = repos['api'];
+          repos['api'].patch = '';
+          return () => (repos['api'].patch = patch);
+        },
+        'The changes in API are not in the folder of this run anymore. Put them back, then try again.',
+      ],
+    ])('keeps what was there while the change %s', async (_, change, text) => {
+      const before = shown();
+      const undo = change();
+      for (let n = 0; n < 2; n++) {
+        const e = await refused(acts['commit']);
+        expect([e.code, e.message]).toEqual(['STALE', text]);
+        // The page has neither the other content nor a digest that would stand for it.
+        expect(shown()).toEqual(before);
+        await expect(reviews.check(run(), 'Dev', [])).rejects.toMatchObject({ code: 'STALE' });
+      }
+      undo();
+      await acts['commit']();
+      expect(actions().at(-1)).toBe('commit api "Retry refunds"');
+    });
+
+    it('goes on with the other repositories', async () => {
+      cut('api');
+      const all = () => reviews.repos(run()).filter((repo) => !repo.truncated);
+      const e = await refused(() => reviews.merge(run(), all(), 'Retry refunds'));
+      expect(e.message).toBe(
+        'logo.png in API changed in the meantime. Check the changes, then try again.',
+      );
+      expect(shown().truncated).toBe(true);
+      await reviews.merge(run(), all(), 'Retry refunds');
+      expect(actions()).toEqual(['merge web into master']);
+    });
+
+    it('reads nothing again after a refusal that has another reason', async () => {
+      calls = [];
+      failing = { 'commit api': 'AUTHOR_REQUIRED' };
+      await expect(acts['commit']()).rejects.toMatchObject({ code: 'AUTHOR_REQUIRED' });
+      expect(calls).toEqual(['read api']);
+    });
   });
 
   it('says what was merged when a later repository stops', async () => {
@@ -693,7 +957,7 @@ describe('RunReviews', () => {
   });
 
   it('keeps a checklist for the reviewed content', async () => {
-    await expect(reviews.check(run(), 'Dev', ['revision'])).rejects.toThrow('out of date');
+    await expect(reviews.check(run(), 'Dev', ['revision'])).rejects.toThrow('did not load');
     await reviews.load(run());
     await reviews.check(run(), 'Dev', ['revision']);
     expect(reviews.done(run(), 'Dev')).toEqual(['revision']);

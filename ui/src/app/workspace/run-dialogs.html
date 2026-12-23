@@ -44,45 +44,16 @@
               Select code and choose Ask to quote it in chat.
             }
           </p>
-          @for (file of files().slice(0, limit()); track $index) {
-            <div class="gw-diff gw-diff--wrap">
-              <div class="gw-diff__header">
-                <span class="gw-diff__filename">{{ file.path }}</span
-                ><span class="gw-diff__summary"><gw-diff-stats [files]="[file]" /></span
-                ><button
-                  type="button"
-                  class="gw-btn gw-btn--ghost gw-btn--sm"
-                  [attr.aria-label]="'Ask about ' + file.path"
-                  (click)="ask(file, body)"
-                >
-                  <svg class="gw-icon gw-icon--sm" lucideIcon="text-quote"></svg>Ask
-                </button>
-              </div>
-              <div #body>
-                @if (file.lines.length) {
-                  <gw-diff-lines [lines]="file.lines" [label]="file.path" />
-                } @else {
-                  <p class="gw-diff__line gw-diff__line--hunk">
-                    <span class="gw-diff__text">{{
-                      file.binary ? 'Binary file changed' : 'No changes to the text'
-                    }}</span>
-                  </p>
-                }
-              </div>
-            </div>
-          } @empty {
+          <ng-container *ngTemplateOutlet="diffs; context: { $implicit: files() }" />
+          @if (!files().length) {
             <p class="gw-text-small gw-fg-muted">These files are no longer part of the change.</p>
-          }
-          @if (files().length > limit()) {
-            <button type="button" class="gw-btn gw-btn--sm" (click)="limit.set(limit() * 2)">
-              Show {{ plural(files().length - limit(), 'more file') }}
-            </button>
           }
           @for (repo of shown(); track repo.id) {
             @if (repo.truncated) {
               <p class="studio-meta gw-text-small gw-fg-warning">
                 <svg class="gw-icon gw-icon--sm" lucideIcon="triangle-alert"></svg>The change in
-                {{ repo.name }} is too large to show in full. Review it in your Git client.
+                {{ repo.name }} has a binary file or is too large to show in full. Review it in your
+                Git client.
               </p>
             }
           }
@@ -219,7 +190,14 @@
               (input)="text.set($any($event.target).value)"
             ></textarea>
           </label>
-          <ng-container *ngTemplateOutlet="sending" />
+          @if (uncommitted().length) {
+            <p class="gw-text-caption gw-fg-muted">
+              Commit the changes first, with this title as the message. Then create the pull
+              request.
+            </p>
+          } @else {
+            <ng-container *ngTemplateOutlet="sending" />
+          }
         }
         @case ('view') {
           @if (pull(); as pr) {
@@ -238,7 +216,7 @@
                 <dt class="gw-kv__key">Commit</dt>
                 <dd class="gw-kv__value">{{ pr.headSHA.slice(0, 12) }}</dd>
               </div>
-              @if (behind()?.next === 'push') {
+              @if (behind()?.next && !pr.ahead && shown()[0].head !== pr.headSHA) {
                 <div class="gw-kv__row">
                   <dt class="gw-kv__key">New commit</dt>
                   <dd class="gw-kv__value">{{ shown()[0].head.slice(0, 12) }}</dd>
@@ -285,8 +263,9 @@
         }
       }
       @if (error(); as error) {
-        <p class="gw-field__error" role="alert">{{ error.text }}</p>
+        <p class="gw-field__error gw-wrap-anywhere" role="alert">{{ error.text }}</p>
         <gw-remedy [code]="error.code" (done)="error.again()" />
+        <ng-container *ngTemplateOutlet="diffs; context: { $implicit: error.files }" />
       }
     </div>
   </div>
@@ -324,6 +303,44 @@
     }
   </footer>
 </dialog>
+<ng-template #diffs let-files>
+  @for (file of files.slice(0, limit()); track $index) {
+    <div class="gw-diff gw-diff--wrap">
+      <div class="gw-diff__header">
+        <span class="gw-diff__filename">{{ file.path }}</span
+        ><span class="gw-diff__summary"><gw-diff-stats [files]="[file]" /></span
+        ><button
+          type="button"
+          class="gw-btn gw-btn--ghost gw-btn--sm"
+          [attr.aria-label]="'Ask about ' + file.path"
+          (click)="ask(file, body)"
+        >
+          <svg class="gw-icon gw-icon--sm" lucideIcon="text-quote"></svg>Ask
+        </button>
+      </div>
+      <div #body>
+        @if (file.lines.length) {
+          <gw-diff-lines [lines]="file.lines" [label]="file.path" />
+        } @else {
+          <p class="gw-diff__line gw-diff__line--hunk">
+            <span class="gw-diff__text">{{
+              file.gone
+                ? 'No longer part of the change'
+                : file.binary
+                  ? 'Binary file changed'
+                  : 'No changes to the text'
+            }}</span>
+          </p>
+        }
+      </div>
+    </div>
+  }
+  @if (files.length > limit()) {
+    <button type="button" class="gw-btn gw-btn--sm" (click)="limit.set(limit() * 2)">
+      Show {{ plural(files.length - limit(), 'more file') }}
+    </button>
+  }
+</ng-template>
 <ng-template #plain let-text>
   <p class="gw-text-body-read" [style.white-space]="'pre-wrap'">{{ text }}</p>
 </ng-template>
