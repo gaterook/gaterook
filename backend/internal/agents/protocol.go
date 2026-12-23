@@ -358,12 +358,12 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 	seen := map[string]bool{}
 	partial := map[string]*strings.Builder{}
 	var buffered strings.Builder
-	next := time.Now()
+	next, kind := time.Now(), "delta"
 	flush := func() {
 		if buffered.Len() > 0 && ctx.Err() == nil {
-			emit(Event{Kind: "delta", Text: buffered.String()})
+			emit(Event{Kind: kind, Text: buffered.String()})
 			buffered.Reset()
-			next = time.Now().Add(120 * time.Millisecond)
+			next, kind = time.Now().Add(120*time.Millisecond), "delta"
 		}
 	}
 	defer flush()
@@ -512,6 +512,9 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 				return protocolError
 			}
 			if partial[n.ItemID] == nil {
+				// Its text does not go on with that of the message before it.
+				flush()
+				kind = "message"
 				partial[n.ItemID] = new(strings.Builder)
 			}
 			partial[n.ItemID].WriteString(n.Delta)
@@ -533,9 +536,8 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 				if !ok {
 					return protocolError
 				}
-				if tail != "" {
-					emit(Event{Kind: "delta", Text: tail})
-				}
+				buffered.WriteString(tail)
+				flush()
 				delete(partial, n.Item.ID)
 			} else {
 				emit(Event{Kind: "message", Text: n.Item.Text})

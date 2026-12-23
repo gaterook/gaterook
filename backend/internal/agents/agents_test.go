@@ -154,6 +154,45 @@ func TestStream(t *testing.T) {
 		t.Fatal(limits)
 	}
 }
+
+// said joins the pieces of each message as a conversation does.
+func said(events []Event) (messages []string) {
+	for _, ev := range events {
+		if last := len(messages) - 1; ev.Kind == "delta" && last >= 0 {
+			messages[last] += ev.Text
+		} else if ev.Text != "" {
+			messages = append(messages, ev.Text)
+		}
+	}
+	return messages
+}
+
+func TestStreamSeparatesMessages(t *testing.T) {
+	delta := func(id, text string) string {
+		return `{"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"b","itemId":"` + id + `","delta":"` + text + `"}}`
+	}
+	whole := func(id, text string) string {
+		return `{"method":"item/completed","params":{"threadId":"a","turnId":"b","item":{"type":"agentMessage","id":"` + id + `","text":"` + text + `"}}}`
+	}
+	w, lines := newWire(t)
+	go w.says(
+		delta("1", "I check "), delta("1", "the branch."), whole("1", "I check the branch."),
+		delta("2", "Then"), delta("2", " the tests"), whole("2", "Then the tests."),
+		// Its text comes at once, after an empty piece.
+		delta("3", ""), whole("3", "Both are fine."),
+		whole("4", "Done."),
+		`{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"b","status":"completed"}}}`,
+	)
+	var events []Event
+	s := session{in: w, out: lines}
+	if err := s.stream(t.Context(), Request{}, nil, "a", "b", func(ev Event) { events = append(events, ev) }); err != nil {
+		t.Fatal(err)
+	}
+	if got := said(events); !slices.Equal(got, []string{"I check the branch.", "Then the tests.", "Both are fine.", "Done."}) {
+		t.Fatalf("%q", got)
+	}
+}
+
 func TestDeniedCapabilities(t *testing.T) {
 	for _, h := range []string{"127.0.0.1:443", "chatgpt.com:80", "chatgpt.com.evil:443", "auth.openai.com@evil:443"} {
 		if permittedHost(h) {

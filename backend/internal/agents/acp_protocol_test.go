@@ -93,6 +93,30 @@ func TestACPResumeAndNoReplay(t *testing.T) {
 	}
 }
 
+func TestACPSeparatesMessages(t *testing.T) {
+	named := func(id, text string) string {
+		return strings.TrimSuffix(acpText(text), "}") + `,"messageId":"` + id + `"}`
+	}
+	const call = `{"sessionUpdate":"tool_call","toolCallId":"1","title":"Read","status":"pending"}`
+	for id := range providers {
+		s, _ := acpTranscript(id)
+		s.id = "main"
+		var events []Event
+		s.emit = func(e Event) { events = append(events, e) }
+		for _, update := range []string{
+			acpText("I check "), acpText("the branch."), call, call, acpText("It is"), acpText(" clean."),
+			named("a", "Now "), named("a", "the tests."), named("b", "Done."),
+		} {
+			if err := s.update([]byte(`{"sessionId":"main","update":` + update + `}`)); err != nil {
+				t.Fatal(id, err)
+			}
+		}
+		if got := said(events); !slices.Equal(got, []string{"I check the branch.", "It is clean.", "Now the tests.", "Done."}) {
+			t.Fatalf("%s %q", id, got)
+		}
+	}
+}
+
 func TestACPPlanAndContext(t *testing.T) {
 	s, _ := acpTranscript("cursor")
 	s.id = "scope"
