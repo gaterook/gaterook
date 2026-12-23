@@ -144,6 +144,25 @@ const moved = () =>
     'GateRook pushed nothing. The changes are different now, or the question was open for too long. Check them, then push again.',
     'STALE',
   );
+/** Why the agent did not begin with a test or a repair. */
+function notStarted({ ticket }: Run, e: unknown) {
+  const code = codeOf(e);
+  if (code === 'STALE' || code === 'CONFLICT')
+    return refusal(
+      'This run changed in the meantime, so nothing was started. Look at its changes, then try again.',
+      'STALE',
+    );
+  if (code !== 'DENIED') return e;
+  const needs = [
+    'its AI app is connected',
+    ...(ticket ? ['its ticket system is connected'] : []),
+    'its folders are still there',
+  ];
+  return refusal(
+    `The agent cannot work in this run now. Check that ${joined(needs)}, then try again.`,
+    code,
+  );
+}
 /** Another account can have the access that this one lacks. */
 const access = (code: string) => (code === 'DENIED' ? 'GITHUB_ACCESS' : code);
 
@@ -337,8 +356,12 @@ export class RunReviews {
   }
 
   /** Lets the agent repair what its test on Dev has found, in the mode of the run. */
-  async repair({ id, revision }: Run) {
-    await request('check.fix', { id, revision });
+  async repair(run: Run) {
+    try {
+      await request('check.fix', { id: run.id, revision: run.revision });
+    } catch (e) {
+      throw notStarted(run, e);
+    }
   }
   /** Stops a test, and tells whether there was one. It can have ended by itself at that moment. */
   async stopTest({ id, revision }: Run) {
@@ -452,18 +475,24 @@ export class RunReviews {
     return { pull, isNew: !number };
   }
   /**
-   * Gives the work to its agent for a test. It is about the changes that the person sees, so the
-   * backend refuses it for any other ones.
+   * Gives the work to its agent for a test. It is about all changes of the run together, as the
+   * person saw them, so the backend refuses it for any other ones. The next try is about those.
    */
   async test(run: Run, environment: Environment, checks: readonly string[]) {
+    // The changes can still be on their way to the page.
+    if (!this.ready(run)) await this.load(run, true);
     const reading = this.readings().get(run.id);
+    if (!reading) throw refusal(NOT_LOADED, this.failure(run));
     try {
-      if (reading?.revision !== run.revision) throw refusal(NOT_LOADED, 'STALE');
       const { folder, digest, revision } = reading;
+      if (revision !== run.revision) throw outdated();
       await request('check.start', { id: run.id, revision, environment, folder, digest, checks });
     } catch (e) {
-      if (['STALE', 'CONFLICT'].includes(codeOf(e))) await this.load(run, true);
-      throw e;
+      const reason = notStarted(run, e);
+      if (codeOf(reason) !== 'STALE') throw reason;
+      await this.load(run, true);
+      const seen = new Map(reading.repos.map((repo) => [repo.id, repo]));
+      throw this.difference(run, reading.repos, seen, reading, true) ?? reason;
     }
   }
 
@@ -529,12 +558,16 @@ export class RunReviews {
     const left = repos.slice(done.length);
     throw (stale && this.difference(run, left, seen, reading)) || failed;
   }
-  /** What is not as the person saw it, or nothing when something else was in the way. */
+  /**
+   * What is not as the person saw it, or nothing when something else was in the way. An agent can
+   * also test what cannot be shown here. The other actions need to show it first.
+   */
   private difference(
     run: Run,
     left: readonly RepoChanges[],
     seen: ReadonlyMap<string, RepoChanges>,
     reading?: Reading,
+    test = false,
   ) {
     const failed = this.failure(run);
     if (failed) return refusal(NOT_LOADED, failed);
@@ -546,7 +579,10 @@ export class RunReviews {
           several ? { ...file, path: `${file.path} in ${name}` } : file,
         ),
       );
-    if (!left.some(({ id }) => now.get(id)?.truncated === false)) {
+    const goesOn = test
+      ? now.size > 0 || !left.length
+      : left.some(({ id }) => now.get(id)?.truncated === false);
+    if (!goesOn) {
       // Nothing can go on here. The page keeps what it had, which counts again once it is back.
       if (reading) this.keep(run.id, { ...reading, repos: [...seen.values()] });
       if (!left.some(({ id }) => now.has(id))) {

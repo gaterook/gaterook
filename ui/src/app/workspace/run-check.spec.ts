@@ -318,23 +318,19 @@ describe('Test of the finished work', () => {
     expect(reviews.stopTest).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    ['STALE', 'This run changed in the meantime, so nothing was started.'],
-    ['CONFLICT', 'This run changed in the meantime, so nothing was started.'],
-    ['DENIED', 'The agent cannot work in this run now.'],
-    ['BUSY', 'Text of the client'],
-  ])('says why nothing was started: %s', async (code, text) => {
+  it('says why nothing was started', async () => {
+    const text = 'by-hand.ts changed in the meantime. Check the changes, then try again.';
     const card = show({ environment: 'Dev', state: 'idle' });
     const announce = vi.spyOn(TestBed.inject(Announcer), 'announce');
-    reviews.test.mockRejectedValueOnce(refusal(code));
+    reviews.test.mockRejectedValueOnce(refusal('STALE', text));
     await card.press();
-    expect(card.alert()).toContain(text);
+    expect(card.alert()).toBe(text);
     expect(card.refresh).toHaveBeenCalledOnce();
     expect(announce).not.toHaveBeenCalledWith('Codex is testing on Dev.');
     expect(card.buttons()[0].getAttribute('aria-busy')).toBeNull();
     // What is new on the page does not hide it, and the next test does.
     card.set(now('outdated'));
-    expect(card.alert()).toContain(text);
+    expect(card.alert()).toBe(text);
     card.set(now('running'));
     expect(card.alert()).toBeUndefined();
   });

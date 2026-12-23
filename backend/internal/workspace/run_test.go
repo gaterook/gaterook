@@ -174,10 +174,31 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 	if len(result["tested"].([]string)) != 0 || result["diff"].(git.Diff).Digest == first.Digest {
 		t.Fatal("secondary change did not invalidate review", result)
 	}
+	start := func(digest string) error {
+		_, _, err := s.startTest(ctx, encodeRun(t, map[string]any{"id": r.ID, "revision": 1, "environment": onDev, "folder": "one", "digest": digest, "checks": []string{"It works"}}))
+		return err
+	}
 	for title, digest := range map[string]string{"stale": first.Digest, "another folder": review("two")["diff"].(git.Diff).Digest} {
-		if _, err := s.Handle(ctx, "check.start", encodeRun(t, map[string]any{"id": r.ID, "revision": 1, "environment": onDev, "folder": "one", "digest": digest, "checks": []string{"It works"}})); !errors.Is(err, stale) {
+		if err := start(digest); !errors.Is(err, stale) {
 			t.Fatal("tests other work than the page showed:", title, err)
 		}
+	}
+	if err := start(result["diff"].(git.Diff).Digest); err != nil {
+		t.Fatal("the content that was read again", err)
+	}
+	// The agent reads the files itself, so it can also test what the page cannot show.
+	picture := filepath.Join(two, "picture")
+	if err := os.WriteFile(picture, []byte{0}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := start(result["diff"].(git.Diff).Digest); !errors.Is(err, stale) {
+		t.Fatal("a picture that came later", err)
+	}
+	if err := start(review("one")["diff"].(git.Diff).Digest); err != nil {
+		t.Fatal("a picture", err)
+	}
+	if err := os.Remove(picture); err != nil {
+		t.Fatal(err)
 	}
 	direct := review("two")["diff"].(git.Diff)
 	if !strings.Contains(direct.Patch, "secondary edits") {

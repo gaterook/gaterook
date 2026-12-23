@@ -14,7 +14,6 @@ import {
 } from '@angular/core';
 import { Announcer } from '../kit/announcer';
 import { GwIcon } from '../kit/icons';
-import { codeOf } from './client';
 import type { Check, Environment, Run } from './model';
 import { BusyButton, agentName } from './parts';
 import { RunReviews } from './run-reviews';
@@ -53,16 +52,6 @@ const general: Readonly<Record<Environment, readonly string[]>> = {
 const MOST = 39;
 /** A press sooner than this after a button has changed was meant for what it said before. */
 const MEANT_MS = 500;
-
-const changed =
-  'This run changed in the meantime, so nothing was started. Look at its changes, then try again.';
-/** Why the agent did not start. */
-const refusals: Readonly<Record<string, string>> = {
-  STALE: changed,
-  CONFLICT: changed,
-  DENIED:
-    'The agent cannot work in this run now. Check that its AI app is connected and its folders are still there, then try again.',
-};
 
 /** The time of today, or the day as well. */
 function moment(time: string) {
@@ -278,8 +267,7 @@ export class RunCheck {
       else if (action === 'fix') await this.reviews.repair(run);
       else stops = await this.reviews.stopTest(run);
     } catch (e) {
-      const text = e instanceof Error ? e.message : 'Unavailable. Try again.';
-      refused = (action !== 'stop' && refusals[codeOf(e)]) || text;
+      refused = e instanceof Error ? e.message : 'Unavailable. Try again.';
     }
     await this.refresh()();
     if (this.destroyRef.destroyed) return;
