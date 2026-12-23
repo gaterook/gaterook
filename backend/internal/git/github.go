@@ -24,8 +24,9 @@ func githubIdentity(raw string) string {
 	return parts[1] + "/" + repo
 }
 
-// GitHubScope returns an identity for the authenticated GitHub adapter. Never
-// hand the original URL to a network child, credential helper or renderer.
+// GitHubScope returns an identity for the authenticated GitHub adapter and for
+// Push. Never hand the original URL to a network child, credential helper or
+// renderer. An origin with SSH only names the repository.
 func GitHubScope(ctx context.Context, root string) (string, error) {
 	if _, err := inspect(ctx, root, false); err != nil {
 		return "", err
@@ -65,4 +66,12 @@ func GitHubScope(ctx context.Context, root string) (string, error) {
 		return "", ambiguousOrigin
 	}
 	return strings.ToLower(origin), nil
+}
+
+// Fetched returns the commit that the last fetch found on a branch of origin, and
+// nothing without one. The repository keeps it, so it says nothing certain about
+// GitHub.
+func Fetched(ctx context.Context, root, branch string) string {
+	commit, _ := command(ctx, root, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch+"^{commit}")
+	return strings.TrimSpace(commit)
 }

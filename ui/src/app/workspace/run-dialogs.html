@@ -169,7 +169,7 @@
           <ng-container *ngTemplateOutlet="commit" />
           @if (uncommitted().length) {
             <p class="gw-text-caption gw-fg-muted">
-              Commit the changes first. Then push the branch and create the pull request.
+              Commit the changes first. Then create the pull request.
             </p>
           } @else {
             <fieldset class="gw-segmented">
@@ -192,9 +192,7 @@
                 /><span class="gw-segmented__label">Draft</span></label
               >
             </fieldset>
-            <p class="gw-text-caption gw-fg-muted">
-              GateRook does not push. The branch and this commit must already be on GitHub.
-            </p>
+            <ng-container *ngTemplateOutlet="sending" />
           }
         }
         @case ('manual') {
@@ -221,9 +219,7 @@
               (input)="text.set($any($event.target).value)"
             ></textarea>
           </label>
-          <p class="gw-text-caption gw-fg-muted">
-            GateRook does not push. The branch and this commit must already be on GitHub.
-          </p>
+          <ng-container *ngTemplateOutlet="sending" />
         }
         @case ('view') {
           @if (pull(); as pr) {
@@ -323,6 +319,12 @@
   <span class="gw-mono gw-wrap-anywhere"
     >{{ repo.branch }} → {{ repo.base }} · {{ repo.head.slice(0, 12) }}</span
   >
+</ng-template>
+<ng-template #sending>
+  <p class="gw-text-caption gw-fg-muted">
+    If GitHub does not have this commit yet, GateRook pushes the branch after you confirm. Without
+    the GitHub CLI, push it yourself first.
+  </p>
 </ng-template>
 <ng-template #commit>
   @if (uncommitted().length) {

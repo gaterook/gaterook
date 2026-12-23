@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -110,6 +111,52 @@ printf 'HTTP/2.0 201 Created\nContent-Type: application/json\r\nX-Two: a, b\r\n\
 	env := read(t, dir, "env")
 	if strings.Contains(call, "private") || strings.Contains(env, "secret") || !strings.Contains(env, "GH_PROMPT_DISABLED=1\n") || !strings.Contains(env, "GH_TELEMETRY=false\n") {
 		t.Fatal("a sign-in of somebody else, or a question", call, env)
+	}
+}
+
+func TestGitGetsTheSignInFromOneCopy(t *testing.T) {
+	t.Setenv("GH_TOKEN", "secret")
+	dir := stand(t, "/bin/cat > asked\nprintf 'username=alex\\npassword=made-up\\n'\n")
+	// GateRook keeps its own copy in a folder whose name can have any character.
+	programs.Places, programs.Dir = func() []string { return nil }, filepath.Join(dir, `it's "my" $HOME; tools`)
+	bin := filepath.Join(programs.Dir, "gh-2.108.0", "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "gh"), filepath.Join(bin, "gh")); err != nil {
+		t.Fatal(err)
+	}
+	settings, env := one(t).Credentials("alex")
+	helper, found := strings.CutPrefix(settings[0], "credential.https://github.com.helper=!")
+	if !found || !slices.Equal(settings[1:], []string{"credential.https://github.com.username=alex"}) {
+		t.Fatal(settings)
+	}
+	if given := strings.Join(append(settings, env...), "\n"); strings.Contains(given, "secret") || strings.Contains(given, "made-up") {
+		t.Fatal("a token goes through GateRook", given)
+	}
+	home, _ := os.UserHomeDir()
+	// Git runs the helper with the shell of the computer, which can be any of these.
+	// Its own home folder is empty.
+	for _, shell := range [][]string{{"/bin/sh"}, {"/bin/dash"}, {"/bin/zsh", "--emulate", "sh"}} {
+		if _, err := os.Stat(shell[0]); err != nil {
+			continue
+		}
+		os.Remove(filepath.Join(dir, "calls"))
+		cmd := exec.CommandContext(t.Context(), shell[0], append(shell[1:], "-c", helper+" get")...)
+		cmd.Env = append([]string{"HOME=" + t.TempDir()}, env...)
+		cmd.Stdin = strings.NewReader("host=github.com\n\n")
+		if out, err := cmd.Output(); err != nil || string(out) != "username=alex\npassword=made-up\n" {
+			t.Fatal(shell, string(out), err)
+		}
+		if call, asked := read(t, dir, "calls"), read(t, dir, "asked"); call != "auth git-credential get\n" || asked != "host=github.com\n\n" {
+			t.Fatal(shell, call, asked)
+		}
+		got := strings.Split(read(t, dir, "env"), "\n")
+		for _, want := range []string{"HOME=" + home, "GH_CONFIG_DIR=" + programs.Account(), "GH_PROMPT_DISABLED=1"} {
+			if !slices.Contains(got, want) {
+				t.Fatal(shell, want, got)
+			}
+		}
 	}
 }
 

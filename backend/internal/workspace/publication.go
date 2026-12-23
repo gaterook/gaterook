@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/git"
+	"github.com/gaterook/gaterook/backend/internal/github"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 	"github.com/gaterook/gaterook/backend/internal/trackers"
 )
@@ -16,6 +18,17 @@ type publication struct {
 	Expiry                       time.Time
 	BindingRevision, RunRevision int64
 	Target                       trackers.PullTarget
+}
+
+// source is the reviewed commit in the worktree of its run.
+type source struct{ directory, scope, branch, commit string }
+
+func (v source) Holds(ctx context.Context, commit string) bool {
+	return git.Holds(ctx, v.directory, v.commit, commit)
+}
+func (v source) Push(ctx context.Context, cli *github.CLI, account string) error {
+	settings, env := cli.Credentials(account)
+	return git.Push(ctx, v.directory, v.scope, v.commit, v.branch, settings, env)
 }
 
 // Reserve the run while contacting GitHub without blocking independent
@@ -55,12 +68,15 @@ func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, err
 	var p struct {
 		ID, Folder, Digest, Title, Body, Preview string
 		Draft                                    bool
+		// Push repeats that the person agreed to send the commit.
+		Push bool
 	}
 	if ipc.Decode(raw, &p) != nil {
 		return nil, invalid
 	}
 	s.trackersMu.Lock()
-	defer s.trackersMu.Unlock()
+	unlock := sync.OnceFunc(s.trackersMu.Unlock)
+	defer unlock()
 	var bindings []trackers.Binding
 	rev, err := s.DB.Get("bindings", &bindings)
 	if err != nil {
@@ -84,18 +100,26 @@ func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, err
 	if err != nil {
 		return nil, denied
 	}
+	from := source{g.Directory, scope, row.Branch, row.Head}
 	if method == "pull.preview" {
-		target := trackers.PullTarget{Scope: scope, Base: row.Base, Head: row.Branch, HeadSHA: row.Head, Title: p.Title, Body: p.Body, Draft: p.Draft}
-		v, e := trackers.PreviewPull(ctx, bindings, target)
+		target := trackers.PullTarget{Scope: scope, Base: row.Base, Head: row.Branch, HeadSHA: row.Head, Title: p.Title, Body: p.Body, Draft: p.Draft, Before: []string{row.base}}
+		if commit := git.Fetched(ctx, g.Root, row.Base); commit != "" {
+			target.Before = append(target.Before, commit)
+		}
+		v, e := trackers.PreviewPull(ctx, bindings, target, from)
 		if e != nil {
 			return nil, e
 		}
-		s.recordPull(r.ID, row.ID, v.Number)
+		if !v.Push {
+			s.recordPull(r.ID, row.ID, v.Number)
+		}
 		// GitHub can lack work that the review starts from, as when nobody has
-		// pushed an earlier merge. The person has to know that it goes along. A
-		// shallow clone cannot tell.
-		if v.Number == 0 {
-			v.Earlier, _ = git.Missing(ctx, g.Directory, row.base, v.Shared)
+		// pushed an earlier merge. The person has to know that it goes along. Where
+		// nothing tells how much that is, everything counts.
+		if v.Number == 0 || v.Push {
+			if v.Earlier, e = git.Missing(ctx, g.Directory, row.base, v.Shared, v.BaseSHA); e != nil {
+				return nil, e
+			}
 		}
 		id := rand.Text()
 		s.pending = publication{ID: id, Run: r.ID, Folder: row.ID, Digest: set.diff.Digest, Expiry: time.Now().Add(2 * time.Minute), BindingRevision: rev, RunRevision: r.Revision, Target: v.PullTarget}
@@ -109,8 +133,16 @@ func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, err
 	if err != nil || fresh.find(r.ID) == nil || fresh.find(r.ID).Revision != r.Revision {
 		return nil, stale
 	}
+	if plan.Target.Push && !p.Push {
+		return nil, denied
+	}
 	s.pending = publication{}
-	opened, err := trackers.CreatePull(ctx, bindings, plan.Target)
+	if plan.Target.Push {
+		// Only an account of the GitHub CLI pushes, and the settings do not keep it.
+		// So reading tasks does not wait until a large branch is on GitHub.
+		unlock()
+	}
+	opened, err := trackers.CreatePull(ctx, bindings, plan.Target, from)
 	if err != nil {
 		return nil, err
 	}

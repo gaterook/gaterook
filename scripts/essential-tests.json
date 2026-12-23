@@ -59,6 +59,7 @@
       "TestEditKeepsUntouchedFormatting",
       "TestStrictRequestAndUnknownOutcome",
       "TestPreviewCreateAndReuseSameRepositoryPull",
+      "TestAPushNeedsWhatThePersonConfirmed",
       "TestActOnOpenedPull"
     ],
     "internal/workspace": [
@@ -108,7 +109,8 @@
     "test/workspace-review-actions.test.ts": [
       "only automatic edits of a known run need consent, and no spelling goes around it",
       "a local merge names the branch, the repository and the run, with Cancel as the default",
-      "merging a pull request asks about what GitHub has and acts on exactly that"
+      "merging a pull request asks about what GitHub has and acts on exactly that",
+      "only the question decides about a push, and no spelling goes around it"
     ],
     "test/workspace-runner.test.ts": [
       "a connection accepts only a verified account for the requested app and live window",

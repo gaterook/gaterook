@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Run } from './model';
-import { RunReviews } from './run-reviews';
+import { RunReviews, type Pull } from './run-reviews';
 
 interface Repo {
   name: string;
@@ -25,7 +25,7 @@ describe('RunReviews', () => {
   let unread: string[] | null;
   /** Errors to answer with, by method and folder. */
   let failing: Record<string, string>;
-  const pull = {
+  const pull: Pull = {
     number: 0,
     state: 'open',
     url: '',
@@ -38,7 +38,7 @@ describe('RunReviews', () => {
     headSHA: 'aaa',
     base: 'main',
   };
-  let found: typeof pull;
+  let found: Pull;
   /** The numbers that the backend keeps for a run, by folder. */
   let opened: Record<string, number>;
   /** The repositories on GitHub, by folder. */
@@ -377,6 +377,11 @@ describe('RunReviews', () => {
     expect(await reviews.publish(run(), web, text)).toBeUndefined();
     expect(actions().at(-1)).toBe('preview web');
     expect(reviews.pull(run(), 'web')?.number).toBe(3);
+    // GitHub has the pull request, but not the newest commit of its branch.
+    found = { ...found, push: true };
+    expect(await reviews.publish(run(), web, text)).toBeUndefined();
+    expect(actions().slice(-2)).toEqual(['preview web', 'create web p1']);
+    expect(reviews.pull(run(), 'web')?.number).toBe(7);
     failing = { 'preview web': 'STALE' };
     await expect(reviews.publish(run(), web, text)).rejects.toThrow(
       'GitHub does not have this commit on update/r1. Push the branch',
@@ -396,8 +401,33 @@ describe('RunReviews', () => {
     const text = { title: 'Retry refunds', body: '', draft: false };
     await expect(reviews.publish(run(), reviews.repos(run())[0], text)).rejects.toMatchObject({
       code: 'GITHUB_ACCESS',
-      message: 'Your GitHub account has no access to pull requests in acme/api.',
+      message: 'Your GitHub account cannot push to acme/api or open a pull request there.',
     });
+  });
+
+  it.each([
+    ['BRANCH_DIVERGED', 'GitHub has commits on update/r1 that this run does not have'],
+    ['BASE_MISSING', 'GitHub has no branch main in acme/api. Push it yourself'],
+    ['PUSH_REFUSED', 'GitHub refused update/r1.'],
+    ['PUSH_WORKFLOW', 'changes a GitHub Actions workflow'],
+    ['PUSH_LFS', 'Git LFS files that GitHub does not have'],
+    ['PUSH_FAILED', 'update/r1 did not reach GitHub. Check your connection'],
+    ['PULL_MISSING', 'update/r1 is on GitHub now, but it has no pull request yet. Try again.'],
+  ])('says what stopped the branch after %s', async (code, message) => {
+    await reviews.load(run());
+    found = { ...found, push: true };
+    failing = { 'create api': code };
+    const text = { title: 'Retry refunds', body: '', draft: false };
+    const sent = () => reviews.publish(run(), reviews.repos(run())[0], text);
+    await expect(sent()).rejects.toMatchObject({
+      code,
+      message: expect.stringContaining(message),
+    });
+    expect(reviews.pull(run(), 'api')).toBeUndefined();
+    // The next attempt starts with a new preview, because the branch can be there by now.
+    failing = {};
+    expect(await sent()).toMatchObject({ number: 7 });
+    expect(actions()).toEqual(['preview api', 'preview api', 'create api p1']);
   });
 
   it('reads the pull requests of a run once for each revision, and again when time passed', async () => {

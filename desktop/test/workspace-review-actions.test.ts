@@ -298,36 +298,74 @@ test('merging a pull request asks about what GitHub has and acts on exactly that
   }
 });
 
+const prepared = {
+  ...pull,
+  number: 0,
+  baseSHA: 'b'.repeat(40),
+  body: 'Retry once.\n- [ ] Check the logs',
+};
+const request = { id: 'run-1', folder: 'orders', digest: 'd', preview: 'p' };
+
 test('a new pull request shows its commits, its text and the earlier commits that go along', async () => {
-  const change = { ...pull, baseSHA: 'b'.repeat(40), body: 'Retry once.\n- [ ] Check the logs' };
-  for (const [more, message, note] of [
-    [{}, 'Open a pull request as developer?', []],
+  const pushed = 'GateRook pushes this commit to "update/run-1" on GitHub. Git hooks such as pre-push do not run.';
+  for (const [more, message, action, notes] of [
+    [{}, 'Open a pull request as developer?', 'Create pull request', []],
     [
       { draft: true, earlier: 1 },
       'Open a draft pull request as developer?',
-      ['It also has 1 earlier commit that "main" on GitHub does not have.'],
+      'Create pull request',
+      ['The branch also has 1 earlier commit that "main" on GitHub does not have.'],
     ],
+    [{ push: true }, 'Push the branch and open a pull request as developer?', 'Push and create', [pushed]],
     [
-      { earlier: 3 },
-      'Open a pull request as developer?',
-      ['It also has 3 earlier commits that "main" on GitHub does not have.'],
+      { push: true, draft: true, earlier: 3 },
+      'Push the branch and open a draft pull request as developer?',
+      'Push and create',
+      [pushed, 'The branch also has 3 earlier commits that "main" on GitHub does not have.'],
     ],
   ] as const) {
     const { dialogs, confirm } = setup();
-    await confirmNewPull(confirm, { ...change, ...more });
+    const sent = await confirmNewPull(confirm, request, { ...prepared, ...more });
     const [question] = dialogs;
     assert.equal(question!.message, message);
     assert.deepEqual(question!.detail!.split('\n'), [
       'example/orders',
-      `update/run-1 (${pull.headSHA}) → main (${change.baseSHA})`,
-      ...note,
+      `update/run-1 (${pull.headSHA}) → main (${prepared.baseSHA})`,
+      ...notes,
       'Fix failing order sync',
       'Retry once.',
       '- [ ] Check the logs',
     ]);
-    assert.deepEqual([question!.buttons, question!.defaultId], [['Cancel', 'Create pull request'], 0]);
+    assert.deepEqual([question!.buttons, question!.defaultId, question!.cancelId], [['Cancel', action], 0, 0]);
+    assert.deepEqual(sent, { ...request, push: 'push' in more });
   }
-  await assert.rejects(confirmNewPull(setup(0).confirm, change), /CANCELLED/);
+});
+
+test('an open pull request only gets the commits that GitHub does not have', async () => {
+  const { dialogs, confirm } = setup();
+  const sent = await confirmNewPull(confirm, request, { ...prepared, number: 15, push: true, earlier: 1 });
+  assert.equal(dialogs[0]!.message, 'Push new commits to pull request #15 as developer?');
+  // Its text comes from GitHub, and nobody changes it here.
+  assert.deepEqual(dialogs[0]!.detail!.split('\n'), [
+    'example/orders',
+    `update/run-1 (${pull.headSHA}) → main (${prepared.baseSHA})`,
+    'GateRook pushes this commit to "update/run-1" on GitHub. Git hooks such as pre-push do not run.',
+    'The branch also has 1 earlier commit that "main" on GitHub does not have.',
+    'Fix failing order sync',
+  ]);
+  assert.deepEqual([dialogs[0]!.buttons, dialogs[0]!.defaultId], [['Cancel', 'Push'], 0]);
+  assert.deepEqual(sent, { ...request, push: true });
+});
+
+test('only the question decides about a push, and no spelling goes around it', async () => {
+  for (const push of [false, true]) {
+    await assert.rejects(confirmNewPull(setup(0).confirm, request, { ...prepared, push }), /CANCELLED/);
+    await assert.rejects(confirmNewPull(setup(2).confirm, request, { ...prepared, push }), /CANCELLED/);
+    for (const extra of [{ push: !push }, { Push: true }, { PUSH: !push, Preview: 'other', scope: 'other/app' }]) {
+      const sent = await confirmNewPull(setup().confirm, { ...request, ...extra }, { ...prepared, push });
+      assert.deepEqual(sent, { ...request, push });
+    }
+  }
 });
 
 test('converting to a draft has its own question and sends no merge method', async () => {
