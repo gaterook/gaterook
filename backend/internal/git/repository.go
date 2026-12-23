@@ -169,6 +169,15 @@ func inspect(ctx context.Context, path string, statusNeeded bool) (Repository, e
 // Prepare creates a new branch and never reuses an existing directory or ref.
 // A failed creation is left for human inspection rather than destructive cleanup.
 func Prepare(ctx context.Context, root, base, expectedHead, branch, destination string) (Repository, error) {
+	r, err := create(ctx, root, base, expectedHead, branch, destination)
+	if err == nil {
+		// Nobody else knows this folder yet, so no other work has to wait.
+		r.fill(ctx)
+	}
+	return r, err
+}
+
+func create(ctx context.Context, root, base, expectedHead, branch, destination string) (Repository, error) {
 	writers.Lock()
 	defer writers.Unlock()
 	r, err := inspect(ctx, root, false)
@@ -461,7 +470,9 @@ func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedDigest,
 		return "", stale
 	}
 	if here {
-		_, err = target.command(ctx, "merge", "--ff-only", "--no-edit", "--no-autostash", "--no-overwrite-ignore", result)
+		if _, err = target.command(ctx, "merge", "--ff-only", "--no-edit", "--no-autostash", "--no-overwrite-ignore", result); err == nil {
+			target.fill(ctx, previous, result)
+		}
 	} else {
 		_, err = command(ctx, targetRoot, "update-ref", "-m", "GateRook reviewed merge", "refs/heads/"+branch, result, previous)
 	}

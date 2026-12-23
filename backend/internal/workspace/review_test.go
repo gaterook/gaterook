@@ -13,6 +13,7 @@ import (
 
 	"github.com/gaterook/gaterook/backend/internal/git"
 	"github.com/gaterook/gaterook/backend/internal/git/gittest"
+	"github.com/gaterook/gaterook/backend/internal/programs"
 )
 
 // changedFolders prepares a run with a worktree in each of two repositories.
@@ -247,8 +248,8 @@ func TestMergedWorkStaysInReach(t *testing.T) {
 		if saved := v.(map[string]any)["saved"].(map[string]checklist); len(saved["Dev"].Steps) != 1 || saved["Production"].Revision != int64(i)+1 {
 			t.Fatal("checks after a merge", saved)
 		}
-		// No account is connected: a preview that passes every local check ends there.
-		if _, err := act("pull.preview", commit); err == nil || err.Error() != denied.Error() {
+		// There is no GitHub CLI: a preview that passes every local check ends there.
+		if _, err := act("pull.preview", commit); err != programs.Missing("gh") {
 			t.Fatal(err)
 		}
 		if _, err := act("pull.preview", map[string]any{"digest": "another"}); !errors.Is(err, stale) {

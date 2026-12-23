@@ -20,6 +20,11 @@ import (
 // stand replaces the GitHub CLI with a script. It keeps what each call was given.
 func stand(t *testing.T, script string) (dir string) {
 	t.Helper()
+	return standOf(t, "2.95.0", script)
+}
+
+func standOf(t *testing.T, version, script string) (dir string) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("The stand-in is a shell script.")
 	}
@@ -29,8 +34,14 @@ func stand(t *testing.T, script string) (dir string) {
 	}
 	places, own := programs.Places, programs.Dir
 	programs.Places, programs.Dir = func() []string { return []string{dir} }, ""
-	t.Cleanup(func() { programs.Places, programs.Dir = places, own })
-	text := "#!/bin/sh\ncd '" + dir + "'\nif [ \"$1\" = --version ]; then echo 'gh version 2.95.0 (2026-06-17)'; exit; fi\n" +
+	t.Cleanup(func() {
+		programs.Places, programs.Dir = places, own
+		// A read that nobody waits for ends by itself and can still write here.
+		for i := 0; os.RemoveAll(dir) != nil && i < 500; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	text := "#!/bin/sh\ncd '" + dir + "' || exit\nif [ \"$1\" = --version ]; then echo 'gh version " + version + " (2026-06-17)'; exit; fi\n" +
 		"echo \"$@\" >> calls\n/usr/bin/env > env\n" + script
 	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(text), 0700); err != nil {
 		t.Fatal(err)
@@ -157,7 +168,6 @@ func TestAnswersThatAreErrors(t *testing.T) {
 */broken) printf 'HTTP/2.0 200 OK\n'; exit 2;;
 */strange) echo '{"message":"no status"}';;
 */large) printf 'HTTP/2.0 200 OK\r\n\r\n'; /usr/bin/yes | /usr/bin/head -c 10000000;;
-*/slow) exec /bin/sleep 20;;
 esac
 `)
 	c := one(t)
@@ -174,9 +184,60 @@ esac
 			t.Fatal(address, err)
 		}
 	}
-	short, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
-	defer cancel()
-	if _, _, err := ask(t, c, short, "GET", "https://api.github.com/slow", ""); !errors.Is(err, context.DeadlineExceeded) {
+}
+
+// The GitHub CLI can be renewing the sign-in when nobody waits any more.
+func TestARequestNobodyWaitsForEndsByItself(t *testing.T) {
+	dir := stand(t, `for path in "$@"; do :; done
+echo > "started-${path#/}"
+until [ -e "renewed-${path#/}" ]; do /bin/sleep 0.05; done
+printf 'HTTP/2.0 200 OK\r\n\r\n{}'
+echo > "kept-${path#/}"
+`)
+	c := one(t)
+	there := func(name string) bool {
+		_, err := os.Stat(filepath.Join(dir, name))
+		return err == nil
+	}
+	until := func(name string) {
+		t.Helper()
+		for began := time.Now(); !there(name); time.Sleep(10 * time.Millisecond) {
+			if time.Since(began) > 10*time.Second {
+				t.Fatal("no", name)
+			}
+		}
+	}
+	for path, end := range map[string]error{"late": context.DeadlineExceeded, "closed": context.Canceled, "ahead": context.Canceled} {
+		ctx, cancel := context.WithCancel(t.Context())
+		if end == context.DeadlineExceeded {
+			ctx, cancel = context.WithTimeout(t.Context(), 500*time.Millisecond)
+		} else {
+			go func() {
+				defer cancel()
+				for ctx.Err() == nil && !there("started-"+path) {
+					time.Sleep(10 * time.Millisecond)
+				}
+			}()
+		}
+		if path == "ahead" {
+			c.Ahead(ctx, "/"+path)
+		}
+		if _, _, err := ask(t, c, ctx, "GET", "https://api.github.com/"+path, ""); !errors.Is(err, end) {
+			t.Fatal(path, err)
+		}
+		cancel()
+		until("started-" + path)
+		// A program that got a signal would be gone by now.
+		time.Sleep(200 * time.Millisecond)
+		if err := os.WriteFile(filepath.Join(dir, "renewed-"+path), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		until("kept-" + path)
+	}
+	// Nothing starts for a request that has ended already.
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := ask(t, c, ended, "GET", "https://api.github.com/never", ""); !errors.Is(err, context.Canceled) || there("started-never") {
 		t.Fatal(err)
 	}
 }
@@ -217,16 +278,44 @@ echo '! First copy your one-time code: AB12-CD34' >&2
 echo 'Open this URL to continue in your web browser: https://github.com/login/device' >&2
 `
 
+// From 2.101 the GitHub CLI copies the code by itself, unless it is told not to.
+const copied = `echo >&2
+echo '! One-time code (AB12-CD34) copied to clipboard' >&2
+echo 'Open this URL to continue in your web browser: https://github.com/login/device' >&2
+`
+
+func TestSignInOfEachVersion(t *testing.T) {
+	plain := []string{"auth", "login", "--hostname", "github.com", "--web", "--skip-ssh-key"}
+	for _, v := range []struct {
+		version, says string
+		args          []string
+	}{
+		{"2.40.0", login, plain},
+		{"2.100.3", login, plain},
+		{"2.101.0", login, append(plain[:len(plain):len(plain)], "--clipboard=false")},
+		{"2.108.0", copied, append(plain[:len(plain):len(plain)], "--clipboard=false")},
+		{"3.0.0", login, append(plain[:len(plain):len(plain)], "--clipboard=false")},
+	} {
+		dir := standOf(t, v.version, v.says)
+		s, err := Begin(t.Context())
+		if err != nil || s.Code != "AB12-CD34" {
+			t.Fatal(v.version, s, err)
+		}
+		if done, err := s.Wait(t.Context()); !done || err != nil {
+			t.Fatal(v.version, done, err)
+		}
+		if call := strings.Fields(read(t, dir, "calls")); !slices.Equal(call, v.args) {
+			t.Fatal(v.version, call)
+		}
+	}
+}
+
 func TestSignIn(t *testing.T) {
 	dir := stand(t, login+`until [ -e approved ]; do /bin/sleep 0.05; done
 `)
 	s, err := Begin(t.Context())
 	if err != nil || s.Code != "AB12-CD34" || s.Own {
 		t.Fatal(s, err)
-	}
-	call := strings.Fields(read(t, dir, "calls"))
-	if !slices.Equal(call, []string{"auth", "login", "--hostname", "github.com", "--web", "--skip-ssh-key"}) {
-		t.Fatal(call)
 	}
 	short, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
@@ -242,7 +331,7 @@ func TestSignIn(t *testing.T) {
 }
 
 func TestSignInOfTheOwnCopyStaysWithGateRook(t *testing.T) {
-	dir := stand(t, login)
+	dir := standOf(t, "2.108.0", login)
 	programs.Places, programs.Dir = func() []string { return nil }, filepath.Join(dir, "tools")
 	bin := filepath.Join(programs.Dir, "gh-2.108.0", "bin")
 	if err := os.MkdirAll(bin, 0700); err != nil {

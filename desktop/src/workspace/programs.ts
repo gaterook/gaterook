@@ -119,7 +119,7 @@ export class GitHubSignIn {
           'GateRook copies the code and opens ' + page.slice('https://'.length) + ' in your browser.',
           'Enter the code there and approve the GitHub CLI. ' +
             (own
-              ? 'The copy that belongs to GateRook keeps the sign-in. Your terminal does not use it.'
+              ? 'The copy that belongs to GateRook keeps the sign-in. Another GitHub CLI on this computer may then ask you to sign in again.'
               : 'It keeps the sign-in, so it counts in your terminal too.'),
         ].join('\n'),
         buttons: ['Cancel', 'Copy code and open GitHub'],

@@ -26,7 +26,8 @@ type Program struct {
 	// What this copy needs to run from its own folder.
 	Env []string
 	// Own is true for a copy that GateRook installed.
-	Own bool
+	Own     bool
+	version version
 }
 
 type version struct{ major, minor int }
@@ -34,6 +35,9 @@ type version struct{ major, minor int }
 func (v version) before(o version) bool {
 	return v.major < o.major || v.major == o.major && v.minor < o.minor
 }
+
+// Since tells whether this copy has a version or a later one.
+func (p Program) Since(major, minor int) bool { return !p.version.before(version{major, minor}) }
 
 var (
 	// Dir holds the copies that GateRook installed. The core sets it when it
@@ -140,7 +144,9 @@ func of(name, folder string) (v version) {
 }
 
 // Account is where GateRook's own copy of the GitHub CLI keeps who signed in. It
-// never reads or changes the settings of another copy.
+// never reads or changes the settings of another copy. The tokens themselves are
+// in the keychain under names that all copies use, so a sign-in here can end the
+// one of a copy that GateRook did not take.
 func Account() string { return filepath.Join(Dir, "gh-account") }
 
 func own(name, dir string) Program {
@@ -160,14 +166,15 @@ func own(name, dir string) Program {
 // usable tells whether a program is there, not everybody can replace it and it
 // is new enough. It runs once to say its version, and again only after its file
 // changed.
-func (p Program) usable(ctx context.Context, name string) bool {
+func (p *Program) usable(ctx context.Context, name string) bool {
 	st, err := os.Stat(p.Path)
 	if err != nil || !st.Mode().IsRegular() || runtime.GOOS != "windows" && (st.Mode().Perm()&0o111 == 0 || st.Mode().Perm()&0o002 != 0) {
 		return false
 	}
 	key := fmt.Sprintf("%s\x00%d\x00%d", p.Path, st.Size(), st.ModTime().UnixNano())
 	if known, ok := versions.Load(key); ok {
-		return !known.(version).before(required[name])
+		p.version = known.(version)
+		return !p.version.before(required[name])
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -181,9 +188,9 @@ func (p Program) usable(ctx context.Context, name string) bool {
 	}
 	major, _ := strconv.Atoi(parts[1])
 	minor, _ := strconv.Atoi(parts[2])
-	v := version{major, minor}
-	versions.Store(key, v)
-	return !v.before(required[name])
+	p.version = version{major, minor}
+	versions.Store(key, p.version)
+	return !p.version.before(required[name])
 }
 
 // Command prepares a call. The program learns where the person's folder is and

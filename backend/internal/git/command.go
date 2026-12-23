@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/programs"
@@ -32,7 +34,7 @@ var (
 	// Settings of a repository that start a program or lead elsewhere. A person
 	// who opens somebody else's folder has not agreed to them. Git runs the
 	// hooks among them even where the folder of hooks is turned off.
-	unsafeConfig = regexp.MustCompile(`^(?:include(?:if)?\.|filter\.|hook\..*\.command$|diff\..*\.(?:command|textconv)$|merge\..*\.driver$|extensions\.partialclone$|core\.(?:worktree|gitproxy|alternaterefscommand)$|gc\.recentobjectshook$|remote\..*\.promisor$)`)
+	unsafeConfig = regexp.MustCompile(`^(?:include(?:if)?\.|filter\.|lfs\.extension\.|hook\..*\.command$|diff\..*\.(?:command|textconv)$|merge\..*\.driver$|extensions\.partialclone$|core\.(?:worktree|gitproxy|alternaterefscommand)$|gc\.recentobjectshook$|remote\..*\.promisor$)`)
 	// Settings of the person and the computer that decide how Git reads and
 	// stores files, and who the author is. A filter such as Git LFS is one of
 	// them. The others stay out, so none can change what Git prints or does.
@@ -40,7 +42,7 @@ var (
 
 	// No hook, password helper or signature program runs, and nothing connects
 	// to another computer. Only Push reaches github.com, with one helper of its
-	// own. A file that Git LFS has not downloaded yet stays a pointer.
+	// own. Git LFS leaves pointers in place of its files, and fill completes them.
 	flags = []string{
 		"--no-pager", "--no-optional-locks", "--no-replace-objects",
 		"-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "credential.helper=", "-c", "protocol.allow=never",
@@ -71,12 +73,29 @@ func (r Repository) indexed(ctx context.Context, index string, args ...string) (
 	return start(ctx, r.Root, env, args...)
 }
 
+// feed gives Git a list on its standard input.
+func (r Repository) feed(ctx context.Context, list string, args ...string) (string, error) {
+	return run(ctx, r.Root, strings.NewReader(list), append(isolated[:len(isolated):len(isolated)], r.settings...), args...)
+}
+
 func start(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	return run(ctx, dir, nil, env, args...)
+}
+
+func run(ctx context.Context, dir string, in io.Reader, env []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd, err := prepare(ctx, dir, env, args...)
 	if err != nil {
 		return "", err
+	}
+	cmd.Stdin = in
+	// Git takes back its locks and unfinished files when it is asked to end.
+	cmd.Cancel = func() error {
+		if cmd.Process.Signal(syscall.SIGTERM) == nil {
+			return nil
+		}
+		return cmd.Process.Kill()
 	}
 	out := &limitBuffer{max: 32 << 20}
 	cmd.Stdout = out

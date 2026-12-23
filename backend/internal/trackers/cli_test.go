@@ -58,27 +58,23 @@ func (g signedInCLI) calls() string {
 // copiesOn makes the folders of the test the only ones with a GitHub CLI.
 func copiesOn(t *testing.T, names ...string) []string {
 	t.Helper()
-	root, err := os.MkdirTemp("", "trackers-*")
+	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A read that nobody waits for any more can still write its last line.
-	t.Cleanup(func() {
-		for range 100 {
-			if err = os.RemoveAll(root); err == nil {
-				return
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		t.Error(err)
-	})
 	dirs := []string{}
 	for _, name := range names {
 		dirs = append(dirs, filepath.Join(root, name))
 	}
 	places, own := programs.Places, programs.Dir
 	programs.Places, programs.Dir = func() []string { return dirs }, ""
-	t.Cleanup(func() { programs.Places, programs.Dir = places, own })
+	t.Cleanup(func() {
+		programs.Places, programs.Dir = places, own
+		// A read that nobody waits for ends by itself and can still write here.
+		for i := 0; os.RemoveAll(root) != nil && i < 500; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 	return dirs
 }
 

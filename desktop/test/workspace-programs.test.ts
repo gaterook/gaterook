@@ -170,7 +170,7 @@ test('a sign-in shows its code, opens only the page of GitHub and ends its quest
   );
 });
 
-test('a sign-in of the own copy says that the terminal does not use it', async () => {
+test('a sign-in of the own copy says what it can do to another GitHub CLI', async () => {
   const { core } = setup({
     'private.github.begin': [{ code: 'AB12-CD34', own: true }],
     'private.github.finish': [{ done: true }],
@@ -179,7 +179,7 @@ test('a sign-in of the own copy says that the terminal does not use it', async (
   assert.equal(await new GitHubSignIn().run({}, d.tools, core, yes), true);
   assert.match(
     d.dialogs[0]!.detail!,
-    /belongs to GateRook keeps the sign-in\. Your terminal does not use it/,
+    /belongs to GateRook keeps the sign-in\. Another GitHub CLI on this computer may then ask you to sign in again/,
   );
 });
 

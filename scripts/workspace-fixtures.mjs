@@ -384,7 +384,7 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       provider: name.toLowerCase(),
       account: jira ? owner.name : owner.login,
       host: jira ? "acme.atlassian.net" : "github.com/acme",
-      method: jira ? "signin" : "token",
+      method: "token",
       pending: false,
       checked: revision("2m"),
       scopes: scopes.map((s) => (jira ? s.key : s.name)),

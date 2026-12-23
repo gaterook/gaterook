@@ -16,6 +16,7 @@ import (
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/git"
 	"github.com/gaterook/gaterook/backend/internal/git/gittest"
+	"github.com/gaterook/gaterook/backend/internal/programs"
 	"github.com/gaterook/gaterook/backend/internal/store"
 	"github.com/gaterook/gaterook/backend/internal/trackers"
 )
@@ -391,9 +392,9 @@ func TestOpenedPullBelongsToItsRun(t *testing.T) {
 		}
 	}
 	for _, method := range actions {
-		// No account is connected: a call that passes every local check ends here,
+		// There is no GitHub CLI: a call that passes every local check ends here,
 		// before GateRook contacts GitHub.
-		expect(method, denied, call(method, confirmed()))
+		expect(method, programs.Missing("gh"), call(method, confirmed()))
 		other := confirmed()
 		other["number"] = 16
 		expect(method+" of another pull request", stale, call(method, other))
@@ -422,7 +423,7 @@ func TestOpenedPullBelongsToItsRun(t *testing.T) {
 	}
 	// The state can always be read, also while the agent works on.
 	s.turns[r.ID] = &turn{}
-	expect("read without an account", denied, call("pull.read", map[string]any{}))
+	expect("read without the GitHub CLI", programs.Missing("gh"), call("pull.read", map[string]any{}))
 	expect("read of another run", denied, call("pull.read", map[string]any{"id": "other"}))
 	if s.publishing[r.ID] {
 		t.Fatal("reading reserved the run")
