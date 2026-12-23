@@ -44,7 +44,9 @@ import { ProjectPicker, UNDECIDED } from './project-picker';
 import { RunDetails, type RunRepository } from './run-details';
 import { RunRepos, placement, repositoriesOf, type SaveRepos } from './run-repos';
 import { RemedyButton } from './remedy';
-import { DiffStats, ReviewActions, RunDialogs, revisionsOf, type ReviewStep } from './run-review';
+import { nextStep } from './next-step';
+import { ReviewActions } from './review-actions';
+import { DiffStats, RunDialogs, revisionsOf, type ReviewStep } from './run-review';
 import { RunReviews, type Environment } from './run-reviews';
 import {
   active,
@@ -2092,8 +2094,8 @@ export class Workspace {
       return issue && repos.length ? workBranch(issue, repos) : '';
     });
   }
-  manageRepos() {
-    this.repos()?.open();
+  manageRepos(wanted: readonly string[] = []) {
+    this.repos()?.open(undefined, wanted);
   }
   /** Projects whose task sources match the ticket of the unsent run. */
   get matchingProjects() {
@@ -2550,7 +2552,18 @@ export class Workspace {
   }
   /** The conversation has a main button of its own, so Send is not another one. */
   get leads() {
-    return !!this.approval || this.questions.length > 1 || !!this.questions[0]?.id.startsWith('consent-');
+    const [question, ...more] = this.questions;
+    return !!this.approval || more.length > 0 || !!question?.id.startsWith('consent-') || this.goesOn;
+  }
+  /** The work of the run on screen has a next step here. */
+  private get goesOn() {
+    if (!this.run || !this.reviewable) return false;
+    const { stage } = nextStep(this.run, this.reviews);
+    return stage === 'merged' ? !!this.closing : stage !== 'none';
+  }
+  /** What finishes the ticket of the run on screen. */
+  get closing() {
+    return this.page === 'task' ? this.taskPage()?.closing() : undefined;
   }
   /** The page has a message box in sight. An error shows above it instead of moving the page. */
   get composing() {
@@ -2608,6 +2621,13 @@ export class Workspace {
   }
   get changed() {
     return this.reviews.repos(this.run).length > 0;
+  }
+  /** The agent has finished, and its work can go on. A run on a ticket can be checked without changes too. */
+  get reviewable() {
+    const { run, reviews } = this;
+    return (
+      !!run && finished(run) && (this.changed || reviews.unread(run).length > 0 || (!!run.ticket && reviews.ready(run)))
+    );
   }
   get changedFiles() {
     const repos = this.reviews.repos(this.run);

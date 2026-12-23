@@ -1,0 +1,139 @@
+<div class="gw-toolbar">
+  @if (main(); as main) {
+    <button
+      type="button"
+      class="gw-btn gw-btn--sm gw-btn--primary"
+      [gwBusy]="busy()"
+      [attr.aria-disabled]="next().stage === 'reading' ? 'true' : null"
+      [attr.aria-haspopup]="main.opens ? 'dialog' : null"
+      [attr.aria-describedby]="next().note ? 'next-step-note' : null"
+      (click)="press()"
+    >
+      @if (!busy()) {
+        <svg class="gw-icon gw-icon--sm" [lucideIcon]="main.icon"></svg>
+      }
+      {{ main.label }}
+    </button>
+  }
+  @if (files().length) {
+    <button
+      type="button"
+      class="gw-btn gw-btn--sm"
+      aria-haspopup="dialog"
+      (click)="show.emit({ kind: 'changes' })"
+    >
+      <svg class="gw-icon gw-icon--sm" lucideIcon="git-compare"></svg>Review changes
+      <gw-diff-stats [files]="files()" />
+    </button>
+  }
+  @if (next().stage === 'none') {
+    <button
+      type="button"
+      class="gw-btn gw-btn--sm"
+      [title]="'Drafts a request for ' + agent()"
+      (click)="ask.emit()"
+    >
+      <svg class="gw-icon gw-icon--sm" lucideIcon="scan-text"></svg>Code review
+    </button>
+  } @else if (next().stage !== 'merged' || next().mergeable) {
+    <div class="gw-menu-host">
+      <button
+        type="button"
+        class="gw-btn gw-btn--sm gw-btn--ghost"
+        aria-label="More review actions"
+        aria-haspopup="menu"
+        [gwMenuTrigger]="more"
+      >
+        More <svg class="gw-icon gw-icon--sm" lucideIcon="chevron-down"></svg>
+      </button>
+      <div
+        hidden
+        class="gw-menu gw-menu--wide"
+        role="menu"
+        id="review-more"
+        aria-label="More review actions"
+        gwMenu
+        #more="gwMenu"
+      >
+        <button
+          type="button"
+          class="gw-menu__item"
+          role="menuitem"
+          tabindex="-1"
+          (click)="ask.emit()"
+        >
+          <svg class="gw-icon gw-icon--sm" lucideIcon="scan-text"></svg
+          ><span class="gw-menu__label"
+            >Code review<span class="gw-menu__hint">Drafts a request for {{ agent() }}</span></span
+          >
+        </button>
+        @if (mergeable()) {
+          <button
+            type="button"
+            class="gw-menu__item"
+            role="menuitem"
+            tabindex="-1"
+            aria-haspopup="dialog"
+            (click)="show.emit({ kind: 'merge' })"
+          >
+            <svg class="gw-icon gw-icon--sm" lucideIcon="git-merge"></svg
+            ><span class="gw-menu__label"
+              >Merge to…<span class="gw-menu__hint"
+                >Local branches, without a pull request</span
+              ></span
+            >
+          </button>
+        }
+        @if (unconnected()) {
+          <button
+            type="button"
+            class="gw-menu__item"
+            role="menuitem"
+            tabindex="-1"
+            aria-haspopup="dialog"
+            (click)="show.emit({ kind: 'pull' })"
+          >
+            <svg class="gw-icon gw-icon--sm" lucideIcon="plug"></svg
+            ><span class="gw-menu__label"
+              >Connect GitHub<span class="gw-menu__hint">To create pull requests</span></span
+            >
+          </button>
+        }
+      </div>
+    </div>
+  }
+</div>
+@if (next().note; as note) {
+  <p class="gw-text-small gw-fg-secondary gw-wrap-anywhere" id="next-step-note">{{ note }}</p>
+}
+@if (error(); as error) {
+  <p class="gw-field__error gw-wrap-anywhere" role="alert">{{ error.text }}</p>
+  <gw-remedy [code]="error.code" (done)="error.again()" />
+}
+@if (merged()) {
+  <p class="studio-meta gw-text-caption gw-fg-muted gw-wrap-anywhere" role="status">
+    <svg class="gw-icon gw-icon--sm" lucideIcon="git-merge"></svg>Merged · {{ merged() }}
+  </p>
+}
+<div class="studio-environments" role="group" aria-label="Test the changes">
+  @for (e of environments; track e.env) {
+    @let done = reviews.done(run(), e.env).length;
+    <button
+      type="button"
+      class="gw-card gw-card--interactive studio-test"
+      aria-haspopup="dialog"
+      (click)="show.emit({ kind: 'check', env: e.env })"
+    >
+      <span class="gw-icon-tile" [class]="'gw-icon-tile--' + (done === total ? 'success' : e.tone)"
+        ><svg class="gw-icon" [lucideIcon]="done === total ? 'check' : e.icon"></svg></span
+      ><span class="gw-card__heading"
+        ><span class="gw-text-h3"
+          >{{ e.label }}
+          @if (done) {
+            <span class="gw-text-caption gw-fg-muted">{{ done }}/{{ total }}</span>
+          }</span
+        ><span class="gw-text-small gw-fg-muted">{{ e.summary }}</span></span
+      ><svg class="gw-icon gw-icon--sm" lucideIcon="chevron-right"></svg>
+    </button>
+  }
+</div>

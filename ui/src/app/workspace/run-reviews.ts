@@ -24,7 +24,19 @@ export interface Pull {
   readonly pushable?: boolean;
   /** GitHub had commits that the run did not have when the pull request was read. */
   readonly ahead?: boolean;
+  /** The newest commit of the run that the merge of this pull request brought to its base. */
+  readonly landed?: string;
+  /** What GitHub still wants before it takes a merge. */
+  readonly waits?: readonly string[];
+  /** How many checks still run and how many failed. GitHub waits only for those that it requires. */
+  readonly running?: number;
+  readonly failed?: number;
 }
+/** What GitHub is asked to do with a pull request. */
+export type PullAct = 'pull.merge' | 'pull.draft' | 'update';
+/** Whether a merged pull request has all the work that the run has in this repository. */
+export const brought = (pull: Pull, repo: RepoChanges) =>
+  pull.state === 'merged' && (pull.landed ?? pull.headSHA) === repo.head && !repo.dirty;
 interface Reading {
   readonly repos: readonly RepoChanges[];
   readonly unread: readonly string[];
@@ -115,6 +127,8 @@ export class RunReviews {
   private readonly origins = inject(Origins);
   private readonly readings = signal<ReadonlyMap<string, Reading>>(new Map());
   private readonly pulls = signal<ReadonlyMap<string, Pull>>(new Map());
+  /** What is on its way, by pull request. */
+  private readonly acts = signal<ReadonlyMap<string, PullAct>>(new Map());
   /** Why the last reading failed, by run and by pull request that was never read. */
   private readonly failures = signal<ReadonlyMap<string, string>>(new Map());
   /** The run revision that was asked for last, by run. */
@@ -166,8 +180,26 @@ export class RunReviews {
   published(run: Run, repo: RepoChanges) {
     const pull = this.pull(run, repo.id);
     if (!pull) return !!this.pullNumber(run, repo.id);
-    if (pull.state === 'merged') return pull.headSHA === repo.head && !repo.dirty;
-    return pull.state === 'open';
+    return pull.state === 'open' || brought(pull, repo);
+  }
+  /** What GitHub is asked to do now. The conversation and Details can both have started it. */
+  doing(run: Run, folder: string) {
+    return this.acts().get(run.id + '/' + folder);
+  }
+  private async during<T>(key: string, act: PullAct, work: () => Promise<T>) {
+    const mark = (now?: PullAct) =>
+      this.acts.update((all) => {
+        const next = new Map(all);
+        if (now) next.set(key, now);
+        else next.delete(key);
+        return next;
+      });
+    mark(act);
+    try {
+      return await work();
+    } finally {
+      mark();
+    }
   }
 
   /**
@@ -197,12 +229,17 @@ export class RunReviews {
     this.fail(key, '');
   }
   /**
-   * Merges an open pull request on GitHub, or turns it back into a draft. The system asks the
-   * person first, with the details that GitHub has at that moment.
+   * Merges an open pull request on GitHub, or turns it back into a draft, and returns it. The
+   * system asks the person first, with the details that GitHub has at that moment.
    */
   async changePull(run: Run, folder: string, method: 'pull.merge' | 'pull.draft') {
+    const key = run.id + '/' + folder;
     try {
-      this.keepPull(run.id + '/' + folder, await request<Pull>(method, { id: run.id, folder }));
+      const pull = await this.during(key, method, () =>
+        request<Pull>(method, { id: run.id, folder }),
+      );
+      this.keepPull(key, pull);
+      return pull;
     } catch (e) {
       const code = codeOf(e);
       if (code !== 'CANCELLED') void this.readPull(run, folder);
@@ -333,7 +370,10 @@ export class RunReviews {
    */
   async update(run: Run, repo: RepoChanges) {
     try {
-      return (await this.send(run, repo, { update: true }, updateRefusals)).pull;
+      const { pull } = await this.during(run.id + '/' + repo.id, 'update', () =>
+        this.send(run, repo, { update: true }, updateRefusals),
+      );
+      return pull;
     } catch (e) {
       const code = codeOf(e);
       if (code === 'CANCELLED') throw e;
@@ -369,7 +409,8 @@ export class RunReviews {
         : await request<Pull>('pull.create', { ...target, preview: found.preview }).catch((e) => {
             throw refused(e);
           });
-    this.keepPull(run.id + '/' + repo.id, pull);
+    // GitHub needs a moment to tell whether it can merge the new commit.
+    this.keepPull(run.id + '/' + repo.id, { waits: ['unknown'], ...pull });
     return { pull, isNew: !number };
   }
   async check(run: Run, environment: Environment, done: readonly string[]) {

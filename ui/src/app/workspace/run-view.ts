@@ -38,6 +38,12 @@ export interface RepoChanges {
   readonly into?: string;
   /** The repository left the run with this work. */
   readonly removed?: boolean;
+  /** GitHub has merged the pull request of the run with all of this work. */
+  readonly landed?: boolean;
+  /** An account can open pull requests of this repository on GitHub. */
+  readonly github?: boolean;
+  /** Merges have all of this work. */
+  readonly done?: boolean;
   readonly dirty: boolean;
   readonly digest: string;
   readonly truncated: boolean;
@@ -242,6 +248,9 @@ export function repoChanges(reviews: readonly Review[], folders: readonly string
       merged: row.merged,
       into: row.into,
       removed: row.removed,
+      landed: row.landed,
+      github: row.github,
+      done: row.done,
       dirty: row.dirty,
       digest: review.diff.digest,
       truncated: review.diff.truncated,
@@ -249,6 +258,11 @@ export function repoChanges(reviews: readonly Review[], folders: readonly string
       files: changedFiles(review.diff.patch),
     };
   });
+}
+
+/** Whether a merge is left: the branch that the run started from does not have the work yet. */
+export function apart(repo: RepoChanges) {
+  return !repo.merged || (repo.into ?? repo.base) !== repo.base;
 }
 
 /** One message in the conversation of a run. */

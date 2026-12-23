@@ -1209,27 +1209,29 @@
         @defer (on immediate) {
           <gw-approval-request [request]="q" [agent]="agentName(r.agent)" (ready)="follow()" />
         }
+      } @else if (reviewable) {
+        <gw-review-actions
+          [run]="r"
+          [closing]="closing"
+          (show)="show($event)"
+          (ask)="askReview()"
+          (pulls)="showChanges()"
+          (manage)="manageRepos($event)"
+          (changed)="poll()"
+          (failed)="error = $event"
+        />
       } @else if (changed) {
-        @if (finished(r)) {
-          <gw-review-actions
-            [run]="r"
-            (show)="show($event)"
-            (ask)="askReview()"
-            (pulls)="showChanges()"
-          />
-        } @else {
-          <div class="gw-toolbar">
-            <button type="button" class="gw-btn gw-btn--sm" (click)="show({ kind: 'changes' })"
-              ><svg lucideIcon="git-compare" class="gw-icon gw-icon--sm"></svg>Review changes
-              <gw-diff-stats [files]="changedFiles"
-            /></button>
-            @if (!panel) {
-              <button type="button" class="gw-btn gw-btn--sm" (click)="showChanges()"
-                ><svg lucideIcon="git-pull-request" class="gw-icon gw-icon--sm"></svg>Pull requests</button
-              >
-            }
-          </div>
-        }
+        <div class="gw-toolbar">
+          <button type="button" class="gw-btn gw-btn--sm" (click)="show({ kind: 'changes' })"
+            ><svg lucideIcon="git-compare" class="gw-icon gw-icon--sm"></svg>Review changes
+            <gw-diff-stats [files]="changedFiles"
+          /></button>
+          @if (!panel) {
+            <button type="button" class="gw-btn gw-btn--sm" (click)="showChanges()"
+              ><svg lucideIcon="git-pull-request" class="gw-icon gw-icon--sm"></svg>Pull requests</button
+            >
+          }
+        </div>
       } @else if (!r.ticket && !active(r)) {
         <div class="gw-toolbar">
           <button type="button" class="gw-btn gw-btn--sm" (click)="continueWith('Plan the change')"

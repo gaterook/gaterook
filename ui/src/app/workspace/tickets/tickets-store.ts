@@ -87,7 +87,8 @@ export interface Issue {
   labels?: string[];
   sprints?: Sprint[];
   comments?: Comment[];
-  transitions?: Option[];
+  /** The statuses that the ticket can get now, and where each one leads. */
+  transitions?: (Option & { phase?: 'todo' | 'active' | 'done' })[];
   incomplete?: boolean;
 }
 interface Page {

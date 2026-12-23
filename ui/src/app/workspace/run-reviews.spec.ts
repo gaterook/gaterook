@@ -455,6 +455,35 @@ describe('RunReviews', () => {
       expect(preview).toHaveBeenCalledExactlyOnceWith({ ...target, update: true });
     });
 
+    it('says nothing about a merge until GitHub has looked at the new commits', async () => {
+      found = { ...found, pushable: true };
+      await update();
+      expect(shown()?.waits).toEqual(['unknown']);
+      // The next answer of GitHub decides.
+      await reviews.readPulls(run(), 0);
+      expect(shown()?.waits).toBeUndefined();
+    });
+
+    it('shows the update while it runs, and only for its own repository', async () => {
+      let answer!: () => void;
+      const create = window.workspace!['pull.create'];
+      window.workspace!['pull.create'] = async (input: object) => {
+        await new Promise<void>((resolve) => (answer = resolve));
+        return create(input);
+      };
+      const sent = update();
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      expect(reviews.doing(run(), 'api')).toBe('update');
+      expect(reviews.doing(run(), 'web')).toBeUndefined();
+      expect(reviews.doing({ ...run(), id: 'r2' }, 'api')).toBeUndefined();
+      answer();
+      await sent;
+      expect(reviews.doing(run(), 'api')).toBeUndefined();
+      failing = { 'preview api': 'DENIED' };
+      await expect(update()).rejects.toThrow();
+      expect(reviews.doing(run(), 'api')).toBeUndefined();
+    });
+
     it('asks nothing when the commits got there in another way', async () => {
       found = { ...found, push: false };
       expect(await update()).toMatchObject({ number: 7, headSHA: 'bbb' });
@@ -606,7 +635,10 @@ describe('RunReviews', () => {
 
   it('changes a pull request on GitHub and explains a refusal', async () => {
     opened = { api: 7 };
-    await reviews.changePull(run(), 'api', 'pull.draft');
+    const drafted = reviews.changePull(run(), 'api', 'pull.draft');
+    expect(reviews.doing(run(), 'api')).toBe('pull.draft');
+    expect(await drafted).toMatchObject({ number: 7, draft: true });
+    expect(reviews.doing(run(), 'api')).toBeUndefined();
     expect(reviews.pull(run(), 'api')).toMatchObject({ number: 7, draft: true });
     await reviews.changePull(run(), 'api', 'pull.merge');
     expect(reviews.pull(run(), 'api')?.state).toBe('merged');
@@ -649,6 +681,15 @@ describe('RunReviews', () => {
       await reviews.readPulls(run(), 0);
       expect([state, headSHA, stands()]).toEqual([state, headSHA, expected]);
     }
+    // GitHub can merge a commit of its own on top, or leave the branch behind. The core compares the work.
+    found = { ...found, state: 'merged', headSHA: 'older', landed: 'aaa' };
+    await reviews.readPulls(run(), 0);
+    expect(stands()).toBe(true);
+    // Work after the merge needs another one.
+    Object.assign(repos['api'], { head: 'bbb' });
+    revision++;
+    await reviews.load(run());
+    expect(stands()).toBe(false);
   });
 
   it('keeps a checklist for the reviewed content', async () => {

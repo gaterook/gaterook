@@ -25,10 +25,12 @@ import { codeOf, request } from './client';
 import { DiffLines } from './diff-lines';
 import { Formatted } from './formatted';
 import { guides, steps, type Branches, type Run } from './model';
+import { lag, waitsFor } from './next-step';
 import { AgentMark, BusyButton, agentName } from './parts';
 import { RemedyButton, hasRemedy } from './remedy';
 import { RunReviews, type Environment, type Pull } from './run-reviews';
 import {
+  apart,
   finished,
   plural,
   splitTitle,
@@ -51,7 +53,7 @@ const pullModes: readonly (readonly [PullMode, string])[] = [
   ['draft', 'Create draft PR'],
   ['manual', 'Manually create PR'],
 ];
-const environments: readonly {
+export const environments: readonly {
   env: Environment;
   label: string;
   icon: string;
@@ -97,39 +99,6 @@ function open(repos: readonly RepoChanges[]) {
 function away(repos: readonly RepoChanges[]) {
   return repos.some((r) => r.removed);
 }
-/** Why the open pull request of a finished run differs from it, and what GateRook can do next. */
-function lag(
-  run: Run,
-  repo: RepoChanges | undefined,
-  pull: Pull | undefined,
-): { readonly why: string; readonly next?: 'commit' | 'push' } | undefined {
-  if (!repo || repo.removed || pull?.state !== 'open' || !finished(run)) return undefined;
-  if (repo.dirty) {
-    const why = 'This run has changes that are not committed. ';
-    if (repo.truncated)
-      return {
-        why: why + 'They are too large to check here, so commit and push them in your Git client.',
-      };
-    return { why: why + 'Commit them first, then push them to this PR.', next: 'commit' };
-  }
-  if (repo.head === pull.headSHA) return undefined;
-  if (pull.ahead)
-    return {
-      why: 'This PR has commits that this run does not have. Pull them in its worktree first.',
-    };
-  const why = 'This run has new commits. ';
-  if (repo.truncated)
-    return {
-      why: why + 'The change is too large to check here, so push the branch in your Git client.',
-    };
-  if (!pull.pushable)
-    return { why: why + 'Without a sign-in in the GitHub CLI, push the branch yourself.' };
-  return { why: why + 'Push them to update this PR.', next: 'push' };
-}
-/** Whether a merge is left: the branch that the run started from does not have the work yet. */
-function apart(repo: RepoChanges) {
-  return !repo.merged || (repo.into ?? repo.base) !== repo.base;
-}
 /** The key of the ticket is in the description. */
 function pullTitle(run: Run) {
   const { title } = run.ticket ? splitTitle(run.title) : run;
@@ -148,112 +117,6 @@ function joined(names: readonly string[]) {
 export class DiffStats {
   readonly files = input.required<readonly { added: number; removed: number }[]>();
   protected readonly sum = computed(() => totals(this.files()));
-}
-
-/** What the person can do with a finished run. */
-@Component({
-  selector: 'gw-review-actions',
-  imports: [DiffStats, GwIcon],
-  template: `<div class="gw-toolbar">
-      <button type="button" class="gw-btn gw-btn--sm" (click)="show.emit({ kind: 'changes' })">
-        <svg class="gw-icon gw-icon--sm" lucideIcon="git-compare"></svg>Review changes
-        <gw-diff-stats [files]="files()" />
-      </button>
-      @if (mergeable()) {
-        <button
-          type="button"
-          class="gw-btn gw-btn--sm"
-          aria-haspopup="dialog"
-          (click)="show.emit({ kind: 'merge' })"
-        >
-          <svg class="gw-icon gw-icon--sm" lucideIcon="git-merge"></svg>Merge to…
-        </button>
-      }
-      @if (pull(); as label) {
-        <button type="button" class="gw-btn gw-btn--sm" (click)="publish()">
-          <svg class="gw-icon gw-icon--sm" lucideIcon="git-pull-request"></svg>{{ label }}
-        </button>
-      }
-      <button
-        type="button"
-        class="gw-btn gw-btn--sm gw-btn--ghost"
-        title="Draft a code review request"
-        (click)="ask.emit()"
-      >
-        <svg class="gw-icon gw-icon--sm" lucideIcon="scan-text"></svg>Code review
-      </button>
-    </div>
-    @if (merged()) {
-      <p class="studio-meta gw-text-caption gw-fg-muted gw-wrap-anywhere" role="status">
-        <svg class="gw-icon gw-icon--sm" lucideIcon="git-merge"></svg>Merged · {{ merged() }}
-      </p>
-    }
-    <div class="studio-environments" role="group" aria-label="Test the changes">
-      @for (e of environments; track e.env) {
-        @let done = reviews.done(run(), e.env).length;
-        <button
-          type="button"
-          class="gw-card gw-card--interactive studio-test"
-          aria-haspopup="dialog"
-          (click)="show.emit({ kind: 'check', env: e.env })"
-        >
-          <span
-            class="gw-icon-tile"
-            [class]="'gw-icon-tile--' + (done === total ? 'success' : e.tone)"
-            ><svg class="gw-icon" [lucideIcon]="done === total ? 'check' : e.icon"></svg></span
-          ><span class="gw-card__heading"
-            ><span class="gw-text-h3"
-              >{{ e.label }}
-              @if (done) {
-                <span class="gw-text-caption gw-fg-muted">{{ done }}/{{ total }}</span>
-              }</span
-            ><span class="gw-text-small gw-fg-muted">{{ e.summary }}</span></span
-          ><svg class="gw-icon gw-icon--sm" lucideIcon="chevron-right"></svg>
-        </button>
-      }
-    </div>`,
-  host: {
-    class: 'gw-stack',
-    id: 'review-actions',
-    role: 'group',
-    'aria-label': 'Quick actions',
-  },
-})
-export class ReviewActions {
-  readonly run = input.required<Run>();
-  readonly show = output<ReviewStep>();
-  /** Draft a request for a code review. */
-  readonly ask = output<void>();
-  /** Open the list of pull requests in Details. */
-  readonly pulls = output<void>();
-  protected readonly reviews = inject(RunReviews);
-  protected readonly environments = environments;
-  protected readonly total = steps.length;
-  private readonly repos = computed(() => this.reviews.repos(this.run()));
-  protected readonly files = computed(() => this.repos().flatMap((r) => r.files));
-  private readonly ready = computed(() => open(this.repos()));
-  protected readonly mergeable = computed(() => away(this.repos()) || this.ready().some(apart));
-  protected readonly merged = computed(() =>
-    this.repos()
-      .filter((r) => r.merged)
-      .map((r) => r.name + ' → ' + (r.into ?? r.base))
-      .join(' · '),
-  );
-  private readonly existing = computed(() =>
-    this.repos().filter((r) => this.reviews.published(this.run(), r)),
-  );
-  protected readonly pull = computed(() => {
-    if (this.existing().length) return this.repos().length === 1 ? 'View PR' : 'Pull requests';
-    return this.ready().some((r) => this.reviews.hosted(r.id)) && !away(this.repos())
-      ? 'Create PR'
-      : '';
-  });
-  protected publish() {
-    const [first] = this.existing();
-    if (!first) this.show.emit({ kind: 'pull' });
-    else if (this.repos().length === 1) this.show.emit({ kind: 'view', folder: first.id });
-    else this.pulls.emit();
-  }
 }
 
 /** The Changes section of Details: every changed file, with a pull request for each repository. */
@@ -279,11 +142,10 @@ export class RunChanges {
   protected readonly mode = signal<Readonly<Record<string, PullMode>>>({});
   protected readonly hidden = signal<ReadonlySet<string>>(new Set());
   protected readonly busy = signal('');
-  /** What happens to an open pull request now. */
-  protected readonly doing = signal('');
   protected readonly errors = signal<Readonly<Record<string, Problem | undefined>>>({});
   protected readonly hasRemedy = hasRemedy;
   protected readonly look = pullLook;
+  protected readonly waitsFor = waitsFor;
   protected readonly unread = computed(() => this.reviews.unread(this.run()));
   protected readonly repos = computed(() => this.reviews.repos(this.run()));
   protected readonly files = computed(() => this.repos().flatMap((r) => r.files));
@@ -310,10 +172,10 @@ export class RunChanges {
     if (!finished(this.run())) return 'Create a PR when the agent finishes.';
     return '';
   }
-  /** Why an open pull request cannot be merged or turned into a draft from here. */
+  /** Why an open pull request cannot be changed from here. */
   protected held(repo: RepoChanges, pull: Pull) {
-    const behind = lag(this.run(), repo, pull);
-    if (behind) return behind.why;
+    const late = this.late(repo, pull);
+    if (late) return late.next ? '' : late.why;
     if (pull.state !== 'open' || pull.draft) return '';
     if (repo.removed) return 'Add this repository back to the run to change this PR.';
     if (this.run().status === 'Needs you') return 'Answer the agent first to finish this run.';
@@ -321,9 +183,16 @@ export class RunChanges {
     if (!finished(this.run())) return 'Change this PR on GitHub.';
     return '';
   }
-  /** What GateRook can do next so that an open pull request gets the newest work. */
-  protected next(repo: RepoChanges, pull: Pull) {
-    return lag(this.run(), repo, pull)?.next;
+  /** How an open pull request differs from the work of the run. */
+  protected late(repo: RepoChanges, pull: Pull) {
+    return lag(this.run(), repo, pull);
+  }
+  /** What happens to an open pull request now. The conversation can have started it too. */
+  protected acting(repo: RepoChanges) {
+    const act = this.reviews.doing(this.run(), repo.id);
+    return (
+      act && { 'pull.merge': 'Merging…', 'pull.draft': 'Converting…', update: 'Updating…' }[act]
+    );
   }
   protected choose(key: string, value: string) {
     const mode = pullModes.find(([id]) => id === value)?.[0];
@@ -374,24 +243,26 @@ export class RunChanges {
     });
   }
   protected async change(repo: RepoChanges, method: 'pull.merge' | 'pull.draft') {
-    if (this.busy()) return;
+    if (this.busy() || this.acting(repo)) return;
     const key = this.key(repo);
     const run = this.run();
     await this.act(key, async () => {
-      this.doing.set(method === 'pull.merge' ? 'Merging…' : 'Converting…');
-      await this.reviews.changePull(run, repo.id, method).finally(() => this.doing.set(''));
+      this.announcer.announce(changedPull(await this.reviews.changePull(run, repo.id, method)));
+      // The run is over once GitHub has all of its work.
+      this.changed.emit();
     });
     this.focus(key, 'more');
   }
-  protected async push(repo: RepoChanges) {
-    if (this.busy()) return;
+  /** Gives an open pull request the newest work. What is not committed yet needs a message first. */
+  protected async update(repo: RepoChanges, next: 'commit' | 'push') {
+    if (this.busy() || this.acting(repo)) return;
+    if (next === 'commit') return this.show.emit({ kind: 'view', folder: repo.id });
     const key = this.key(repo);
     const run = this.run();
     await this.act(key, async () => {
       this.announcer.announce(pushedPull(await this.reviews.update(run, repo), repo));
-      // The button goes away once the pull request has the commits.
-      this.focus(key, this.hidden().has(key) ? 'restore' : 'more');
     });
+    this.focus(key, 'more');
   }
   protected reread() {
     void this.reviews.readPulls(this.run(), 0);
@@ -415,18 +286,21 @@ export class RunChanges {
 /** What a person hears whose new pull request appears in Details. */
 const createdPull = ({ draft, number }: Pull, { name }: RepoChanges) =>
   `${draft ? 'Draft PR' : 'PR'} #${number} created in ${name}`;
+/** What a person hears about a pull request that was merged or converted to a draft. */
+export const changedPull = ({ state, number, base }: Pull) =>
+  `PR #${number} ` + (state === 'merged' ? 'merged into ' + base : 'converted to a draft');
 /** What a person hears about new commits. They can also have got there in another way. */
 const pushedPull = ({ headSHA, number }: Pull, { name }: RepoChanges) =>
   `PR #${number} in ${name} has commit ${headSHA.slice(0, 12)} now`;
 
 /** Why an action failed, and how to do it again once the person has what it lacks. */
-interface Problem {
+export interface Problem {
   readonly text: string;
   readonly code: string;
   readonly again: () => void;
 }
 /** The person closed the system's confirmation, which needs no message. */
-function problem(e: unknown, again: () => void): Problem | undefined {
+export function problem(e: unknown, again: () => void): Problem | undefined {
   const code = codeOf(e);
   if (code === 'CANCELLED') return undefined;
   return { text: e instanceof Error ? e.message : 'Unavailable. Try again.', code, again };
@@ -504,7 +378,8 @@ export class RunDialogs {
     return open(this.repos()).filter(
       (r) =>
         (!this.folder() || r.id === this.folder()) &&
-        (kind !== 'pull' || this.reviews.hosted(r.id)) &&
+        // GitHub has nothing to compare in a repository whose work is merged already.
+        (kind !== 'pull' || (this.reviews.hosted(r.id) && (!!this.folder() || !r.done))) &&
         // The branch that was chosen here can have the work by now, as when another one refused it.
         (!merging || (apart(r) && !(r.merged && r.into === this.into()[r.id]))),
     );
@@ -608,7 +483,7 @@ export class RunDialogs {
         const next = this.behind()?.next;
         return {
           title: `${name} #${pull.number} · ${pullLook(pull).label}`,
-          confirm: next && { commit: 'Commit changes', push: 'Push new commits' }[next],
+          confirm: next && { commit: 'Commit changes', push: 'Update PR' }[next],
         };
       }
       case 'check': {
@@ -632,7 +507,7 @@ export class RunDialogs {
 
   constructor() {
     const action = computed(() => this.view().confirm);
-    // "Push new commits" goes away once the pull request has them, or is not open anymore.
+    // "Update PR" goes away once the pull request has the new commits, or is not open anymore.
     effect(() => {
       if (!action()) this.stay();
     });
@@ -671,7 +546,7 @@ export class RunDialogs {
   close() {
     this.dialog().close();
   }
-  /** "Merge to…" goes away with the last merge. Its focus stays with the other quick actions. */
+  /** "Merge to…" goes away with the last merge. Its focus stays with the other next steps. */
   protected settle() {
     afterNextRender(
       () => {

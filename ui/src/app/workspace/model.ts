@@ -314,7 +314,18 @@ export interface Branches {
   plain?: string;
 }
 export interface Review {
-  checkouts?: (Checkout & { head: string; changed: boolean; dirty: boolean; removed?: boolean })[];
+  checkouts?: (Checkout & {
+    head: string;
+    changed: boolean;
+    dirty: boolean;
+    removed?: boolean;
+    /** GitHub has merged the pull request of the run with all of this work. */
+    landed?: boolean;
+    /** An account can open pull requests of this repository on GitHub. */
+    github?: boolean;
+    /** Merges have all of this work. */
+    done?: boolean;
+  })[];
   diff: { digest: string; patch: string; truncated: boolean };
   /** The other changed repositories that fit into the same answer, by folder. */
   others?: Record<string, Review['diff']>;

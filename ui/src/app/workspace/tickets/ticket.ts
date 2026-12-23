@@ -24,6 +24,7 @@ import { Formatted } from '../formatted';
 import type { Project } from '../model';
 import { AgentMark, BusyButton, Loading, RunState, SourceMark, agentName } from '../parts';
 import { ProjectPicker } from '../project-picker';
+import type { Closing } from '../review-actions';
 import { briefOf, splitTitle } from '../run-view';
 import { TaskRun } from './task-view';
 import { TicketEdit } from './ticket-edit';
@@ -168,6 +169,23 @@ export class Ticket {
   readonly brief = computed(() => briefOf(this.issue()?.description ?? ''));
   readonly names = computed(() => known[this.source() ?? 'jira']);
   readonly canEdit = computed(() => this.fresh() && !this.change().busy && !this.change().unknown);
+
+  /**
+   * The one change that finishes the ticket, for a person whose work is merged. A choice between
+   * several statuses stays in the status menu.
+   */
+  readonly closing = computed<Closing | undefined>(() => {
+    const issue = this.issue();
+    const { busy, unknown } = this.change();
+    if (!issue || !this.fresh() || unknown || issue.phase === 'done') return undefined;
+    const [done, ...others] = (issue.transitions ?? []).filter((t) => t.phase === 'done');
+    if (!done || others.length) return undefined;
+    return {
+      label: issue.source === 'github' ? 'Close issue' : 'Move ticket to ' + done.name,
+      busy,
+      run: () => this.transition(issue, done.id),
+    };
+  });
 
   private current = '';
   private wanted = '';

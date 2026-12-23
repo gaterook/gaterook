@@ -276,6 +276,24 @@ const views = {
     ready: ".gw-approval-request",
   },
   "review-populated": { task: "ORD-482", query: "", ready: "#review-actions" },
+  // Finished work whose pull request GitHub has already, in each state that it reports.
+  ...Object.fromEntries(
+    ["open", "behind", "waiting", "draft", "merged"].map((pull) => [
+      "pull-" + pull + "-populated",
+      {
+        task: "PAY-311",
+        query: "review=ready&pr=" + pull,
+        ready: "#next-step-note, #review-actions .gw-btn--primary",
+        pull,
+      },
+    ]),
+  ),
+  "pulls-populated": {
+    task: "ORD-482",
+    query: "pr=open",
+    ready: "#review-actions .gw-btn--primary",
+    pull: "open",
+  },
 };
 export const populatedRoutes = Object.keys(views);
 
@@ -445,6 +463,20 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       .map((name) => [folder(name), name]),
   );
   const assignments = {};
+  // Every status can follow every other one here.
+  const moves = (source) =>
+    (source === "jira"
+      ? [
+          ["To do", "todo"],
+          ["In progress", "active"],
+          ["In review", "active"],
+          ["Done", "done"],
+        ]
+      : [
+          ["Open", "todo"],
+          ["Closed", "done"],
+        ]
+    ).map(([name, phase], n) => ({ id: String(n + 1), name, phase }));
   const rows = issues.map((i) => {
     const source = i.tracker.toLowerCase();
     const id = source + "." + i.key;
@@ -491,7 +523,7 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
             },
           ]
         : [],
-      transitions: [{ id: "4", name: "To do" }],
+      transitions: moves(source).filter(({ name }) => name !== i.status),
       comments: i.comments.map((comment, n) => ({
         id: String(n + 1),
         revision: posted(comment.time),
@@ -703,7 +735,10 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       cursor: catalog("Cursor · Work"),
       copilot: ["Auto", "GPT-5", "Claude Sonnet"],
     },
-    labels: Object.fromEntries(variants.map(([id, { name }]) => [id, name])),
+    // An app names only some of its variants.
+    labels: Object.fromEntries(
+      variants.flatMap(([id, { name }]) => (id ? [[id, name]] : [])),
+    ),
     fast: window.gwTaskWorkspaceFastModels,
     ultra: window.gwTaskWorkspaceUltraModels,
     bindings,
@@ -758,6 +793,7 @@ function install({
   labels,
   fast,
   ultra,
+  pulled,
 }) {
   const options = (names) =>
     names.map((name, index) => ({ id: String(index + 1), name }));
@@ -874,40 +910,67 @@ function install({
   const requests = new Map();
   const part = ({ id, folder }) =>
     state.runs.find((r) => r.id === id).checkouts.find((c) => c.id === folder);
+  const landed = (run, { id }) =>
+    requests.get(run.id + "/" + id)?.landed === head;
   const alter = (change) => async (input) => {
     const key = input.id + "/" + input.folder;
     requests.set(key, { ...requests.get(key), ...change });
+    // The sample has a GitHub account, so a run is over once GitHub has all of its work.
+    const run = state.runs.find((r) => r.id === input.id);
+    const left = run.checkouts.filter((c) => changes[run.id][c.id] && !landed(run, c));
+    if (!left.length) run.status = "Merged";
+    if (Object.keys(change).length) run.revision++;
     return { value: requests.get(key) };
   };
+  const request = ({ base, branch, name }) => ({
+    ...{ base, head: branch, headSHA: head, draft: false, method: "merge" },
+    ...{ scope: "acme/" + name, account: "alex-acme", state: "open" },
+    ...{ number: 0, pushable: true },
+  });
+  const address = (name) => ({
+    number: pulls[name],
+    url: `https://github.com/acme/${name}/pull/${pulls[name]}`,
+  });
+  const states = {
+    open: {},
+    behind: { headSHA: "b16af88ea5fb0c1d7e94a2f6358bd0471ce9a3f2" },
+    waiting: { waits: ["checks"], running: 2 },
+    draft: { draft: true },
+    merged: { state: "merged", landed: head },
+  };
+  if (pulled) {
+    const run = state.runs.find((r) => r.id === pulled.run);
+    for (const c of run.checkouts) {
+      c.pull = pulls[c.name];
+      requests.set(run.id + "/" + c.id, {
+        ...{ ...request(c), ...address(c.name) },
+        ...{ title: run.title.split(" · ")[1], body: "" },
+        ...states[pulled.state],
+      });
+    }
+  }
   window.workspace = {
     "review.execute": async (input) => {
       Object.assign(part(input), { merged: true, into: input.target });
-      const run = state.runs.find((r) => r.id === input.id);
-      const left = run.checkouts.some((c) => changes[run.id][c.id] && !c.merged);
-      if (!left) run.status = "Merged";
+      state.runs.find((r) => r.id === input.id).revision++;
       return { value: head };
     },
     "pull.preview": async (input) => {
-      const { base, branch, name } = part(input);
-      const { id, folder, title, body, draft } = input;
-      requests.set(id + "/" + folder, {
-        ...{ title, body, draft, base, head: branch, headSHA: head },
-        ...{ scope: "acme/" + name, account: "alex-acme", state: "open" },
-        ...{ number: 0, method: "merge" },
-      });
-      return {
-        value: { preview: "sample", pull: requests.get(id + "/" + folder) },
-      };
+      const { id, folder, title, body, draft, update } = input;
+      const key = id + "/" + folder;
+      const now = update
+        ? { ...requests.get(key), headSHA: head, push: true }
+        : { ...request(part(input)), title, body, draft };
+      requests.set(key, now);
+      return { value: { preview: "sample", pull: now } };
     },
     "pull.create": async (input) => {
       const { name } = part(input);
-      const number = pulls[name];
-      part(input).pull = number;
-      const url = `https://github.com/acme/${name}/pull/${number}`;
-      return alter({ number, url })(input);
+      part(input).pull = pulls[name];
+      return alter(address(name))(input);
     },
     "pull.read": alter({}),
-    "pull.merge": alter({ state: "merged" }),
+    "pull.merge": alter({ state: "merged", landed: head }),
     "pull.draft": alter({ draft: true }),
     "run.checkouts.set": async ({ id, checkouts }) => {
       const at = state.runs.findIndex((r) => r.id === id);
@@ -925,7 +988,8 @@ function install({
       };
       return { value: state.runs[at] };
     },
-    "workspace.snapshot": ok(state),
+    // The desktop hands over a copy too.
+    "workspace.snapshot": async () => ({ value: structuredClone(state) }),
     "usage.refresh": ok(true),
     "run.items": async ({ id }) => ({
       value: { run: state.runs.find((r) => r.id === id), ...threads[id] },
@@ -949,6 +1013,9 @@ function install({
             head,
             changed: !!patches[c.id],
             dirty: false,
+            github: true,
+            landed: landed(run, c),
+            done: landed(run, c),
           })),
           branch: run.branch,
           head,
@@ -1038,6 +1105,16 @@ function install({
       waiting
         ? new Promise(() => {})
         : Promise.resolve({ value: rows.find((i) => i.id === id) }),
+    "issue.transition": async ({ id, status }) => {
+      const issue = rows.find((row) => row.id === id);
+      const { name, phase } = issue.transitions.find((t) => t.id === status);
+      const before = { id: "before", name: issue.status, phase: issue.phase };
+      Object.assign(issue, {
+        ...{ status: name, phase, revision: issue.revision + "+" },
+        transitions: issue.transitions.map((t) => (t.id === status ? before : t)),
+      });
+      return { value: structuredClone(issue) };
+    },
     "issue.fields": async ({ id, scope }) => {
       const issue = rows.find((i) => i.id === id);
       return { value: issue ? chosen(issue) : fields(id, scope) };
@@ -1212,6 +1289,11 @@ export async function openPopulated(
     ];
   }
   const waiting = route === "ticket-loading-populated";
+  // The kit opens the first run of a task and the app the latest one.
+  const ticket = "jira." + view.task;
+  const run = !view.tab && data.state.runs.find((r) => r.ticket === ticket);
+  // The kit has one word for a merged run and a chat that is over.
+  if (view.pull === "merged") run.status = "Merged";
   const launch = {
     project: view.project ?? "",
     agent: view.route ? "claude-desktop" : "codex",
@@ -1225,10 +1307,8 @@ export async function openPopulated(
     profile: view.profile,
     picked: view.folder,
     trusted,
+    pulled: view.pull && { run: run.id, state: view.pull },
   });
-  // The kit opens the first run of a task and the app the latest one.
-  const ticket = "jira." + view.task;
-  const run = !view.tab && data.state.runs.find((r) => r.ticket === ticket);
   await app.goto(appURL + "/#" + path(ticket) + (run ? "/" + run.id : ""));
   await app.waitForSelector(view.ready, { timeout: 6000 });
   if (view.query === "browser=open") {

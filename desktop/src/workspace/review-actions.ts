@@ -235,7 +235,7 @@ export async function confirmNewPull(confirm: Confirm, input: Record<string, unk
   const update = push && number > 0;
   const kind = (pull.draft ? 'draft ' : '') + 'pull request';
   const action = update
-    ? 'Push new commits to pull request #' + number
+    ? 'Update pull request #' + number + ' with the latest changes'
     : (push ? 'Push the branch and open a ' : 'Open a ') + kind;
   const details = [
     pull.scope,
@@ -262,7 +262,7 @@ export async function confirmNewPull(confirm: Confirm, input: Record<string, unk
     confirm,
     action + ' as ' + pull.account + '?',
     details,
-    update ? 'Push' : push ? 'Push and create' : 'Create pull request',
+    update ? 'Update' : push ? 'Push and create' : 'Create pull request',
   );
   // The core reads JSON keys in any case, so nothing else from the page gets through.
   const { id, folder, digest, preview } = input;
