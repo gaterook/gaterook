@@ -42,6 +42,10 @@ export interface NewPull {
   headSHA: string;
   base: string;
   baseSHA: string;
+  /** The open pull request that the branch already has, or 0. */
+  number: number;
+  /** GitHub does not have the reviewed commit on this branch yet. */
+  push?: boolean;
   /** Commits from before the reviewed ones that the base branch on GitHub does not have. */
   earlier?: number;
 }
@@ -220,29 +224,49 @@ export async function confirmMerge(
   );
 }
 
-/** Asks before a pull request appears on GitHub. The review does not show its earlier commits. */
-export async function confirmNewPull(confirm: Confirm, pull: NewPull) {
-  const { earlier } = pull;
+/**
+ * Asks before a pull request appears on GitHub, and before GateRook pushes the branch for it. The
+ * question shows what the core prepared, because the page could describe something else. Returns the
+ * request for the core.
+ */
+export async function confirmNewPull(confirm: Confirm, input: Record<string, unknown>, pull: NewPull) {
+  const { number, earlier, push = false } = pull;
+  // A pull request that is open already only gets the commits. Its text stays as it is on GitHub.
+  const update = push && number > 0;
+  const kind = (pull.draft ? 'draft ' : '') + 'pull request';
+  const action = update
+    ? 'Push new commits to pull request #' + number
+    : (push ? 'Push the branch and open a ' : 'Open a ') + kind;
+  const details = [
+    pull.scope,
+    pull.head + ' (' + pull.headSHA + ') → ' + pull.base + ' (' + pull.baseSHA + ')',
+  ];
+  if (push)
+    details.push(
+      'GateRook pushes this commit to ' +
+        JSON.stringify(pull.head) +
+        ' on GitHub. Git hooks such as pre-push do not run.',
+    );
+  // The review does not show these.
+  if (earlier)
+    details.push(
+      'The branch also has ' +
+        (earlier === 1 ? '1 earlier commit' : earlier + ' earlier commits') +
+        ' that ' +
+        JSON.stringify(pull.base) +
+        ' on GitHub does not have.',
+    );
+  details.push(pull.title);
+  if (!update) details.push(pull.body);
   await ask(
     confirm,
-    'Open a ' + (pull.draft ? 'draft ' : '') + 'pull request as ' + pull.account + '?',
-    [
-      pull.scope,
-      pull.head + ' (' + pull.headSHA + ') → ' + pull.base + ' (' + pull.baseSHA + ')',
-      ...(earlier
-        ? [
-            'It also has ' +
-              (earlier === 1 ? '1 earlier commit' : earlier + ' earlier commits') +
-              ' that ' +
-              JSON.stringify(pull.base) +
-              ' on GitHub does not have.',
-          ]
-        : []),
-      pull.title,
-      pull.body,
-    ],
-    'Create pull request',
+    action + ' as ' + pull.account + '?',
+    details,
+    update ? 'Push' : push ? 'Push and create' : 'Create pull request',
   );
+  // The core reads JSON keys in any case, so nothing else from the page gets through.
+  const { id, folder, digest, preview } = input;
+  return { id, folder, digest, preview, push };
 }
 
 /**

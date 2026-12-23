@@ -144,7 +144,9 @@ export class Core {
                   ? 130000 // Two minutes for the app to answer and the time to start it.
                   : method === 'run.checkouts.set'
                     ? 120000 // One worktree after the other, and each can have a large repository.
-                    : 45000;
+                    : method === 'pull.create'
+                      ? 200000 // Git has two and a half minutes to push the branch.
+                      : 45000;
     this.write({
       id,
       method,

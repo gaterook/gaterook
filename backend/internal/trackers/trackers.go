@@ -185,6 +185,8 @@ type client struct {
 	scope, container, issueID, issueNumber string
 	// How the selected GitHub repository merges a pull request.
 	mergeMethod string
+	// pushes is false when GitHub says that the account cannot push there.
+	pushes bool
 	// copies finds the GitHub CLI. Without it only connected accounts count.
 	copies func(context.Context) iter.Seq[*github.CLI]
 	memory *memory
@@ -795,6 +797,8 @@ func (c *client) selectScope(scope string, initial bool) error {
 		Merge  *bool `json:"allow_merge_commit"`
 		Squash *bool `json:"allow_squash_merge"`
 		Rebase *bool `json:"allow_rebase_merge"`
+
+		Permissions struct{ Push *bool }
 	}
 	if err := c.call("GET", path, nil, &target); err != nil {
 		return err
@@ -813,7 +817,7 @@ func (c *client) selectScope(scope string, initial bool) error {
 		// A display label must never participate in authorization or request paths.
 		c.ScopeNames[scope] = target.Name
 	}
-	c.scope, c.container, c.mergeMethod = scope, id, ""
+	c.scope, c.container, c.mergeMethod, c.pushes = scope, id, "", target.Permissions.Push == nil || *target.Permissions.Push
 	if c.Provider == "github" {
 		allowed := func(v *bool) bool { return v != nil && *v }
 		switch {

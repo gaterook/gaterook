@@ -403,7 +403,7 @@ async function launch() {
           if (!publication || publication.preview !== input['preview']) throw new Error('STALE');
           const { pull } = publication;
           publication = undefined;
-          await confirmNewPull(confirm, pull);
+          data = await confirmNewPull(confirm, input, pull);
         }
         if (method === 'pull.merge' || method === 'pull.draft')
           data = await confirmPull(confirm, method, input, core);

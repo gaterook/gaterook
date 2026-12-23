@@ -1,5 +1,5 @@
-// Package github sends requests with the GitHub CLI. The CLI keeps the sign-in
-// of the person, and GateRook never reads it.
+// Package github sends requests with the GitHub CLI and lets Git push with its
+// sign-in. The CLI keeps that sign-in for the person, and GateRook never reads it.
 package github
 
 import (
@@ -11,6 +11,7 @@ import (
 	"iter"
 	"net/http"
 	"net/textproto"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -58,6 +59,25 @@ func command(ctx context.Context, p programs.Program, args ...string) *exec.Cmd 
 	cmd := p.Command(ctx, args...)
 	cmd.Env = append(cmd.Env, quiet...)
 	return cmd
+}
+
+// Credentials lets Git ask this copy for the sign-in of an account on github.com.
+// One program hands the token to the other: it comes into no argument and no
+// variable, and GateRook does not see it. The copy answers for its active account
+// alone, so a push stops when somebody else has signed in since the person agreed.
+// Git itself does not get the home folder, where the copy finds its accounts.
+func (c *CLI) Credentials(account string) (settings, env []string) {
+	const (
+		site = "credential.https://github.com."
+		// The copy can be renewing the sign-in when a push has to end, and loses it
+		// if it ends too. With -m a shell gives a background job a process group of
+		// its own, which the end of the push does not reach. Not every shell can do
+		// that without a terminal. The one of macOS can.
+		helper = `!f() { (set -m) 2>/dev/null && set -m; HOME="$GATEROOK_HOME" "$GATEROOK_GH" auth git-credential "$1" <&3 & wait $!; }; exec 3<&0; f`
+	)
+	home, _ := os.UserHomeDir()
+	env = append([]string{"GATEROOK_GH=" + c.program.Path, "GATEROOK_HOME=" + home}, c.program.Env...)
+	return []string{site + "helper=" + helper, site + "username=" + account}, append(env, quiet...)
 }
 
 // Ahead starts reads that the caller needs one after another. The GitHub CLI

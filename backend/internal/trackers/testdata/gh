@@ -1,0 +1,20 @@
+#!/bin/sh
+# A stand-in for the GitHub CLI of one account. A test puts a link to it into a
+# folder of its own. There it answers from files that are named like the request,
+# and keeps the requests in "calls" and the last content in "body".
+cd "${0%/*}" || exit 2
+if [ "$1" = --version ]; then echo 'gh version 2.95.0 (2026-06-17)'; exit; fi
+method=$6
+for path in "$@"; do :; done
+echo "$method $path" >> calls
+[ -e signed-out ] && exit 4
+file="$method ${path%%[?]*}"
+while :; do case $file in */*) file="${file%%/*}_${file#*/}";; *) break;; esac; done
+file="answers/$file"
+[ "$method" = GET ] || /bin/cat > body
+refuse() { printf 'HTTP/2.0 %s\r\n\r\n{}' "$(/bin/cat "$1")"; exit 1; }
+[ -e "$file.once" ] && /bin/mv "$file.once" "$file.now" && refuse "$file.now"
+[ -e "$file.status" ] && refuse "$file.status"
+if [ ! -e "$file" ]; then printf 'HTTP/2.0 404 Not Found\r\n\r\n{}'; exit 1; fi
+IFS= read -r text < "$file"
+printf 'HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n%s' "$text"

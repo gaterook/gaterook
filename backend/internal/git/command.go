@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,8 +39,8 @@ var (
 	kept = regexp.MustCompile(`^(?:core\.(?:autocrlf|eol|excludesfile|attributesfile|symlinks|longpaths)|filter\..+|lfs\.storage|user\.(?:name|email))$`)
 
 	// No hook, password helper or signature program runs, and nothing connects
-	// to another computer. A file that Git LFS has not downloaded yet stays a
-	// pointer.
+	// to another computer. Only Push reaches github.com, with one helper of its
+	// own. A file that Git LFS has not downloaded yet stays a pointer.
 	flags = []string{
 		"--no-pager", "--no-optional-locks", "--no-replace-objects",
 		"-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "credential.helper=", "-c", "protocol.allow=never",
@@ -70,21 +72,29 @@ func (r Repository) indexed(ctx context.Context, index string, args ...string) (
 }
 
 func start(ctx context.Context, dir string, env []string, args ...string) (string, error) {
-	git, err := programs.First(ctx, "git")
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd, err := prepare(ctx, dir, env, args...)
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	cmd := git.Command(ctx, append(flags[:len(flags):len(flags)], args...)...)
-	cmd.Dir = dir
-	cmd.Env = append(append(cmd.Env, quiet...), env...)
 	out := &limitBuffer{max: 32 << 20}
 	cmd.Stdout = out
 	if err := cmd.Run(); err != nil {
 		return "", errors.New("Local Git operation failed. Check the repository, branch and working tree.")
 	}
 	return out.buf.String(), nil
+}
+
+func prepare(ctx context.Context, dir string, env []string, args ...string) (*exec.Cmd, error) {
+	git, err := programs.First(ctx, "git")
+	if err != nil {
+		return nil, err
+	}
+	cmd := git.Command(ctx, append(flags[:len(flags):len(flags)], args...)...)
+	cmd.Dir = dir
+	cmd.Env = append(append(cmd.Env, quiet...), env...)
+	return cmd, nil
 }
 
 // setting is one entry of the list that Git prints with the place it comes from.
@@ -131,13 +141,15 @@ func configured(ctx context.Context, root string) ([]string, error) {
 			local[name] = true
 		}
 	}
-	env := []string{}
-	for _, s := range personal {
-		// What the repository says itself counts more.
-		if !local[s.name()] {
-			i := len(env) / 2
-			env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, s.key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, s.value))
-		}
+	// What the repository says itself counts more.
+	return given(slices.DeleteFunc(personal, func(s setting) bool { return local[s.name()] })), nil
+}
+
+// given hands settings to a call without naming them in its arguments.
+func given(list []setting) []string {
+	env := []string{"GIT_CONFIG_COUNT=" + strconv.Itoa(len(list))}
+	for i, s := range list {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, s.key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, s.value))
 	}
-	return append(env, "GIT_CONFIG_COUNT="+strconv.Itoa(len(env)/2)), nil
+	return env
 }
