@@ -10,31 +10,9 @@ import {
 } from '@angular/core';
 import { GwDialog } from '../kit/dialog';
 import { GwIcon } from '../kit/icons';
-import { request } from './client';
+import { MOST_FILES, takeFiles } from './attachments';
 import { fileIcon, fileSize } from './file-view';
 import type { Attachment } from './model';
-
-/** The core takes no more in one message. */
-const MOST = 10;
-
-/** The files of the message with clear names, and the ones that the core did not take. */
-interface Choice {
-  readonly files: readonly Attachment[];
-  readonly refused: readonly { readonly name: string; readonly problem: string }[];
-}
-
-const REFUSALS: Readonly<Record<string, (names: string) => string>> = {
-  added: () => 'Files that are already added were skipped.',
-  binary: (names) => `Only UTF-8 text files can be added. Skipped ${names}.`,
-  large: (names) => `Each file can have up to 64 KB. Skipped ${names}.`,
-  link: (names) => `Links can’t be added. Choose the original file instead of ${names}.`,
-  unreadable: (names) => `Couldn’t read ${names}.`,
-};
-const FAILURES: Readonly<Record<string, string>> = {
-  CANCELLED: '',
-  DENIED: 'Couldn’t read these files. Save them on this computer, then add them again.',
-  LIMIT: `Choose fewer files. Each message can include up to ${MOST} files and 96 KB of text.`,
-};
 
 /** Collects files for a message. They join it together, once the person confirms the choice. */
 @Component({
@@ -55,20 +33,19 @@ export class AddContext {
   private readonly dialog = viewChild.required(GwDialog);
   protected readonly fileIcon = fileIcon;
   protected readonly fileSize = fileSize;
-  protected readonly most = MOST;
   private readonly files = linkedSignal(() => this.attached());
   protected readonly pending = computed(() =>
     this.files().filter((file) => !this.attached().some((known) => known.id === file.id)),
   );
-  protected readonly room = computed(() => MOST - this.files().length);
+  protected readonly room = computed(() => MOST_FILES - this.files().length);
   protected readonly reading = signal(false);
   protected readonly over = signal(false);
   protected readonly error = signal('');
   protected readonly hint = computed(() => {
     const room = this.room();
-    if (room === MOST) return `Up to ${MOST} text files per message`;
+    if (room === MOST_FILES) return `Up to ${MOST_FILES} text files or pictures per message`;
     return room
-      ? `${MOST - room} of ${MOST} files · ${room} more available`
+      ? `${MOST_FILES - room} of ${MOST_FILES} files · ${room} more available`
       : 'Limit reached. Remove a file to add another.';
   });
   protected readonly action = computed(() => {
@@ -105,20 +82,10 @@ export class AddContext {
   private async take(method: 'context.pick' | 'context.drop') {
     if (this.reading()) return;
     this.reading.set(true);
-    try {
-      const known = this.files();
-      const choice = await request<Choice>(method, { files: known.map((file) => file.id) });
-      const named = new Map(choice.files.map((file) => [file.id, file]));
-      const kept = known.map((file) => named.get(file.id) ?? file);
-      const fresh = choice.files.filter((file) => !known.some(({ id }) => id === file.id));
-      this.files.set([...kept, ...fresh]);
-      this.error.set(refusal(choice.refused));
-    } catch (e) {
-      const code = e instanceof Error && 'code' in e ? String(e.code) : '';
-      this.error.set(FAILURES[code] ?? (e instanceof Error ? e.message : ''));
-    } finally {
-      this.reading.set(false);
-    }
+    const { files, error } = await takeFiles(method, this.files());
+    this.files.set(files);
+    this.error.set(error);
+    this.reading.set(false);
     this.focus(this.room() ? '#files' : '#context-add');
   }
   protected remove(id: string) {
@@ -143,14 +110,4 @@ export class AddContext {
     const { element } = this.dialog();
     setTimeout(() => element.querySelector<HTMLElement>(selector)?.focus());
   }
-}
-
-/** One sentence for each reason. */
-function refusal(refused: Choice['refused']) {
-  return [...new Set(refused.map((file) => file.problem))]
-    .map((problem) => {
-      const names = refused.filter((file) => file.problem === problem).map((file) => file.name);
-      return (REFUSALS[problem] ?? REFUSALS['unreadable'])(names.join(', '));
-    })
-    .join(' ');
 }

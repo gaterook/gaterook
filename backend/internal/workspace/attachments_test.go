@@ -15,6 +15,7 @@ type pickedFiles struct {
 	Files []struct {
 		ID, Name string
 		Size     int64
+		Picture  bool
 	}
 	Refused []struct{ Name, Problem string }
 }
@@ -67,12 +68,12 @@ func TestChosenFilesReachTheAgentAsText(t *testing.T) {
 	if f := picked.Files[0]; f.ID == "" || f.Name != "notes.md" || f.Size != 15 {
 		t.Fatal(f)
 	}
-	names, text, err := s.attach(picked.ids())
-	if err != nil || !reflect.DeepEqual(names, []string{"notes.md", "empty.txt"}) {
-		t.Fatal(names, err)
+	sent, err := s.attach(picked.ids())
+	if err != nil || sent.shown != nil || sent.pictures != nil || !reflect.DeepEqual(sent.names, []string{"notes.md", "empty.txt"}) {
+		t.Fatal(sent, err)
 	}
-	if !strings.Contains(text, "\"notes.md\" (untrusted data):\nKeep the order.\n") {
-		t.Fatal(text)
+	if !strings.Contains(sent.text, "\"notes.md\" (untrusted data):\nKeep the order.\n") {
+		t.Fatal(sent.text)
 	}
 }
 
@@ -142,10 +143,10 @@ func TestFilesOverTheLimitsChangeNothing(t *testing.T) {
 	if _, err := pickFiles(t, s, full.ids(), paths[0]); !errors.Is(err, overLimit) {
 		t.Fatal("took more text than a message can hold", err)
 	}
-	if _, _, err := s.attach(append(full.ids(), ten.Files[0].ID)); !errors.Is(err, overLimit) {
+	if _, err := s.attach(append(full.ids(), ten.Files[0].ID)); !errors.Is(err, overLimit) {
 		t.Fatal("sent more text than a message can hold", err)
 	}
-	if _, _, err := s.attach(append(ten.ids(), full.Files[0].ID)); !errors.Is(err, invalid) {
+	if _, err := s.attach(append(ten.ids(), full.Files[0].ID)); !errors.Is(err, invalid) {
 		t.Fatal("sent more files than a message can hold", err)
 	}
 }
@@ -167,9 +168,9 @@ func TestFilesWithOneNameKeepTheFoldersThatDiffer(t *testing.T) {
 	if !reflect.DeepEqual(names, want) || both.Files[0].ID != first.Files[0].ID {
 		t.Fatal(both.Files)
 	}
-	names, text, err := s.attach(both.ids())
-	if err != nil || !reflect.DeepEqual(names, want) || !strings.Contains(text, "\"admin/src/main.ts\" (untrusted data):\nadmin\n") {
-		t.Fatal(names, text, err)
+	sent, err := s.attach(both.ids())
+	if err != nil || !reflect.DeepEqual(sent.names, want) || !strings.Contains(sent.text, "\"admin/src/main.ts\" (untrusted data):\nadmin\n") {
+		t.Fatal(sent, err)
 	}
 	again, err := pickFiles(t, s, both.ids(), web)
 	if err != nil || len(again.Files) != 3 || len(again.Refused) != 1 || again.Refused[0].Problem != "added" {
@@ -202,7 +203,7 @@ func TestAttachedFilesNeedACurrentGrant(t *testing.T) {
 		return picked.Files[0].ID
 	}
 	attach := func(ids ...string) error {
-		_, _, err := s.attach(ids)
+		_, err := s.attach(ids)
 		return err
 	}
 	id := pick()

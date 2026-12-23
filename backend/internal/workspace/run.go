@@ -82,13 +82,15 @@ type summary struct {
 }
 
 // Context holds the task text sent with the developer's own words. Files holds
-// the names of attached files, never their contents or paths.
+// the names of attached files, never their contents or paths. Pictures holds an
+// id in the place of each of them that is a picture.
 type message struct {
-	Role    string    `json:"role"`
-	Text    string    `json:"text"`
-	Time    time.Time `json:"time,omitzero"`
-	Context string    `json:"context,omitempty"`
-	Files   []string  `json:"files,omitempty"`
+	Role     string    `json:"role"`
+	Text     string    `json:"text"`
+	Time     time.Time `json:"time,omitzero"`
+	Context  string    `json:"context,omitempty"`
+	Files    []string  `json:"files,omitempty"`
+	Pictures []string  `json:"pictures,omitempty"`
 	// What the agent did before it wrote the text.
 	Steps []agents.Step `json:"steps,omitempty"`
 	// A status that is no failure.
@@ -143,6 +145,8 @@ type turn struct {
 	halt func(string) error
 	// Tells a turn that waits for GRAI to look again.
 	wake chan struct{}
+	// What goes with the first message of the turn.
+	pictures []agents.Picture
 }
 
 func (t *turn) nudge() {
@@ -412,12 +416,12 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 	if !st.Connected[p.Agent] || st.Bindings[p.Agent] != binding || own == nil && !validDraft(st, p, start) {
 		return nil, stale
 	}
-	names, contextText, e := s.attach(p.Files)
+	files, e := s.attach(p.Files)
 	if e != nil {
 		return nil, e
 	}
 	now := time.Now().UTC()
-	first.Files, first.Time = names, now
+	first.Files, first.Pictures, first.Time = files.names, files.shown, now
 	said := []message{first}
 	r := st.find(p.ID)
 	if start {
@@ -454,7 +458,7 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		}
 		prompt += r.tell()
 	}
-	prompt += contextText + st.surroundings(r)
+	prompt += files.text + st.surroundings(r)
 	r.Status, r.Waiting = "Running", time.Time{}
 	r.Updated = now
 	r.Revision++
@@ -470,11 +474,16 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 	if e = s.DB.Put("state", n, st); e != nil {
 		return nil, e
 	}
-	for _, id := range p.Files {
+	pictures := files.pictures
+	for i, id := range p.Files {
+		if i < len(files.shown) && files.shown[i] != "" {
+			s.keepPicture(id, pictures[0])
+			pictures = pictures[1:]
+		}
 		delete(s.files, id)
 	}
 	job, cancel := context.WithCancel(s.Ctx)
-	t := &turn{cancel: cancel, wake: make(chan struct{}, 1)}
+	t := &turn{cancel: cancel, wake: make(chan struct{}, 1), pictures: files.pictures}
 	s.turns[r.ID] = t
 	s.jobs.Add(1)
 	go s.work(job, *r, t, prompt, begin)
@@ -703,7 +712,8 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 		req := agents.Request{Binding: r.Binding, Directories: r.directories(), Profile: agents.ProfileForBinding(s.agentProfile(), r.Binding), Agent: r.Agent, Directory: r.Directory, Session: r.Session, Model: r.Model, Effort: r.Effort, Fast: r.Fast, Ultra: r.Ultra, Prompt: prompt, Ask: func(call context.Context, questions []agents.Question) (map[string]string, error) {
 			return ask(call, questions, "")
-		}, Confirm: confirm, Commands: func() bool { return s.mode(r.ID, t) == "bypass" }, Private: s.private(), Services: services}
+		}, Confirm: confirm, Commands: func() bool { return s.mode(r.ID, t) == "bypass" }, Private: s.private(), Services: services, Pictures: t.pictures}
+		t.pictures = nil
 		if r.Agent == "codex" {
 			req.Browser = s.browser(ctx, r.ID, t)
 		}

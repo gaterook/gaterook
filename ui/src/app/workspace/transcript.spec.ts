@@ -43,6 +43,40 @@ describe('Transcript', () => {
     expect(ready).toHaveBeenCalledOnce();
   });
 
+  it('keeps sent pictures in the message, away from the names of other files', async () => {
+    window.workspace = {
+      'context.picture': async () => ({ value: { type: 'image/png', size: 3, data: 'QUJD' } }),
+    };
+    const { fixture, host } = show([
+      {
+        role: 'You',
+        text: 'Compare these',
+        files: ['before.png', 'log.txt', 'after.png'],
+        pictures: ['p1', '', 'p2'],
+      },
+    ]);
+    const tiles = () => [...host.querySelectorAll('.studio-user .gw-picture-list button')];
+    expect(tiles().map((tile) => tile.getAttribute('aria-label'))).toEqual([
+      'View before.png',
+      'View after.png',
+    ]);
+    expect(host.querySelector('.studio-user .gw-text-caption')?.textContent).toBe('log.txt');
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(host.querySelectorAll('.studio-user img')).toHaveLength(2);
+    });
+    // The page asks for the messages again and again. The pictures stay.
+    const [image] = host.querySelectorAll('img');
+    const { thread } = fixture.componentInstance;
+    fixture.componentRef.setInput('thread', structuredClone(thread()));
+    fixture.detectChanges();
+    expect(host.querySelector('img')).toBe(image);
+    (tiles()[1] as HTMLElement).click();
+    fixture.detectChanges();
+    expect(host.querySelector('.gw-picture-viewer [role="status"]')?.textContent).toBe('2 of 2');
+    delete window.workspace;
+  });
+
   it('keeps the task text and the work of the agent one click away', () => {
     const { host } = show([
       { role: 'You', text: '', context: 'PAY-318 · Show the refund reason\nSupport needs it.' },
@@ -138,6 +172,58 @@ describe('MessageText', () => {
     expect(host.textContent).toContain('<img src=x onerror=alert(1)>');
     expect(host.textContent).toContain('<script>alert(1)</script>');
     expect(host.innerHTML).not.toContain('href=');
+  });
+
+  it('shows the pictures in the folders of a run, and words for what it can’t show', async () => {
+    const read = vi.fn(async (input: object) => {
+      const { path } = input as { path: string };
+      if (path.includes('gone')) return { error: 'DENIED' };
+      return { value: { type: 'image/png', size: 3, data: 'QUJD' } };
+    });
+    window.workspace = { 'run.picture': read };
+    const fixture = TestBed.createComponent(MessageText);
+    const host: HTMLElement = fixture.nativeElement;
+    const grown = vi.fn();
+    fixture.componentInstance.grown.subscribe(grown);
+    const text = [
+      'Look at ![the page](./docs/my%20page.png) now',
+      '![one](a.png)\n![two](/work/run/b.webp)',
+      '[three](C:/work/c.jpg)',
+      'A [note](notes.md), ![remote](https://example.org/r.png) and ![mail](cid:x.png)',
+      '- ![gone](gone.png)',
+    ].join('\n\n');
+    fixture.componentRef.setInput('run', 'r1');
+    fixture.componentRef.setInput('text', text);
+    fixture.detectChanges();
+    expect(read.mock.calls.map(([input]) => input)).toEqual(
+      ['docs/my page.png', 'a.png', '/work/run/b.webp', 'C:/work/c.jpg', 'gone.png'].map(
+        (path) => ({ id: 'r1', path, from: 0 }),
+      ),
+    );
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(host.querySelectorAll('img')).toHaveLength(4);
+    });
+    const names = (selector: string) =>
+      [...host.querySelectorAll(selector)].map((e) => e.getAttribute('aria-label'));
+    expect(names('.gw-picture--inline button')).toEqual(['View the page']);
+    // Pictures that follow each other share a row, whatever paragraph they are in.
+    expect(names('.gw-picture-list button')).toEqual(['View one', 'View two', 'View three']);
+    expect(host.querySelector('[title="gone.png"]')?.textContent).toBe('Picture: gone');
+    expect(host.querySelector('[title="https://example.org/r.png"]')?.textContent).toBe(
+      'Picture: remote',
+    );
+    expect(host.querySelector('[title="cid:x.png"]')).not.toBeNull();
+    expect(grown).toHaveBeenCalled();
+
+    // The agent writes on, and no picture is read again.
+    const image = host.querySelector('img');
+    const calls = read.mock.calls.length;
+    fixture.componentRef.setInput('text', text + '\n\nDone.');
+    fixture.detectChanges();
+    expect(host.querySelector('img')).toBe(image);
+    expect(read).toHaveBeenCalledTimes(calls);
+    delete window.workspace;
   });
 
   it('shows text that is nested too deeply as it is', () => {

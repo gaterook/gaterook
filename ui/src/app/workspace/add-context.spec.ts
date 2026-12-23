@@ -132,10 +132,12 @@ describe('AddContext', () => {
         reply.value.refused = refused.map(([name, problem]) => ({ name, problem }));
         return reply;
       });
-    await refuse(['a.png', 'binary'], ['big.log', 'large'], ['b.pdf', 'binary']);
+    await refuse(['a.zip', 'binary'], ['big.log', 'large'], ['b.pdf', 'binary'], ['c.png', 'picture']);
     expect(t.names()).toEqual(['notes.md']);
     expect(t.text('#context-error')).toBe(
-      'Only UTF-8 text files can be added. Skipped a.png, b.pdf. Each file can have up to 64 KB. Skipped big.log.',
+      'Only UTF-8 text files and PNG, JPEG, GIF or WebP pictures can be added. Skipped a.zip, b.pdf. ' +
+        'Each text file can have up to 64 KB. Skipped big.log. ' +
+        'Each picture can have up to 5 MB and 8,000 pixels on a side. Skipped c.png.',
     );
     expect(t.get('.gw-file-drop').dataset['state']).toBe('error');
     const fail = (error: string) => t.choose((async () => ({ error })) as never);

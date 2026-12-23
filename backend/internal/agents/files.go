@@ -132,29 +132,76 @@ func subfolder(root *os.Root, name string, closed closedFolders) (*os.Root, erro
 	return d, nil
 }
 
-func readText(d *os.Root, name string) (string, string, os.FileMode, error) {
+var missing = errors.New("There is no such file.")
+
+func readFile(d *os.Root, name string, limit int64) ([]byte, os.FileMode, error) {
 	st, err := d.Lstat(name)
 	if os.IsNotExist(err) {
-		return "", "new", 0600, nil
+		return nil, 0, missing
 	}
-	if err != nil || !st.Mode().IsRegular() || !singleLink(st) || st.Size() > 256<<10 {
-		return "", "", 0, refused
+	if err != nil || !st.Mode().IsRegular() || !singleLink(st) || st.Size() > limit {
+		return nil, 0, refused
 	}
 	f, err := d.Open(name)
 	if err != nil {
-		return "", "", 0, refused
+		return nil, 0, refused
 	}
 	defer f.Close()
 	after, err := f.Stat()
 	if err != nil || !os.SameFile(st, after) {
-		return "", "", 0, refused
+		return nil, 0, refused
 	}
-	data, err := io.ReadAll(io.LimitReader(f, 256<<10+1))
-	if err != nil || int64(len(data)) != st.Size() || !utf8.Valid(data) || strings.ContainsRune(string(data), 0) {
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(data)) != st.Size() {
+		return nil, 0, refused
+	}
+	return data, st.Mode().Perm(), nil
+}
+
+func readText(d *os.Root, name string) (string, string, os.FileMode, error) {
+	data, perm, err := readFile(d, name, 256<<10)
+	if err == missing {
+		return "", "new", 0600, nil
+	}
+	if err != nil || !utf8.Valid(data) || slices.Contains(data, 0) {
 		return "", "", 0, refused
 	}
 	sum := sha256.Sum256(data)
-	return string(data), hex.EncodeToString(sum[:]), st.Mode().Perm(), nil
+	return string(data), hex.EncodeToString(sum[:]), perm, nil
+}
+
+// PictureGuide is what an agent is told about its answers before its turn.
+const PictureGuide = " To show the developer a picture from a workspace root, put it in your answer as a Markdown image with its path in that root, like ![What it shows](docs/picture.png). " +
+	"With several roots, begin the path with the name of the root."
+
+const pictureLimit = 10 << 20
+
+// ReadPicture reads a file of the first directory for the conversation that names it.
+// What is closed to the file tools of the agent is closed here as well.
+func ReadPicture(req Request, path string) ([]byte, error) {
+	if !filepath.IsLocal(path) || filepath.Clean(path) != path {
+		return nil, refused
+	}
+	files, err := openRoots(req)
+	if err != nil || len(files) == 0 {
+		return nil, refused
+	}
+	defer files.close()
+	closed, err := req.closed()
+	if err != nil {
+		return nil, err
+	}
+	parent, name := filepath.Split(path)
+	d, err := subfolder(files[0], filepath.Clean(parent), closed)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	if !allowedPart(name) {
+		return nil, refused
+	}
+	data, _, err := readFile(d, name, pictureLimit)
+	return data, err
 }
 
 // Subagents write at the same time. One of them at a time compares a file with

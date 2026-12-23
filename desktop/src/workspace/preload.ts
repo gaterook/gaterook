@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import { FileDrop, SENT_FOLDERS } from './context.ts';
+import { FileDrop, FilePaste, fitted, SENT_FOLDERS } from './context.ts';
 import { rendererMethods } from './renderer-methods.ts';
 import { isRunnerButton, RunnerClick } from './runner-click.ts';
 
@@ -7,6 +7,8 @@ const clicks = new RunnerClick();
 window.addEventListener('click', (event) => clicks.capture(event), true);
 const drops = new FileDrop();
 window.addEventListener('drop', (event) => drops.capture(event), true);
+const pastes = new FilePaste((file) => webUtils.getPathForFile(file));
+window.addEventListener('paste', (event) => pastes.capture(event), true);
 
 contextBridge.exposeInMainWorld('workspaceTitlebar', true);
 if (process.platform !== 'darwin') {
@@ -30,6 +32,18 @@ contextBridge.exposeInMainWorld(
       ({ files }: { files: readonly string[] }) => {
         const paths = drops.take().map((file) => webUtils.getPathForFile(file));
         return ipcRenderer.invoke('workspace:context-drop', paths, files);
+      },
+    ],
+    [
+      'context.paste',
+      async ({ files }: { files: readonly string[] }) => {
+        const { paths, pictures } = pastes.take();
+        try {
+          const data = await Promise.all(pictures.map(fitted));
+          return await ipcRenderer.invoke('workspace:context-paste', paths, data, files);
+        } catch (e) {
+          return { error: e instanceof Error && e.message === 'LIMIT' ? 'LIMIT' : 'DENIED' };
+        }
       },
     ],
     ...rendererMethods.map((method) => [

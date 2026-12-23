@@ -19,7 +19,7 @@ import { APP_URL, isAppPage, routeAppUrl, serveUi } from '../main/app-protocol.t
 import { rendererMethods } from './renderer-methods.ts';
 import { installBrowser } from './browser.ts';
 import { installGrai } from './grai.ts';
-import { addDropped, addFolders, SENT_FILES } from './context.ts';
+import { addDropped, addFolders, addPasted, SENT_FILES } from './context.ts';
 import { Core } from './core.ts';
 import { watchDevLauncher } from './dev-launch.ts';
 import { selectProfile } from './profile.ts';
@@ -211,6 +211,16 @@ async function launch() {
       return failure(e);
     }
   });
+  ipcMain.handle(
+    'workspace:context-paste',
+    async (event, paths: unknown, pictures: unknown, files: unknown) => {
+      try {
+        return { value: await addPasted(paths, pictures, files, fromPage(event), core) };
+      } catch (e) {
+        return failure(e);
+      }
+    },
+  );
   for (const method of rendererMethods) {
     ipcMain.handle('workspace:' + method, async (event, input: Record<string, unknown>) => {
       const valid = fromPage(event);
@@ -308,7 +318,7 @@ async function launch() {
         if (method === 'context.pick') {
           const selection = await dialog.showOpenDialog(win, {
             properties: ['openFile', 'multiSelections'],
-            title: 'Choose text files to share with the selected agent',
+            title: 'Choose text files and pictures to share with the selected agent',
           });
           if (selection.canceled || !selection.filePaths.length) throw new Error('CANCELLED');
           data = { paths: selection.filePaths.slice(0, SENT_FILES), files: input['files'] };

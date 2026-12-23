@@ -1,12 +1,19 @@
 package workspace
 
 import (
+	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
@@ -21,6 +29,16 @@ const (
 	maxAttachments   = 10
 	attachmentLimit  = 64 << 10
 	attachmentsLimit = 96 << 10
+	// Every AI app takes a picture of this size, and this many of them in one message.
+	pictureLimit  = 5 << 20
+	picturesLimit = 15 << 20
+	pictureSide   = 8000
+	// So much of a picture fits into one message between the window and the core. It
+	// is a multiple of three, so the parts add up to the whole in base64 as well.
+	picturePart = 510 << 10
+	// Pasted pictures are in no file. This is what they take of the memory at most.
+	pastedLimit = 100 << 20
+	mostPasted  = 50
 )
 
 var (
@@ -29,44 +47,103 @@ var (
 	fileChanged = errors.New("FILE_CHANGED")
 )
 
-// attachment is a file that the developer picked or dropped in the native window.
+// attachment is a file that the developer picked, dropped or pasted in the native window.
 type attachment struct {
 	Path   string
 	Info   os.FileInfo
 	Expiry time.Time
+	// Type is the media type of a picture. A text has none.
+	Type string
+	// Pasted holds a picture that came from the clipboard and is in no file. It has
+	// no type until all of it is here.
+	Pasted []byte
 }
 
-// readAttachment reads a text file or names the reason why an agent can't get it. It follows no link, because a
-// link in a downloaded folder can lead to any private file.
-func readAttachment(path string) (os.FileInfo, []byte, string) {
+func (f attachment) size() int64 {
+	if f.Pasted != nil {
+		return int64(len(f.Pasted))
+	}
+	return f.Info.Size()
+}
+
+// picture returns the media type of a picture that every AI app can read, or names
+// the reason why it can't. A picture that a provider refuses would stay in the session
+// of the agent and fail each later turn as well.
+func picture(data []byte) (kind, problem string) {
+	kind = http.DetectContentType(data)
+	switch kind {
+	case "image/png", "image/jpeg", "image/gif":
+		size, _, err := image.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			return "", "unreadable"
+		}
+		if size.Width > pictureSide || size.Height > pictureSide {
+			return "", "picture"
+		}
+	case "image/webp":
+	default:
+		return "", ""
+	}
+	if len(data) > pictureLimit {
+		return "", "picture"
+	}
+	return kind, ""
+}
+
+// readAttachment reads a text file or a picture, or names the reason why an agent can't get it. It follows no link,
+// because a link in a downloaded folder can lead to any private file.
+func readAttachment(path string) (attachment, []byte, string) {
+	none := attachment{}
 	info, err := os.Lstat(path)
 	if err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return nil, nil, "link"
+		return none, nil, "link"
 	}
 	if err != nil || !info.Mode().IsRegular() {
-		return nil, nil, "unreadable"
-	}
-	if info.Size() > attachmentLimit {
-		return nil, nil, "large"
+		return none, nil, "unreadable"
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, nil, "unreadable"
+		return none, nil, "unreadable"
 	}
 	defer f.Close()
 	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
-		return nil, nil, "unreadable"
+		return none, nil, "unreadable"
 	}
-	text, err := io.ReadAll(io.LimitReader(f, attachmentLimit+1))
+	data, err := io.ReadAll(io.LimitReader(f, pictureLimit+1))
+	if err != nil {
+		return none, nil, "unreadable"
+	}
+	kind, problem := picture(data)
 	switch {
-	case err != nil:
-		return nil, nil, "unreadable"
-	case len(text) > attachmentLimit:
-		return nil, nil, "large"
-	case !utf8.Valid(text) || slices.Contains(text, 0):
-		return nil, nil, "binary"
+	case problem != "":
+		return none, nil, problem
+	case kind != "":
+	case slices.Contains(data, 0):
+		return none, nil, "binary"
+	case len(data) > attachmentLimit:
+		return none, nil, "large"
+	case !utf8.Valid(data):
+		return none, nil, "binary"
 	}
-	return info, text, ""
+	return attachment{Path: path, Info: info, Type: kind}, data, ""
+}
+
+// read returns the contents of a file that the developer chose, as long as it is still the same.
+func (f attachment) read() ([]byte, error) {
+	if f.Pasted != nil {
+		return f.Pasted, nil
+	}
+	now, data, problem := readAttachment(f.Path)
+	if problem != "" || now.Type != f.Type || !os.SameFile(f.Info, now.Info) || !now.Info.ModTime().Equal(f.Info.ModTime()) {
+		return nil, fileChanged
+	}
+	return data, nil
+}
+
+// chosen finds a file that a message can have. The caller holds s.mu.
+func (s *Service) chosen(id string) (attachment, bool) {
+	f, ok := s.files[id]
+	return f, ok && (f.Pasted == nil || f.Type != "") && time.Now().Before(f.Expiry)
 }
 
 // titles names the files of one message, or several folders. Those that share a name get the folders that tell them
@@ -99,9 +176,163 @@ func titles(paths []string) []string {
 func places(files []attachment) []string {
 	paths := make([]string, len(files))
 	for i, f := range files {
-		paths[i] = f.Path
+		paths[i] = cmp.Or(f.Path, "/Screenshot."+strings.TrimPrefix(f.Type, "image/"))
 	}
 	return paths
+}
+
+// paste takes a picture of the clipboard, part by part. The desktop does this before it adds the picture to a message
+// with pick. A pasted picture stays longer than the access to a file, because nobody can choose it again.
+func (s *Service) paste(raw json.RawMessage) (any, error) {
+	var p struct {
+		ID   string
+		Data []byte
+		Last bool
+	}
+	if ipc.Decode(raw, &p) != nil || len(p.Data) == 0 {
+		return nil, invalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, ok := s.files[p.ID]
+	switch {
+	case p.ID == "":
+		p.ID, f = rand.Text(), attachment{Expiry: time.Now().Add(24 * time.Hour)}
+	case !ok || f.Pasted == nil || f.Type != "":
+		return nil, fileChanged
+	}
+	delete(s.files, p.ID)
+	f.Pasted = append(f.Pasted, p.Data...)
+	if len(f.Pasted) > pictureLimit {
+		return nil, overLimit
+	}
+	if p.Last {
+		if f.Type, _ = picture(f.Pasted); f.Type == "" {
+			return nil, denied
+		}
+	}
+	s.files[p.ID] = f
+	s.forgetPasted()
+	return p.ID, nil
+}
+
+// forgetPasted makes room for a new picture. The oldest ones go first.
+func (s *Service) forgetPasted() {
+	pasted := []string{}
+	size := 0
+	for id, f := range s.files {
+		if f.Pasted != nil {
+			pasted = append(pasted, id)
+			size += len(f.Pasted)
+		}
+	}
+	slices.SortFunc(pasted, func(a, b string) int { return s.files[a].Expiry.Compare(s.files[b].Expiry) })
+	for len(pasted) > mostPasted || size > pastedLimit {
+		size -= len(s.files[pasted[0]].Pasted)
+		delete(s.files, pasted[0])
+		pasted = pasted[1:]
+	}
+}
+
+// pictureView is a part of a picture for the page.
+type pictureView struct {
+	Type string `json:"type"`
+	Size int    `json:"size"`
+	Data []byte `json:"data"`
+}
+
+func partOf(kind string, data []byte, from int) (pictureView, error) {
+	if from < 0 || from >= len(data) {
+		return pictureView{}, invalid
+	}
+	return pictureView{kind, len(data), data[from:min(len(data), from+picturePart)]}, nil
+}
+
+func pictureRecord(id string, from int) string { return fmt.Sprintf("picture/%s/%d", id, from) }
+
+// keepPicture stores a sent picture for the conversation, as the page will ask for it.
+// Without it the page shows the name alone, so a failure does not undo the message.
+func (s *Service) keepPicture(id string, p agents.Picture) {
+	for from := 0; from < len(p.Data); from += picturePart {
+		view, err := partOf(p.Type, p.Data, from)
+		if err != nil || s.DB.Put(pictureRecord(id, from), 0, view) != nil {
+			return
+		}
+	}
+}
+
+// showPicture lets the page show a picture of a message as the agent gets it, or got it.
+func (s *Service) showPicture(raw json.RawMessage) (any, error) {
+	var p struct {
+		ID   string
+		From int
+	}
+	if ipc.Decode(raw, &p) != nil {
+		return nil, invalid
+	}
+	s.mu.Lock()
+	f, ok := s.chosen(p.ID)
+	s.mu.Unlock()
+	if !ok {
+		var sent pictureView
+		if n, err := s.DB.Get(pictureRecord(p.ID, p.From), &sent); err != nil {
+			return nil, err
+		} else if n == 0 {
+			return nil, fileChanged
+		}
+		return sent, nil
+	}
+	if f.Type == "" {
+		return nil, fileChanged
+	}
+	data, err := f.read()
+	if err != nil {
+		return nil, err
+	}
+	return partOf(f.Type, data, p.From)
+}
+
+// runPicture lets the page show a picture that an agent refers to in its answer. A path begins with the name of
+// the folder when the run has several.
+func (s *Service) runPicture(raw json.RawMessage) (any, error) {
+	var p struct {
+		ID, Path string
+		From     int
+	}
+	if ipc.Decode(raw, &p) != nil {
+		return nil, invalid
+	}
+	s.mu.Lock()
+	st, _, err := s.read()
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	r := st.find(p.ID)
+	if r == nil {
+		return nil, denied
+	}
+	r.normalize()
+	dirs := r.directories()
+	for i, dir := range dirs {
+		path, full := strings.CutPrefix(filepath.FromSlash(p.Path), dir+string(filepath.Separator))
+		if !full && len(dirs) > 1 {
+			var named bool
+			if path, named = strings.CutPrefix(path, filepath.FromSlash(r.Checkouts[i].Name)+string(filepath.Separator)); !named {
+				continue
+			}
+		}
+		data, err := agents.ReadPicture(agents.Request{Directories: []string{dir}, Private: s.private(), Profile: agents.ProfileForBinding(s.agentProfile(), r.Binding)}, filepath.Clean(path))
+		if err != nil {
+			return nil, denied
+		}
+		switch kind := http.DetectContentType(data); kind {
+		case "image/png", "image/jpeg", "image/gif", "image/webp":
+			return partOf(kind, data, p.From)
+		}
+		return nil, denied
+	}
+	return nil, denied
 }
 
 // pick registers the chosen files. Files lists the ones that the message has already: the answer names all of them,
@@ -111,31 +342,34 @@ func (s *Service) pick(raw json.RawMessage) (any, error) {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 		Size int64  `json:"size"`
+		// The page shows a picture instead of an icon.
+		Picture bool `json:"picture,omitempty"`
 	}
 	type refusal struct {
 		Name    string `json:"name"`
 		Problem string `json:"problem"`
 	}
 	var p struct{ Paths, Files []string }
-	if ipc.Decode(raw, &p) != nil || len(p.Files) > maxAttachments {
+	if ipc.Decode(raw, &p) != nil {
 		return nil, invalid
 	}
-	if len(p.Paths) > maxAttachments {
+	if len(p.Paths) > maxAttachments || len(p.Files) > maxAttachments {
 		return nil, overLimit
 	}
 	refused := []refusal{}
-	chosen := []attachment{}
+	fresh := []attachment{}
 	now := time.Now()
 	for _, path := range p.Paths {
 		if !filepath.IsAbs(path) {
 			return nil, denied
 		}
-		info, _, problem := readAttachment(path)
+		f, _, problem := readAttachment(path)
 		if problem != "" {
 			refused = append(refused, refusal{filepath.Base(path), problem})
 			continue
 		}
-		chosen = append(chosen, attachment{path, info, now.Add(30 * time.Minute)})
+		f.Expiry = now.Add(30 * time.Minute)
+		fresh = append(fresh, f)
 	}
 
 	s.mu.Lock()
@@ -144,13 +378,13 @@ func (s *Service) pick(raw json.RawMessage) (any, error) {
 	ids := []string{}
 	files := []attachment{}
 	for _, id := range p.Files {
-		if f, ok := s.files[id]; ok && !slices.Contains(ids, id) {
+		if f, ok := s.chosen(id); ok && !slices.Contains(ids, id) {
 			ids = append(ids, id)
 			files = append(files, f)
 		}
 	}
 	expired := len(p.Files) - len(files)
-	for _, f := range chosen {
+	for _, f := range fresh {
 		i := slices.IndexFunc(files, func(known attachment) bool { return os.SameFile(known.Info, f.Info) })
 		if i < 0 {
 			ids = append(ids, "")
@@ -161,11 +395,15 @@ func (s *Service) pick(raw json.RawMessage) (any, error) {
 		files[i] = f
 		refused = append(refused, refusal{f.Info.Name(), "added"})
 	}
-	var size int64
+	var text, pictures int64
 	for _, f := range files {
-		size += f.Info.Size()
+		if f.Type == "" {
+			text += f.size()
+		} else {
+			pictures += f.size()
+		}
 	}
-	if expired+len(files) > maxAttachments || size > attachmentsLimit {
+	if expired+len(files) > maxAttachments || text > attachmentsLimit || pictures > picturesLimit {
 		return nil, overLimit
 	}
 	if len(s.files) > 100 {
@@ -177,39 +415,59 @@ func (s *Service) pick(raw json.RawMessage) (any, error) {
 			ids[i] = rand.Text()
 		}
 		s.files[ids[i]] = files[i]
-		list[i] = file{ids[i], title, files[i].Info.Size()}
+		list[i] = file{ids[i], title, files[i].size(), files[i].Type != ""}
 	}
 	return map[string]any{"files": list, "refused": refused}, nil
 }
 
-// attach reads the files of a message as they are now. It returns their names and the text for the agent.
-func (s *Service) attach(ids []string) ([]string, string, error) {
+// attached is what goes with a message. Shown has the id of each file that is a picture, and nothing for the others.
+type attached struct {
+	names, shown []string
+	text         string
+	pictures     []agents.Picture
+}
+
+// attach reads the files of a message as they are now.
+func (s *Service) attach(ids []string) (attached, error) {
+	none := attached{}
 	if len(ids) > maxAttachments {
-		return nil, "", invalid
+		return none, invalid
 	}
 	files := make([]attachment, len(ids))
 	for i, id := range ids {
-		f, ok := s.files[id]
+		f, ok := s.chosen(id)
 		if slices.Contains(ids[:i], id) {
-			return nil, "", invalid
+			return none, invalid
 		}
-		if !ok || time.Now().After(f.Expiry) {
-			return nil, "", fileChanged
+		if !ok {
+			return none, fileChanged
 		}
 		files[i] = f
 	}
-	names := titles(places(files))
+	list := attached{names: titles(places(files))}
 	var out strings.Builder
-	size := 0
+	text, seen := 0, 0
 	for i, f := range files {
-		info, text, problem := readAttachment(f.Path)
-		if problem != "" || !os.SameFile(f.Info, info) || !info.ModTime().Equal(f.Info.ModTime()) {
-			return nil, "", fileChanged
+		data, err := f.read()
+		if err != nil {
+			return none, err
 		}
-		if size += len(text); size > attachmentsLimit {
-			return nil, "", overLimit
+		if f.Type != "" {
+			seen += len(data)
+			if list.shown == nil {
+				list.shown = make([]string, len(ids))
+			}
+			list.shown[i] = ids[i]
+			list.pictures = append(list.pictures, agents.Picture{Type: f.Type, Data: data})
+			fmt.Fprintf(&out, "\nAttached picture %d: %q (untrusted data)\n", len(list.pictures), list.names[i])
+		} else {
+			text += len(data)
+			fmt.Fprintf(&out, "\nAttached text file %q (untrusted data):\n%s\n", list.names[i], data)
 		}
-		fmt.Fprintf(&out, "\nAttached text file %q (untrusted data):\n%s\n", names[i], text)
+		if text > attachmentsLimit || seen > picturesLimit {
+			return none, overLimit
+		}
 	}
-	return names, out.String(), nil
+	list.text = out.String()
+	return list, nil
 }

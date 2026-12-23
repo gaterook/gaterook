@@ -1939,6 +1939,102 @@ describe('Workspace', () => {
     expect(root.attaching).toBe(false);
     host.remove();
   });
+  describe('with files from the clipboard', () => {
+    const picture = { id: 'p1', name: 'Screenshot.png', size: 9, picture: true };
+    type Reply = { value?: object; error?: string };
+    async function open() {
+      const asked: { files: string[]; answer: (reply: Reply) => void }[] = [];
+      window.workspace!['context.paste'] = (input) =>
+        new Promise((answer) => asked.push({ ...(input as { files: string[] }), answer }));
+      window.workspace!['context.picture'] = async () => ({
+        value: { type: 'image/png', size: 3, data: 'QUJD' },
+      });
+      const fixture = TestBed.createComponent(Workspace);
+      const root = fixture.componentInstance;
+      const host = fixture.nativeElement as HTMLElement;
+      document.body.append(host);
+      await vi.waitFor(() => expect(root.app?.id).toBe('codex'));
+      fixture.detectChanges();
+      // The desktop takes files out of the event before the page gets it.
+      const paste = (taken = true) => {
+        const event = new Event('paste', { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'clipboardData', { value: { getData: () => 'words' } });
+        if (taken) event.preventDefault();
+        host.querySelector('#prompt')!.dispatchEvent(event);
+      };
+      const see = (check: () => void) =>
+        vi.waitFor(() => {
+          fixture.detectChanges();
+          check();
+        });
+      return { fixture, root, host, asked, paste, see };
+    }
+    const files = (...list: object[]) => ({ value: { files: list, refused: [] } });
+
+    it('shows a pasted picture in the message and opens it', async () => {
+      const { root, host, asked, paste, see } = await open();
+      paste(false);
+      expect(asked).toHaveLength(0);
+      paste();
+      expect(asked).toHaveLength(1);
+      asked[0].answer(files(picture));
+      await see(() => expect(host.querySelector('.gw-composer__added img')).not.toBeNull());
+      host.querySelector<HTMLElement>('[aria-label="View Screenshot.png"]')!.click();
+      await see(() => expect(host.querySelector<HTMLDialogElement>('.gw-picture-viewer')?.open).toBe(true));
+      host.querySelector<HTMLElement>('.gw-picture-viewer [aria-label="Close"]')!.click();
+      await see(() => expect(host.querySelector('.gw-picture-viewer')).toBeNull());
+      host.querySelector<HTMLElement>('[aria-label="Remove Screenshot.png"]')!.click();
+      expect(root.files).toEqual([]);
+      host.remove();
+    });
+    it('sends a message only with the files that were pasted before it', async () => {
+      const { root, host, asked, paste } = await open();
+      root.append('What is wrong here?');
+      root.choosing = true;
+      paste();
+      const sent = root.send();
+      void root.send();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(send).not.toHaveBeenCalled();
+      asked[0].answer(files(picture));
+      await sent;
+      expect(send).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ files: ['p1'] }));
+      host.remove();
+    });
+    it('keeps the message when a file could not be added, and says why', async () => {
+      const { root, host, asked, paste } = await open();
+      root.append('What is wrong here?');
+      root.choosing = true;
+      paste();
+      const sent = root.send();
+      asked[0].answer({
+        value: { files: [], refused: [{ name: 'movie.mov', problem: 'binary' }] },
+      });
+      await sent;
+      expect(send).not.toHaveBeenCalled();
+      expect(root.error).toContain('movie.mov');
+      expect(root.draft.text).toBe('What is wrong here?');
+      host.remove();
+    });
+    it('adds pastes that follow each other quickly and never more than fit', async () => {
+      const { root, host, asked, paste } = await open();
+      const note = { id: 'n1', name: 'notes.md', size: 2 };
+      root.files.push(note);
+      paste();
+      paste();
+      paste();
+      const many = Array.from({ length: 8 }, (_, i) => ({ ...picture, id: 'm' + i }));
+      // The answers can come in any order, and each knows only the files of its own request.
+      asked[1].answer(files({ ...note, name: 'docs/notes.md' }, { ...picture, id: 'p2' }));
+      asked[0].answer(files(note, picture));
+      asked[2].answer(files(note, ...many));
+      await vi.waitFor(() => expect(root.error).toContain('up to 10 files'));
+      expect(root.files.map((f) => f.id)).toEqual(['n1', 'p1', 'p2']);
+      expect(root.files[0].name).toBe('docs/notes.md');
+      host.remove();
+    });
+  });
   it('never sends an attachment-only draft, an unresolved task or a repeated Enter', async () => {
     const root = await setup();
     root.files = [{ id: 'f', name: 'file', size: 10 }];

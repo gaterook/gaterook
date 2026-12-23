@@ -193,6 +193,17 @@ type BrowserResult struct {
 	Text string
 	JPEG string
 }
+
+// Picture goes to the agent with the text of a message.
+type Picture struct {
+	Type string
+	Data []byte
+}
+
+// maxLine is the longest line that an app may answer. Some repeat the message, and
+// its pictures can take 20 MB there.
+const maxLine = 32 << 20
+
 type Request struct {
 	Binding                                                   string
 	Browser                                                   func(context.Context, string, []byte) (BrowserResult, error)
@@ -216,6 +227,7 @@ type Request struct {
 	// this moment. It lists none once the turn is over.
 	Trusted  func() []TrustedFolder
 	Services Services
+	Pictures []Picture
 	// Found takes what the agent saw in one check, and answers it. It is nil unless a
 	// test of the developer is running.
 	Found func(Finding) (string, error)
@@ -594,7 +606,7 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if req.Model != "" && !validModel(req.Agent, req.Model) {
 		return invalid
 	}
-	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil || req.Trusted != nil || req.Found != nil) {
+	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil || req.Trusted != nil || req.Found != nil || len(req.Pictures) != 0) {
 		return invalid
 	}
 	if req.Effort != "" && !validEffort(req.Effort) || (req.Fast || req.Ultra) && req.Agent != "codex" && req.Agent != claudeID {
