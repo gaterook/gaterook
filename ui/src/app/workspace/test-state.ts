@@ -73,7 +73,10 @@ export function testOf(
   const last = tests[environment];
   if (!last) return { environment, state: 'idle' };
   const covers = reviews.covers(run, environment);
-  if (covers) return { environment, state: last.state, last };
-  if (covers === false) return { environment, state: 'outdated', last };
-  return reviews.failure(run) ? { environment, state: 'outdated', last, unread: true } : undefined;
+  const result: TestNow = { environment, state: last.state, last };
+  if (covers) return result;
+  if (covers === false) return { ...result, state: 'outdated' };
+  if (!reviews.failure(run)) return undefined;
+  // Merged work stays as it is, also when its folder is gone by now.
+  return environment === 'Production' ? result : { ...result, state: 'outdated', unread: true };
 }

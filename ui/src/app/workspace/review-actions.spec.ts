@@ -544,5 +544,14 @@ describe('Next step in the conversation', () => {
       reviews.covered.set(true);
       expect(block.now()).toEqual({ environment: 'Dev', state: 'passed', last });
     });
+
+    it('keeps the result of merged work whose folder is gone', () => {
+      reviews.rows.set([repo('api')]);
+      reviews.covered.set(undefined);
+      reviews.failures.set({ '': 'STALE' });
+      const last = tested('passed', { environment: 'Production' });
+      const block = showWith({ Production: last }, { status: 'Merged' });
+      expect(block.now()).toEqual({ environment: 'Production', state: 'passed', last });
+    });
   });
 });
