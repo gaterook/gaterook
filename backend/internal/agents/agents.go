@@ -202,7 +202,8 @@ type Request struct {
 	// Confirm admits every text edit before it is made. Without it none is.
 	Confirm func(context.Context, Edit) bool
 	// Commands tells whether the developer lets the agent run commands at this
-	// moment. Private lists the folders that no command may touch.
+	// moment. Private lists the folders that no command and no file tool may touch,
+	// except for those of the run in them.
 	Commands func() bool
 	Private  []string
 	// Trusted lists the folders outside the run that the developer trusts at

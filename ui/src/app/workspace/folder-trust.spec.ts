@@ -159,7 +159,7 @@ describe('Trust in a folder', () => {
       await opened();
       trust.mockResolvedValueOnce({ error: 'DENIED' });
       click(option('Trust folder'));
-      await until(() => expect(problem()).toContain('contains private data'));
+      await until(() => expect(problem()).toContain('holds private data'));
       expect(question().open).toBe(true);
       click(option('Only where'));
       await settled();

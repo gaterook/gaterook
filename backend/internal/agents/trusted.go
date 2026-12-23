@@ -37,7 +37,7 @@ type openedFolders struct {
 	dirs map[string]roots
 }
 
-func (o *openedFolders) open(ctx context.Context, f TrustedFolder, profile string) (*os.Root, error) {
+func (o *openedFolders) open(ctx context.Context, f TrustedFolder, req Request) (*os.Root, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if dir := o.dirs[f.ID]; dir != nil {
@@ -47,7 +47,7 @@ func (o *openedFolders) open(ctx context.Context, f TrustedFolder, profile strin
 	if err != nil {
 		return nil, trustEnded
 	}
-	dir, err := openRoots(Request{Directories: []string{place}, Profile: profile})
+	dir, err := openRoots(Request{Directories: []string{place}, Profile: req.Profile, Private: req.Private})
 	if err != nil {
 		return nil, trustEnded
 	}
@@ -120,7 +120,7 @@ func useTrusted(ctx context.Context, req Request, args json.RawMessage) (string,
 	if !ok {
 		return "", Step{}, trustEnded
 	}
-	dir, err := req.opened.open(ctx, folder, req.Profile)
+	dir, err := req.opened.open(ctx, folder, req)
 	if err != nil {
 		return "", Step{}, err
 	}
