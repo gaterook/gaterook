@@ -9,6 +9,27 @@ export function graiSession(value: unknown) {
   return { origin: match[1]!, ticket: match[3]!, pid };
 }
 
+// The view stays while the window shows the page of GRAI or of one request in it.
+export function graiRoute(page: string, address: string) {
+  return address.startsWith(page) && /^(?:\/request\/[\w-]{1,64})?$/.test(address.slice(page.length));
+}
+
+// Where GRAI shows what the window asks for: all of GRAI, or a request as "run/request". Only the
+// core knows the handle of a request, and it tells it only while that run waits for the decision.
+// For any other request the list of approvals opens.
+export async function graiPlace(
+  target: string,
+  call: (method: 'private.run.request', params: { id: string; request: string }) => Promise<unknown>,
+) {
+  if (!target) return '/console';
+  const [, id, request] = /^([\w-]{1,64})\/([\w-]{1,64})$/.exec(target) ?? [];
+  if (!id || !request) return '/approvals';
+  const handle = await call('private.run.request', { id, request }).catch(() => undefined);
+  return typeof handle === 'string' && /^ap_[\w-]{1,125}$/.test(handle)
+    ? '/approvals?id=' + handle
+    : '/approvals';
+}
+
 // The view may display GRAI pages, never raw API responses or a caller-supplied sign-in link.
 export function graiPage(origin: string, address: string) {
   const url = URL.parse(address);

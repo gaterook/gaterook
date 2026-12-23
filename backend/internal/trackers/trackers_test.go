@@ -194,7 +194,9 @@ func TestJiraScopeAndCreate(t *testing.T) {
 				t.Fatal("missing site schema")
 			}
 			return ok(`{"id":"67","key":"APP-5","names":{"customfield_43":"Story Points","customfield_45":"Story Points"},"schema":{"customfield_42":{"custom":"x:gh-sprint"},"customfield_43":{"type":"number"},"customfield_45":{"type":"string"}},"fields":{"project":{"id":"12","key":"APP","name":"Application"},"updated":"today","customfield_42":[{"id":1,"state":"active","name":"A"}],"customfield_43":3.5,"customfield_45":"untrusted","duedate":"2026-10-21","components":[{"name":"Web"}],"fixVersions":[{"name":"1.1"}]}}`)
-		case "/rest/api/3/issue/67/transitions", "/rest/api/3/issue/67/comment":
+		case "/rest/api/3/issue/67/transitions":
+			return ok(`{"transitions":[{"id":"11","to":{"name":"Backlog","statusCategory":{"key":"new"}}},{"id":"21","to":{"name":"In review","statusCategory":{"key":"indeterminate"}}},{"id":"31","to":{"name":"Released","statusCategory":{"key":"done"}}},{"id":"41","to":{"name":"Parked"}},{"id":"x","to":{"name":"Done","statusCategory":{"key":"done"}}}]}`)
+		case "/rest/api/3/issue/67/comment":
 			return ok("{}")
 		case "/rest/api/3/field":
 			return ok(`[{"id":"customfield_42","schema":{"custom":"com.pyxis.greenhopper.jira:gh-sprint"}}]`)
@@ -240,6 +242,9 @@ func TestJiraScopeAndCreate(t *testing.T) {
 	if issue.Project != "Application" || issue.Due != "2026-10-21" || issue.Points != "3.5" || issue.Components[0] != "Web" || issue.FixVersions[0] != "1.1" || issue.Sprints[0].Name != "A" {
 		t.Fatal("incorrect ticket properties")
 	}
+	if said, _ := json.Marshal(issue.Transitions); string(said) != `[{"id":"11","name":"Backlog","phase":"todo"},{"id":"21","name":"In review","phase":"active"},{"id":"31","name":"Released","phase":"done"},{"id":"41","name":"Parked","phase":"todo"}]` {
+		t.Fatal("a status without its phase", string(said))
+	}
 	stored[0].ScopeNames = map[string]string{"OLD": "No longer authorized"}
 	accepted, e := execute(t, rt, stored, "integration.result", args{"id": "j", "scopes": []string{"APP"}})
 	if e != nil || len(accepted.Bindings[0].ScopeNames) != 1 || accepted.Bindings[0].ScopeNames["APP"] != "Application" {
@@ -266,7 +271,7 @@ func TestStrictRequestAndUnknownOutcome(t *testing.T) {
 			t.Fatal("ambiguous issue read")
 		}
 	}
-	previous := Issue{ID: "a", Status: "Open", Transitions: []Option{{"closed", "Closed"}}, Comments: []Comment{{ID: "1", Own: true, Body: "x"}}}
+	previous := Issue{ID: "a", Status: "Open", Transitions: []Transition{{Option{"closed", "Closed"}, "done"}}, Comments: []Comment{{ID: "1", Own: true, Body: "x"}}}
 	if confirmed("issue.transition", change{Status: "closed"}, previous, previous) || confirmed("comment.create", change{Body: "x"}, previous, previous) {
 		t.Fatal("unconfirmed dispatch accepted")
 	}

@@ -5,7 +5,7 @@
   class="gw-dialog"
   [class.gw-dialog--lg]="frame.wide"
   [class.gw-dialog--md]="!frame.wide"
-  [gwDialogStatic]="kind === 'manual' || kind === 'check'"
+  [gwDialogStatic]="kind === 'manual'"
   [attr.aria-label]="frame.title"
   (closed)="settle()"
 >
@@ -235,32 +235,6 @@
             }
           }
         }
-        @case ('check') {
-          <p class="gw-text-code-sm gw-fg-secondary gw-wrap-anywhere">{{ revisions() }}</p>
-          <div id="test-steps" class="gw-stack">
-            @for (item of guides(); track item.id) {
-              <label class="gw-checkbox"
-                ><input
-                  class="gw-checkbox__input"
-                  type="checkbox"
-                  [checked]="checked().includes(item.id)"
-                  (change)="mark(item.id, $any($event.target).checked)"
-                /><span class="gw-checkbox__control" aria-hidden="true"></span
-                ><span class="gw-checkbox__label">{{ item.text }}</span></label
-              >
-            }
-          </div>
-          @if (environment().env === 'Dev') {
-            <div>
-              <button type="button" class="gw-btn gw-btn--sm" (click)="close(); browse.emit()">
-                <svg class="gw-icon gw-icon--sm" lucideIcon="globe"></svg>View in browser
-              </button>
-            </div>
-          }
-          <p class="gw-text-caption gw-fg-muted">
-            Local checklist only. No tests or deployments run automatically.
-          </p>
-        }
       }
       @if (error(); as error) {
         <p class="gw-field__error gw-wrap-anywhere" role="alert">{{ error.text }}</p>
@@ -270,18 +244,6 @@
     </div>
   </div>
   <footer class="gw-dialog__footer">
-    @if (kind === 'check') {
-      <div class="studio-ticket-extra">
-        <button
-          type="button"
-          class="gw-btn gw-btn--sm gw-btn--ghost"
-          title="Prepare an editable request for the agent"
-          (click)="close(); guide.emit(environment().env)"
-        >
-          <svg class="gw-icon gw-icon--sm" lucideIcon="message-square"></svg>Draft guide
-        </button>
-      </div>
-    }
     <button
       type="button"
       class="gw-btn"

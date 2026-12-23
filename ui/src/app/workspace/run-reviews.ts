@@ -1,10 +1,9 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { codeOf, request } from './client';
 import { Origins } from './folders';
-import { steps, type Review, type Run } from './model';
+import type { Environment, Review, Run } from './model';
 import { changedSince, plural, repoChanges, type ChangedFile, type RepoChanges } from './run-view';
 
-export type Environment = 'Dev' | 'Production';
 /** A pull request that a run opened, as GitHub had it when it was read last. */
 export interface Pull {
   readonly number: number;
@@ -24,13 +23,28 @@ export interface Pull {
   readonly pushable?: boolean;
   /** GitHub had commits that the run did not have when the pull request was read. */
   readonly ahead?: boolean;
+  /** The newest commit of the run that the merge of this pull request brought to its base. */
+  readonly landed?: string;
+  /** What GitHub still wants before it takes a merge. */
+  readonly waits?: readonly string[];
+  /** How many checks still run and how many failed. GitHub waits only for those that it requires. */
+  readonly running?: number;
+  readonly failed?: number;
 }
+/** What GitHub is asked to do with a pull request. */
+export type PullAct = 'pull.merge' | 'pull.draft' | 'update';
+/** Whether a merged pull request has all the work that the run has in this repository. */
+export const brought = (pull: Pull, repo: RepoChanges) =>
+  pull.state === 'merged' && (pull.landed ?? pull.headSHA) === repo.head && !repo.dirty;
 interface Reading {
   readonly repos: readonly RepoChanges[];
   readonly unread: readonly string[];
-  readonly saved: Review['saved'];
+  /** Where the last test was about exactly these changes. */
+  readonly tested: readonly Environment[];
   readonly folder: string;
   readonly digest: string;
+  /** The revision of the run that was asked for. */
+  readonly revision: number;
 }
 interface PullReading {
   /** What was asked for: the run's revision and the numbers of its pull requests. */
@@ -130,6 +144,25 @@ const moved = () =>
     'GateRook pushed nothing. The changes are different now, or the question was open for too long. Check them, then push again.',
     'STALE',
   );
+/** Why the agent did not begin with a test or a repair. */
+function notStarted({ ticket }: Run, e: unknown) {
+  const code = codeOf(e);
+  if (code === 'STALE' || code === 'CONFLICT')
+    return refusal(
+      'This run changed in the meantime, so nothing was started. Look at its changes, then try again.',
+      'STALE',
+    );
+  if (code !== 'DENIED') return e;
+  const needs = [
+    'its AI app is connected',
+    ...(ticket ? ['its ticket system is connected'] : []),
+    'its folders are still there',
+  ];
+  return refusal(
+    `The agent cannot work in this run now. Check that ${joined(needs)}, then try again.`,
+    code,
+  );
+}
 /** Another account can have the access that this one lacks. */
 const access = (code: string) => (code === 'DENIED' ? 'GITHUB_ACCESS' : code);
 
@@ -142,11 +175,16 @@ export class RunReviews {
   private readonly origins = inject(Origins);
   private readonly readings = signal<ReadonlyMap<string, Reading>>(new Map());
   private readonly pulls = signal<ReadonlyMap<string, Pull>>(new Map());
+  /** What is on its way, by pull request. */
+  private readonly acts = signal<ReadonlyMap<string, PullAct>>(new Map());
   /** Why the last reading failed, by run and by pull request that was never read. */
   private readonly failures = signal<ReadonlyMap<string, string>>(new Map());
   /** The run revision that was asked for last, by run. */
   private readonly asked = new Map<string, number>();
   private readonly pullsAsked = new Map<string, PullReading>();
+  /** When each pull request on the page was asked for, or changed here, in the order of these. */
+  private readonly turns = new Map<string, number>();
+  private turn = 0;
 
   repos(run: Run | undefined): readonly RepoChanges[] {
     return (run && this.readings().get(run.id)?.repos) || NONE;
@@ -155,13 +193,17 @@ export class RunReviews {
   unread(run: Run | undefined): readonly string[] {
     return (run && this.readings().get(run.id)?.unread) || NONE;
   }
-  /** The checklist steps done for the current content. New changes start them again. */
-  done(run: Run, env: Environment): readonly string[] {
-    return this.readings().get(run.id)?.saved[env]?.steps ?? [];
-  }
-  /** Whether a checklist can be saved: it belongs to the exact revision of the run's repositories. */
+  /** Whether the work of a run has been read, so that a test can be about exactly that. */
   ready(run: Run) {
     return this.readings().has(run.id);
+  }
+  /**
+   * Whether the last test there was about exactly the present work. Nobody can tell while the reading
+   * is from an earlier revision of the run.
+   */
+  covers(run: Run, environment: Environment) {
+    const reading = this.readings().get(run.id);
+    return reading?.revision === run.revision ? reading.tested.includes(environment) : undefined;
   }
   /** Why the changes of a run, or its pull request in one folder, could not be read. */
   failure(run: Run, folder = '') {
@@ -193,8 +235,26 @@ export class RunReviews {
   published(run: Run, repo: RepoChanges) {
     const pull = this.pull(run, repo.id);
     if (!pull) return !!this.pullNumber(run, repo.id);
-    if (pull.state === 'merged') return pull.headSHA === repo.head && !repo.dirty;
-    return pull.state === 'open';
+    return pull.state === 'open' || brought(pull, repo);
+  }
+  /** What GitHub is asked to do now. The conversation and Details can both have started it. */
+  doing(run: Run, folder: string) {
+    return this.acts().get(run.id + '/' + folder);
+  }
+  private async during<T>(key: string, act: PullAct, work: () => Promise<T>) {
+    const mark = (now?: PullAct) =>
+      this.acts.update((all) => {
+        const next = new Map(all);
+        if (now) next.set(key, now);
+        else next.delete(key);
+        return next;
+      });
+    mark(act);
+    try {
+      return await work();
+    } finally {
+      mark();
+    }
   }
 
   /**
@@ -211,25 +271,34 @@ export class RunReviews {
   }
   private async readPull(run: Run, folder: string) {
     const key = run.id + '/' + folder;
+    const turn = ++this.turn;
     this.fail(key, '');
     try {
-      this.keepPull(key, await request<Pull>('pull.read', { id: run.id, folder }));
+      this.keepPull(key, await request<Pull>('pull.read', { id: run.id, folder }), turn);
     } catch (e) {
       // What GitHub said last stays useful without a connection.
-      if (!this.pulls().has(key)) this.fail(key, access(codeOf(e)) || 'UNAVAILABLE');
+      if (!this.pull(run, folder)) this.fail(key, access(codeOf(e)) || 'UNAVAILABLE');
     }
   }
-  private keepPull(key: string, pull: Pull) {
+  /** An answer that comes late does not know what happened since it was asked for. */
+  private keepPull(key: string, pull: Pull, turn = ++this.turn) {
+    if (turn < (this.turns.get(key) ?? 0)) return;
+    this.turns.set(key, turn);
     this.pulls.update((all) => new Map(all).set(key, pull));
     this.fail(key, '');
   }
   /**
-   * Merges an open pull request on GitHub, or turns it back into a draft. The system asks the
-   * person first, with the details that GitHub has at that moment.
+   * Merges an open pull request on GitHub, or turns it back into a draft, and returns it. The
+   * system asks the person first, with the details that GitHub has at that moment.
    */
   async changePull(run: Run, folder: string, method: 'pull.merge' | 'pull.draft') {
+    const key = run.id + '/' + folder;
     try {
-      this.keepPull(run.id + '/' + folder, await request<Pull>(method, { id: run.id, folder }));
+      const pull = await this.during(key, method, () =>
+        request<Pull>(method, { id: run.id, folder }),
+      );
+      this.keepPull(key, pull);
+      return pull;
     } catch (e) {
       const code = codeOf(e);
       if (code !== 'CANCELLED') void this.readPull(run, folder);
@@ -238,12 +307,13 @@ export class RunReviews {
   }
 
   /**
-   * Reads the changes of a run with a pull request again. The next commits for it can come from a
-   * terminal, which does not change the revision of the run. They can also go to GitHub from there.
+   * Reads the changes of a run again that has a pull request or a test. The next commits can come
+   * from a terminal, which does not change the revision of the run. They can also go to GitHub from
+   * there.
    */
   async refresh(run: Run) {
     if (run.status === 'Running') return;
-    if (!checkoutsOf(run).some((c) => this.pullNumber(run, c.id))) return;
+    if (!run.test && !checkoutsOf(run).some((c) => this.pullNumber(run, c.id))) return;
     await this.load(run, true);
     const apart = this.repos(run).flatMap((repo) => {
       const pull = this.pull(run, repo.id);
@@ -277,9 +347,10 @@ export class RunReviews {
       this.keep(run.id, {
         repos: repoChanges(reviews, ids),
         unread: main.unread ?? NONE,
-        saved: main.saved,
+        tested: main.tested,
         folder: first,
         digest: main.diff.digest,
+        revision: run.revision,
       });
       this.fail(run.id, '');
       return true;
@@ -292,6 +363,24 @@ export class RunReviews {
     }
   }
 
+  /** Lets the agent repair what its test on Dev has found, in the mode of the run. */
+  async repair(run: Run) {
+    try {
+      await request('check.fix', { id: run.id, revision: run.revision });
+    } catch (e) {
+      throw notStarted(run, e);
+    }
+  }
+  /** Stops a test, and tells whether there was one. It can have ended by itself at that moment. */
+  async stopTest({ id, revision }: Run) {
+    try {
+      await request('check.stop', { id, revision });
+      return true;
+    } catch (e) {
+      if (codeOf(e) !== 'STALE') throw e;
+      return false;
+    }
+  }
   /** Commits the reviewed changes on the run's own branches. */
   async commit(run: Run, repos: readonly RepoChanges[], title: string) {
     await this.act(run, repos, async (repo, wrote) => {
@@ -350,7 +439,10 @@ export class RunReviews {
    */
   async update(run: Run, repo: RepoChanges) {
     try {
-      return (await this.send(run, repo, { update: true }, updateRefusals)).pull;
+      const { pull } = await this.during(run.id + '/' + repo.id, 'update', () =>
+        this.send(run, repo, { update: true }, updateRefusals),
+      );
+      return pull;
     } catch (e) {
       const code = codeOf(e);
       if (code === 'CANCELLED') throw e;
@@ -386,36 +478,29 @@ export class RunReviews {
         : await request<Pull>('pull.create', { ...target, preview: found.preview }).catch((e) => {
             throw refused(e);
           });
-    this.keepPull(run.id + '/' + repo.id, pull);
+    // GitHub needs a moment to tell whether it can merge the new commit.
+    this.keepPull(run.id + '/' + repo.id, { waits: ['unknown'], ...pull });
     return { pull, isNew: !number };
   }
-  /** Saves the steps of a checklist that are done. They are about all changes of the run together. */
-  async check(run: Run, environment: Environment, done: readonly string[]) {
+  /**
+   * Gives the work to its agent for a test. It is about all changes of the run together, as the
+   * person saw them, so the backend refuses it for any other ones. The next try is about those.
+   */
+  async test(run: Run, environment: Environment, checks: readonly string[]) {
+    // The changes can still be on their way to the page.
+    if (!this.ready(run)) await this.load(run, true);
     const reading = this.readings().get(run.id);
-    if (!reading) throw refusal(NOT_LOADED, 'STALE');
-    const { repos } = reading;
-    const unclear = repos.find((repo) => repo.truncated);
-    if (unclear)
-      throw refusal(
-        `The change in ${unclear.name} has a binary file or is too large to check here, so GateRook keeps no checklist for this run.`,
-        'INVALID_INPUT',
-      );
+    if (!reading) throw refusal(NOT_LOADED, this.failure(run));
     try {
-      const { saved } = await request<Review>('checklist.save', {
-        id: run.id,
-        folder: reading.folder,
-        environment,
-        steps: done,
-        verified: done.length === steps.length,
-        revision: reading.saved[environment]?.revision ?? 0,
-        digest: reading.digest,
-      });
-      if (this.readings().get(run.id) === reading) this.keep(run.id, { ...reading, saved });
+      const { folder, digest, revision } = reading;
+      if (revision !== run.revision) throw outdated();
+      await request('check.start', { id: run.id, revision, environment, folder, digest, checks });
     } catch (e) {
-      if (codeOf(e) !== 'STALE') throw e;
+      const reason = notStarted(run, e);
+      if (codeOf(reason) !== 'STALE') throw reason;
       await this.load(run, true);
-      const seen = new Map(repos.map((repo) => [repo.id, repo]));
-      throw this.difference(run, repos, seen, reading, true) ?? outdated();
+      const seen = new Map(reading.repos.map((repo) => [repo.id, repo]));
+      throw this.difference(run, reading.repos, seen, reading, true) ?? reason;
     }
   }
 
@@ -482,15 +567,15 @@ export class RunReviews {
     throw (stale && this.difference(run, left, seen, reading)) || failed;
   }
   /**
-   * What is not as the person saw it, or nothing when something else was in the way. A checklist
-   * needs all changes together. The other actions go on with the repositories that they can take.
+   * What is not as the person saw it, or nothing when something else was in the way. An agent can
+   * also test what cannot be shown here. The other actions need to show it first.
    */
   private difference(
     run: Run,
     left: readonly RepoChanges[],
     seen: ReadonlyMap<string, RepoChanges>,
     reading?: Reading,
-    checklist = false,
+    test = false,
   ) {
     const failed = this.failure(run);
     if (failed) return refusal(NOT_LOADED, failed);
@@ -502,9 +587,9 @@ export class RunReviews {
           several ? { ...file, path: `${file.path} in ${name}` } : file,
         ),
       );
-    const all = [...new Map([...seen, ...now]).values()];
-    const clear = ({ id }: RepoChanges) => now.get(id)?.truncated === false;
-    const goesOn = checklist ? now.size > 0 && [...now.values()].every(clear) : left.some(clear);
+    const goesOn = test
+      ? now.size > 0 || !left.length
+      : left.some(({ id }) => now.get(id)?.truncated === false);
     if (!goesOn) {
       // Nothing can go on here. The page keeps what it had, which counts again once it is back.
       if (reading) this.keep(run.id, { ...reading, repos: [...seen.values()] });
@@ -515,16 +600,16 @@ export class RunReviews {
           'STALE',
         );
       }
-      const unclear = files(checklist ? all : left);
+      const unclear = files(left);
       return new Changed(
-        `${listed(unclear) || 'Something'} changed in the meantime, and GateRook cannot check that here. Undo it and try again${checklist ? '' : ', or finish in your Git client'}.`,
+        `${listed(unclear) || 'Something'} changed in the meantime, and GateRook cannot check that here. Undo it and try again, or finish in your Git client.`,
         unclear,
       );
     }
-    const other = files(all);
+    const other = files(new Map([...seen, ...now]).values());
     if (other.length)
       return new Changed(
-        `${listed(other)} changed in the meantime. Check the changes${checklist ? ' and the steps' : ''}, then try again.`,
+        `${listed(other)} changed in the meantime. Check the changes, then try again.`,
         other,
       );
     const moved = [...seen.values()].some(({ id, head, dirty }) => {

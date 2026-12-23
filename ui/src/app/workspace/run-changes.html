@@ -100,32 +100,6 @@
     @if (why) {
       <p class="gw-text-caption gw-fg-muted" [id]="id + '-reason'">{{ why }}</p>
     }
-    @if (pull && next(repo, pull); as next) {
-      <div>
-        @if (next === 'commit') {
-          <button
-            type="button"
-            class="gw-btn gw-btn--sm"
-            aria-haspopup="dialog"
-            [attr.aria-describedby]="id + '-reason'"
-            (click)="show.emit({ kind: 'view', folder: repo.id })"
-          >
-            Commit changes
-          </button>
-        } @else {
-          <button
-            type="button"
-            class="gw-btn gw-btn--sm"
-            [gwBusy]="busy() === key"
-            [attr.aria-disabled]="busy() && busy() !== key ? 'true' : null"
-            [attr.aria-describedby]="id + '-reason'"
-            (click)="push(repo)"
-          >
-            Push new commits
-          </button>
-        }
-      </div>
-    }
     @if (errors()[key]; as error) {
       <p class="gw-field__error gw-wrap-anywhere" role="alert">{{ error.text }}</p>
       <gw-remedy [code]="error.code" (done)="error.again()" />
@@ -155,7 +129,9 @@
     }
     @if (pull && !hidden().has(key)) {
       @let state = look(pull);
-      @let acting = busy() === key && doing();
+      @let acting = this.acting(repo);
+      @let next = late(repo, pull)?.next;
+      @let waits = waitsFor(pull);
       <div class="studio-pr gw-stack gw-stack--xs">
         <div class="gw-toolbar">
           <button
@@ -218,18 +194,34 @@
                 <svg class="gw-icon gw-icon--sm" lucideIcon="file-diff"></svg
                 ><span class="gw-menu__label">View changes</span>
               </button>
-              @if (pull.state === 'open' && !pull.draft && !why && !busy()) {
+              @if (next && !busy() && !acting) {
                 <div class="gw-menu__divider" role="separator"></div>
                 <button
                   type="button"
                   class="gw-menu__item"
                   role="menuitem"
                   tabindex="-1"
-                  (click)="change(repo, 'pull.merge')"
+                  [attr.aria-haspopup]="next === 'commit' ? 'dialog' : null"
+                  (click)="update(repo, next)"
                 >
-                  <svg class="gw-icon gw-icon--sm" lucideIcon="git-merge"></svg
-                  ><span class="gw-menu__label">Merge PR</span></button
-                ><button
+                  <svg class="gw-icon gw-icon--sm" lucideIcon="git-pull-request"></svg
+                  ><span class="gw-menu__label">Update PR</span>
+                </button>
+              } @else if (pull.state === 'open' && !pull.draft && !why && !busy() && !acting) {
+                <div class="gw-menu__divider" role="separator"></div>
+                @if (!waits) {
+                  <button
+                    type="button"
+                    class="gw-menu__item"
+                    role="menuitem"
+                    tabindex="-1"
+                    (click)="change(repo, 'pull.merge')"
+                  >
+                    <svg class="gw-icon gw-icon--sm" lucideIcon="git-merge"></svg
+                    ><span class="gw-menu__label">Merge PR</span>
+                  </button>
+                }
+                <button
                   type="button"
                   class="gw-menu__item"
                   role="menuitem"
@@ -261,8 +253,12 @@
         >
           {{ pull.title }}
         </button>
-        @if (pull.state === 'open' && pull.draft) {
+        @if (next) {
+          <p class="gw-text-caption gw-fg-muted">Doesn’t have the latest changes yet.</p>
+        } @else if (pull.state === 'open' && pull.draft) {
           <p class="gw-text-caption gw-fg-muted">Mark as ready on GitHub before merging.</p>
+        } @else if (pull.state === 'open' && waits) {
+          <p class="gw-text-caption gw-fg-muted">Can’t be merged yet: {{ waits }}.</p>
         }
       </div>
     }

@@ -37,14 +37,18 @@ import { folderIcon } from './folders';
 import { Questions } from './questions';
 import { Transcript } from './transcript';
 import { GraiConsole } from './grai-console';
+import { ApprovalRequestCard } from './approval-request';
 import { Formatted } from './formatted';
 import { AgentMark, Loading, RunState, SourceMark, agentName } from './parts';
 import { ProjectPicker, UNDECIDED } from './project-picker';
 import { RunDetails, type RunRepository } from './run-details';
 import { RunRepos, placement, repositoriesOf, type SaveRepos } from './run-repos';
 import { RemedyButton } from './remedy';
-import { DiffStats, ReviewActions, RunDialogs, revisionsOf, type ReviewStep } from './run-review';
-import { RunReviews, type Environment } from './run-reviews';
+import { nextStep } from './next-step';
+import { ReviewActions } from './review-actions';
+import { DiffStats, RunDialogs, revisionsOf, type ReviewStep } from './run-review';
+import { RunCheck } from './run-check';
+import { RunReviews } from './run-reviews';
 import {
   active,
   briefOf,
@@ -55,9 +59,11 @@ import {
   splitTitle,
   wide,
   workBranch,
+  workTitle,
   type ChangedFile,
 } from './run-view';
 import { TaskPicker } from './task-picker';
+import { testEnd, testOf } from './test-state';
 import { WorkspaceUpgrade } from './upgrade';
 import { answering, sharesOf } from './usage/usage';
 import { RunUsage } from './usage/run-usage';
@@ -67,6 +73,8 @@ import { Chats } from './work/chats';
 import { ProjectForm } from './work/project-form';
 import { ProjectPage } from './work/project-page';
 import { RecentWork } from './work/recent-work';
+import { WaitingRows } from './work/waiting-rows';
+import { waitingOf } from './work/work';
 import {
   blank,
   navigation,
@@ -103,6 +111,15 @@ const MODEL_TTL_MS = 60 * 60_000;
 const MODEL_REFRESH_AFTER_MS = MODEL_TTL_MS - 5 * 60_000;
 /** What a plan has left is asked for again after this time, when the person comes back to it. */
 const USAGE_TTL_MS = 10 * 60_000;
+/** How a request in GRAI ended, by its state in the core. */
+const outcomes: Readonly<Record<string, string>> = {
+  running: 'Approved in GRAI.',
+  completed: 'Approved in GRAI.',
+  failed: 'Approved in GRAI.',
+  rejected: 'Declined in GRAI.',
+  cancelled: 'GRAI withdrew the request.',
+  expired: 'The request expired.',
+};
 
 function modelAge(app: Agent) {
   const now = Date.now();
@@ -145,13 +162,14 @@ const THREADS = 12;
 const RECENT = 6;
 /** The search is the one window that says nothing about an error, and the one that its own shortcut closes. */
 const SEARCH = 'Search workspace';
+/** The permission modes, each with what it lets the agent do. */
 const permissions = [
-  ['manual', 'Manual'],
-  ['auto', 'Auto'],
-  ['bypass', 'Bypass'],
+  ['manual', 'Manual', 'You approve every edit. No commands.'],
+  ['auto', 'Auto', 'Edits apply at once. No commands.'],
+  ['bypass', 'Bypass', 'Edits and shell commands run without asking.'],
 ] as const;
 /** The menu moves its check on its own. New rows put it back where the setting is. */
-const modeRows = () => permissions.map(([id, label]) => ({ id, label, key: Symbol(id) }));
+const modeRows = () => permissions.map(([id, label, hint]) => ({ id, label, hint, key: Symbol(id) }));
 
 /** The repositories of an unsent run, as the person set them for a project. */
 interface Setup {
@@ -173,6 +191,7 @@ interface Setup {
     GwModelPicker,
     GwToasts,
     GraiConsole,
+    ApprovalRequestCard,
     Loading,
     ProjectForm,
     ProjectPage,
@@ -180,6 +199,7 @@ interface Setup {
     Questions,
     RemedyButton,
     ReviewActions,
+    RunCheck,
     RunDetails,
     RunDialogs,
     RunRepos,
@@ -198,6 +218,7 @@ interface Setup {
     FolderTrustDialog,
     Chats,
     RecentWork,
+    WaitingRows,
     FormsModule,
     NgTemplateOutlet,
     GwSidebarToggle,
@@ -302,6 +323,8 @@ export class Workspace {
   usageOf = '';
   /** When the usage page, or the account of a run, last asked what is left. */
   private readonly usageAsked = new Map<string, number>();
+  /** What has to be fixed in a new chat, while the person decides about an unsent one. */
+  private repair = '';
   /** The window for a project, while it is open. A new project comes without one. */
   editing?: { readonly project?: Project };
   selections: Selection[] = [];
@@ -320,6 +343,7 @@ export class Workspace {
   private browserAsked = false;
   /** A project created from a picker is chosen there. */
   private picker: '' | 'workspace' | 'repo' = '';
+  private readonly waitingOnce = remembered<readonly Run[]>();
   private readonly ticketRunsOnce = remembered<Run[]>();
   private readonly linkedChatsOnce = remembered<Run[]>();
   private readonly repositoriesOnce = remembered<readonly RunRepository[]>();
@@ -335,6 +359,10 @@ export class Workspace {
   private readonly origins = new Map<string, string>();
   /** The tab whose message box takes the focus: a new run, or a run that has just started. */
   private arriving = '';
+  /** The run whose question gets the focus as soon as it is on screen. */
+  private toAnswer = '';
+  /** The request on the page of GRAI: the run that waits for it, and what that one is called here. */
+  requested?: { readonly run: Run; readonly request: string; readonly name: string; seen?: number };
   private failedWrites = new Set<string>();
   private dirtyDrafts = new Map<string, number>();
   private drafts = new Map<string, Draft>();
@@ -464,6 +492,9 @@ export class Workspace {
     // An older answer that comes late would bring back what has changed since.
     if (load < this.loaded) return;
     this.loaded = load;
+    this.holdWaiting();
+    this.holdSteps();
+    this.reportTests(state);
     this.state = state;
     if (includeModels && this.state.cachedModels) {
       const { cachedModels, ...workspace } = this.state;
@@ -481,6 +512,15 @@ export class Workspace {
     this.matchRun();
     if (this.page) this.entitle();
     this.change.markForCheck();
+  }
+  /** A test goes on while the person is on another page, where its card does not show how it ended. */
+  private reportTests({ runs }: Snapshot) {
+    for (const run of runs) {
+      const { id, test } = run;
+      if (!test || test.state === 'running' || id === this.run?.id) continue;
+      if (this.state?.runs.find((r) => r.id === id)?.test?.state !== 'running') continue;
+      this.toasts.report(testEnd(test), workTitle(run), test.state === 'passed' ? 'success' : 'warning');
+    }
   }
   private scanAgain = false;
   private discovery?: Promise<void>;
@@ -1274,18 +1314,10 @@ export class Workspace {
   get list() {
     return [...(this.state?.runs ?? [])].sort((a, b) => b.updated.localeCompare(a.updated));
   }
-  /** The tasks that wait for the person. Each is there once and leads to its latest run that asks. */
+  /** What cannot go on without the person. Home, its place in the menu and the bell show the same list. */
   get waiting() {
-    const runs = new Map<string, Run>();
-    for (const run of this.list) {
-      const { ticket } = run;
-      // A ticket out of reach has no page. One that is only not in the lists yet has.
-      if (ticket && run.status === 'Needs you' && !runs.has(ticket) && this.tickets.allows(ticket)) runs.set(ticket, run);
-    }
-    return Array.from(runs.values(), (run) => {
-      const { key, title } = this.known(run.ticket) ?? splitTitle(run.title);
-      return { path: runPath(run), title: [key, title].filter(Boolean).join(' · ') };
-    });
+    const runs = this.state?.runs;
+    return this.waitingOnce([runs], () => waitingOf(runs ?? []));
   }
   /** Whose workspace this is. Without a connected ticket system nobody has a name yet. */
   get person() {
@@ -1453,6 +1485,7 @@ export class Workspace {
       if (this.run) this.lastRun = new Map(this.lastRun).set(this.id, this.run.id);
       this.panel = !!this.run && wide();
     } else this.redirect();
+    this.requested = this.page === 'grai' ? this.waitingFor(decode(tab)) : undefined;
     this.thread = this.run && this.threads.get(this.run.id);
     this.showSubagents();
     this.threadFailed = '';
@@ -1466,15 +1499,15 @@ export class Workspace {
     this.useDraft(this.run?.id ?? (this.tab === 'new' ? TASK + this.id : 'launch'));
     this.followTicket();
     if (this.page === 'task' || this.run) this.remember(this.page === 'task' ? TASK + this.id : this.id);
-    if (this.run) {
-      this.toEnd();
-      void this.poll();
-    }
+    if (this.run) this.toEnd();
+    if (this.run || this.requested) void this.poll();
     this.renewUsage(this.page !== last.page);
     this.entitle();
     if (this.page === 'new' || (this.arriving && [this.tab, this.id].includes(this.arriving))) this.focus();
     else if (last.path && (this.page !== last.page || this.id !== before)) this.land(this.page === last.page);
     this.arriving = '';
+    if (this.toAnswer !== this.run?.id) this.toAnswer = '';
+    this.toQuestion();
     document.querySelector('main')?.scrollTo?.(0, 0);
     if (this.page === 'settings') this.showTab();
   }
@@ -1484,10 +1517,48 @@ export class Workspace {
     let path = this.path;
     if (this.page === 'project' ? !this.project : this.page === 'chat' ? !this.run : !titles[this.page]) path = 'home';
     else if (['settings', 'usage'].includes(this.page) && !sections.includes(path)) path = this.page;
+    // The desktop shows GRAI only on these two pages.
+    else if (this.page === 'grai' && !/^grai(\/request\/[\w-]{1,64})?$/.test(path)) path = this.page;
     if (path === this.path) return;
     this.path = path;
     [this.page, this.id = ''] = path.split('/');
     history.replaceState(history.state, '', '#' + path);
+  }
+  /** The run that waits for a request. Nothing waits for one that is decided or made up. */
+  private waitingFor(request: string) {
+    const run = this.state?.runs.find(
+      (r) => r.waits?.request && [r.waits.request.id, this.threads.get(r.id)?.request?.id].includes(request),
+    );
+    if (!run) return undefined;
+    const name = run.ticket ? this.known(run.ticket)?.key || splitTitle(run.title).key || 'Task' : run.title;
+    return { run, request, name };
+  }
+  /** What the page of GRAI shows. Without a run that waits for the request, that is the list of approvals. */
+  get graiTarget() {
+    if (this.page !== 'grai' || this.id !== 'request') return '';
+    const { run, request } = this.requested ?? {};
+    return (run?.id ?? '') + '/' + (request ?? '');
+  }
+  /** The page of a request is done as soon as the core reports how it ended. The conversation shows what follows. */
+  private async leaveRequest() {
+    const { requested } = this;
+    const run = requested && this.state?.runs.find((r) => r.id === requested.run.id);
+    if (!run || run.revision === requested.seen) return;
+    const t = await request<Thread>('run.items', { id: run.id });
+    this.keepThread(t);
+    if (requested !== this.requested) return;
+    requested.seen = run.revision;
+    const state = t.decisions?.[requested.request];
+    // GRAI still holds a request that its run has left behind.
+    if (!state || state === 'left') return;
+    this.announcer.announce(`${outcomes[state] ?? 'The request no longer waits.'} Back in ${requested.name}.`);
+    location.replace('#' + runPath(run));
+  }
+  /** The link in the title bar that leads back. */
+  get back(): readonly [path: string, name: string] {
+    if (this.requested) return [runPath(this.requested.run), this.requested.name];
+    const name = this.page === 'task' ? 'Tasks' : this.run ? 'Chats' : 'Home';
+    return [name.toLowerCase(), name];
   }
   /** Shows the latest messages of a run. */
   toEnd() {
@@ -1497,6 +1568,9 @@ export class Workspace {
     const thread = document.getElementById('thread');
     if (!thread || !this.run) return;
     thread.scrollTop = thread.scrollHeight;
+    // A question that the person has come to answer shows from its start.
+    const { activeElement } = document;
+    if (activeElement?.matches('#agent-question, #agent-request')) activeElement.scrollIntoView?.({ block: 'nearest' });
     this.end = thread.scrollTop;
   }
   /** Whether the person reads the latest messages, also when more has appeared below them since. */
@@ -1545,15 +1619,21 @@ export class Workspace {
     void this.loadBranches();
     this.change.markForCheck();
   }
+  /** The unsent message of a run, of a new run on a task or of a new chat, wherever the person is. */
+  private draftOf(id: string) {
+    const known = this.drafts.get(id);
+    if (known) return known;
+    const task = id.startsWith(TASK) ? id.slice(TASK.length) : '';
+    const saved = this.state?.drafts[id];
+    if (task && saved && saved.project !== UNDECIDED) this.chosen.add(id);
+    const draft = id === 'launch' ? this.launch(saved) : (saved ?? (task ? this.prepared(task) : blank()));
+    this.drafts.set(id, draft);
+    return draft;
+  }
   useDraft(id: string) {
     this.draftID = id;
-    const task = id.startsWith(TASK) ? id.slice(TASK.length) : '';
-    const saved = this.drafts.get(id) ?? this.state?.drafts[id];
-    if (task && saved && !this.drafts.has(id) && saved.project !== UNDECIDED) this.chosen.add(id);
-    if (id === 'launch') this.draft = this.drafts.get(id) ?? this.launch(saved);
-    else this.draft = saved ?? (task ? this.prepared(task) : blank());
+    this.draft = this.draftOf(id);
     this.matchRun();
-    this.drafts.set(id, this.draft);
     this.files = this.attachments.get(id) ?? [];
     this.attachments.set(id, this.files);
     this.branchEpoch++;
@@ -1630,6 +1710,59 @@ export class Workspace {
     });
     this.change.markForCheck();
   }
+  /** Leads to the question of a run, also when its page is open already. The link opens any other page. */
+  answerTo(run: Run) {
+    this.toAnswer = run.id;
+    if (location.hash === '#' + runPath(run)) this.route();
+  }
+  /** The question gets the focus once its conversation is there, unless the person has gone on to something else. */
+  private toQuestion() {
+    const { run, thread } = this;
+    if (!run || this.toAnswer !== run.id) return;
+    // The conversation kept from the last visit can be from before the question.
+    if (run.waits && thread?.run.waits?.since !== run.waits.since) return;
+    this.toAnswer = '';
+    // On a narrow window the browser covers the conversation.
+    if (!wide()) this.browsing.delete(run.id);
+    afterNextRender(
+      () => {
+        if (document.activeElement?.closest('main *')) return;
+        document.getElementById('agent-question')?.focus({ preventScroll: true });
+        this.showEnd();
+      },
+      { injector: this.injector },
+    );
+    this.change.markForCheck();
+  }
+  /** The row with the focus can move or go away with the next list. The keyboard goes on close by. */
+  private holdWaiting() {
+    const link = document.activeElement?.closest<HTMLElement>('.studio-waiting a');
+    if (!link) return;
+    afterNextRender(
+      () => {
+        if (document.activeElement !== document.body) return;
+        const next = link.isConnected ? link : document.querySelector<HTMLElement>('dialog[open] [autofocus]');
+        (next ?? document.getElementById('prompt'))?.focus({ preventScroll: true });
+      },
+      { injector: this.injector },
+    );
+  }
+  private stepsHeld = false;
+  /** While the agent tests, it can need the person. What it asks then takes the place of the steps and of their focus. */
+  private holdSteps() {
+    if (!document.activeElement?.closest('#review-actions')) return;
+    this.stepsHeld = true;
+    afterNextRender(() => this.goOn(), { injector: this.injector });
+  }
+  /** The keyboard goes on with what is there now. The card of a request loads a moment later, and calls again. */
+  goOn() {
+    if (!this.stepsHeld) return;
+    const next = document.querySelector<HTMLElement>('#agent-question, #agent-request, #review-actions .gw-btn');
+    if (!next && this.approval) return;
+    this.stepsHeld = false;
+    if (document.activeElement !== document.body) return;
+    (next ?? document.getElementById('prompt'))?.focus({ preventScroll: true });
+  }
   /** The tabs scroll sideways in a narrow window. */
   private showTab() {
     const tab = '.studio-settings [aria-selected=true]';
@@ -1660,7 +1793,7 @@ export class Workspace {
   private async read() {
     const { id } = this.run ?? {};
     // The state on screen. Another action can have read a newer one already.
-    const { status: before, agent: worker } = (this.thread?.run.id === id && this.thread?.run) || { status: '', agent: '' };
+    const { status: before, agent: worker, test } = (this.thread?.run.id === id && this.thread?.run) || { status: '', agent: '' };
     try {
       await this.reload();
       if (this.unread && this.error === this.unread) this.error = '';
@@ -1676,23 +1809,28 @@ export class Workspace {
           this.keepThread(t);
           if (id === this.run?.id) {
             const end = !this.thread || this.atEnd;
+            this.holdSteps();
             this.thread = t;
             this.showSubagents();
             this.threadFailed = '';
             if (end) this.toEnd();
           }
         }
+        this.toQuestion();
         // Each part of an answer raises the revision, so both wait for the end of the turn.
         const over = run.status !== 'Running';
-        const review = over && run.checkouts?.length ? this.reviews.load(run) : undefined;
+        // A test changes nothing, so its work can be read as well. Once is enough.
+        const readable = over || (run.test?.state === 'running' && !this.reviews.ready(run));
+        const review = readable && run.checkouts?.length ? this.reviews.load(run) : undefined;
         if (review) {
           void review.then((fresh) => {
             if (fresh && id === this.run?.id) this.follow();
           });
           void this.reviews.readPulls(run);
         }
-        if (over && before === 'Running') void this.tell(run, review);
+        if (over && before === 'Running') void this.tell(run, review, test?.state === 'running');
       }
+      await this.leaveRequest();
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Unavailable. Try again.';
       if (id && id === this.run?.id && !this.thread) this.threadFailed = message;
@@ -1702,12 +1840,14 @@ export class Workspace {
     }
   }
   /** What a person hears who does not see that the agent has stopped working. */
-  private async tell(run: Run, review?: Promise<unknown>) {
+  private async tell(run: Run, review?: Promise<unknown>, tested = false) {
     await review;
     if (run.id !== this.run?.id) return;
+    if (tested && run.test && run.test.state !== 'running') return this.announcer.announce(testEnd(run.test) + '.');
     const done = finished(run);
     const changed = done && this.reviews.repos(run).some((r) => r.files.length);
-    const news = run.status === 'Needs you' ? 'needs your answer.' : done ? 'has finished.' : 'has stopped.';
+    const asks = run.waits?.request && !run.waits.question ? 'needs your decision in GRAI.' : 'needs your answer.';
+    const news = run.status === 'Needs you' ? asks : done ? 'has finished.' : 'has stopped.';
     this.announcer.announce(`${agentName(run.agent)} ${news}${changed ? ' Changes are ready for review.' : ''}`);
   }
   private keepThread(t: Thread) {
@@ -1723,6 +1863,7 @@ export class Workspace {
   }
   title() {
     if (this.page === 'task') return this.taskKey || 'Task';
+    if (this.requested) return 'Review request';
     return this.run?.title ?? this.project?.name ?? titles[this.page] ?? '';
   }
   private entitle() {
@@ -1734,7 +1875,7 @@ export class Workspace {
   }
   open(name: string) {
     // The button of a menu gets the focus back first, so that the window can return it there.
-    this.menus.close(!!this.menus.current?.panel.contains(document.activeElement));
+    this.menus.close(this.menus.holds(document.activeElement));
     // The window shows what goes wrong in it, and nothing from before.
     if (name !== SEARCH) this.error = '';
     this.dialog = name;
@@ -1750,6 +1891,7 @@ export class Workspace {
     if (this.dialog && this.dialog !== SEARCH) this.error = '';
     this.sheet()?.nativeElement.close();
     this.dialog = '';
+    this.repair = '';
     this.editing = undefined;
     this.successor = undefined;
   }
@@ -1759,7 +1901,7 @@ export class Workspace {
   }
   get dialogTitle() {
     if (this.dialog === 'Account') return this.person.name;
-    if (this.dialog === 'New chat') return `Start a new chat in ${this.project?.name}?`;
+    if (this.dialog === 'New chat') return `Start a new chat${this.project ? ' in ' + this.project.name : ''}?`;
     if (this.dialog === 'Disconnect app') return `Disconnect ${this.leaving?.name}?`;
     return this.dialog;
   }
@@ -1993,8 +2135,8 @@ export class Workspace {
       return issue && repos.length ? workBranch(issue, repos) : '';
     });
   }
-  manageRepos() {
-    this.repos()?.open();
+  manageRepos(wanted: readonly string[] = []) {
+    this.repos()?.open(undefined, wanted);
   }
   /** Projects whose task sources match the ticket of the unsent run. */
   get matchingProjects() {
@@ -2040,8 +2182,42 @@ export class Workspace {
       this.change.markForCheck();
     });
   }
+  /**
+   * Merged work stays as it is, so what a check of Production has found is the first request of a new run on the
+   * task, or of a new chat with the settings of this one. It stays a draft that the person reads and sends. An unsent
+   * chat gives way when they agree.
+   */
+  startOver(request: string, replace = false) {
+    const { run } = this;
+    if (!run) return;
+    const id = run.ticket ? TASK + run.ticket : 'launch';
+    const draft = this.draftOf(id);
+    // An earlier press has brought it there already.
+    const there = draft.text.includes(request);
+    if (run.ticket) draft.text += there ? '' : (draft.text ? '\n' : '') + request;
+    else if (!there) {
+      if (!replace && (draft.text || this.attachments.get(id)?.length)) {
+        this.open('New chat');
+        this.repair = request;
+        return;
+      }
+      const { mode, project } = run;
+      const { agent, model, effort, fast = false, ultra = false } = run.next ?? run;
+      const known = this.state?.projects.some((p) => p.id === project);
+      const how = { agent, mode, model, effort, fast, ultra };
+      Object.assign(draft, { ticket: '', project: known ? project : '', ...how, text: request });
+      this.attachments.delete(id);
+      this.setups.delete(id);
+      this.chosen.add(id);
+    }
+    this.save(id, draft);
+    if (!run.ticket) return this.go('new');
+    this.arriving = 'new';
+    this.openTab('new');
+  }
   /** On the page of a project the chat works there. An unsent chat from elsewhere gives way when the person agrees. */
   newChat(replace = false) {
+    if (replace && this.repair) return this.startOver(this.repair, true);
     const { project, draft } = this;
     if (project) {
       if (draft.project !== project.id || draft.ticket) {
@@ -2253,7 +2429,7 @@ export class Workspace {
       this.focus();
       return;
     }
-    if (r?.status === 'Needs you') {
+    if (this.answering) {
       const question = this.question;
       if (!question || this.files.length) {
         document.querySelector<HTMLElement>('#questions button, #questions input')?.focus();
@@ -2266,7 +2442,7 @@ export class Workspace {
       }
       return;
     }
-    if (r?.status === 'Running' && this.files.length) {
+    if (this.queues && this.files.length) {
       this.error = 'Wait for this turn to finish before sending files.';
       return;
     }
@@ -2352,7 +2528,7 @@ export class Workspace {
       ticket: d.ticket,
       text: d.text,
       files: this.files.map((f) => f.id),
-      ...(r ? { queue: r.status === 'Running' } : {}),
+      ...(r ? { queue: this.queues } : {}),
       checkouts: r
         ? []
         : this.selectedRows.map(({ id, base, direct, repo }) => ({
@@ -2401,14 +2577,26 @@ export class Workspace {
       this.go(runPath(run));
     });
   }
+  /** Stopping a test loses nothing, so only the system window for other work asks before it. */
   stop() {
-    const run = this.run;
+    const { run } = this;
     if (!run) return;
     void this.attempt(async () => {
-      await request('run.stop', { id: run.id, revision: run.revision });
+      if (run.test?.state === 'running') await this.reviews.stopTest(run);
+      else await request('run.stop', { id: run.id, revision: run.revision });
       await this.poll();
     });
   }
+  /**
+   * Whether the agent of this conversation can work now. Otherwise the keyboard goes to what its AI app lacks. The
+   * message box knows nothing about it when the next message goes to another agent, so the core answers then.
+   */
+  readonly canWork = () => {
+    if (this.app || this.run?.agent !== this.draft.agent) return true;
+    document.querySelector<HTMLElement>('#app-needed :is(a, button), #prompt')?.focus();
+    return false;
+  };
+  readonly refresh = () => this.poll();
   /** Answers belong to the questions on screen, so the core refuses them once the run has moved on. */
   async answer(answers: Record<string, string>) {
     const run = this.thread?.run;
@@ -2428,10 +2616,51 @@ export class Workspace {
   get questions() {
     return (this.run?.status === 'Needs you' && this.thread?.questions) || [];
   }
+  /** What waits for the person in GRAI. A question of the agent comes first. */
+  get approval() {
+    return (this.run?.status === 'Needs you' && !this.questions.length && this.thread?.request) || undefined;
+  }
   /** The question that the message box can answer. A decision or several questions need their own card. */
   get question() {
-    const [question, ...more] = this.questions;
+    const [question, ...more] = this.answering ? this.questions : [];
     return question && !more.length && !question.id.startsWith('consent-') ? question : undefined;
+  }
+  /**
+   * The agent waits for an answer. It has finished when GateRook asks what to do about an expired request, so any
+   * other text goes on with the conversation.
+   */
+  private get answering() {
+    return this.run?.status === 'Needs you' && !this.queues && !this.questions[0]?.id.startsWith('again-');
+  }
+  /** A message waits for the agent, which works or waits for a decision in GRAI. */
+  get queues() {
+    const { status, waits } = this.run ?? {};
+    return status === 'Running' || (status === 'Needs you' && !!waits?.request && !waits.question);
+  }
+  /** The conversation has a main button of its own, so Send is not another one. */
+  get leads() {
+    const [question, ...more] = this.questions;
+    return !!this.approval || more.length > 0 || !!question?.id.startsWith('consent-') || this.goesOn;
+  }
+  /** The work of the run on screen has a next step here. */
+  private get goesOn() {
+    if (!this.run || !this.reviewable) return false;
+    if (testOf(this.run, this.thread, this.reviews)?.state === 'failed') return true;
+    const { stage } = nextStep(this.run, this.reviews);
+    return stage === 'merged' ? !!this.closing : stage !== 'none';
+  }
+  /** The agent tests the finished work, or repairs what the test has found. */
+  get testing() {
+    const { test } = this.run ?? {};
+    return test?.state === 'running' || !!test?.fixing;
+  }
+  /** What the ticket of the run on screen asks for. */
+  get criteria() {
+    return this.page === 'task' ? this.taskPage()?.brief().criteria : undefined;
+  }
+  /** What finishes the ticket of the run on screen. */
+  get closing() {
+    return this.page === 'task' ? this.taskPage()?.closing() : undefined;
   }
   /** The page has a message box in sight. An error shows above it instead of moving the page. */
   get composing() {
@@ -2445,9 +2674,8 @@ export class Workspace {
     return !this.run && !!this.draft.ticket;
   }
   get sendLabel() {
-    const status = this.run?.status;
-    if (status === 'Running') return 'Queue message';
-    if (status === 'Needs you') return this.question ? 'Send answer' : 'Go to the question';
+    if (this.queues) return 'Queue message';
+    if (this.answering) return this.question ? 'Send answer' : 'Go to the question';
     if (this.run) return 'Send message';
     if (this.draft.project === UNDECIDED) return 'Choose project';
     if (this.draft.ticket) return 'Start agent';
@@ -2491,11 +2719,18 @@ export class Workspace {
   get changed() {
     return this.reviews.repos(this.run).length > 0;
   }
+  /** The agent has finished, and its work can go on. A run on a ticket can be checked without changes too. */
+  get reviewable() {
+    const { run, reviews } = this;
+    return (
+      !!run && finished(run) && (this.changed || reviews.unread(run).length > 0 || (!!run.ticket && reviews.ready(run)))
+    );
+  }
   get changedFiles() {
     const repos = this.reviews.repos(this.run);
     return this.changedFilesOnce([repos], () => repos.flatMap((r) => r.files));
   }
-  /** What a review or a guide is about: the task and the exact revisions. */
+  /** What a review is about: the task and the exact revisions. */
   private get subject() {
     const name = this.page === 'task' ? this.taskKey || 'this task' : 'this chat';
     const revisions = revisionsOf(this.reviews.repos(this.run));
@@ -2505,15 +2740,6 @@ export class Workspace {
     this.append(
       `Review ${this.subject} against the acceptance criteria. Start with the highest-risk change, ` +
         'cite files and lines, and flag missing tests. Keep the review read-only.',
-    );
-  }
-  askGuide(env: Environment) {
-    this.append(
-      env === 'Dev'
-        ? `Write a Dev test guide for ${this.subject}. Check the acceptance criteria. ` +
-            'Include prerequisites, steps and expected results. Do not deploy or change data.'
-        : `Write a read-only production verification guide for ${this.subject}. Watch service health after ` +
-            'rollout. Include prerequisites, steps and expected results. Do not deploy or change data.',
     );
   }
   /** The text of a new pull request: the task and the last answer of the agent. */

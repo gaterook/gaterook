@@ -316,7 +316,7 @@ func (s *Service) nextSite(ctx context.Context, since int64) (any, error) {
 
 // siteTurn returns the access that a live turn has now. The caller holds s.mu.
 func (s *Service) siteTurn(job, ctx context.Context, own *run, t *turn) (*siteGrant, error) {
-	st, r := s.live(job, own, t)
+	st, _, r := s.live(job, own, t)
 	if r == nil || ctx.Err() != nil {
 		return nil, siteEnded
 	}

@@ -521,10 +521,12 @@ describe('Workspace', () => {
   const pickerCursor: Agent = {
     ...claude, id: 'cursor', name: 'Cursor', runner: 'Cursor Agent CLI', models: [], efforts: [], modelEfforts: {},
   };
+  /** Enough releases of one family that the others come with a search. */
+  const releases = (family: string) => Array.from({ length: 12 }, (_, index) => `${family}${index + 1}[]`);
   function cachedCursor(modelsCheckedAt = Date.now()): Agent {
     return {
       id: 'cursor', name: 'Cursor', installed: false, ready: false, canSignIn: false, modelsCheckedAt,
-      models: ['composer-2[]', 'composer-3[]'], modelEfforts: { 'composer-2[]': ['high'] },
+      models: ['composer-2[]', 'composer-3[]', ...releases('kimi-k')], modelEfforts: { 'composer-2[]': ['high'] },
     };
   }
   it('searches and saves a cached model before verification, and only sends once the live account is ready', async () => {
@@ -548,14 +550,15 @@ describe('Workspace', () => {
     root.draft.text = 'Read the parser';
     const click = (selector: string) => { host.querySelector<HTMLElement>(selector)!.click(); fixture.detectChanges(); };
     click('#studio-model-picker');
-    click('[data-other-models]');
-    const field = host.querySelector<HTMLInputElement>('[aria-label="Search other models"]')!;
+    click('[aria-controls="studio-model-picker-more"]');
+    const field = host.querySelector<HTMLInputElement>('[aria-label="Search models by name or ID"]')!;
     field.value = 'composer 2';
     field.dispatchEvent(new Event('input', { bubbles: true }));
     fixture.detectChanges();
     click('[data-value="composer-2[]"]');
     expect(root.draft.model).toBe('composer-2[]');
     click('#studio-model-picker');
+    click('[aria-controls="studio-model-picker-effort"]');
     click('#studio-model-picker-effort [data-value="high"]');
     expect(root.draft).toMatchObject({ agent: 'cursor', model: 'composer-2[]', effort: 'high' });
     await root.send();
@@ -582,9 +585,9 @@ describe('Workspace', () => {
     const trigger = host.querySelector<HTMLButtonElement>('#studio-model-picker')!;
     trigger.click();
     fixture.detectChanges();
-    host.querySelector<HTMLElement>('[data-other-models]')!.click();
+    host.querySelector<HTMLElement>('[aria-controls="studio-model-picker-more"]')!.click();
     fixture.detectChanges();
-    const field = host.querySelector<HTMLInputElement>('[aria-label="Search other models"]')!;
+    const field = host.querySelector<HTMLInputElement>('[aria-label="Search models by name or ID"]')!;
     field.value = 'composer';
     field.dispatchEvent(new Event('input', { bubbles: true }));
     fixture.detectChanges();
@@ -667,7 +670,7 @@ describe('Workspace', () => {
     window.workspace!['agent.effort'] = remember;
     const { root, host, fixture } = await composerWith([{
       ...pickerCursor,
-      models: ['default[]', 'grok-4.6[]', fast, slow, 'composer-3[]'],
+      models: ['default[]', ...releases('grok-3.'), fast, slow, 'composer-3[]'],
       modelLabels: { [slow]: 'Super Grok', [fast]: 'Super Grok' },
       modelEfforts: { [slow]: ['medium', 'high'], [fast]: ['medium', 'high'] },
     }]);
@@ -678,25 +681,28 @@ describe('Workspace', () => {
       fixture.detectChanges();
     };
     const trigger = '#studio-model-picker';
-    const rows = () => [...host.querySelectorAll<HTMLElement>('#studio-model-picker-menu .studio-model-list [role="option"]')];
+    const fastMode = '#studio-model-picker-menu [role="menuitemcheckbox"]';
+    const list = (selector: string) => [...host.querySelectorAll<HTMLElement>(`#studio-model-picker-${selector}`)];
+    const rows = () => list('models [role="menuitemradio"]');
+    const others = () => list('found [role="option"]');
     root.append('Review the parser');
     click(trigger);
     expect(rows().map(row => row.dataset['value'])).toEqual(['', slow, 'composer-3[]']);
     expect(rows()[1].querySelector('.gw-menu__label')?.textContent).toBe('Super Grok');
-    click('[data-other-models]');
-    expect(rows().map(row => row.dataset['value'])).toEqual(['', slow, 'composer-3[]', 'default[]', 'grok-4.6[]']);
-    expect(rows().find(row => row.dataset['value'] === 'default[]')?.textContent).toContain('Auto');
-    const search = host.querySelector<HTMLInputElement>('[aria-label="Search other models"]')!;
+    click('[aria-controls="studio-model-picker-more"]');
+    expect(others().map(row => row.dataset['value'])).toEqual(['default[]', ...releases('grok-3.')]);
+    expect(others()[0].textContent).toContain('Auto');
+    const search = host.querySelector<HTMLInputElement>('[aria-label="Search models by name or ID"]')!;
     search.value = 'super fast';
     search.dispatchEvent(new Event('input', { bubbles: true }));
     fixture.detectChanges();
-    expect(rows().map(row => row.dataset['value'])).toEqual(['', slow, 'composer-3[]', fast]);
+    expect(others().map(row => row.dataset['value'])).toEqual([fast]);
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     fixture.detectChanges();
     expect(root.draft.model).toBe(fast);
     click(trigger);
-    const levels = [...host.querySelectorAll<HTMLElement>('#studio-model-picker-effort [role="option"]')];
-    expect(levels.map(row => row.dataset['value'])).toEqual(['', 'medium', 'high']);
+    click('[aria-controls="studio-model-picker-effort"]');
+    expect(list('effort [role="menuitemradio"]').map(row => row.dataset['value'])).toEqual(['', 'medium', 'high']);
     click('#studio-model-picker-effort [data-value="high"]');
     expect(root.draft).toMatchObject({ agent: 'cursor', model: fast, effort: 'high', text: 'Review the parser' });
     expect(host.querySelector(trigger)?.textContent).toContain('Super Grok · High · Fast');
@@ -704,9 +710,9 @@ describe('Workspace', () => {
     expect(remember).toHaveBeenCalledExactlyOnceWith({ id: 'cursor', effort: 'high' });
     expect(send).not.toHaveBeenCalled();
     click(trigger);
-    click('#studio-model-picker-menu [role="switch"]');
+    click(fastMode);
     expect(root.draft).toMatchObject({ model: slow, effort: 'high' });
-    click('#studio-model-picker-menu [role="switch"]');
+    click(fastMode);
     await root.send();
     expect(scan).not.toHaveBeenCalled();
     expect(save).toHaveBeenLastCalledWith({
@@ -758,6 +764,7 @@ describe('Workspace', () => {
       expect(root.draft).toMatchObject({ model: 'opus', effort: 'high' });
       expect(save).not.toHaveBeenCalled();
       click(trigger);
+      click(`[aria-controls="studio-model-picker-effort"]`);
       click(`${trigger}-effort [data-value="max"]`);
       expect(root.draft).toMatchObject({ model: 'opus', effort: 'max' });
       expect(save).toHaveBeenCalledExactlyOnceWith({ id: app.id, effort: 'max' });
@@ -778,6 +785,7 @@ describe('Workspace', () => {
       const { root, host, fixture } = await composerWith([app]);
       const click = (selector: string) => { host.querySelector<HTMLElement>(selector)!.click(); fixture.detectChanges(); };
       click(trigger);
+      click(`[aria-controls="studio-model-picker-effort"]`);
       click(`${trigger}-effort [data-value=""]`);
       expect(save).toHaveBeenCalledExactlyOnceWith({ id: app.id, effort: '' });
       expect(root.draft).toMatchObject({ model: 'opus', effort: '' });
@@ -927,7 +935,7 @@ describe('Workspace', () => {
     });
     await root.scan();
     fixture.detectChanges();
-    expect(host.querySelector<HTMLElement>('#studio-model-picker-models [aria-selected="true"]')?.dataset['value'])
+    expect(host.querySelector<HTMLElement>('#studio-model-picker-models [aria-checked="true"]')?.dataset['value'])
       .toBe(current);
     await root.send();
     expect(send.mock.calls[0][0]).toMatchObject({ agent: 'cursor', model: current, effort: 'high' });
@@ -1242,54 +1250,6 @@ describe('Workspace', () => {
       fixture.detectChanges();
       expect(button().textContent).toContain('Local workspace');
     });
-    host.remove();
-  });
-  it('lists every task that waits once, and leads to the run that asks', async () => {
-    const issue = { id: 'b.1', source: 'jira', scope: 'PAY', key: 'PAY-311', title: 'Retry the webhooks', status: 'To do',
-      type: 'Task', phase: 'todo', revision: '1' };
-    window.workspace!['integration.status'] = async () => ({
-      value: [{ id: 'b', provider: 'jira', host: 'acme.atlassian.net', account: 'Alex Morgan', scopes: ['PAY'], checked: 'today',
-        pending: false }],
-    });
-    window.workspace!['issue.list'] = async () => ({ value: { issues: [issue], partial: false } });
-    const waiting = { ...blank(), title: 'PAY-311 · An older title', ticket: issue.id, linked: '', project: '', agent: 'codex',
-      status: 'Needs you', revision: 1, branch: '', base: '', repository: '', tokens: 0 } as unknown as Run;
-    snapshot.runs = [
-      { ...waiting, id: 'r1', updated: '2026-01-01T00:00:00Z' },
-      { ...waiting, id: 'r2', updated: '2026-01-03T00:00:00Z' },
-      { ...waiting, id: 'r3', updated: '2026-01-04T00:00:00Z', status: 'In review' },
-      { ...waiting, id: 'r4', updated: '2026-01-02T00:00:00Z', ticket: '', title: 'Webhooks fail at night' },
-      { ...waiting, id: 'r5', updated: '2026-01-05T00:00:00Z', ticket: 'x.2', title: 'OPS-9 · Out of reach' },
-      { ...waiting, id: 'r6', updated: '2025-01-05T00:00:00Z', ticket: 'b.2', title: 'PAY-9 · Not in the lists' },
-    ];
-    window.workspace!['run.items'] = async () => ({ value: { run: snapshot.runs[1], messages: [], questions: [], plan: null } });
-    const fixture = TestBed.createComponent(Workspace);
-    const root = fixture.componentInstance;
-    const host = fixture.nativeElement as HTMLElement;
-    document.body.append(host);
-    const links = () => Array.from(host.querySelectorAll<HTMLAnchorElement>('dialog[open] .studio-form a'));
-    await vi.waitFor(() => {
-      fixture.detectChanges();
-      expect(host.querySelector('.gw-nav__item .gw-counter')?.textContent?.trim()).toBe('2');
-    });
-    const tasks = () => host.querySelector('.gw-nav__item[href="#tasks"]')!.getAttribute('aria-label');
-    expect(tasks()).toBe('Tasks, 2 waiting');
-    host.querySelector<HTMLButtonElement>('[data-action="inbox"]')!.click();
-    fixture.detectChanges();
-    // A chat waits on its own page, and a ticket out of reach has no page.
-    expect(links().map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
-      ['PAY-311 · Retry the webhooks', '#task/b.1/r2'],
-      ['PAY-9 · Not in the lists', '#task/b.2/r6'],
-    ]);
-    links()[0].click();
-    expect(root.dialog).toBe('');
-    await vi.waitFor(() => expect(root.run?.id).toBe('r2'));
-    snapshot.runs = [];
-    await root.poll();
-    host.querySelector<HTMLButtonElement>('[data-action="inbox"]')!.click();
-    fixture.detectChanges();
-    expect(host.querySelector('dialog[open] .studio-form')?.textContent?.trim()).toBe('No tasks need you.');
-    expect(tasks()).toBe('Tasks');
     host.remove();
   });
   it('asks before it disconnects an app, and needs no other scan for it', async () => {

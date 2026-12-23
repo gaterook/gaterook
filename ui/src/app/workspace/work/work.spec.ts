@@ -10,7 +10,7 @@ import {
   scopesOf,
   sourcesOf,
 } from './sources';
-import { age, found, placeOf, placeOfRun, wordsOf, workOf } from './work';
+import { age, found, placeOf, placeOfRun, waitingOf, wordsOf, workOf } from './work';
 
 const project = (id: string, over: Partial<Project> = {}): Project => ({
   id,
@@ -180,6 +180,55 @@ describe('A list of work', () => {
     expect(shown([['b.PAY-1', 'one']])).toEqual(['one']);
     expect(shown([], 'Needs you')).toEqual(['one']);
     expect(shown([], 'Running')).toEqual([]);
+  });
+  it('has each ticket and chat that waits for the person once, the longest wait first', () => {
+    const waiting = (id: string, minute: number, over: Partial<Run> = {}) =>
+      run(id, {
+        status: 'Needs you',
+        updated: at(59 - minute),
+        waits: { since: at(minute) },
+        ...over,
+      });
+    const runs = [
+      waiting('chat', 9),
+      waiting('later', 8, { ticket: 'b.PAY-1' }),
+      waiting('first', 2, { ticket: 'b.PAY-1' }),
+      run('works', { status: 'Running' }),
+      waiting('lost', 1, { ticket: 'x.OPS-1' }),
+    ];
+    const ids = (list: readonly Run[]) => list.map((r) => r.id);
+    expect(ids(waitingOf(runs))).toEqual(['lost', 'first', 'chat']);
+    expect(ids(runs)).toEqual(['chat', 'later', 'first', 'works', 'lost']);
+    // GRAI declines a request on its own when its time is over, so that one cannot wait.
+    const held = (deadline?: string) => ({
+      since: at(20),
+      request: { id: 'q', connection: 'orders-dev', tool: 'sql_execute', deadline },
+    });
+    const requests = [
+      ...runs,
+      waiting('soon', 0, { waits: held(at(25)) }),
+      waiting('open', 0, { waits: held() }),
+      waiting('sooner', 0, { waits: held(at(24)) }),
+    ];
+    expect(ids(waitingOf(requests))).toEqual(['sooner', 'soon', 'lost', 'first', 'chat', 'open']);
+  });
+  it('leaves out what stands in the list above, unless another run is in work', () => {
+    const ask = (id: string, over: Partial<Run>) => run(id, { status: 'Needs you', ...over });
+    const [one, two] = [ask('one', { ticket: 'b.PAY-1' }), ask('two', { ticket: 'b.PAY-2' })];
+    const runs = [
+      one,
+      ask('again', { ticket: 'b.PAY-1' }),
+      two,
+      run('stopped', { ticket: 'b.PAY-2', status: 'Stopped' }),
+      run('works', { ticket: 'b.PAY-2', status: 'Running' }),
+      ask('lost', { ticket: 'x.OPS-1' }),
+    ];
+    const shown = (opened: [string, string][], status = 'All') =>
+      workOf(runs, new Map(opened), status, [one, two]).map((entry) => entry.run.id);
+    expect(shown([['b.PAY-2', 'two']])).toEqual(['works', 'lost']);
+    // The run that the person opened last stays the one of the row.
+    expect(shown([['b.PAY-2', 'stopped']])).toEqual(['stopped', 'lost']);
+    expect(shown([], 'Running')).toEqual(['works']);
   });
   it('says where the work belongs', () => {
     const projects = [

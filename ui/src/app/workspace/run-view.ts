@@ -3,9 +3,11 @@ import {
   type Branches,
   type Message,
   type Project,
+  type Requested,
   type Review,
   type Run,
   type Step,
+  type Tested,
 } from './model';
 import { UNDECIDED } from './project-picker';
 import type { Issue } from './tickets/tickets-store';
@@ -39,6 +41,12 @@ export interface RepoChanges {
   readonly into?: string;
   /** The repository left the run with this work. */
   readonly removed?: boolean;
+  /** GitHub has merged the pull request of the run with all of this work. */
+  readonly landed?: boolean;
+  /** An account can open pull requests of this repository on GitHub. */
+  readonly github?: boolean;
+  /** Merges have all of this work. */
+  readonly done?: boolean;
   readonly dirty: boolean;
   readonly digest: string;
   readonly truncated: boolean;
@@ -70,6 +78,8 @@ export function briefOf(text: string) {
 /** Where a run opens: a tab of its task, or a chat of its own. */
 export const runPath = (run: Pick<Run, 'id' | 'ticket'>) =>
   run.ticket ? 'task/' + encodeURIComponent(run.ticket) + '/' + run.id : 'chat/' + run.id;
+/** Where GRAI shows one request of a run. */
+export const requestPath = ({ id }: Pick<Requested, 'id'>) => 'grai/request/' + id;
 
 /** The core creates branches only under this name, and commits only on them. */
 const WORK = 'update/';
@@ -241,6 +251,9 @@ export function repoChanges(reviews: readonly Review[], folders: readonly string
       merged: row.merged,
       into: row.into,
       removed: row.removed,
+      landed: row.landed,
+      github: row.github,
+      done: row.done,
       dirty: row.dirty,
       digest: review.diff.digest,
       truncated: review.diff.truncated,
@@ -278,7 +291,8 @@ export function changedSince(before?: RepoChanges, now?: RepoChanges): ChangedFi
 
 /** One message in the conversation of a run. */
 export interface Entry {
-  readonly by: 'you' | 'agent' | 'failure';
+  /** A failure and a note come from GateRook itself. */
+  readonly by: 'you' | 'agent' | 'failure' | 'note';
   readonly agent: string;
   readonly text: string;
   readonly time?: string;
@@ -298,6 +312,18 @@ const verbs = { read: 'Read', changed: 'Changed', listed: 'Listed', used: 'Used'
 /** What a step did, and with which file or tool. */
 export const stepWords = ({ kind, name }: Step) =>
   [verbs[kind], kind === 'ran' ? name : name === '.' ? 'the project folder' : name.replace(/\/\.$/, '')] as const;
+
+/** What a test has found. A later test replaces the card, and the conversation keeps this. */
+function findings({ environment, checks }: Tested): Entry['activity'] {
+  const reported = checks.filter((c) => c.result);
+  if (!reported.length) return undefined;
+  const good = reported.filter((c) => c.result === 'passed').length;
+  const what = environment === 'Dev' ? 'Tested on Dev' : 'Checked Production';
+  return {
+    label: `${what} · ${good} of ${checks.length} checks passed`,
+    lines: reported.map((c) => `${c.title}: ${c.finding}`),
+  };
+}
 
 /** Sums up the work of an agent in one line. The details name every file and tool. */
 export function activityOf(steps: readonly Step[] = []): Entry['activity'] {
@@ -326,6 +352,10 @@ export function splitTitle(name: string) {
   return at > 0 ? { key: name.slice(0, at), title: name.slice(at + 3) } : { key: '', title: name };
 }
 
+/** What the work of a run is called without the key of its ticket. */
+export const workTitle = ({ ticket, title }: Pick<Run, 'ticket' | 'title'>) =>
+  ticket ? splitTitle(title).title : title;
+
 /** Turns the saved messages of a run into the conversation shown for it. */
 export function conversation(messages: readonly Message[], agent: string): Entry[] {
   const list: Entry[] = [];
@@ -345,7 +375,15 @@ export function conversation(messages: readonly Message[], agent: string): Entry
         brief = { key: key || 'Task', title, text: rest.join('\n').trim() };
       }
       if (!joined && (text || files.length)) say({ by: 'you', agent: '', text, time, files });
-    } else if (m.role === 'Status') say({ by: 'failure', agent, text, time, files });
+    } else if (m.role === 'Status')
+      say({
+        by: m.note ? 'note' : 'failure',
+        agent,
+        text,
+        time,
+        files,
+        activity: m.test && findings(m.test),
+      });
     else {
       say({ by: 'agent', agent: m.role, text, time, files, brief, activity: activityOf(m.steps) });
       brief = undefined;

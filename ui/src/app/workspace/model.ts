@@ -127,8 +127,73 @@ export interface Run extends Choice, Share {
   repository: string;
   /** When the person started it, or last wrote or answered in it. */
   asked?: string;
+  /** What the run needs from the person before it can go on. */
+  waits?: Waits;
+  /** The last test of its finished work. The conversation has the checks. */
+  test?: LastTest;
   /** How many messages the person and the agent wrote. */
   messages?: number;
+}
+/** The conversation has the question in full. */
+export interface Waits {
+  readonly since: string;
+  /** The first line of what the agent asks. */
+  readonly question?: string;
+  /** What the person has to decide first in GRAI. */
+  readonly request?: Requested;
+}
+/** Where the agent tests finished work: on Dev before the merge, on Production after it. */
+export type Environment = 'Dev' | 'Production';
+/** One thing that a test looks at. */
+export interface Check {
+  readonly title: string;
+  /** Missing until the agent reports it. */
+  readonly result?: 'passed' | 'failed';
+  /** What the agent saw. */
+  readonly finding?: string;
+}
+/** What the agent has reported about finished work. It is no proof that the work is right. */
+export interface Tested {
+  readonly environment: Environment;
+  readonly state: 'running' | 'passed' | 'failed' | 'blocked' | 'stopped';
+  readonly agent: string;
+  readonly checks: readonly Check[];
+  /** What kept the agent from finishing. */
+  readonly why?: string;
+  /** The agent works on the problem that it found. */
+  readonly fixing?: boolean;
+  readonly ended?: string;
+}
+export interface LastTest extends Pick<Tested, 'environment' | 'state' | 'fixing' | 'ended'> {
+  readonly done: number;
+  readonly total: number;
+}
+/** An action that GRAI holds until the person decides there. */
+export interface Requested {
+  readonly id: string;
+  readonly connection: string;
+  readonly tool: string;
+  /** It changes data. */
+  readonly change?: boolean;
+  /** When GRAI declines it on its own. */
+  readonly deadline?: string;
+}
+/** The same with the exact action, which only GRAI's own page can approve. */
+export interface ApprovalRequest extends Requested {
+  readonly environment: string;
+  readonly endpoint: string;
+  /** The rule that asks for the decision. */
+  readonly policy?: string;
+  readonly language?: string;
+  readonly text?: string;
+  /** GRAI shows more than this text. */
+  readonly partial?: boolean;
+  /** The text has characters that nobody sees or takes for others. */
+  readonly unusual?: boolean;
+  /** It changed after the agent asked for it. */
+  readonly altered?: boolean;
+  /** How many more requests of the run wait. */
+  readonly more?: number;
 }
 export type TransferSection = 'services' | 'trackers' | 'history';
 export interface TransferCounts {
@@ -238,6 +303,10 @@ export interface Message {
   files?: string[];
   /** What the agent did before it wrote the text. */
   steps?: Step[];
+  /** A line of GateRook itself that reports no failure. */
+  note?: boolean;
+  /** The test that ended with this line. */
+  test?: Tested;
 }
 /** A helper that an agent sent off, as its app reported it last. */
 export interface Subagent {
@@ -256,6 +325,12 @@ export interface Thread {
   run: Run;
   messages: Message[];
   questions: Question[] | null;
+  /** What waits for the person in GRAI. */
+  request?: ApprovalRequest | null;
+  /** How the other requests of the run stand, by their ids. Only the core can tell. */
+  decisions?: Readonly<Record<string, string>>;
+  /** The last test of the finished work in each environment. */
+  tests?: Readonly<Partial<Record<Environment, Tested>>>;
   plan?: PlanStep[] | null;
   subagents?: Subagent[];
   /** The app can stop one of them now and go on without it. */
@@ -271,7 +346,18 @@ export interface Branches {
   plain?: string;
 }
 export interface Review {
-  checkouts?: (Checkout & { head: string; changed: boolean; dirty: boolean; removed?: boolean })[];
+  checkouts?: (Checkout & {
+    head: string;
+    changed: boolean;
+    dirty: boolean;
+    removed?: boolean;
+    /** GitHub has merged the pull request of the run with all of this work. */
+    landed?: boolean;
+    /** An account can open pull requests of this repository on GitHub. */
+    github?: boolean;
+    /** Merges have all of this work. */
+    done?: boolean;
+  })[];
   diff: { digest: string; patch: string; truncated: boolean };
   /** The other changed repositories that fit into the same answer, by folder. */
   others?: Record<string, Review['diff']>;
@@ -280,27 +366,14 @@ export interface Review {
   head: string;
   branch: string;
   dirty: boolean;
-  saved: Record<string, { steps: string[]; verified: boolean; revision: number }>;
-  outdated: boolean;
+  /** Where the last test was about exactly this work. */
+  tested: Environment[];
 }
 export interface Attachment {
   id: string;
   name: string;
   size: number;
 }
-export const steps = ['revision', 'behavior', 'regression'];
-export const guides = {
-  Dev: [
-    'Confirm the Dev build includes the reviewed changes.',
-    'Follow the main workflow in the ticket. Confirm each expected result.',
-    'Repeat the edge case with isolated inputs. Check for duplicate effects and regressions.',
-  ],
-  Production: [
-    'Confirm the approved release contains the reviewed changes.',
-    'Check existing records for the expected outcome. Do not modify live data.',
-    'Compare error rates and duplicate events with the previous release.',
-  ],
-};
 export const navigation = [
   ['new', 'New chat', 'square-pen'],
   ['home', 'Home', 'house'],

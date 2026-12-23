@@ -53,7 +53,10 @@ type Service struct {
 	sites        siteDesk
 	tools        tools
 	serves       func(context.Context, int) (bool, error)
-	jobs         sync.WaitGroup
+	// The requests in GRAI that somebody follows. A test follows them itself.
+	watched map[string]bool
+	follow  func(context.Context, string, grai.Request, func(string))
+	jobs    sync.WaitGroup
 }
 type Project struct {
 	ID      string   `json:"id"`
@@ -119,7 +122,7 @@ func (s *Service) Recover() error {
 		return e
 	}
 	s.restoreModels(st)
-	dirty := false
+	dirty, now := false, time.Now().UTC()
 	for i := range st.Runs {
 		r := &st.Runs[i]
 		// Version 3 began with one number for each app that a run had left.
@@ -131,9 +134,16 @@ func (s *Service) Recover() error {
 		if r.correct() {
 			dirty = true
 		}
-		if r.Status == "Running" || r.Status == "Needs you" {
+		// The question about an expired request has no turn, so it stays.
+		if r.Status == "Running" || r.Status == "Needs you" && r.again(now) == nil {
 			r.Status = "Interrupted"
-			r.Questions = nil
+			if t := r.closeTest(now, true, false); t != nil {
+				r.Status = tests[t.Environment]
+			}
+			r.repaired()
+			r.Questions, r.Waiting = nil, time.Time{}
+			r.passOver(now)
+			r.letGo(now)
 			s.change(r)
 			r.Revision++
 			dirty = true
@@ -188,6 +198,8 @@ type runView struct {
 	Unmeasured         bool      `json:"unmeasured,omitempty"`
 	Messages           int       `json:"messages"`
 	Asked              time.Time `json:"asked,omitzero"`
+	Waits              *wait     `json:"waits,omitempty"`
+	Test               *testLine `json:"test,omitempty"`
 	AppAccessRequested bool      `json:"appAccessRequested,omitempty"`
 	AccountMismatch    bool      `json:"accountMismatch,omitempty"`
 }
@@ -195,7 +207,7 @@ type runView struct {
 func (st *state) view(r *run, turns map[string]*turn, accounts map[string]string) runView {
 	t := turns[r.ID]
 	answers, binding := r.next()
-	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(),
+	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(), Waits: r.waits(), Test: r.lastTest(),
 		AppAccessRequested: t != nil && t.personal.waiting() && t.personal.matches(st, r),
 		AccountMismatch:    st.Connected[answers.Agent] && binding != "" && binding != st.Bindings[answers.Agent],
 		Unmeasured:         r.Next != nil || r.Previous != nil || len(r.Parts) > 0 && r.Tokens == 0 && r.Cost == nil && r.Usage == nil}
@@ -451,21 +463,26 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			s.hub.start(s.Ctx, &s.jobs, func(ctx context.Context) grai.Status {
 				return grai.Connect(ctx, s.Root, s.hub.report)
 			})
+			s.watchLeft()
 			return true, nil
 		case "migration.inspect":
 			return migration.WithResults(s.DB, migration.Inspect(ctx, s.Legacy))
 		default:
 			return s.hub.read(ctx, m == "services.refresh")
 		}
-	case "run.start", "run.send", "run.stop", "run.answer":
+	case "run.start", "run.send", "run.stop", "run.answer", "check.start", "check.fix":
 		return s.control(ctx, m, b)
+	case "check.stop":
+		return s.stopTest(b)
 	case "run.configure":
 		return s.configure(ctx, b, agents.InspectApp)
 	case "run.checkouts.set":
 		return s.setCheckouts(ctx, b)
 	case "run.subagent.stop":
 		return s.stopSubagent(b)
-	case "review.commit", "review.diff", "review.execute", "checklist.get", "checklist.save":
+	case "private.run.request":
+		return s.requestHandle(b)
+	case "review.commit", "review.diff", "review.execute":
 		return s.review(ctx, m, b)
 	case "context.pick":
 		return s.pick(b)
@@ -621,7 +638,13 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if r == nil {
 			return nil, denied
 		}
-		view := map[string]any{"run": r.summary, "messages": r.Messages, "questions": r.Questions, "plan": r.Plan}
+		view := map[string]any{"run": r.summary, "messages": r.Messages, "questions": r.open(time.Now()), "plan": r.Plan}
+		if len(r.Requests) > 0 {
+			view["request"], view["decisions"] = r.request(), r.decisions()
+		}
+		if len(r.Tests) > 0 {
+			view["tests"] = r.testViews()
+		}
 		if len(r.Subagents) > 0 {
 			view["subagents"], view["stoppable"] = r.Subagents, s.halt(r.ID) != nil
 			// They never crowd out the conversation.

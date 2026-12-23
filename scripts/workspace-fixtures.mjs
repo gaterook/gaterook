@@ -104,6 +104,29 @@ const views = {
     ready: "#work-list .studio-row",
   },
   "new-populated": { route: "new", query: "", ready: ".studio-suggestions" },
+  "models-populated": {
+    route: "new",
+    query: "",
+    ready: ".studio-suggestions",
+    press: /^Model and effort/,
+    opens: ".studio-models:popover-open",
+  },
+  "effort-populated": {
+    route: "new",
+    query: "",
+    ready: ".studio-suggestions",
+    press: /^Model and effort/,
+    opens: ".studio-models:popover-open",
+    submenu: "Effort",
+  },
+  "more-models-populated": {
+    route: "new",
+    query: "",
+    ready: ".studio-suggestions",
+    press: /^Model and effort/,
+    opens: ".studio-models:popover-open",
+    submenu: "More models",
+  },
   "chats-populated": {
     route: "chats",
     query: "",
@@ -237,7 +260,7 @@ const views = {
     query: "",
     ready: ".studio-row",
     click: "[data-action=inbox]",
-    opens: "dialog[open] .gw-link",
+    opens: "dialog[open] .studio-waiting",
   },
   "account-populated": {
     route: "home",
@@ -247,7 +270,43 @@ const views = {
     opens: "dialog[open] .gw-kv",
   },
   "question-populated": { task: "PAY-311", query: "", ready: "#questions" },
+  "request-populated": {
+    task: "SUP-1182",
+    query: "",
+    ready: ".gw-approval-request",
+  },
   "review-populated": { task: "ORD-482", query: "", ready: "#review-actions" },
+  // Finished work whose pull request GitHub has already, in each state that it reports.
+  ...Object.fromEntries(
+    ["open", "behind", "waiting", "draft", "merged"].map((pull) => [
+      "pull-" + pull + "-populated",
+      {
+        task: "PAY-311",
+        query: "review=ready&pr=" + pull,
+        ready: "#next-step-note, #review-actions .gw-btn--primary",
+        pull,
+      },
+    ]),
+  ),
+  "pulls-populated": {
+    task: "ORD-482",
+    query: "pr=open",
+    ready: "#review-actions .gw-btn--primary",
+    pull: "open",
+  },
+  // A test of finished work by its agent, in each state that it can be in.
+  ...Object.fromEntries(
+    ["running", "passed", "failed", "blocked", "stopped", "outdated"].map((state) => [
+      "test-" + state + "-populated",
+      { task: "ORD-482", query: "test=" + state, ready: ".studio-check" },
+    ]),
+  ),
+  "check-failed-populated": {
+    task: "PAY-311",
+    query: "review=ready&pr=merged&test=failed",
+    ready: ".studio-check",
+    pull: "merged",
+  },
 };
 export const populatedRoutes = Object.keys(views);
 
@@ -417,6 +476,20 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       .map((name) => [folder(name), name]),
   );
   const assignments = {};
+  // Every status can follow every other one here.
+  const moves = (source) =>
+    (source === "jira"
+      ? [
+          ["To do", "todo"],
+          ["In progress", "active"],
+          ["In review", "active"],
+          ["Done", "done"],
+        ]
+      : [
+          ["Open", "todo"],
+          ["Closed", "done"],
+        ]
+    ).map(([name, phase], n) => ({ id: String(n + 1), name, phase }));
   const rows = issues.map((i) => {
     const source = i.tracker.toLowerCase();
     const id = source + "." + i.key;
@@ -463,7 +536,7 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
             },
           ]
         : [],
-      transitions: [{ id: "4", name: "To do" }],
+      transitions: moves(source).filter(({ name }) => name !== i.status),
       comments: i.comments.map((comment, n) => ({
         id: String(n + 1),
         revision: posted(comment.time),
@@ -514,6 +587,31 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       answer,
     };
   }
+  // The kit keeps its tests to itself, so this is what it shows of the one on screen.
+  const card = document.querySelector(".studio-check");
+  const { status: shown, check: place } = card?.dataset ?? {};
+  const test = card &&
+    shown !== "idle" && {
+      environment: place === "prod" ? "Production" : "Dev",
+      // The core knows how a test ended and whether the work has changed since.
+      state: shown === "outdated" ? "passed" : shown,
+      checks: Array.from(
+        card.querySelectorAll(".studio-check-list .gw-text-small, .studio-bullets li"),
+        (line) => {
+          const result = line.previousElementSibling?.textContent.toLowerCase().slice(0, -1);
+          return {
+            title: line.firstChild.textContent,
+            ...(["passed", "failed"].includes(result)
+              ? { result, finding: line.querySelector(".gw-text-caption").textContent }
+              : {}),
+          };
+        },
+      ),
+      ...(shown === "blocked"
+        ? { why: card.querySelector(".gw-card__description").textContent }
+        : {}),
+      ...(shown === "running" ? {} : { ended: posted("14:31") }),
+    };
   const threads = {};
   const changes = {};
   function run(i, n, ticket = "", more = false) {
@@ -533,14 +631,43 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       details: asked.choices.map((choice) => asked.descriptions?.[choice]),
       by: asked.by,
     };
+    // What GRAI holds. The minutes last until the page is drawn.
+    const held = i.request && {
+      id: i.request.id,
+      connection: i.request.connection,
+      tool: i.request.tool,
+      change: true,
+      deadline: new Date(
+        now + (parseInt(i.request.left, 10) + 0.75) * 60000,
+      ).toISOString(),
+    };
+    const own = !more && test && location.hash === "#task/" + i.key && { ...test, agent };
+    // The kit has the agent say how a test ended. In the app that is a line of GateRook.
+    const last = own && !["running", "outdated"].includes(shown) && i.messages.at(-1);
     threads[id] = {
       messages: i.messages.map((m) => ({
         role: m.by === "you" ? "You" : agent,
         text: m.text,
         time: posted(m.time),
-        steps: steps(m, i.files ?? []),
+        ...(m === last
+          ? { role: "Status", note: true, test: own }
+          : { steps: steps(m, i.files ?? []) }),
       })),
+      ...(own ? { tests: { [own.environment]: own }, outdated: shown === "outdated" } : {}),
       questions: question ? [question] : null,
+      ...(held
+        ? {
+            request: {
+              ...held,
+              environment: i.request.env,
+              endpoint: i.request.endpoint,
+              policy: i.request.policy,
+              language: i.request.language.toLowerCase(),
+              text: i.request.action,
+            },
+            decisions: {},
+          }
+        : {}),
       plan: i.steps?.map(({ text, state }) => ({ text, state })) ?? null,
       subagents: more ? undefined : i.subagents?.map(helper),
       stoppable: ["claude-desktop", "codex"].includes(agent),
@@ -585,6 +712,24 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       ...(cents ? { cost: { micros: cents * 10000, estimated } } : {}),
       updated: revision(i.ago),
       asked: revision((recent.indexOf(i.key) + 1 || 99) + "m"),
+      ...(own
+        ? {
+            test: {
+              ...{ environment: own.environment, state: own.state, ended: own.ended },
+              done: own.checks.filter((c) => c.result).length,
+              total: own.checks.length,
+            },
+          }
+        : {}),
+      ...(i.stateLabel === "Needs you"
+        ? {
+            waits: {
+              since: revision(i.ago),
+              question: asked?.title,
+              request: held,
+            },
+          }
+        : {}),
     };
   }
   // The core lists the runs in the order they were started. The kit's latest chat comes first.
@@ -628,7 +773,27 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       .map((line) => line.replace(/^- /, "")),
     ...(open ? { question: open.question, options: open.suggestions } : {}),
   };
+  // What each app offers. The first model is its default. Cursor names a variant by its settings.
+  const newest = window.gwTaskWorkspaceModels;
+  const others = window.gwTaskWorkspaceOtherModels;
+  const catalog = (key) => [...newest[key], ...others[key]];
+  const variants = window.gwTaskWorkspaceCursorVariants.flatMap((variant) =>
+    [variant.standard, variant.fast].map((id) => [id, variant]),
+  );
   return {
+    models: {
+      "claude-desktop": catalog("Claude Code · Personal"),
+      codex: catalog("Codex · Work"),
+      antigravity: ["Gemini Pro", "Gemini Flash"],
+      cursor: catalog("Cursor · Work"),
+      copilot: ["Auto", "GPT-5", "Claude Sonnet"],
+    },
+    // An app names only some of its variants.
+    labels: Object.fromEntries(
+      variants.flatMap(([id, { name }]) => (id ? [[id, name]] : [])),
+    ),
+    fast: window.gwTaskWorkspaceFastModels,
+    ultra: window.gwTaskWorkspaceUltraModels,
     bindings,
     pulls: Object.fromEntries(
       Object.entries(pullTargets).map(([repo, { number }]) => [repo, number]),
@@ -677,6 +842,11 @@ function install({
   profile,
   picked,
   trusted,
+  models,
+  labels,
+  fast,
+  ultra,
+  pulled,
 }) {
   const options = (names) =>
     names.map((name, index) => ({ id: String(index + 1), name }));
@@ -755,14 +925,6 @@ function install({
     "GitHub Copilot",
   ];
   const ids = ["claude-desktop", "codex", "antigravity", "cursor", "copilot"];
-  // The kit's model menu for each app. The first one is its default.
-  const samples = {
-    "claude-desktop": ["Opus 5.5", "Sonnet 5.5", "Haiku 5.5"],
-    codex: ["gpt-6.2-sol", "gpt-5-codex", "gpt-5"],
-    antigravity: ["Gemini 3 Pro"],
-    cursor: ["Composer 2"],
-    copilot: ["GPT-5.5"],
-  };
   // The same accounts and connections as in the kit's list of apps.
   const accounts = sample && {
     "claude-desktop": { account: "Personal", connected: true },
@@ -778,8 +940,6 @@ function install({
     const alternate = { ...app, ready: false, canSignIn: true };
     return { ...accounts[id], ...(accounts[id].local ? { alternate } : {}) };
   };
-  const fast = ["Opus 5.5", "gpt-6.2-sol"];
-  const ultra = [...samples["claude-desktop"], "gpt-6.2-sol"];
   if (connected) {
     state.connected = Object.fromEntries(
       ids.map((id) => [id, accounts ? accounts[id].connected : true]),
@@ -791,7 +951,7 @@ function install({
     state.drafts.launch = {
       text: "",
       ...launch,
-      model: samples[launch.agent][0],
+      model: models[launch.agent][0],
       effort: "high",
       mode: "manual",
       ticket: "",
@@ -803,40 +963,98 @@ function install({
   const requests = new Map();
   const part = ({ id, folder }) =>
     state.runs.find((r) => r.id === id).checkouts.find((c) => c.id === folder);
+  const landed = (run, { id }) =>
+    requests.get(run.id + "/" + id)?.landed === head;
   const alter = (change) => async (input) => {
     const key = input.id + "/" + input.folder;
     requests.set(key, { ...requests.get(key), ...change });
+    // The sample has a GitHub account, so a run is over once GitHub has all of its work.
+    const run = state.runs.find((r) => r.id === input.id);
+    const left = run.checkouts.filter((c) => changes[run.id][c.id] && !landed(run, c));
+    if (!left.length) run.status = "Merged";
+    if (Object.keys(change).length) run.revision++;
     return { value: requests.get(key) };
   };
+  const request = ({ base, branch, name }) => ({
+    ...{ base, head: branch, headSHA: head, draft: false, method: "merge" },
+    ...{ scope: "acme/" + name, account: "alex-acme", state: "open" },
+    ...{ number: 0, pushable: true },
+  });
+  const address = (name) => ({
+    number: pulls[name],
+    url: `https://github.com/acme/${name}/pull/${pulls[name]}`,
+  });
+  const states = {
+    open: {},
+    behind: { headSHA: "b16af88ea5fb0c1d7e94a2f6358bd0471ce9a3f2" },
+    waiting: { waits: ["checks"], running: 2 },
+    draft: { draft: true },
+    merged: { state: "merged", landed: head },
+  };
+  if (pulled) {
+    const run = state.runs.find((r) => r.id === pulled.run);
+    for (const c of run.checkouts) {
+      c.pull = pulls[c.name];
+      requests.set(run.id + "/" + c.id, {
+        ...{ ...request(c), ...address(c.name) },
+        ...{ title: run.title.split(" · ")[1], body: "" },
+        ...states[pulled.state],
+      });
+    }
+  }
+  // The agent of the sample never reports anything, so its test and its fix go on until the person stops them.
+  const report = async ({ id, environment = "Dev" }, change) => {
+    const run = state.runs.find((r) => r.id === id);
+    const thread = threads[id];
+    const test = { ...thread.tests?.[environment], environment, agent: run.agent, ...change };
+    thread.tests = { ...thread.tests, [environment]: test };
+    thread.outdated = false;
+    const works = test.state === "running" || test.fixing;
+    Object.assign(run, {
+      status: works ? "Running" : environment === "Dev" ? "In review" : "Merged",
+      revision: run.revision + 1,
+      test: {
+        ...{ environment, state: test.state, fixing: test.fixing, ended: test.ended },
+        done: test.checks.filter((c) => c.result).length,
+        total: test.checks.length,
+      },
+    });
+    return { value: true };
+  };
   window.workspace = {
+    "check.start": (input) => {
+      const build = input.environment === "Dev" ? "Dev runs the reviewed" : "The release contains the merged";
+      const checks = [build + " commits", ...input.checks].map((title) => ({ title }));
+      return report(input, { state: "running", checks, ended: undefined, why: undefined });
+    },
+    "check.stop": (input) => {
+      const { tests } = threads[input.id];
+      const { environment } = Object.values(tests).find((test) => test.state === "running");
+      const ended = new Date().toISOString();
+      return report({ ...input, environment }, { state: "stopped", ended });
+    },
+    "check.fix": (input) => report(input, { fixing: true }),
     "review.execute": async (input) => {
       Object.assign(part(input), { merged: true, into: input.target });
-      const run = state.runs.find((r) => r.id === input.id);
-      const left = run.checkouts.some((c) => changes[run.id][c.id] && !c.merged);
-      if (!left) run.status = "Merged";
+      state.runs.find((r) => r.id === input.id).revision++;
       return { value: head };
     },
     "pull.preview": async (input) => {
-      const { base, branch, name } = part(input);
-      const { id, folder, title, body, draft } = input;
-      requests.set(id + "/" + folder, {
-        ...{ title, body, draft, base, head: branch, headSHA: head },
-        ...{ scope: "acme/" + name, account: "alex-acme", state: "open" },
-        ...{ number: 0, method: "merge" },
-      });
-      return {
-        value: { preview: "sample", pull: requests.get(id + "/" + folder) },
-      };
+      const { id, folder, title, body, draft, update } = input;
+      const key = id + "/" + folder;
+      const now = update
+        ? { ...requests.get(key), headSHA: head, push: true }
+        : { ...request(part(input)), title, body, draft };
+      requests.set(key, now);
+      return { value: { preview: "sample", pull: now } };
     },
     "pull.create": async (input) => {
       const { name } = part(input);
-      const number = pulls[name];
-      part(input).pull = number;
-      const url = `https://github.com/acme/${name}/pull/${number}`;
-      return alter({ number, url })(input);
+      part(input).pull = pulls[name];
+      return alter(address(name))(input);
     },
     "pull.read": alter({}),
-    "pull.merge": alter({ state: "merged" }),
+    "pull.merge": alter({ state: "merged", landed: head }),
     "pull.draft": alter({ draft: true }),
     "run.checkouts.set": async ({ id, checkouts }) => {
       const at = state.runs.findIndex((r) => r.id === id);
@@ -854,14 +1072,16 @@ function install({
       };
       return { value: state.runs[at] };
     },
-    "workspace.snapshot": ok(state),
+    // The desktop hands over a copy too.
+    "workspace.snapshot": async () => ({ value: structuredClone(state) }),
     "usage.refresh": ok(true),
     "run.items": async ({ id }) => ({
-      value: { run: state.runs.find((r) => r.id === id), ...threads[id] },
+      value: structuredClone({ run: state.runs.find((r) => r.id === id), ...threads[id] }),
     }),
     "review.diff": async ({ id, folder }) => {
       const run = state.runs.find((r) => r.id === id);
-      if (run.status === "Running") return { error: "BUSY" };
+      if (run.status === "Running" && run.test?.state !== "running")
+        return { error: "BUSY" };
       const patches = changes[id];
       const diff = (of) => ({
         digest: of,
@@ -878,14 +1098,16 @@ function install({
             head,
             changed: !!patches[c.id],
             dirty: false,
+            github: true,
+            landed: landed(run, c),
+            done: landed(run, c),
           })),
           branch: run.branch,
           head,
           dirty: false,
           diff: diff(folder),
           others: Object.fromEntries(others.map((c) => [c.id, diff(c.id)])),
-          saved: {},
-          outdated: false,
+          tested: threads[id].outdated ? [] : Object.keys(threads[id].tests ?? {}),
         },
       };
     },
@@ -943,10 +1165,11 @@ function install({
               desktop: ids[i] !== "codex",
               runner: "1.0.0",
               account: "Personal",
-              models: samples[ids[i]],
-              defaultModel: samples[ids[i]][0],
-              fastModels: samples[ids[i]].filter((m) => fast.includes(m)),
-              ultraModels: samples[ids[i]].filter((m) => ultra.includes(m)),
+              models: models[ids[i]],
+              modelLabels: labels,
+              defaultModel: models[ids[i]][0],
+              fastModels: models[ids[i]].filter((m) => fast.includes(m)),
+              ultraModels: models[ids[i]].filter((m) => ultra.includes(m)),
               efforts: ["low", "medium", "high"],
               modelsCheckedAt: Date.now(),
             }
@@ -966,6 +1189,16 @@ function install({
       waiting
         ? new Promise(() => {})
         : Promise.resolve({ value: rows.find((i) => i.id === id) }),
+    "issue.transition": async ({ id, status }) => {
+      const issue = rows.find((row) => row.id === id);
+      const { name, phase } = issue.transitions.find((t) => t.id === status);
+      const before = { id: "before", name: issue.status, phase: issue.phase };
+      Object.assign(issue, {
+        ...{ status: name, phase, revision: issue.revision + "+" },
+        transitions: issue.transitions.map((t) => (t.id === status ? before : t)),
+      });
+      return { value: structuredClone(issue) };
+    },
     "issue.fields": async ({ id, scope }) => {
       const issue = rows.find((i) => i.id === id);
       return { value: issue ? chosen(issue) : fields(id, scope) };
@@ -1140,6 +1373,11 @@ export async function openPopulated(
     ];
   }
   const waiting = route === "ticket-loading-populated";
+  // The kit opens the first run of a task and the app the latest one.
+  const ticket = "jira." + view.task;
+  const run = !view.tab && data.state.runs.find((r) => r.ticket === ticket);
+  // The kit has one word for a merged run and a chat that is over.
+  if (view.pull === "merged") run.status = "Merged";
   const launch = {
     project: view.project ?? "",
     agent: view.route ? "claude-desktop" : "codex",
@@ -1153,10 +1391,8 @@ export async function openPopulated(
     profile: view.profile,
     picked: view.folder,
     trusted,
+    pulled: view.pull && { run: run.id, state: view.pull },
   });
-  // The kit opens the first run of a task and the app the latest one.
-  const ticket = "jira." + view.task;
-  const run = !view.tab && data.state.runs.find((r) => r.ticket === ticket);
   await app.goto(appURL + "/#" + path(ticket) + (run ? "/" + run.id : ""));
   await app.waitForSelector(view.ready, { timeout: 6000 });
   if (view.query === "browser=open") {
@@ -1182,6 +1418,13 @@ export async function openPopulated(
           .click({ timeout: 5000 });
         await page.waitForSelector(view.opens, { timeout: 5000 });
       }),
+    );
+  }
+  if (view.submenu) {
+    await Promise.all(
+      [reference, app].map((page) =>
+        page.getByRole("menuitem", { name: view.submenu }).click({ timeout: 5000 }),
+      ),
     );
   }
   if (view.folder) {

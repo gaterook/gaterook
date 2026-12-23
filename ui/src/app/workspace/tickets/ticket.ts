@@ -24,6 +24,7 @@ import { Formatted } from '../formatted';
 import type { Project } from '../model';
 import { AgentMark, BusyButton, Loading, RunState, SourceMark, agentName } from '../parts';
 import { ProjectPicker } from '../project-picker';
+import type { Closing } from '../review-actions';
 import { briefOf, splitTitle } from '../run-view';
 import { TaskRun } from './task-view';
 import { TicketEdit } from './ticket-edit';
@@ -169,6 +170,23 @@ export class Ticket {
   readonly names = computed(() => known[this.source() ?? 'jira']);
   readonly canEdit = computed(() => this.fresh() && !this.change().busy && !this.change().unknown);
 
+  /**
+   * The one change that finishes the ticket, for a person whose work is merged. A choice between
+   * several statuses stays in the status menu.
+   */
+  readonly closing = computed<Closing | undefined>(() => {
+    const issue = this.issue();
+    const { busy, unknown } = this.change();
+    if (!issue || !this.fresh() || unknown || issue.phase === 'done') return undefined;
+    const [done, ...others] = (issue.transitions ?? []).filter((t) => t.phase === 'done');
+    if (!done || others.length) return undefined;
+    return {
+      label: issue.source === 'github' ? 'Close issue' : 'Move ticket to ' + done.name,
+      busy,
+      run: () => this.transition(issue, done.id),
+    };
+  });
+
   private current = '';
   private wanted = '';
   /** Only the last read may answer. */
@@ -198,6 +216,15 @@ export class Ticket {
     effect(() => {
       const issue = this.issue();
       if (issue && this.fresh()) untracked(() => this.follow(issue));
+    });
+    let seen = { id: '', merged: 0 };
+    effect(() => {
+      const id = this.ticketId();
+      const merged = this.runs().filter((run) => run.status === 'Merged').length;
+      const more = id === seen.id && merged > seen.merged;
+      seen = { id, merged };
+      // A merge can change the ticket too, as when its pull request closes the issue.
+      if (more && untracked(this.fresh)) untracked(() => void this.read(true));
     });
     effect(() => {
       this.view();

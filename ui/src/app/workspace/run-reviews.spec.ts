@@ -18,7 +18,8 @@ const patchOf = (path: string, text: string) =>
 describe('RunReviews', () => {
   let repos: Record<string, Repo>;
   let revision: number;
-  let saved: Record<string, { steps: string[]; verified: boolean; revision: number }>;
+  /** Where the last test was about the present work. */
+  let tested: string[];
   let calls: string[];
   /** The repositories that fit into the answer about another one. */
   let fitting: string[];
@@ -93,7 +94,7 @@ describe('RunReviews', () => {
 
   beforeEach(() => {
     revision = 4;
-    saved = {};
+    tested = [];
     calls = [];
     fitting = [];
     unread = null;
@@ -155,8 +156,7 @@ describe('RunReviews', () => {
             head,
             branch: 'update/r1',
             dirty,
-            saved,
-            outdated: false,
+            tested,
           };
         },
         false,
@@ -208,11 +208,12 @@ describe('RunReviews', () => {
         },
         false,
       ),
-      'checklist.save': on('check', ({ environment, steps, verified, revision: at }) => {
-        calls.push(`check ${environment} ${steps} at ${at}`);
-        saved = { ...saved, [environment]: { steps, verified, revision: at + 1 } };
-        return { saved };
+      'check.start': on('test', ({ environment, folder, checks }) => {
+        calls.push(`test ${folder} on ${environment}: ${checks}`);
+        return null;
       }),
+      'check.stop': on('stop', () => calls.push('stop'), false),
+      'check.fix': on('fix', () => calls.push('fix'), false),
     };
     reviews = TestBed.inject(RunReviews);
   });
@@ -366,8 +367,9 @@ describe('RunReviews', () => {
       merge: () => reviews.merge(run(), [shown()], 'Retry refunds'),
       publish: () => reviews.publish(run(), shown(), text),
     };
-    /** The checklists are about all repositories together. */
-    const save = () => reviews.check(run(), 'Dev', ['revision', 'behavior']);
+    /** A test is about all repositories together. */
+    const start = () => reviews.test(run(), 'Dev', ['It works']);
+    const started = 'test api on Dev: It works';
     const refused = (act: () => Promise<unknown>) =>
       act().then(
         () => {
@@ -596,9 +598,9 @@ describe('RunReviews', () => {
       }
       undo();
       // The page has kept the digest too, which counts again now.
-      await save();
+      await start();
       await acts['commit']();
-      expect(actions()).toEqual(['check Dev revision,behavior at 0', 'commit api "Retry refunds"']);
+      expect(actions()).toEqual([started, 'commit api "Retry refunds"']);
     });
 
     it('goes on with the other repositories', async () => {
@@ -617,17 +619,23 @@ describe('RunReviews', () => {
       [
         'a file',
         () => add('api'),
-        'by-hand.ts in API changed in the meantime. Check the changes and the steps, then try again.',
+        'by-hand.ts in API changed in the meantime. Check the changes, then try again.',
       ],
       [
         'a repository without changes',
         () => add('docs'),
-        'by-hand.ts in Docs changed in the meantime. Check the changes and the steps, then try again.',
+        'by-hand.ts in Docs changed in the meantime. Check the changes, then try again.',
       ],
       [
         'one repository back',
         () => Object.assign(repos['web'], { head: 'reset', patch: '' }),
-        'app.ts in Web changed in the meantime. Check the changes and the steps, then try again.',
+        'app.ts in Web changed in the meantime. Check the changes, then try again.',
+      ],
+      [
+        // The core covers it with the digest, and the agent can test what the page cannot show.
+        'a file that cannot be shown here',
+        () => cut('docs'),
+        'logo.png in Docs changed in the meantime. Check the changes, then try again.',
       ],
       [
         'only the commits',
@@ -637,60 +645,39 @@ describe('RunReviews', () => {
       [
         'nothing that is on screen',
         () => Object.assign(repos['docs'], { dirty: true }),
-        'The folder of this run changed at that moment. Try again.',
+        'This run changed in the meantime, so nothing was started. Look at its changes, then try again.',
       ],
-    ])('saves a checklist with the next try after somebody changed %s', async (_, change, why) => {
+    ])('starts a test with the next try after somebody changed %s', async (_, change, why) => {
       change();
-      const e = await refused(save);
+      const e = await refused(start);
       expect([e.code, e.message]).toEqual(['STALE', why]);
       expect(actions()).toEqual([]);
-      await save();
-      expect(actions()).toEqual(['check Dev revision,behavior at 0']);
-      expect(reviews.done(run(), 'Dev')).toEqual(['revision', 'behavior']);
+      await start();
+      expect(actions()).toEqual([started]);
     });
 
-    it.each([
-      [
-        'cannot be checked here',
-        () => cut('docs'),
-        'logo.png in Docs changed in the meantime, and GateRook cannot check that here. Undo it and try again.',
-      ],
-      [
-        'is gone',
-        () => {
-          const patches = Object.values(repos).map((repo) => [repo, repo.patch] as const);
-          for (const [repo] of patches) repo.patch = '';
-          return () => patches.forEach(([repo, patch]) => (repo.patch = patch));
-        },
-        'The changes in API and Web are not in the folder of this run anymore. Put them back, then try again.',
-      ],
-    ])('keeps no checklist while the change of a run %s', async (_, change, why) => {
+    it('starts no test while the work is gone', async () => {
       const before = reviews.repos(run());
-      const undo = change();
+      const patches = Object.values(repos).map((repo) => [repo, repo.patch] as const);
+      for (const [repo] of patches) repo.patch = '';
       for (let n = 0; n < 2; n++) {
-        const e = await refused(save);
-        expect([e.code, e.message]).toEqual(['STALE', why]);
+        const e = await refused(start);
+        expect([e.code, e.message]).toEqual([
+          'STALE',
+          'The changes in API and Web are not in the folder of this run anymore. Put them back, then try again.',
+        ]);
         expect(reviews.repos(run())).toEqual(before);
       }
-      undo();
-      await save();
-      expect(actions()).toEqual(['check Dev revision,behavior at 0']);
-    });
-
-    it('says why a run with a change that cannot be checked has no checklist', async () => {
-      cut('web');
-      await reviews.load(run(), true);
-      expect((await refused(save)).message).toBe(
-        'The change in Web has a binary file or is too large to check here, so GateRook keeps no checklist for this run.',
-      );
-      expect(actions()).toEqual([]);
+      for (const [repo, patch] of patches) repo.patch = patch;
+      await start();
+      expect(actions()).toEqual([started]);
     });
 
     it('reads nothing again after a refusal that has another reason', async () => {
       calls = [];
-      failing = { 'commit api': 'AUTHOR_REQUIRED', 'check api': 'BUSY' };
+      failing = { 'commit api': 'AUTHOR_REQUIRED', 'test api': 'BUSY' };
       await expect(acts['commit']()).rejects.toMatchObject({ code: 'AUTHOR_REQUIRED' });
-      await expect(save()).rejects.toMatchObject({ code: 'BUSY' });
+      await expect(start()).rejects.toMatchObject({ code: 'BUSY' });
       expect(calls).toEqual(['read api']);
     });
   });
@@ -794,6 +781,35 @@ describe('RunReviews', () => {
       // The page names no number and sends no text. The core knows the pull request.
       const target = { id: 'r1', folder: 'api', digest: digest('api') };
       expect(preview).toHaveBeenCalledExactlyOnceWith({ ...target, update: true });
+    });
+
+    it('says nothing about a merge until GitHub has looked at the new commits', async () => {
+      found = { ...found, pushable: true };
+      await update();
+      expect(shown()?.waits).toEqual(['unknown']);
+      // The next answer of GitHub decides.
+      await reviews.readPulls(run(), 0);
+      expect(shown()?.waits).toBeUndefined();
+    });
+
+    it('shows the update while it runs, and only for its own repository', async () => {
+      let answer!: () => void;
+      const create = window.workspace!['pull.create'];
+      window.workspace!['pull.create'] = async (input: object) => {
+        await new Promise<void>((resolve) => (answer = resolve));
+        return create(input);
+      };
+      const sent = update();
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      expect(reviews.doing(run(), 'api')).toBe('update');
+      expect(reviews.doing(run(), 'web')).toBeUndefined();
+      expect(reviews.doing({ ...run(), id: 'r2' }, 'api')).toBeUndefined();
+      answer();
+      await sent;
+      expect(reviews.doing(run(), 'api')).toBeUndefined();
+      failing = { 'preview api': 'DENIED' };
+      await expect(update()).rejects.toThrow();
+      expect(reviews.doing(run(), 'api')).toBeUndefined();
     });
 
     it('asks nothing when the commits got there in another way', async () => {
@@ -926,6 +942,48 @@ describe('RunReviews', () => {
     expect(reviews.pull(again, 'api')).toMatchObject({ number: 7 });
   });
 
+  it('takes no answer about a pull request from before the last change of it', async () => {
+    opened = { api: 7 };
+    const read = window.workspace!['pull.read'];
+    const answers: (() => void)[] = [];
+    window.workspace!['pull.read'] = async (input) => {
+      const reply = await read(input);
+      await new Promise<void>((answer) => answers.push(answer));
+      return reply;
+    };
+    const state = () => reviews.pull(run(), 'api')?.state;
+    const first = reviews.readPulls(run(), 0);
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    await reviews.changePull(run(), 'api', 'pull.merge');
+    expect(state()).toBe('merged');
+    answers[0]();
+    await first;
+    expect(state()).toBe('merged');
+    // Two readings can answer in the other order as well.
+    const second = reviews.readPulls(run(), 0);
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    found = { ...found, state: 'closed' };
+    const third = reviews.readPulls(run(), -1);
+    await vi.waitFor(() => expect(answers).toHaveLength(3));
+    answers[2]();
+    await third;
+    answers[1]();
+    await second;
+    expect(state()).toBe('closed');
+  });
+
+  it('says why the pull request of another branch cannot be read', async () => {
+    opened = { api: 7 };
+    await reviews.readPulls(run());
+    // The repository has started again in this run, and nobody knows the new one yet.
+    const [api, ...rest] = run().checkouts!;
+    const again = { ...run(), checkouts: [{ ...api, branch: 'update/r1-2', pull: 8 }, ...rest] };
+    failing = { 'pull api': 'OFFLINE' };
+    await reviews.readPulls(again);
+    expect(reviews.pull(again, 'api')).toBeUndefined();
+    expect(reviews.failure(again, 'api')).toBe('OFFLINE');
+  });
+
   it('keeps what GitHub said last while it does not answer', async () => {
     opened = { api: 7 };
     failing = { 'pull api': 'OFFLINE' };
@@ -947,7 +1005,10 @@ describe('RunReviews', () => {
 
   it('changes a pull request on GitHub and explains a refusal', async () => {
     opened = { api: 7 };
-    await reviews.changePull(run(), 'api', 'pull.draft');
+    const drafted = reviews.changePull(run(), 'api', 'pull.draft');
+    expect(reviews.doing(run(), 'api')).toBe('pull.draft');
+    expect(await drafted).toMatchObject({ number: 7, draft: true });
+    expect(reviews.doing(run(), 'api')).toBeUndefined();
     expect(reviews.pull(run(), 'api')).toMatchObject({ number: 7, draft: true });
     await reviews.changePull(run(), 'api', 'pull.merge');
     expect(reviews.pull(run(), 'api')?.state).toBe('merged');
@@ -990,20 +1051,103 @@ describe('RunReviews', () => {
       await reviews.readPulls(run(), 0);
       expect([state, headSHA, stands()]).toEqual([state, headSHA, expected]);
     }
+    // GitHub can merge a commit of its own on top, or leave the branch behind. The core compares the work.
+    found = { ...found, state: 'merged', headSHA: 'older', landed: 'aaa' };
+    await reviews.readPulls(run(), 0);
+    expect(stands()).toBe(true);
+    // Work after the merge needs another one.
+    Object.assign(repos['api'], { head: 'bbb' });
+    revision++;
+    await reviews.load(run());
+    expect(stands()).toBe(false);
   });
 
-  it('keeps a checklist for the reviewed content', async () => {
-    await expect(reviews.check(run(), 'Dev', ['revision'])).rejects.toThrow('did not load');
+  it('tests only the work that the person sees', async () => {
+    const test = () => reviews.test(run(), 'Dev', ['It works', 'It is fast']);
     await reviews.load(run());
-    await reviews.check(run(), 'Dev', ['revision']);
-    expect(reviews.done(run(), 'Dev')).toEqual(['revision']);
-    expect(reviews.done(run(), 'Production')).toEqual([]);
-    await reviews.check(run(), 'Dev', ['revision', 'behavior', 'regression']);
-    expect(actions()).toEqual([
-      'check Dev revision at 0',
-      'check Dev revision,behavior,regression at 1',
+    // A terminal can change the work, and the run keeps its revision then.
+    repos['api'].head = 'bbb';
+    await expect(test()).rejects.toMatchObject({ code: 'STALE' });
+    revision++;
+    await expect(test()).rejects.toMatchObject({ code: 'STALE' });
+    expect(actions()).toEqual([]);
+    // Each refusal has brought the present work, so that the next request is about it.
+    expect(reviews.repos(run())[0].head).toBe('bbb');
+    await test();
+    expect(actions()).toEqual(['test api on Dev: It works,It is fast']);
+  });
+
+  it('reads the changes for a test that starts before they are on the page', async () => {
+    failing = { 'diff api': 'GIT_REQUIRED' };
+    await expect(reviews.test(run(), 'Dev', [])).rejects.toMatchObject({
+      code: 'GIT_REQUIRED',
+      message: expect.stringContaining('The changes did not load.'),
+    });
+    expect(actions()).toEqual([]);
+    failing = {};
+    await reviews.test(run(), 'Dev', []);
+    expect(calls).toEqual([
+      ...['read origins api,docs,web', 'read api', 'read origins api,docs,web', 'read web'],
+      'test api on Dev: ',
     ]);
-    expect(saved['Dev'].verified).toBe(true);
+  });
+
+  it.each([
+    ['CONFLICT', 'STALE', '', 'This run changed in the meantime, so nothing was started. Look at'],
+    ['STALE', 'STALE', '', 'This run changed in the meantime, so nothing was started. Look at'],
+    ['DENIED', 'DENIED', '', 'that its AI app is connected and its folders are still there, then'],
+    [
+      ...(['DENIED', 'DENIED', 'b.PAY-1'] as const),
+      'that its AI app is connected, its ticket system is connected, and its folders are still there',
+    ],
+    ['BUSY', 'BUSY', '', 'This operation is busy'],
+  ])('says why the agent did not start after %s', async (code, kept, ticket, why) => {
+    const work = { ...run(), ticket };
+    const reason = { code: kept, message: expect.stringContaining(why) };
+    await reviews.load(work);
+    failing = { 'test api': code, 'fix undefined': code };
+    await expect(reviews.test(work, 'Dev', [])).rejects.toMatchObject(reason);
+    await expect(reviews.repair(work)).rejects.toMatchObject(reason);
+    failing = {};
+    await reviews.repair(work);
+    expect(actions()).toEqual(['fix']);
+  });
+
+  it('knows whether the last test was about the present work', async () => {
+    expect(reviews.covers(run(), 'Dev')).toBeUndefined();
+    tested = ['Dev'];
+    await reviews.load(run());
+    expect(reviews.covers(run(), 'Dev')).toBe(true);
+    expect(reviews.covers(run(), 'Production')).toBe(false);
+    // Nobody can tell until the changes of the next turn are there.
+    revision++;
+    expect(reviews.covers(run(), 'Dev')).toBeUndefined();
+    tested = [];
+    await reviews.load(run());
+    expect(reviews.covers(run(), 'Dev')).toBe(false);
+  });
+
+  it('notices work from a terminal after a test, also without a pull request', async () => {
+    tested = ['Dev'];
+    await reviews.load(run());
+    // The core has nothing on record about these commits.
+    repos['api'].head = 'bbb';
+    tested = [];
+    calls = [];
+    await reviews.refresh(run());
+    expect(calls).toEqual([]);
+    const test = { environment: 'Dev', state: 'passed', done: 1, total: 1 } as const;
+    await reviews.refresh({ ...run(), test });
+    expect(reviews.repos(run())[0].head).toBe('bbb');
+    expect(reviews.covers(run(), 'Dev')).toBe(false);
+  });
+
+  it('stops a test, which can have ended by itself', async () => {
+    expect(await reviews.stopTest(run())).toBe(true);
+    failing['stop undefined'] = 'STALE';
+    expect(await reviews.stopTest(run())).toBe(false);
+    failing['stop undefined'] = 'UNAVAILABLE';
+    await expect(reviews.stopTest(run())).rejects.toMatchObject({ code: 'UNAVAILABLE' });
   });
 
   it('keeps the changes of the runs opened last', async () => {

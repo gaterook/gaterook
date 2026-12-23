@@ -8,25 +8,17 @@ import {
   signal,
 } from '@angular/core';
 import { GwIcon } from '../../kit/icons';
-import { RunState } from '../parts';
+import { RunState, SourceMark, sources } from '../parts';
 import { plural, splitTitle } from '../run-view';
 import { peopleOf, type TaskRun, type taskUsage } from '../tickets/task-view';
 import { initials, personTone } from '../tickets/ticket-icons';
 import { TicketsStore, type Issue } from '../tickets/tickets-store';
-import { age, type Place } from './work';
-
-const sources = {
-  jira: { name: 'Jira', icon: 'layers', tone: 'info' },
-  github: { name: 'GitHub', icon: 'circle-dot', tone: 'primary' },
-  chat: { name: 'Quick chat', icon: 'message-square', tone: 'muted' },
-  // The ticket system is not connected any more.
-  task: { name: 'Task', icon: 'square-check', tone: 'muted' },
-} as const;
+import { age, sourceOf, type Place } from './work';
 
 /** A ticket or a chat in a list of work: where it comes from, who takes part and how its run stands. */
 @Component({
   selector: 'a[gwWorkRow]',
-  imports: [GwIcon, RunState],
+  imports: [GwIcon, RunState, SourceMark],
   templateUrl: './work-row.html',
   host: {
     class: 'studio-row',
@@ -60,13 +52,10 @@ export class WorkRow {
   protected readonly personTone = personTone;
   protected readonly plural = plural;
   protected readonly age = age;
-  protected readonly source = computed(() => {
-    const issue = this.issue();
-    if (issue) return sources[issue.source];
-    const ticket = this.run()?.ticket;
-    if (!ticket) return sources.chat;
-    return sources[this.store.binding(ticket)?.provider ?? 'task'];
-  });
+  protected readonly source = computed(
+    () => this.issue()?.source ?? sourceOf(this.run()?.ticket, this.store),
+  );
+  protected readonly from = computed(() => sources[this.source()].name);
   /** A run on a ticket has the name of the ticket, so the row can do without the ticket itself. */
   protected readonly name = computed(() => {
     const run = this.run();

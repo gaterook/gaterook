@@ -290,7 +290,7 @@ func (r *run) leave() {
 	if r.Tokens > 0 || r.Cost != nil {
 		r.Parts = append(r.Parts, r.session())
 	}
-	r.Session, r.Tokens, r.Counts, r.Cost, r.Usage, r.Previous, r.Past = "", 0, nil, nil, nil, nil, nil
+	r.Session, r.Reports, r.Tokens, r.Counts, r.Cost, r.Usage, r.Previous, r.Past = "", false, 0, nil, nil, nil, nil, nil
 	r.Helped, r.Used, r.Priced = agents.Tokens{}, time.Time{}, time.Time{}
 }
 

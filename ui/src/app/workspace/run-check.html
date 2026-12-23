@@ -1,0 +1,66 @@
+@let shown = view();
+<header class="gw-card__header">
+  <div class="studio-check-heading">
+    <span class="gw-icon-tile" [class]="'gw-icon-tile--' + shown.tone" aria-hidden="true"
+      ><svg class="gw-icon" [lucideIcon]="shown.icon"></svg
+    ></span>
+    <div class="gw-card__heading">
+      <h2 class="gw-card__title" id="check-title">{{ shown.title }}</h2>
+      <p class="gw-card__description gw-wrap-anywhere">{{ shown.text }}</p>
+    </div>
+  </div>
+  @if (shown.buttons.length) {
+    <div class="gw-card__actions">
+      @for (button of shown.buttons; track $index) {
+        <button
+          type="button"
+          class="gw-btn gw-btn--sm"
+          [class.gw-btn--primary]="button.primary"
+          [gwBusy]="busy() === button.action"
+          (click)="press(button.action)"
+        >
+          @if (busy() !== button.action) {
+            <svg class="gw-icon gw-icon--sm" [lucideIcon]="button.icon"></svg>
+          }
+          {{ button.label }}
+        </button>
+      }
+    </div>
+  }
+</header>
+@if (error() || shown.list) {
+  <div class="gw-card__body">
+    @if (error()) {
+      <p class="gw-field__error gw-wrap-anywhere" role="alert">{{ error() }}</p>
+    }
+    @if (shown.list === 'plan') {
+      <details class="studio-disclosure">
+        <summary>What {{ agent() }} checks</summary>
+        <ul class="studio-bullets">
+          @for (title of plan(); track $index) {
+            <li>{{ title }}</li>
+          }
+        </ul>
+      </details>
+    } @else if (shown.list) {
+      <ol class="studio-check-list">
+        @for (row of rows(); track $index) {
+          <li>
+            @if (row.icon) {
+              <svg [class]="'gw-icon gw-icon--sm gw-fg-' + row.tone" [lucideIcon]="row.icon"></svg>
+            } @else {
+              <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
+            }
+            <span class="gw-sr-only">{{ row.label }}:</span>
+            <span class="gw-text-small"
+              >{{ row.title }}
+              @if (row.finding) {
+                <span class="gw-text-caption gw-fg-muted gw-wrap-anywhere">{{ row.finding }}</span>
+              }
+            </span>
+          </li>
+        }
+      </ol>
+    }
+  </div>
+}

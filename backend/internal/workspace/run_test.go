@@ -137,8 +137,8 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 		t.Fatal("duplicate reservation", err)
 	}
 	for _, method := range []string{"review.commit", "review.execute", "run.send"} {
-		if _, err := s.Handle(ctx, method, encodeRun(t, map[string]any{"id": r.ID, "revision": 1})); !errors.Is(err, busy) {
-			t.Fatal(method, "while publishing")
+		if _, err := s.Handle(ctx, method, encodeRun(t, map[string]any{"id": r.ID})); !errors.Is(err, busy) {
+			t.Fatal(method, "while publishing", err)
 		}
 	}
 	s.release(r.ID)
@@ -162,39 +162,40 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 	if result["folder"] != "one" || len(result["checkouts"].([]reviewed)) != 2 {
 		t.Fatal(result)
 	}
-	save := func(digest, step string) error {
-		_, err := s.review(ctx, "checklist.save", encodeRun(t, map[string]any{"id": r.ID, "environment": "Dev", "digest": digest, "steps": []string{step}}))
-		return err
-	}
-	if err := save(first.Digest, "revision"); err != nil {
-		t.Fatal(err)
-	}
-	if err := save(first.Digest, "unknown"); !errors.Is(err, invalid) {
-		t.Fatal("unknown step", err)
-	}
+	passTest(t, s, r.ID)
 	result = review("two")
-	if result["folder"] != "two" || result["saved"].(map[string]checklist)["Dev"].Revision != 1 || first.Digest == result["diff"].(git.Diff).Digest {
-		t.Fatal("checklist or selection binding", result)
+	if result["folder"] != "two" || !slices.Equal(result["tested"].([]string), []string{onDev}) || first.Digest == result["diff"].(git.Diff).Digest {
+		t.Fatal("test or selection binding", result)
 	}
 	if err := os.WriteFile(filepath.Join(two, "change"), []byte("secondary edits"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := save(first.Digest, "revision"); !errors.Is(err, stale) {
-		t.Fatal("stale checklist", err)
-	}
 	result = review("one")
-	if result["outdated"] != true || len(result["saved"].(map[string]checklist)) != 0 || result["diff"].(git.Diff).Digest == first.Digest {
+	if len(result["tested"].([]string)) != 0 || result["diff"].(git.Diff).Digest == first.Digest {
 		t.Fatal("secondary change did not invalidate review", result)
 	}
-	if err := save(result["diff"].(git.Diff).Digest, "revision"); err != nil {
+	start := func(digest string) error {
+		_, _, err := s.startTest(ctx, encodeRun(t, map[string]any{"id": r.ID, "revision": 1, "environment": onDev, "folder": "one", "digest": digest, "checks": []string{"It works"}}))
+		return err
+	}
+	for title, digest := range map[string]string{"stale": first.Digest, "another folder": review("two")["diff"].(git.Diff).Digest} {
+		if err := start(digest); !errors.Is(err, stale) {
+			t.Fatal("tests other work than the page showed:", title, err)
+		}
+	}
+	if err := start(result["diff"].(git.Diff).Digest); err != nil {
 		t.Fatal("the content that was read again", err)
 	}
+	// The agent reads the files itself, so it can also test what the page cannot show.
 	picture := filepath.Join(two, "picture")
 	if err := os.WriteFile(picture, []byte{0}, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := save(review("one")["diff"].(git.Diff).Digest, "revision"); !errors.Is(err, stale) {
-		t.Fatal("a checklist for a change that cannot be shown", err)
+	if err := start(result["diff"].(git.Diff).Digest); !errors.Is(err, stale) {
+		t.Fatal("a picture that came later", err)
+	}
+	if err := start(review("one")["diff"].(git.Diff).Digest); err != nil {
+		t.Fatal("a picture", err)
 	}
 	if err := os.Remove(picture); err != nil {
 		t.Fatal(err)
@@ -220,10 +221,13 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 		if _, err := s.review(ctx, "review.diff", encodeRun(t, map[string]any{"id": r.ID, "folder": "two"})); (err == nil) != readable {
 			t.Fatal(status, err)
 		}
-		for _, method := range []string{"review.commit", "review.execute", "checklist.save"} {
+		for _, method := range []string{"review.commit", "review.execute"} {
 			if _, err := s.review(ctx, method, encodeRun(t, map[string]any{"id": r.ID, "folder": "two", "digest": direct.Digest})); !errors.Is(err, busy) {
 				t.Fatal(method, status, err)
 			}
+		}
+		if _, err := s.Handle(ctx, "check.start", encodeRun(t, map[string]any{"id": r.ID, "revision": 1, "environment": onDev, "folder": "two", "digest": direct.Digest, "checks": []string{"It works"}})); !errors.Is(err, busy) {
+			t.Fatal("check.start", status, err)
 		}
 	}
 	delete(s.turns, r.ID)
@@ -706,6 +710,9 @@ func TestRunRecordsPlanAndWords(t *testing.T) {
 	r := &run{summary: summary{Agent: "codex"}}
 	r.record(agents.Event{Kind: "plan", Plan: []agents.PlanStep{{Text: "Read", State: "done"}, {Text: "Test", State: "pending"}}}, at)
 	r.record(agents.Event{Kind: "plan", Plan: []agents.PlanStep{{Text: "Test", State: "done"}}}, at)
+	// How a test goes says nothing about the work that it is about.
+	r.Tests = map[string]*test{onDev: {tested: tested{State: running}}}
+	r.record(agents.Event{Kind: "plan", Plan: []agents.PlanStep{{Text: "Open the shop", State: "done"}}}, at)
 	if len(r.Plan) != 1 || r.Plan[0].Text != "Test" {
 		t.Fatal(r.Plan)
 	}
@@ -753,6 +760,70 @@ func TestRunKeepsWhatTheAgentDidAboveItsNextText(t *testing.T) {
 	step("read", "src/app.ts", 0)
 	if r.Messages[0].Steps[0].Name != "src/app.ts" {
 		t.Fatal(r.Messages)
+	}
+}
+
+// The lists put what waits longest first. What the agent does in the meantime, such as
+// the work of its subagents, doesn't start the wait again.
+func TestRunKeepsTheStartOfItsWait(t *testing.T) {
+	s := twoApps(t, run{Binding: "codex account", Session: "opaque", Messages: []message{{Role: "You", Text: "Fix it"}},
+		summary: summary{ID: "run", Agent: "codex", Revision: 5, Status: "Running", Mode: "manual"}})
+	ctx, cancel := context.WithCancel(t.Context())
+	job := &turn{cancel: cancel}
+	s.turns["run"] = job
+	s.jobs.Add(1)
+	waits := func() *wait {
+		r := storedRun(t, s)
+		return (&state{}).view(&r, nil, nil).Waits
+	}
+	s.work(ctx, storedRun(t, s), job, "Fix it", func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
+		ask := func(title string) (*wait, chan struct{}) {
+			t.Helper()
+			over := make(chan struct{})
+			go func() {
+				defer close(over)
+				req.Ask(ctx, []agents.Question{{ID: "q", Title: title}})
+			}()
+			for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(time.Millisecond) {
+				if w := waits(); w != nil {
+					return w, over
+				}
+			}
+			t.Error("no question")
+			return &wait{}, over
+		}
+		if w := waits(); w != nil {
+			t.Error("waits for nothing", w)
+		}
+		before := time.Now().UTC()
+		first, answered := ask("\nHow many retries?\nThe provider allows ten.")
+		if first.Question != "How many retries?" || first.Since.Before(before) || first.Since.After(time.Now()) {
+			t.Error(first, before)
+		}
+		emit(agents.Event{Kind: "status", Text: "Reading files"})
+		if w := waits(); w == nil || !w.Since.Equal(first.Since) || !storedRun(t, s).Updated.After(first.Since) {
+			t.Error("began again", w, first)
+		}
+		answerNext(t, s, "Five")
+		<-answered
+		if r := storedRun(t, s); waits() != nil || r.Status != "Running" || !r.Waiting.IsZero() {
+			t.Error("still waits", r.Status, r.Waiting)
+		}
+		second, stopped := ask("Which queue?")
+		if !second.Since.After(first.Since) {
+			t.Error("the next question waits since the last one", second, first)
+		}
+		cancel()
+		<-stopped
+		return ctx.Err()
+	})
+	if r := storedRun(t, s); waits() != nil || r.Status != "Stopped" || !r.Waiting.IsZero() {
+		t.Fatal("a stopped run waits", r.Status, r.Waiting)
+	}
+	// A change of a file asks with the whole file.
+	long := &run{summary: summary{Status: "Needs you"}, Questions: []agents.Question{{Title: strings.Repeat("ж", 300) + "\nBefore\nsecret"}}}
+	if got := long.waits().Question; got != strings.Repeat("ж", maxListedQuestion)+"…" {
+		t.Fatal(got)
 	}
 }
 

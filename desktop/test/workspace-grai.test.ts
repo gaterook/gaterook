@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { graiBounds, graiPage, graiRequest, graiSession } from '../src/workspace/grai-policy.ts';
+import {
+  graiBounds,
+  graiPage,
+  graiPlace,
+  graiRequest,
+  graiRoute,
+  graiSession,
+} from '../src/workspace/grai-policy.ts';
 
 const origin = 'http://127.0.0.1:54321';
 const ticket = 'ab'.repeat(32);
@@ -25,6 +32,53 @@ test('only the private single-use GRAI link and a verified process ID qualify', 
     url.replace('/t/', '/console/../t/'),
   ])
     assert.equal(graiSession({ url: address, pid: 42 }), undefined);
+});
+
+test('only the pages of GRAI and of one request keep the view', () => {
+  const page = 'app://gw/index.html#grai';
+  assert(graiRoute(page, page));
+  assert(graiRoute(page, page + '/request/ABCDEF234567'));
+  for (const address of [
+    'app://gw/index.html',
+    'app://gw/index.html#home',
+    'app://gw/index.html#grailed',
+    'app://other/index.html#grai',
+    page + '/',
+    page + '/request',
+    page + '/request/',
+    page + '/request/a/b',
+    page + '/request/a?id=ap_1',
+    page + '/request/%41',
+    page + '/request/' + 'a'.repeat(65),
+    page + '/request/a\n',
+  ])
+    assert(!graiRoute(page, address), address);
+});
+
+test('only the core names the request that opens in GRAI', async () => {
+  const asked: unknown[] = [];
+  const core = (answer: () => unknown) => async (method: string, params: unknown) => {
+    asked.push([method, params]);
+    return answer();
+  };
+  const known = core(() => 'ap_0123456789abcdef');
+  const place = await graiPlace('RUN/ABC', known);
+  assert.equal(place, '/approvals?id=ap_0123456789abcdef');
+  assert(graiPage(origin, origin + place));
+  assert.deepEqual(asked, [['private.run.request', { id: 'RUN', request: 'ABC' }]]);
+  asked.length = 0;
+  // All of GRAI needs no request, and a page cannot make one up.
+  assert.equal(await graiPlace('', known), '/console');
+  for (const target of ['/', '/ABC', 'RUN/', 'RUN', 'RUN/ABC/', 'RUN/AB C', 'RUN/ABC?x', 'RUN/' + 'a'.repeat(65), 'ap_1'])
+    assert.equal(await graiPlace(target, known), '/approvals', target);
+  assert.deepEqual(asked, []);
+  // A request that no longer waits, or that belongs to another run, has no handle.
+  const refused = async () => {
+    throw new Error('DENIED');
+  };
+  assert.equal(await graiPlace('RUN/ABC', refused), '/approvals');
+  for (const handle of [undefined, null, '', 'ap_', 'cr_1', 'ap_1&next=/console', 'ap_../api', 'ap_1#x', ['ap_1'], 'ap_' + 'a'.repeat(126)])
+    assert.equal(await graiPlace('RUN/ABC', core(() => handle)), '/approvals');
 });
 
 test('console is confined to the same daemon and the sign-in header is only for the first document', () => {

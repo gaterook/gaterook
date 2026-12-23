@@ -318,6 +318,33 @@ describe('Changes of a ticket', () => {
     expect(alert()).toContain('no longer in Jira');
   });
 
+  it('reads the ticket again when the work of a run is merged', async () => {
+    const { f, settled, go } = await open();
+    const show = (...statuses: string[]) => {
+      const runs = statuses.map((status, i) => ({
+        ...{ id: 'r' + i, ticket: 'j.1', agent: 'codex', status },
+      }));
+      f.componentRef.setInput('runs', runs);
+      f.detectChanges();
+    };
+    const done = [{ id: '31', name: 'Done', phase: 'done' as const }];
+    now['j.1'] = ticket('1', { transitions: done });
+    await go('j.2');
+    await go('j.1');
+    show('In review');
+    const { closing } = f.componentInstance;
+    await settled(() => expect(closing()?.label).toBe('Move ticket to Done'));
+    get.mockClear();
+    // The pull request of the run has closed the ticket.
+    now['j.1'] = ticket('1', { status: 'Done', phase: 'done', transitions: [], revision: 'r2' });
+    show('Merged');
+    await settled(() => expect(closing()).toBeUndefined());
+    expect(get.mock.calls).toEqual([[{ id: 'j.1' }]]);
+    show('Merged', 'Running');
+    show('Merged', 'In review');
+    expect(get).toHaveBeenCalledOnce();
+  });
+
   it('says on a run that its status change failed', async () => {
     const { f, one, settled, press, alert } = await open();
     f.componentRef.setInput('view', 'new');

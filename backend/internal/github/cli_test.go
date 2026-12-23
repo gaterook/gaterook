@@ -186,6 +186,28 @@ esac
 	}
 }
 
+func TestAnAccountIsKnownWithoutTheNetwork(t *testing.T) {
+	for script, want := range map[string]bool{
+		"echo octo-dev": true,
+		"echo 'could not find key \"user\"' >&2; exit 1": false,
+		"echo": false,
+		// It is there and has a problem. The first request names it.
+		"exit 2": true,
+	} {
+		dir := stand(t, script+"\n")
+		if got := HasAccount(t.Context()); got != want {
+			t.Fatal(script, got)
+		}
+		if calls := read(t, dir, "calls"); calls != "config get --host github.com user\n" {
+			t.Fatal(calls)
+		}
+	}
+	programs.Places = func() []string { return nil }
+	if HasAccount(t.Context()) {
+		t.Fatal("an account without a program")
+	}
+}
+
 // The GitHub CLI can be renewing the sign-in when nobody waits any more.
 func TestARequestNobodyWaitsForEndsByItself(t *testing.T) {
 	dir := stand(t, `for path in "$@"; do :; done

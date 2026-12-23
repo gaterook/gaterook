@@ -67,11 +67,23 @@ type jiraFields struct {
 	Components, FixVersions []Option
 	Assignee, Reporter      person
 	Labels                  []string
-	Status                  struct {
-		Name           string
-		StatusCategory struct{ Key string }
+	Status                  jiraStatus
+	Priority, IssueType     Option
+}
+
+type jiraStatus struct {
+	Name           string
+	StatusCategory struct{ Key string }
+}
+
+func (s jiraStatus) phase() string {
+	switch s.StatusCategory.Key {
+	case "done":
+		return "done"
+	case "indeterminate":
+		return "active"
 	}
-	Priority, IssueType Option
+	return "todo"
 }
 
 func (c *client) github(g githubIssue, summary bool) (Issue, error) {
@@ -97,7 +109,7 @@ func (c *client) github(g githubIssue, summary bool) (Issue, error) {
 		if n := g.Milestone.Number.String(); n != "" {
 			i.now.Milestones = []Option{{n, g.Milestone.Title}}
 		}
-		i.Transitions = []Option{{"open", "Open"}, {"closed", "Closed"}}
+		i.Transitions = []Transition{{Option{"open", "Open"}, "todo"}, {Option{"closed", "Closed"}, "done"}}
 	}
 	return i, nil
 }
@@ -108,15 +120,9 @@ func (c *client) jira(j jiraIssue, summary bool, sprint string) (Issue, error) {
 	if err != nil || json.Unmarshal(data, &f) != nil || !number.MatchString(j.ID) || f.Project.ID != c.container || f.Project.Key != c.scope || f.Updated == "" {
 		return Issue{}, denied
 	}
-	i := Issue{ID: strings.Join([]string{c.ID, c.container, j.ID, j.ID}, "."), Source: "jira", Scope: c.scope, Key: j.Key, Title: f.Summary, Revision: f.Updated, Phase: "todo", Status: f.Status.Name, Type: f.IssueType.Name, Priority: f.Priority.Name, Reporter: f.Reporter.name(c.Principal), Labels: f.Labels}
+	i := Issue{ID: strings.Join([]string{c.ID, c.container, j.ID, j.ID}, "."), Source: "jira", Scope: c.scope, Key: j.Key, Title: f.Summary, Revision: f.Updated, Phase: f.Status.phase(), Status: f.Status.Name, Type: f.IssueType.Name, Priority: f.Priority.Name, Reporter: f.Reporter.name(c.Principal), Labels: f.Labels}
 	i.Project = f.Project.Name
 	i.now = Fields{Types: known(f.IssueType), Priorities: known(f.Priority), Assignees: []Option{{unassigned, "Unassigned"}}, Components: f.Components, Versions: f.FixVersions}
-	switch f.Status.StatusCategory.Key {
-	case "done":
-		i.Phase = "done"
-	case "indeterminate":
-		i.Phase = "active"
-	}
 	if f.Assignee.identity() != "" {
 		i.Assignees = []string{f.Assignee.name(c.Principal)}
 		i.now.Assignees = []Option{{f.Assignee.AccountID, f.Assignee.DisplayName}}
@@ -482,7 +488,7 @@ func (c *client) read() (Issue, error) {
 		var t struct {
 			Transitions []struct {
 				ID string
-				To Option
+				To jiraStatus
 			}
 		}
 		if err = c.call("GET", c.path()+"/transitions", nil, &t); err != nil {
@@ -490,7 +496,7 @@ func (c *client) read() (Issue, error) {
 		}
 		for _, tr := range t.Transitions {
 			if number.MatchString(tr.ID) {
-				issue.Transitions = append(issue.Transitions, Option{tr.ID, tr.To.Name})
+				issue.Transitions = append(issue.Transitions, Transition{Option{tr.ID, tr.To.Name}, tr.To.phase()})
 			}
 		}
 	}
@@ -590,7 +596,7 @@ func (c *client) change(method string, in change, issue Issue, sprint string) er
 		}
 		return c.call("PATCH", c.path(), fields, nil)
 	case "issue.transition":
-		if !has(issue.Transitions, in.Status) {
+		if !slices.ContainsFunc(issue.Transitions, func(t Transition) bool { return t.ID == in.Status }) {
 			return denied
 		}
 		if jira {
@@ -649,7 +655,7 @@ func confirmed(method string, input change, before, after Issue) bool {
 		return input.Title != nil && after.Title == strings.TrimSpace(*input.Title) &&
 			(input.Description == nil || after.Description == before.saved(before.text, *input.Description)) && input.holds(after.now.picked())
 	case "issue.transition":
-		return slices.ContainsFunc(before.Transitions, func(t Option) bool { return t.ID == input.Status && t.Name == after.Status })
+		return slices.ContainsFunc(before.Transitions, func(t Transition) bool { return t.ID == input.Status && t.Name == after.Status })
 	case "comment.edit":
 		idx := slices.IndexFunc(before.Comments, func(c Comment) bool { return c.ID == input.Comment })
 		if idx < 0 {

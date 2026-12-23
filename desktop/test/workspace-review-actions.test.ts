@@ -344,7 +344,7 @@ test('a new pull request shows its commits, its text and the earlier commits tha
 test('an open pull request only gets the commits that GitHub does not have', async () => {
   const { dialogs, confirm } = setup();
   const sent = await confirmNewPull(confirm, request, { ...prepared, number: 15, push: true, earlier: 1 });
-  assert.equal(dialogs[0]!.message, 'Push new commits to pull request #15 as developer?');
+  assert.equal(dialogs[0]!.message, 'Update pull request #15 with the latest changes as developer?');
   // Its text comes from GitHub, and nobody changes it here.
   assert.deepEqual(dialogs[0]!.detail!.split('\n'), [
     'example/orders',
@@ -353,7 +353,7 @@ test('an open pull request only gets the commits that GitHub does not have', asy
     'The branch also has 1 earlier commit that "main" on GitHub does not have.',
     'Fix failing order sync',
   ]);
-  assert.deepEqual([dialogs[0]!.buttons, dialogs[0]!.defaultId], [['Cancel', 'Push'], 0]);
+  assert.deepEqual([dialogs[0]!.buttons, dialogs[0]!.defaultId], [['Cancel', 'Update'], 0]);
   assert.deepEqual(sent, { ...request, push: true });
 });
 

@@ -261,6 +261,7 @@ async function launch() {
         if (
           [
             'run.stop',
+            'check.stop',
             'agent.disconnect',
             'agent.connect',
             'agent.switch',

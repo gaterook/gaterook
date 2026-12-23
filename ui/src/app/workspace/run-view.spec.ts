@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Project, Review, Step } from './model';
+import type { Project, Review, Step, Tested } from './model';
 import {
   activityOf,
   briefOf,
@@ -114,8 +114,7 @@ it('keeps the repositories of a run apart and leaves out the unchanged ones', ()
     head: '',
     branch: '',
     dirty: true,
-    saved: {},
-    outdated: false,
+    tested: [],
   });
   const patch = 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n';
   const rows = repoChanges([review('', 'd1'), review(patch, 'd2')], ['api', 'web']);
@@ -242,6 +241,7 @@ describe('conversation', () => {
         { role: 'codex', text: 'Done' },
         { role: 'You', text: 'Thanks', files: ['log.txt'] },
         { role: 'Status', text: 'The turn failed.' },
+        { role: 'Status', text: 'Declined in GRAI.', note: true },
       ],
       'codex',
     );
@@ -250,6 +250,7 @@ describe('conversation', () => {
       ['agent', 'Done', false],
       ['you', 'Thanks', false],
       ['failure', 'The turn failed.', false],
+      ['note', 'Declined in GRAI.', false],
     ]);
     expect(list[0].brief).toEqual({ key: 'PAY-1', title: 'Retry refunds', text: 'First\nSecond' });
     expect(list[1].brief).toBeUndefined();
@@ -288,6 +289,43 @@ describe('conversation', () => {
     expect(activityOf(many)?.label).toBe('Read 100 files and more');
     expect(activityOf([])).toBeUndefined();
     expect(conversation([{ role: 'codex', text: 'Done' }], 'codex')[0].activity).toBeUndefined();
+  });
+  it('keeps what a test found with the line that ends it', () => {
+    const ended = (
+      environment: Tested['environment'],
+      state: Tested['state'],
+      ...checks: Tested['checks']
+    ) => ({
+      role: 'Status',
+      text: 'The test is over.',
+      note: true,
+      test: { environment, state, agent: 'codex', checks },
+    });
+    const list = conversation(
+      [
+        ended(
+          'Dev',
+          'failed',
+          { title: 'Dev runs the reviewed commits', result: 'passed', finding: 'Build 0f3c9d2.' },
+          { title: 'Show the reason', result: 'failed', finding: 'The reason is empty.' },
+          { title: 'Log the reason' },
+        ),
+        ended('Production', 'passed', { title: 'No errors', result: 'passed', finding: 'None.' }),
+        ended('Dev', 'blocked', { title: 'Dev runs the reviewed commits' }),
+      ],
+      'codex',
+    );
+    expect(list.map((m) => m.activity)).toEqual([
+      {
+        label: 'Tested on Dev · 1 of 3 checks passed',
+        lines: [
+          'Dev runs the reviewed commits: Build 0f3c9d2.',
+          'Show the reason: The reason is empty.',
+        ],
+      },
+      { label: 'Checked Production · 1 of 1 checks passed', lines: ['No errors: None.'] },
+      undefined,
+    ]);
   });
   it('shows what was sent before the first answer, also for runs of earlier versions', () => {
     const list = conversation(

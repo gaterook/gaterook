@@ -92,9 +92,9 @@ contextBridge.exposeInMainWorld('workspaceBrowser', (action: string, payload: un
     : Promise.resolve({ error: 'DENIED' }),
 );
 
-contextBridge.exposeInMainWorld('workspaceGrai', (action: string, bounds?: unknown) =>
+contextBridge.exposeInMainWorld('workspaceGrai', (action: string, bounds?: unknown, target?: unknown) =>
   ['show', 'reload', 'focus', 'hide', 'close'].includes(action)
-    ? ipcRenderer.invoke('workspace:grai', action, bounds)
+    ? ipcRenderer.invoke('workspace:grai', action, bounds, target)
     : Promise.resolve({ error: 'DENIED' }),
 );
 for (const event of ['Pairing', 'Failure', 'Blur']) {

@@ -1,0 +1,49 @@
+@let q = request();
+<header class="gw-card__header gw-approval-request__header">
+  <div class="gw-card__heading">
+    <h2 class="gw-card__title gw-approval-request__title" id="agent-request" tabindex="-1">
+      {{ agent() }} wants to
+      @if (q.change) {
+        change
+      } @else {
+        run <code class="gw-code">{{ q.tool }}</code> on
+      }
+      <span class="gw-approval-request__target"
+        ><code class="gw-code">{{ q.connection }}</code> <span class="gw-sr-only">environment</span>
+        <span [class]="'gw-env gw-env--' + q.environment">{{ q.environment }}</span></span
+      >
+    </h2>
+    @if (q.policy) {
+      <p class="gw-card__description">{{ q.policy }}</p>
+    }
+  </div>
+  @if (q.deadline; as deadline) {
+    <p class="gw-approval-request__countdown-text gw-text-small gw-tabular">
+      <svg class="gw-icon gw-icon--sm" lucideIcon="timer"></svg>Auto-deny in
+      <gw-time-left [until]="deadline" />
+    </p>
+  }
+</header>
+<div class="gw-card__body gw-approval-request__body">
+  @if (q.text) {
+    <gw-code-block
+      wrap
+      [copy]="false"
+      [lang]="language()"
+      [filename]="q.tool + ' · endpoint ' + q.endpoint"
+      [text]="q.text"
+      [regionLabel]="'Exact action on ' + q.connection"
+    />
+  }
+  @for (note of notes(); track note) {
+    <p class="gw-text-small gw-fg-secondary">{{ note }}</p>
+  }
+</div>
+<footer class="gw-card__footer gw-card__footer--split">
+  <p class="gw-text-caption gw-fg-muted">
+    You decide in GRAI. A reply here doesn’t approve the {{ q.change ? 'change' : 'action' }}.
+  </p>
+  <a class="gw-btn gw-btn--primary" [href]="href()"
+    >Review in GRAI <svg class="gw-icon gw-icon--sm" lucideIcon="arrow-right"></svg
+  ></a>
+</footer>

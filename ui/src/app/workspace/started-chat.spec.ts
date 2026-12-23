@@ -60,6 +60,7 @@ describe('A started chat', () => {
   const previous = location.href;
   const agentButton = '[aria-controls="studio-agent"]';
   const modelButton = '#studio-model-picker';
+  const effort = '[aria-controls="studio-model-picker-effort"]';
   const permissions = '[aria-controls="pick-mode"]';
   let snapshot: Snapshot;
   let apps: Agent[];
@@ -260,7 +261,7 @@ describe('A started chat', () => {
       expect(root.run?.agent).toBe('codex');
       // Another choice of model is for the agent that comes next.
       click(modelButton);
-      click(`${modelButton}-menu .studio-model-list [data-value="haiku"]`);
+      click(`${modelButton}-models [data-value="haiku"]`);
       await settled(() =>
         expect(root.run?.next).toMatchObject({ agent: 'claude-desktop', model: 'haiku' }),
       );
@@ -406,8 +407,9 @@ describe('A started chat', () => {
       await root.poll();
       fixture.detectChanges();
       expect(get(modelButton).getAttribute('aria-expanded')).toBe('true');
-      click(`${modelButton}-menu .studio-model-list [data-value="gpt-6-luna"]`);
+      click(`${modelButton}-models [data-value="gpt-6-luna"]`);
       click(modelButton);
+      click(effort);
       click(`${modelButton}-effort [data-value="high"]`);
       expect(text(modelButton)).toBe('Model and effort: Luna 6 · High');
       // The model takes the level of the run along. The level chosen after it follows once the first change is saved.
@@ -448,23 +450,25 @@ describe('A started chat', () => {
     });
 
     it('with the modes of the model', async () => {
-      const { settled, root, get, click, text } = await open();
+      const { settled, root, host, get, click, text } = await open();
       const toggle = (name: string) =>
-        [...document.querySelectorAll<HTMLInputElement>('.gw-switch__input')].find((input) =>
-          input.labels![0].textContent.includes(name),
+        [...host.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((item) =>
+          item.textContent.includes(name),
         )!;
       click(modelButton);
-      expect(toggle('Ultra mode').disabled).toBe(true);
-      expect(toggle('Ultra mode').title).toBe('Unavailable for Sol 6');
+      click(effort);
+      expect(toggle('Ultra mode').getAttribute('aria-disabled')).toBe('true');
+      expect(toggle('Ultra mode').textContent).toContain('Not available for Sol 6.');
       toggle('Fast mode').click();
       await settled(() => expect(root.run?.fast).toBe(true));
       expect(text(modelButton)).toBe('Model and effort: Sol 6 · Low · Fast');
       expect(get(modelButton).getAttribute('aria-expanded')).toBe('true');
       // Another model takes the level along. Fast stays with the one it was for.
-      click(`${modelButton}-menu .studio-model-list [data-value="gpt-6-luna"]`);
+      click(`${modelButton}-models [data-value="gpt-6-luna"]`);
       expect(get(modelButton).getAttribute('aria-expanded')).toBe('false');
       click(modelButton);
-      expect(toggle('Fast mode').checked).toBe(false);
+      expect(toggle('Fast mode').getAttribute('aria-checked')).toBe('false');
+      click(effort);
       toggle('Ultra mode').click();
       await settled(() => expect(root.run?.ultra).toBe(true));
       expect(configure.mock.calls.map(([input]) => input)).toEqual([
@@ -493,7 +497,8 @@ describe('A started chat', () => {
       let answer!: (reply: Reply) => void;
       configure.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
       const { settled, host, get, click, text } = await open();
-      const checked = () => host.querySelector('#pick-mode [aria-checked="true"]')?.textContent;
+      const checked = () =>
+        host.querySelector('#pick-mode [aria-checked="true"]')?.getAttribute('data-value');
       const choose = () => {
         click(permissions);
         click('#pick-mode [data-value="auto"]');
@@ -505,13 +510,13 @@ describe('A started chat', () => {
       expect(text(permissions)).toBe('Manual');
       // The person declined in the system window.
       answer({ error: 'CANCELLED' });
-      await settled(() => expect(checked()).toBe('Manual'));
+      await settled(() => expect(checked()).toBe('manual'));
       expect(host.querySelector('.gw-alert')).toBeNull();
       choose();
       await vi.waitFor(() => expect(configure).toHaveBeenCalledTimes(2));
       answer({ value: apply({ mode: 'auto' }) });
       await settled(() => expect(text(permissions)).toBe('Auto'));
-      expect(checked()).toBe('Auto');
+      expect(checked()).toBe('auto');
       expect(get(permissions).disabled).toBe(false);
       click(permissions);
       click('#pick-mode [data-value="bypass"]');
@@ -520,8 +525,120 @@ describe('A started chat', () => {
       );
       answer({ value: apply({ mode: 'bypass' }) });
       await settled(() => expect(text(permissions)).toBe('Bypass'));
-      expect(checked()).toBe('Bypass');
+      expect(checked()).toBe('bypass');
     });
+  });
+
+  describe('that waits for GRAI', () => {
+    const request = { id: 'Q1', connection: 'orders-dev', tool: 'sql_execute', change: true };
+    const exact = { ...request, environment: 'dev', endpoint: 'default', text: 'DELETE FROM carts;' };
+    const again = {
+      id: 'again-Q1',
+      title: 'Should I ask for your approval again?\nThe request expired at 14:29. Nothing ran on orders-dev.',
+      options: ['Ask again', 'Leave it as it is'],
+      details: ['You review the same change with a new deadline.', ''],
+    };
+    let thread: object;
+    let send: ReturnType<typeof vi.fn<(input: object) => Promise<Reply>>>;
+    let answer: ReturnType<typeof vi.fn<(input: object) => Promise<Reply>>>;
+
+    beforeEach(() => {
+      const since = '2026-01-01T00:00:00Z';
+      snapshot.runs = [started({ status: 'Needs you', waits: { since, request } })];
+      thread = { questions: null, request: exact, decisions: {} };
+      send = vi.fn(async () => ({ value: snapshot.runs[0] }));
+      answer = vi.fn(async () => ({ value: snapshot.runs[0] }));
+      window.workspace!['run.send'] = send;
+      window.workspace!['run.answer'] = answer;
+      window.workspace!['run.items'] = async () => ({
+        value: { run: snapshot.runs[0], messages, plan: null, subagents, ...thread },
+      });
+    });
+    const main = (host: HTMLElement) =>
+      Array.from(
+        host.querySelectorAll('#thread .gw-btn--primary, #composer [type="submit"].gw-btn--primary'),
+        (button) => button.textContent!.trim() || button.getAttribute('aria-label'),
+      );
+
+    it('takes a message along, which approves nothing', async () => {
+      const { root, host, settled, get } = await open();
+      await settled(() => expect(host.querySelector('#agent-request')).not.toBeNull());
+      // The conversation has one main button, and it leads to GRAI.
+      expect(main(host)).toEqual(['Review in GRAI']);
+      expect(host.querySelector('#questions, #review-actions')).toBeNull();
+      expect(get('#send').getAttribute('aria-label')).toBe('Queue message');
+      root.draft.text = 'Approved, go ahead';
+      await root.send();
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id: 'r1', text: 'Approved, go ahead', queue: true }),
+      );
+      expect(answer).not.toHaveBeenCalled();
+      await settled(() => expect(host.querySelector('#agent-request')).not.toBeNull());
+      // A turn that waits takes no files, as any other turn.
+      root.files = [{ id: 'f1', name: 'notes.md' }] as typeof root.files;
+      root.draft.text = 'See this file';
+      await root.poll();
+      await settled(() => expect(get('#send').disabled).toBe(true));
+      await root.send();
+      expect(root.error).toBe('Wait for this turn to finish before sending files.');
+      expect(send).toHaveBeenCalledOnce();
+    });
+
+    it('asks its own question first', async () => {
+      const ask = { id: 'ask-1', title: 'Which cart?', options: ['All', 'Old ones'] };
+      const [run] = snapshot.runs;
+      snapshot.runs = [{ ...run, waits: { ...run.waits!, question: 'Which cart?' } }];
+      thread = { ...thread, questions: [ask] };
+      const { root, host, settled, get } = await open();
+      await settled(() => expect(host.querySelector('#agent-question')).not.toBeNull());
+      expect(host.querySelector('.gw-approval-request')).toBeNull();
+      expect(get('#send').getAttribute('aria-label')).toBe('Send answer');
+      root.draft.text = 'Only empty ones';
+      await root.send();
+      expect(answer).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id: 'r1', answers: { 'ask-1': 'Only empty ones' } }),
+      );
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('asks what to do about a request that expired, and takes any other message', async () => {
+      const [run] = snapshot.runs;
+      snapshot.runs = [{ ...run, waits: { since: run.waits!.since, question: again.title.split('\n')[0] } }];
+      thread = { questions: [again], request: null, decisions: { Q1: 'expired' } };
+      const { root, host, settled, get, text } = await open();
+      await settled(() => expect(host.querySelector('#agent-question')).not.toBeNull());
+      expect(text('#questions')).toContain('The request expired at 14:29. Nothing ran on orders-dev.');
+      expect(host.querySelector('a[href^="#grai/"]')).toBeNull();
+      expect(get('#send').getAttribute('aria-label')).toBe('Send message');
+      const [ask] = Array.from(host.querySelectorAll<HTMLElement>('#questions button'));
+      ask.click();
+      await settled(() => expect(root.busy).toBe(false));
+      expect(answer).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id: 'r1', answers: { 'again-Q1': 'Ask again' } }),
+      );
+      root.draft.text = 'Skip it and write the report';
+      await root.send();
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ text: 'Skip it and write the report', queue: false }),
+      );
+      expect(answer).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('explains each permission mode in the menu, while its button keeps the name alone', async () => {
+    const { host, get, click, text } = await open();
+    expect(text(permissions)).toBe('Manual');
+    expect(get(permissions).getAttribute('aria-label')).toBe('Permissions: Manual');
+    click(permissions);
+    const rows = [...host.querySelectorAll('#pick-mode [role="menuitemradio"]')].map((row) => [
+      row.querySelector('.gw-menu__label')?.firstChild?.textContent,
+      row.querySelector('.gw-menu__hint')?.textContent,
+    ]);
+    expect(rows).toEqual([
+      ['Manual', 'You approve every edit. No commands.'],
+      ['Auto', 'Edits apply at once. No commands.'],
+      ['Bypass', 'Edits and shell commands run without asking.'],
+    ]);
   });
 
   it('shows the limits of the account that answers next and what the run used', async () => {

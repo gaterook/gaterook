@@ -11,9 +11,6 @@
         (click)="tab.set(name)"
       >
         {{ name === 'All' ? 'Recent work' : name }}
-        @if (name === 'Needs you' && waiting()) {
-          <span id="attention-count" class="gw-counter">{{ waiting() }}</span>
-        }
       </button>
     }
   </div>
@@ -34,7 +31,7 @@
   } @empty {
     <div class="gw-empty gw-empty--compact">
       @if (tab() === 'All') {
-        <p class="gw-empty__title">No recent work</p>
+        <p class="gw-empty__title">{{ waiting().length ? 'No other work' : 'No recent work' }}</p>
         <p>Chats and tasks you start will appear here.</p>
       } @else {
         <p class="gw-empty__title">No matching work</p>

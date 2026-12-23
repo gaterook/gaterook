@@ -5,8 +5,8 @@ import { Announcer } from '../kit/announcer';
 import { Toasts } from '../kit/toast';
 import { workspaceIcons } from './icons';
 import type { Run } from './model';
-import { ReviewActions, RunChanges, RunDialogs, type ReviewStep } from './run-review';
-import { Changed, RunReviews, type Pull } from './run-reviews';
+import { RunChanges, RunDialogs, type ReviewStep } from './run-review';
+import { Changed, RunReviews, type Pull, type PullAct } from './run-reviews';
 import { changedFiles, type RepoChanges } from './run-view';
 
 const run = {
@@ -61,7 +61,7 @@ const pull: Pull = {
 const newer = { head: 'fe12dc34ba56' };
 const waiting: Pull = { ...pull, pushable: true };
 const uncommitted =
-  'This run has changes that are not committed. Commit them first, then push them to this PR.';
+  'This run has changes that are not committed. Commit them first, then update this PR.';
 const unchecked =
   'This run has changes that are not committed. GateRook cannot check them here, so commit and push them in your Git client.';
 
@@ -77,7 +77,6 @@ class Reviews {
   readonly local = signal<readonly string[]>([]);
   /** Repositories that left the run and whose worktree cannot be read. */
   readonly lost = signal<readonly string[]>([]);
-  readonly steps = signal<readonly string[]>([]);
   readonly repos = () => this.rows();
   readonly unread = () => this.lost();
   readonly pull = (_run: Run, folder: string) => this.open()[folder];
@@ -87,7 +86,9 @@ class Reviews {
   readonly hosted = (folder: string) => !this.local().includes(folder);
   readonly published = (changed: Run, { id }: RepoChanges) =>
     !!this.pullNumber(changed, id) && this.open()[id]?.state !== 'closed';
-  readonly done = () => this.steps();
+  /** What GitHub is asked to do now, by folder. */
+  readonly acts = signal<Readonly<Record<string, PullAct>>>({});
+  readonly doing = (_run: Run, folder: string) => this.acts()[folder];
   readonly commit = vi.fn(async (..._args: unknown[]) => undefined);
   readonly merge = vi.fn(async (..._args: unknown[]) => undefined);
   readonly publish = vi.fn(
@@ -106,8 +107,10 @@ class Reviews {
     return updated;
   });
   readonly readPulls = vi.fn(async (..._args: unknown[]) => undefined);
-  readonly changePull = vi.fn(async (..._args: unknown[]) => undefined);
-  readonly check = vi.fn(async (..._args: unknown[]) => undefined);
+  readonly changePull = vi.fn(async (_run: Run, folder: string, act: PullAct): Promise<Pull> => ({
+    ...this.open()[folder],
+    ...(act === 'pull.merge' ? { state: 'merged' } : { draft: true }),
+  }));
 }
 
 describe('Finished run', () => {
@@ -132,100 +135,6 @@ describe('Finished run', () => {
       .all()
       .map(({ title }) => title);
   const refusal = (text: string, code: string) => Object.assign(new Error(text), { code });
-
-  describe('quick actions', () => {
-    function show() {
-      const fixture = TestBed.createComponent(ReviewActions);
-      fixture.componentRef.setInput('run', run);
-      const steps: ReviewStep[] = [];
-      const pulls = vi.fn();
-      fixture.componentInstance.show.subscribe((step) => steps.push(step));
-      fixture.componentInstance.pulls.subscribe(pulls);
-      fixture.detectChanges();
-      return { fixture, host: fixture.nativeElement as HTMLElement, steps, pulls };
-    }
-
-    it('offers only what can be done with these changes', () => {
-      reviews.rows.set([repo('api', { direct: true })]);
-      const { fixture, host } = show();
-      // Direct edits are on the branch already.
-      expect(buttons(host).slice(0, 2)).toEqual(['Review changes +2−1', 'Code review']);
-      reviews.rows.set([repo('api', { merged: true, into: 'develop' }), repo('web')]);
-      fixture.detectChanges();
-      expect(buttons(host).slice(0, 4)).toEqual([
-        'Review changes +4−2',
-        'Merge to…',
-        'Create PR',
-        'Code review',
-      ]);
-      expect(host.querySelector('[role="status"]')?.textContent).toContain(
-        'Merged · api → develop',
-      );
-      reviews.local.set(['api']);
-      fixture.detectChanges();
-      expect(buttons(host)).toContain('Create PR');
-      reviews.local.set(['api', 'web']);
-      fixture.detectChanges();
-      expect(buttons(host)).not.toContain('Create PR');
-    });
-
-    it('waits for a repository that left the run with its changes', () => {
-      const { fixture, host } = show();
-      const offered = (...rows: RepoChanges[]) => {
-        reviews.rows.set(rows);
-        fixture.detectChanges();
-        return buttons(host).slice(1, -2);
-      };
-      const away = { removed: true };
-      expect(offered(repo('api', away), repo('web'))).toEqual(['Merge to…', 'Code review']);
-      expect(offered(repo('api', away))).toEqual(['Merge to…', 'Code review']);
-    });
-
-    it('keeps the rest at hand after a merge', () => {
-      const { fixture, host } = show();
-      const after = (into?: string) => {
-        reviews.rows.set([repo('api', { merged: true, into })]);
-        fixture.detectChanges();
-        expect(host.querySelectorAll('.studio-test')).toHaveLength(2);
-        return [
-          host.querySelector('[role="status"]')?.textContent?.trim(),
-          buttons(host).slice(1, -2),
-        ];
-      };
-      expect(after('develop')).toEqual([
-        'Merged · api → develop',
-        ['Merge to…', 'Create PR', 'Code review'],
-      ]);
-      // The branch that the run started from has the work, so no merge is left.
-      expect(after('main')).toEqual(['Merged · api → main', ['Create PR', 'Code review']]);
-      expect(after()).toEqual(['Merged · api → main', ['Create PR', 'Code review']]);
-    });
-
-    it('leads to an open pull request, or to the list of several', () => {
-      reviews.rows.set([repo('api')]);
-      reviews.open.set({ api: pull });
-      const { fixture, host, steps, pulls } = show();
-      named(host, 'View PR').click();
-      expect(steps).toEqual([{ kind: 'view', folder: 'api' }]);
-      reviews.rows.set([repo('api'), repo('web')]);
-      fixture.detectChanges();
-      named(host, 'Pull requests').click();
-      expect(pulls).toHaveBeenCalledOnce();
-    });
-
-    it('shows how far the checks are', () => {
-      reviews.rows.set([repo('api')]);
-      reviews.steps.set(['revision', 'behavior']);
-      const { fixture, host, steps } = show();
-      const dev = host.querySelector<HTMLButtonElement>('.studio-test')!;
-      expect(dev.textContent).toContain('2/3');
-      dev.click();
-      expect(steps).toEqual([{ kind: 'check', env: 'Dev' }]);
-      reviews.steps.set(['revision', 'behavior', 'regression']);
-      fixture.detectChanges();
-      expect(dev.querySelector('.gw-icon-tile--success')).toBeTruthy();
-    });
-  });
 
   describe('changes in Details', () => {
     function show(over: Partial<Run> = {}) {
@@ -376,10 +285,11 @@ describe('Finished run', () => {
       Array.from(host.querySelectorAll<HTMLElement>('.studio-pr [role="menuitem"]'), (item) =>
         item.textContent!.trim(),
       );
-    const pick = (host: HTMLElement, name: string) =>
-      Array.from(host.querySelectorAll<HTMLElement>('.studio-pr [role="menuitem"]'))
-        .find((item) => item.textContent!.trim() === name)!
-        .click();
+    const item = (host: HTMLElement, name: string) =>
+      Array.from(host.querySelectorAll<HTMLElement>('.studio-pr [role="menuitem"]')).find(
+        ({ textContent }) => textContent!.trim() === name,
+      )!;
+    const pick = (host: HTMLElement, name: string) => item(host, name).click();
     const status = (host: HTMLElement) =>
       host.querySelector('.studio-pr .gw-status')?.textContent?.trim();
 
@@ -411,7 +321,6 @@ describe('Finished run', () => {
       ['the agent works', { status: 'Running' }, {}, 'when the agent finishes'],
       ['the run was stopped', { status: 'Stopped' }, {}, 'Change this PR on GitHub.'],
       ['there is newer work', {}, { head: 'another' }, 'push the branch yourself.'],
-      ['a file changed', {}, { dirty: true }, uncommitted],
       ['a large change is not committed', {}, { dirty: true, truncated: true }, unchecked],
       ['the repository left', {}, { removed: true }, 'back to the run to change this PR'],
     ])('leaves an open pull request alone when %s', (_when, over, change, reason) => {
@@ -421,7 +330,7 @@ describe('Finished run', () => {
       expect(host.querySelector('.studio-repo-changes > p')?.textContent).toContain(reason);
       expect(items(host)).not.toContain('Merge PR');
       expect(items(host)).not.toContain('Convert to draft');
-      expect(named(host, 'Push new commits')).toBeUndefined();
+      expect(items(host)).not.toContain('Update PR');
     });
 
     it.each([
@@ -432,7 +341,7 @@ describe('Finished run', () => {
       ['GitHub has other commits', 'In review', { ...waiting, ahead: true }, newer, false],
       ['it is merged', 'In review', { ...waiting, state: 'merged' as const }, newer, false],
       ['it is closed', 'In review', { ...waiting, state: 'closed' as const }, newer, false],
-      ['a file is not committed', 'In review', waiting, { ...newer, dirty: true }, false],
+      ['a file is not committed', 'In review', waiting, { ...newer, dirty: true }, true],
       ['the change was cut', 'In review', waiting, { ...newer, truncated: true }, false],
       ['the repository left the run', 'In review', waiting, { ...newer, removed: true }, false],
       ['the agent works', 'Running', waiting, newer, false],
@@ -445,14 +354,27 @@ describe('Finished run', () => {
         reviews.rows.set([repo('api', change)]);
         reviews.open.set({ api: open });
         const { host } = show({ status });
-        const push = named(host, 'Push new commits');
-        expect(!!push).toBe(offered);
+        expect(items(host).includes('Update PR')).toBe(offered);
+        const late = 'Doesn’t have the latest changes yet.';
+        expect(host.querySelector('.studio-pr')!.textContent!.includes(late)).toBe(offered);
         if (!offered) return;
-        const reason = host.querySelector('#' + push.getAttribute('aria-describedby'));
-        expect(reason?.textContent).toBe('This run has new commits. Push them to update this PR.');
+        // A merge or a new draft would be about older work.
         expect(items(host)).not.toContain('Merge PR');
+        expect(items(host)).not.toContain('Convert to draft');
       },
     );
+
+    it('asks for an update only in the repository that changed', () => {
+      reviews.rows.set([repo('api', newer), repo('web')]);
+      reviews.open.set({ api: waiting, web: { ...waiting, number: 8 } });
+      const { host } = show();
+      const [api, web] = Array.from(host.querySelectorAll<HTMLElement>('.studio-repo-changes'));
+      expect(items(api)).toContain('Update PR');
+      expect(items(api)).not.toContain('Merge PR');
+      expect(items(web)).not.toContain('Update PR');
+      expect(items(web)).toContain('Merge PR');
+      expect(web.textContent).not.toContain('Doesn’t have the latest changes yet.');
+    });
 
     it('leads to the window of the pull request for changes that are not committed', () => {
       const changed = { ...newer, dirty: true };
@@ -460,36 +382,33 @@ describe('Finished run', () => {
       reviews.open.set({ api: waiting, web: { ...waiting, number: 8 } });
       const { fixture, host, steps } = show();
       const [api, web] = Array.from(host.querySelectorAll<HTMLElement>('.studio-repo-changes'));
-      const commit = named(api, 'Commit changes');
-      expect(commit.getAttribute('aria-haspopup')).toBe('dialog');
-      const reason = host.querySelector('#' + commit.getAttribute('aria-describedby'));
-      expect(reason?.textContent).toBe(uncommitted);
-      commit.click();
+      expect(item(api, 'Update PR').getAttribute('aria-haspopup')).toBe('dialog');
+      pick(api, 'Update PR');
       expect(steps).toEqual([{ kind: 'view', folder: 'api' }]);
       expect(reviews.commit).not.toHaveBeenCalled();
-      expect(named(web, 'Commit changes')).toBeUndefined();
+      expect(reviews.update).not.toHaveBeenCalled();
+      expect(items(web)).not.toContain('Update PR');
+      expect(web.querySelector(':scope > p')?.textContent).toBe(unchecked);
       fixture.componentRef.setInput('run', { ...run, status: 'Running' });
       fixture.detectChanges();
-      expect(named(api, 'Commit changes')).toBeUndefined();
+      expect(items(api)).not.toContain('Update PR');
     });
 
-    it('pushes new commits, and lets the pull request be merged again', async () => {
+    it('updates a pull request with new commits, which then can be merged', async () => {
       reviews.rows.set([repo('api', newer), repo('web', newer)]);
       reviews.open.set({ api: waiting, web: { ...waiting, number: 8 } });
       const { fixture, host } = show();
       const say = vi.spyOn(TestBed.inject(Announcer), 'announce');
       const [api, web] = Array.from(host.querySelectorAll<HTMLElement>('.studio-repo-changes'));
-      const push = (at: HTMLElement) => named(at, 'Push new commits');
       let refuse = (_reason: Error) => {};
       reviews.update.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
-      push(api).focus();
-      push(api).click();
+      expect(item(api, 'Update PR').getAttribute('aria-haspopup')).toBeNull();
+      pick(api, 'Update PR');
       fixture.detectChanges();
-      expect(push(api).getAttribute('aria-busy')).toBe('true');
-      expect(push(web).getAttribute('aria-disabled')).toBe('true');
-      push(web).click();
-      push(api).click();
       expect(reviews.update).toHaveBeenCalledExactlyOnceWith(run, reviews.rows()[0]);
+      // One question at a time.
+      expect(items(api)).not.toContain('Update PR');
+      expect(items(web)).not.toContain('Update PR');
       refuse(new Error('GitHub refused update/r1.'));
       await vi.waitFor(() => {
         fixture.detectChanges();
@@ -498,17 +417,17 @@ describe('Finished run', () => {
       expect(web.querySelector('[role="alert"]')).toBeNull();
       // A closed question leaves everything as it was, without a message.
       reviews.update.mockRejectedValueOnce(refusal('Cancelled.', 'CANCELLED'));
-      push(api).click();
+      pick(api, 'Update PR');
       await vi.waitFor(() => {
         fixture.detectChanges();
-        expect(push(api).getAttribute('aria-busy')).toBeNull();
+        expect(items(api)).toContain('Update PR');
       });
       expect(api.querySelector('[role="alert"]')).toBeNull();
-      expect(document.activeElement).toBe(push(api));
-      push(api).click();
+      pick(api, 'Update PR');
       await vi.waitFor(() => {
         fixture.detectChanges();
-        expect(push(api)).toBeUndefined();
+        expect(items(api)).not.toContain('Update PR');
+        expect(items(api)).toContain('Merge PR');
         expect(document.activeElement).toBe(api.querySelector('[data-pr="more"]'));
       });
       expect(say.mock.calls.flat()).toContain('PR #7 in api has commit fe12dc34ba56 now');
@@ -516,18 +435,38 @@ describe('Finished run', () => {
       expect(items(web)).not.toContain('Merge PR');
     });
 
-    it('offers new commits also for a pull request that the person dismissed', async () => {
-      reviews.rows.set([repo('api', newer)]);
-      reviews.open.set({ api: waiting });
+    it('says what GitHub waits for in place of the merge', () => {
+      reviews.rows.set([repo('api')]);
+      reviews.open.set({ api: { ...pull, waits: ['checks'], running: 2 } });
       const { fixture, host } = show();
-      pick(host, 'Dismiss');
+      expect(host.querySelector('.studio-pr > p')?.textContent).toBe(
+        'Can’t be merged yet: 2 checks are still running on GitHub.',
+      );
+      expect(items(host)).not.toContain('Merge PR');
+      expect(items(host)).toContain('Convert to draft');
+      // The new commit comes first.
+      reviews.rows.set([repo('api', newer)]);
+      reviews.open.set({ api: { ...waiting, waits: ['checks'], running: 2 } });
       fixture.detectChanges();
-      named(host, 'Push new commits').click();
-      await vi.waitFor(() => {
+      expect(host.querySelector('.studio-pr > p')?.textContent).toBe(
+        'Doesn’t have the latest changes yet.',
+      );
+    });
+
+    it('shows what the conversation does with a pull request, and starts nothing meanwhile', () => {
+      reviews.rows.set([repo('api')]);
+      reviews.open.set({ api: pull });
+      const { fixture, host } = show();
+      for (const [act, label] of [
+        ['pull.merge', 'Merging…'],
+        ['pull.draft', 'Converting…'],
+        ['update', 'Updating…'],
+      ] as const) {
+        reviews.acts.set({ api: act });
         fixture.detectChanges();
-        expect(document.activeElement).toBe(named(host, 'Show PR'));
-      });
-      expect(named(host, 'Push new commits')).toBeUndefined();
+        expect(status(host)).toBe(label);
+        expect(items(host)).not.toContain('Merge PR');
+      }
     });
 
     it('changes an open pull request and says why GitHub refused', async () => {
@@ -537,6 +476,7 @@ describe('Finished run', () => {
       let refuse = (_reason: Error) => {};
       reviews.changePull.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
       pick(host, 'Merge PR');
+      reviews.acts.set({ api: 'pull.merge' });
       fixture.detectChanges();
       expect(reviews.changePull).toHaveBeenCalledExactlyOnceWith(run, 'api', 'pull.merge');
       expect(status(host)).toBe('Merging…');
@@ -544,6 +484,7 @@ describe('Finished run', () => {
       // An answer that takes long must not take the focus from what the person does meanwhile.
       const field = document.body.appendChild(document.createElement('input'));
       field.focus();
+      reviews.acts.set({});
       refuse(new Error('Reviews are missing.'));
       await vi.waitFor(() => {
         fixture.detectChanges();
@@ -559,11 +500,21 @@ describe('Finished run', () => {
       pick(host, 'Convert to draft');
       await vi.waitFor(() => {
         fixture.detectChanges();
-        expect(status(host)).toBe('Open');
+        expect(document.activeElement).toBe(host.querySelector('[data-pr="more"]'));
       });
+      expect(status(host)).toBe('Open');
       expect(reviews.changePull).toHaveBeenLastCalledWith(run, 'api', 'pull.draft');
       expect(host.querySelector('[role="alert"]')).toBeNull();
-      expect(document.activeElement).toBe(host.querySelector('[data-pr="more"]'));
+      // What happened is said too, because the focus stays on a button without a state.
+      const say = vi.spyOn(TestBed.inject(Announcer), 'announce');
+      for (const [name, news] of [
+        ['Convert to draft', 'PR #7 converted to a draft'],
+        ['Merge PR', 'PR #7 merged into main'],
+      ]) {
+        pick(host, name);
+        await vi.waitFor(() => expect(say).toHaveBeenLastCalledWith(news));
+        fixture.detectChanges();
+      }
     });
 
     it('keeps the state of one run away from another run in the same folder', async () => {
@@ -662,12 +613,10 @@ describe('Finished run', () => {
       fixture.componentRef.setInput('body', () => 'The last answer');
       const changed = vi.fn();
       const quote = vi.fn();
-      const guide = vi.fn();
       const failed = vi.fn();
       fixture.componentInstance.failed.subscribe(failed);
       fixture.componentInstance.changed.subscribe(changed);
       fixture.componentInstance.quote.subscribe(quote);
-      fixture.componentInstance.guide.subscribe(guide);
       const host: HTMLElement = fixture.nativeElement;
       fixture.detectChanges();
       const dialog = host.querySelector('dialog')!;
@@ -683,7 +632,7 @@ describe('Finished run', () => {
         await vi.waitFor(() => expect(changed).toHaveBeenCalled());
         fixture.detectChanges();
       };
-      return { fixture, dialog, confirm, send, changed, quote, guide, failed };
+      return { fixture, dialog, confirm, send, changed, quote, failed };
     }
     const type = (field: Element, value: string) => {
       (field as HTMLInputElement).value = value;
@@ -1033,31 +982,6 @@ describe('Finished run', () => {
         },
       );
 
-      it('keeps the steps of a checklist, which the next press saves for the new lines', async () => {
-        const why =
-          'by-hand.ts changed in the meantime. Check the changes and the steps, then try again.';
-        const now = { dirty: true, ...both };
-        reviews.rows.set([repo('api')]);
-        reviews.check.mockImplementationOnce(refuse(now, new Changed(why, changedFiles(added))));
-        const { fixture, dialog, confirm, send } = await show({ kind: 'check', env: 'Dev' });
-        const boxes = Array.from(dialog.querySelectorAll<HTMLInputElement>('#test-steps input'));
-        boxes[0].click();
-        boxes[2].click();
-        fixture.detectChanges();
-        confirm().focus();
-        await send();
-        expect([alert(dialog), listed(dialog)]).toEqual([why, [['by-hand.ts', 2]]]);
-        expect(boxes.map((box) => box.checked)).toEqual([true, false, true]);
-        expect([label(confirm()), confirm().disabled]).toEqual(['Save progress', false]);
-        expect(document.activeElement).toBe(confirm());
-        expect(toasts()).toEqual([]);
-        await send();
-        await vi.waitFor(() => expect(dialog.open).toBe(false));
-        const saved = [run, 'Dev', ['revision', 'regression']];
-        expect(reviews.check.mock.calls).toEqual([saved, saved]);
-        expect(toasts()).toEqual(['Checklist saved for this run']);
-      });
-
       it('goes on to the text of a pull request when the person made the commit', async () => {
         const why = 'The files are the same, but the commits of this run changed.';
         reviews.rows.set([repo('api', { dirty: true })]);
@@ -1187,13 +1111,13 @@ describe('Finished run', () => {
       reviews.open.set({ api: waiting });
       const { fixture, dialog, confirm, changed } = await show({ kind: 'view', folder: 'api' });
       const say = vi.spyOn(TestBed.inject(Announcer), 'announce');
-      expect(confirm().textContent?.trim()).toBe('Push new commits');
+      expect(confirm().textContent?.trim()).toBe('Update PR');
       expect(facts(dialog)).toEqual([
         'Commit: 0f3c9d2b7a6e',
         'New commit: fe12dc34ba56',
         'Base: main',
       ]);
-      expect(notes(dialog)).toEqual(['This run has new commits. Push them to update this PR.']);
+      expect(notes(dialog)).toEqual(['This run has new commits. Update this PR to add them.']);
       const settled = async (check: () => void) => {
         await vi.waitFor(() => {
           fixture.detectChanges();
@@ -1266,7 +1190,7 @@ describe('Finished run', () => {
         'New commit: fe12dc34ba56',
         'Base: main',
       ]);
-      expect(confirm().textContent?.trim()).toBe('Push new commits');
+      expect(confirm().textContent?.trim()).toBe('Update PR');
       expect(document.activeElement).toBe(confirm());
       changed.mockClear();
       await send();
@@ -1339,7 +1263,7 @@ describe('Finished run', () => {
       expect(confirm().textContent?.trim()).toBe('Commit changes');
       reviews.rows.set([repo('api', newer)]);
       fixture.detectChanges();
-      expect(confirm().textContent?.trim()).toBe('Push new commits');
+      expect(confirm().textContent?.trim()).toBe('Update PR');
       expect(dialog.querySelector('label input')).toBeNull();
       await send();
       expect(reviews.commit).not.toHaveBeenCalled();
@@ -1437,33 +1361,6 @@ describe('Finished run', () => {
       expect(windows.deciding()).toBe(true);
       windows.close();
       expect(windows.deciding()).toBe(false);
-    });
-
-    it('saves a checklist step by step and never marks it done by itself', async () => {
-      reviews.rows.set([repo('api')]);
-      const { fixture, dialog, confirm, send, guide } = await show({
-        kind: 'check',
-        env: 'Production',
-      });
-      expect(dialog.querySelector('h2')?.textContent).toBe('Verify on Production');
-      expect(dialog.textContent).toContain('api @ 0f3c9d2b7a6e (update/r1)');
-      expect(confirm().textContent?.trim()).toBe('Save progress');
-      const boxes = Array.from(dialog.querySelectorAll<HTMLInputElement>('#test-steps input'));
-      for (const box of boxes) box.click();
-      fixture.detectChanges();
-      expect(confirm().textContent?.trim()).toBe('Mark verified');
-      boxes[1].click();
-      fixture.detectChanges();
-      await send();
-      expect(reviews.check).toHaveBeenCalledExactlyOnceWith(run, 'Production', [
-        'revision',
-        'regression',
-      ]);
-      expect(toasts()).toEqual(['Checklist saved for this run']);
-      const again = await show({ kind: 'check', env: 'Dev' });
-      named(again.dialog, 'Draft guide').click();
-      expect(again.guide).toHaveBeenCalledExactlyOnceWith('Dev');
-      expect(guide).not.toHaveBeenCalled();
     });
   });
 });

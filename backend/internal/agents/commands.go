@@ -68,14 +68,17 @@ func parseCommand(args json.RawMessage) (root int, command string, ok bool) {
 	return *p.Root, p.Command, true
 }
 
-// commandName is how the conversation shows a command: one line without
-// characters that could disguise it.
-func commandName(command string) string {
-	line := strings.Join(strings.FieldsFunc(command, func(r rune) bool {
+// commandName is how the conversation shows a command.
+func commandName(command string) string { return OneLine(command, 200) }
+
+// OneLine is how the window shows words of others beside its own: without line breaks and
+// characters that could disguise them.
+func OneLine(text string, limit int) string {
+	line := strings.Join(strings.FieldsFunc(text, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.In(r, unicode.Cf)
 	}), " ")
-	if short := []rune(line); len(short) > 200 {
-		line = string(short[:199]) + "…"
+	if short := []rune(line); len(short) > limit {
+		line = string(short[:limit-1]) + "…"
 	}
 	return line
 }

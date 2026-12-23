@@ -30,15 +30,19 @@ If GitHub Copilot is installed without its CLI, **Install** is available on Appl
 
 ## Choose a model and effort
 
-Open the model next to the connected app. The button shows the name of the runner's default model when the runner reports it, and **Default model** otherwise. A click on a model selects it and closes the menu. The levels under **Effort** belong to the selected model, and a click on one closes the menu too. **Default** lets the runner decide. A model without effort levels has none to choose.
+Open the model next to the connected app. The button shows the name of the runner's default model when the runner reports it, and **Default model** otherwise.
 
-The list holds the newest models. **Other models** opens the rest of the catalog, with a search by name or ID, in a panel beside the menu. Click it, press Right Arrow on it or rest the pointer there. In a window without room beside the menu, the panel covers it. With the keyboard, the arrow keys move through the models, **Other models**, the levels and the switches, and Enter or Space chooses. Left Arrow or Escape leads back from the panel.
+The menu starts with the newest models. A click on a model selects it and closes the menu. While the menu is open, the keys 1 to 9 pick one of the first nine.
 
-**Fast mode** and, in Claude Desktop, **Ultracode** or, in Codex, **Ultra mode** are switches at the bottom of the menu. They appear when the account has a model with that mode, and a model without it keeps the switch off. Another model starts without both modes.
+- **Effort** shows the level in use and opens the levels of the selected model. A click on a level closes the menu. **Default** lets the runner decide. A model without effort levels has no **Effort**.
+- **More models** opens the rest of the catalog. A list of more than ten models comes with a search by name or ID.
+- **Fast mode** is a switch at the end of the menu. **Ultracode** in Claude Desktop, or **Ultra mode** in Codex, is a switch at the end of **Effort**. A switch leaves the menu open. It appears when the account has a model with that mode, and it stays off for a model without it. Another model starts without both modes.
+
+Click **Effort** or **More models**, press Right Arrow on it or rest the pointer there. Its list opens beside the menu, or in place of the menu where a narrow window has no room for both. **Models** then leads back. The arrow keys move through a list, and Enter or Space chooses. Left Arrow or Escape leads back to the models.
 
 GateRook remembers the level last chosen on each connected account and starts new chats with it. A model without that level runs at the runner's default, and the next model that has it uses it again. Browsing the levels or closing the menu changes nothing. If the runner stops offering a remembered level, new chats use the runner's default. A chat that has started keeps its model, effort and modes until you choose others, which you can do while the agent works. The current turn goes on with the old choice. Messages after it, including queued ones, use the new one.
 
-Cursor shows the newest available Grok, Claude Fable, Claude Opus, GPT Astra, GPT Sol, Gemini Neon and Gemini Carbon in that order. Two more families appear when available, with preference for Composer and DeepSeek. **Other models** includes older releases and all other variants. A model offered at two speeds has one entry. **Fast mode** switches between the speeds while keeping the other settings.
+Cursor shows the newest available Grok, Claude Fable, Claude Opus, GPT Astra, GPT Sol, Gemini Neon and Gemini Carbon in that order. Two more families appear when available, with preference for Composer and DeepSeek. **More models** includes older releases and all other variants. A model offered at two speeds has one entry. **Fast mode** switches between the speeds while keeping the other settings.
 
 GateRook requests Cursor's catalog before the first message without opening a conversation. For Copilot and Antigravity it reads the options from an isolated session without tools or a prompt. If the list is empty, reopen the menu to retry or use **Scan again** in **Settings → AI apps**.
 
@@ -106,6 +110,24 @@ An agent can give parts of its work to subagents. They appear in **Details** bes
 
 Where an app cannot stop one subagent, **Stop** ends the whole turn with all of them.
 
+## Test finished work
+
+In a [test](workspace.md#let-the-agent-test-the-work) the agent has fewer rights than in its other work. GateRook enforces them where the tools run. No approval mode and no message of the agent changes them, and they count for its subagents as well.
+
+| | Test on Dev | Check of Production |
+| --- | --- | --- |
+| Project files | Reads them | Reads them |
+| Commands | Only in **Bypass** | None |
+| Connections in GRAI | Those that are marked `dev` or `stage`, with their usual approvals | All, but only with tools that read |
+| [Allowed sites](#let-an-agent-use-a-site) | Uses them as in other work | Reads them and opens their addresses |
+| Mac windows | Uses them as in other work | None |
+
+- The list of checks is fixed before the agent begins. A report counts only during this test, for a check of its list, and only once the first check has passed. A failed check stays failed.
+- What the agent does not report never counts as passed. If the app fails, an approval expires or GateRook closes, the test ends with the results that it has.
+- In **Bypass**, a command on Dev can still change files. The result is then **Out of date**. GateRook cannot tell this for a folder without Git.
+- The agent that the card names carries out the test. If you choose another one for the run before that, the card names the new one. Its app has to be connected.
+- An older Codex conversation starts a new session for its first test, because it keeps the tools that it began with. The new session reads the conversation so far.
+
 ## Draft a ticket
 
 In **New ticket**, describe what has to change and choose a connected app to write the ticket. The app returns a title, a description and acceptance criteria, and at most one question that you can answer or skip. Nothing is created until you review the result and confirm it.
@@ -127,6 +149,7 @@ The app receives only the words of your request and your answer. It gets no proj
 - If GitHub reports that MCP servers are turned off for the account, Copilot does not connect to the tool channel. GateRook then stops the message before sending it.
 - GateRook checks the selected model and effort against the current ACP session before sending the prompt. A missing option or rejected configuration stops the request. A successful protocol handshake alone does not establish an authenticated account. If an identity probe omits the required account details, check the runner's sign-in and scan again.
 - Each managed turn has a separate service channel. GRAI applies its current discovery, authorization and approval rules on the default endpoint. File tools use the folders of the run and those that you [trust](workspace.md#trust-folders), and enforce text and revision limits. The command tool refuses every call unless the run is in **Bypass**. A chat without a project has no project file tools and reaches only the trusted folders. When a runner asks for permission to call one of these tools, GateRook allows that single call, and the approval rules of GRAI and of project files still apply. Claude Code can also start subagents. GateRook declines every other permission request, such as one for the runner's own commands. The ACP client exposes no general terminal or filesystem callbacks. Personal browser and window controls remain limited to Codex with an explicit live grant.
+- A [request in GRAI](workspace.md#decide-what-grai-asks) belongs to its run. The core asks GRAI how it stands and takes no word of the agent for it. An agent can ask only about the requests of its own run. The window learns the action and how the request ended, but neither its handle nor the result of the action. The agent gets both and can repeat them in its answer. A handle only opens the request and cannot approve it.
 - **Stop** cancels the active turn. Check its transcript and working files before continuing. Confirm any uncertain service outcome in GRAI before issuing another request.
 
 ## Let an agent use a site

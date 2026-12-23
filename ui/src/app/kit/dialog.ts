@@ -106,8 +106,6 @@ export class GwDialog implements OnDestroy {
 
   /** The opener, or the trigger of the open menu the opener sat in (that item is hidden once the menu closes). */
   private returnTarget(opener: HTMLElement | null): HTMLElement | null {
-    const m = this.menus.current;
-    if (opener && m && m.panel.contains(opener)) return m.trigger;
-    return opener;
+    return this.menus.holds(opener) ? this.menus.trigger : opener;
   }
 }

@@ -89,18 +89,27 @@ describe('Lists of work', () => {
     fixture.componentRef.setInput('runs', []);
     fixture.detectChanges();
     expect(host.textContent).toContain('No recent work');
-    expect(host.querySelector('#attention-count')).toBeNull();
     const asked = (minute: number) => ({ asked: run('', minute).updated });
-    fixture.componentRef.setInput('runs', [
+    const list = [
       ...Array.from({ length: 6 }, (_, n) =>
-        run('w' + n, 59, { ...asked(n), status: 'Needs you' }),
+        run('w' + n, 59, { ...asked(n), status: 'In review' }),
       ),
       run('done', 1, asked(30)),
-    ]);
+      run('asks', 1, { ...asked(40), status: 'Needs you' }),
+    ];
+    fixture.componentRef.setInput('runs', list);
+    fixture.detectChanges();
+    expect(titles(host)[0]).toBe('Chat asks');
+    // What waits for the person stands above this list.
+    fixture.componentRef.setInput('waiting', [list[7]]);
     fixture.detectChanges();
     expect(titles(host)).toEqual(['Chat done', 'Chat w5', 'Chat w4', 'Chat w3', 'Chat w2']);
-    expect(host.querySelector('#attention-count')?.textContent).toBe('6');
-    expect(tab('Needs you').getAttribute('aria-selected')).toBe('true');
+    fixture.componentRef.setInput('runs', [list[7]]);
+    fixture.detectChanges();
+    expect(host.querySelector('.gw-empty__title')?.textContent).toBe('No other work');
+    fixture.componentRef.setInput('runs', list);
+    fixture.detectChanges();
+    expect(tab('In review').getAttribute('aria-selected')).toBe('true');
     expect(titles(host)).toHaveLength(6);
     tab('Running');
     expect(host.querySelector('.gw-empty')?.textContent).toContain('No matching work');

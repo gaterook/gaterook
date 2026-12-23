@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/git"
 	"github.com/gaterook/gaterook/backend/internal/git/gittest"
@@ -224,8 +225,8 @@ func TestMergedWorkStaysInReach(t *testing.T) {
 	act := func(method string, input map[string]any) (any, error) {
 		t.Helper()
 		v, err := s.review(t.Context(), "review.diff", encodeRun(t, map[string]any{"id": r.ID}))
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || method == "review.diff" {
+			return v, err
 		}
 		request := map[string]any{"id": r.ID, "folder": "one", "digest": v.(map[string]any)["diff"].(git.Diff).Digest}
 		maps.Copy(request, input)
@@ -240,13 +241,13 @@ func TestMergedWorkStaysInReach(t *testing.T) {
 		return v
 	}
 	commit := map[string]any{"title": "Work"}
+	// The agent has tested what GateRook then commits and merges.
+	passTest(t, s, r.ID)
 	must("review.commit", commit)
-	must("checklist.save", map[string]any{"environment": "Dev", "steps": []string{"revision"}})
-	for i, target := range []string{"develop", "main"} {
+	for _, target := range []string{"develop", "main"} {
 		must("review.execute", map[string]any{"target": target})
-		v := must("checklist.save", map[string]any{"environment": "Production", "steps": []string{"behavior"}, "revision": i})
-		if saved := v.(map[string]any)["saved"].(map[string]checklist); len(saved["Dev"].Steps) != 1 || saved["Production"].Revision != int64(i)+1 {
-			t.Fatal("checks after a merge", saved)
+		if v := must("review.diff", nil).(map[string]any)["tested"].([]string); !slices.Equal(v, []string{onDev}) {
+			t.Fatal("a commit or a merge takes the test back", v)
 		}
 		// There is no GitHub CLI: a preview that passes every local check ends there.
 		if _, err := act("pull.preview", commit); err != programs.Missing("gh") {
@@ -262,6 +263,9 @@ func TestMergedWorkStaysInReach(t *testing.T) {
 	must("review.commit", commit)
 	if status := stored(t, s, r.ID).Status; status != "In review" {
 		t.Fatal("new work after a merge", status)
+	}
+	if v := must("review.diff", nil).(map[string]any)["tested"].([]string); len(v) != 0 {
+		t.Fatal("a commit brings the test back", v)
 	}
 	must("review.execute", map[string]any{"target": "main"})
 	if status := stored(t, s, r.ID).Status; status != "Merged" {
@@ -296,6 +300,7 @@ func TestAnOldMergedRunShowsAllOfItsWorkAgain(t *testing.T) {
 		if err := s.resume(t.Context(), st, st.find(r.ID)); err != nil {
 			t.Fatal(err)
 		}
+		st.find(r.ID).reopen()
 	})
 	if v := set(); v.rows[0].Merged || !v.rows[0].Changed || s.outcome(t.Context(), r.ID) != "In review" {
 		t.Fatal("work without a review", v.rows)
@@ -328,6 +333,24 @@ func TestNothingWaitsForTheChangesOfARun(t *testing.T) {
 	delete(s.turns, r.ID)
 	if err := during(func() { change(t, s, func(st *state) { st.find(r.ID).Revision++ }) }); !errors.Is(err, busy) {
 		t.Fatal("changes of an earlier revision", err)
+	}
+	// Only the reports of a test may come in between. Its end is news.
+	reports := func(st *state) { st.find(r.ID).Revision++ }
+	change(t, s, func(st *state) {
+		st.find(r.ID).Tests = map[string]*test{onDev: {tested: tested{Environment: onDev, State: running, Checks: []check{{Title: "It works"}}}, ID: "test"}}
+	})
+	s.turns[r.ID] = &turn{}
+	if err := during(func() { change(t, s, reports) }); err != nil {
+		t.Fatal("changes during a test", err)
+	}
+	if err := during(func() { change(t, s, func(st *state) { reports(st); st.find(r.ID).Since++ }) }); !errors.Is(err, busy) {
+		t.Fatal("changes from before a test", err)
+	}
+	if err := during(func() {
+		change(t, s, func(st *state) { reports(st); st.find(r.ID).closeTest(time.Now(), true, false) })
+		delete(s.turns, r.ID)
+	}); !errors.Is(err, busy) {
+		t.Fatal("changes from before the end of a test", err)
 	}
 	if err := during(func() { change(t, s, func(st *state) { st.Runs = nil }) }); !errors.Is(err, denied) {
 		t.Fatal("changes of a run that is gone", err)

@@ -102,7 +102,7 @@ func main() {
 		}
 		// Stopping never waits for a slot. The window's request for browser
 		// actions takes none, because it stays open while there is nothing to do.
-		unlimited := req.Method == "run.stop" || req.Method == "private.sites.next"
+		unlimited := req.Method == "run.stop" || req.Method == "check.stop" || req.Method == "private.sites.next"
 		if !unlimited {
 			select {
 			case slots <- struct{}{}:

@@ -1,12 +1,8 @@
-@let from = source();
-<span class="studio-meta" [class]="'gw-fg-' + from.tone" [title]="from.name"
-  ><svg class="gw-icon" [lucideIcon]="from.icon"></svg
-  ><span class="gw-sr-only">{{ from.name }}</span></span
->
+<gw-source-mark [source]="source()" />
 <span class="studio-subject">
   <span class="gw-text-h3 gw-truncate">{{ name().title }}</span>
   <span class="studio-meta gw-text-caption gw-fg-muted">
-    {{ from.name }} ·
+    {{ from() }} ·
     @if (name().key; as key) {
       <span class="gw-mono">{{ key }}</span>
       {{ detailed() && issue() ? '· ' + issue()!.status + ' ·' : '·' }}

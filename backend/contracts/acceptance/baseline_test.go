@@ -80,7 +80,7 @@ func TestFrozenInputs(t *testing.T) {
 	}
 }
 
-const approved = "P01 P02 P03 P04 P10 P11 P12 P13 P19"
+const approved = "P01 P02 P03 P04 P05 P10 P11 P12 P13 P19"
 
 func TestScope(t *testing.T) {
 	choices := map[string]string{}

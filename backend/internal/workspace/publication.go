@@ -239,7 +239,13 @@ func (s *Service) openedPull(ctx context.Context, method string, raw []byte) (an
 	if !reading {
 		defer s.trackersMu.Unlock()
 	}
-	pull, err := act(ctx, bindings, trackers.PullRef{Scope: scope, Head: c.Branch, Number: c.Pull, HeadSHA: p.HeadSHA, Base: p.Base, Method: p.Method})
+	ref := trackers.PullRef{Scope: scope, Head: c.Branch, Number: c.Pull, HeadSHA: p.HeadSHA, Base: p.Base, Method: p.Method}
+	if reading {
+		// The page does not choose the commit that a merge has to contain.
+		ref.HeadSHA = git.Tip(ctx, g.Root, c.Branch)
+		ref.From = source{g.Root, scope, c.Branch, ref.HeadSHA}
+	}
+	pull, err := act(ctx, bindings, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +256,74 @@ func (s *Service) openedPull(ctx context.Context, method string, raw []byte) (an
 		// Somebody can have pushed to the branch, or updated it from its base on GitHub.
 		pull.Ahead = git.Lacks(ctx, g.Directory, pull.HeadSHA)
 	}
+	if pull.Landed != "" {
+		s.land(ctx, r.ID, c.ID, pull.Landed, !reading)
+	}
 	return pull, nil
+}
+
+// land keeps the commit of a run that GitHub has merged. The run ends when that
+// was the last of its work, unless an agent works on it: then the end of the turn
+// decides. GitHub has the merge either way, and the next read finds it again, so a
+// failure here changes no result.
+func (s *Service) land(ctx context.Context, id, folder, commit string, held bool) {
+	keep := func() (*state, *run) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		st, n, err := s.read()
+		if err != nil {
+			return nil, nil
+		}
+		r := st.find(id)
+		if r == nil || !r.land(folder, commit) {
+			return nil, nil
+		}
+		if held {
+			r.Updated = time.Now().UTC()
+		}
+		if s.DB.Put("state", n, st) != nil {
+			return nil, nil
+		}
+		return st, r
+	}
+	st, r := keep()
+	if r == nil || r.Status != "In review" {
+		return
+	}
+	set, err := s.inspect(ctx, st, r, "")
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, n, err := s.read()
+	if err != nil || !held && (s.publishing[id] || s.turns[id] != nil) {
+		return
+	}
+	if now := st.find(id); now != nil && now.Revision == r.Revision {
+		s.conclude(st, n, now, set)
+	}
+}
+
+// land notes the commit for a repository that the run has or had, and tells
+// whether that is news.
+func (r *run) land(folder, commit string) bool {
+	var g *grant
+	for i, c := range r.Checkouts {
+		if c.ID == folder && i < len(r.Grants) {
+			g = &r.Grants[i]
+		}
+	}
+	for i := range r.Removed {
+		if v := &r.Removed[i]; g == nil && v.Checkout.ID == folder {
+			g = &v.Grant
+		}
+	}
+	if g == nil || g.Landed == commit {
+		return false
+	}
+	g.Landed = commit
+	return true
 }
 
 // pullRun reserves the run for an action. Reading its state needs no

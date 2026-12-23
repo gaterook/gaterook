@@ -372,6 +372,16 @@ function sprintOrder(a: Sprint, b: Sprint) {
   );
 }
 
+const unfinished = ['Needs you', 'Running', 'In review'];
+/**
+ * A ticket is done when a run merged its work, or when the ticket system says so and no run still
+ * works on it. No run has a status of this name.
+ */
+function done(issue: Issue, runs: readonly TaskRun[]) {
+  if (runs.some((r) => r.status === 'Merged')) return true;
+  return issue.phase === 'done' && !runs.some((r) => unfinished.includes(r.status));
+}
+
 /** `opened` has the run that the person opened last for each ticket. */
 export function groupTasks(
   issues: Issue[],
@@ -444,7 +454,10 @@ export function groupTasks(
       continue;
     if (candidates.some((r) => r.status === 'Needs you')) needs++;
     const fallback = issue.phase === 'done' ? 'Done' : 'To do';
-    const run = listedRun(candidates, opened.get(issue.id), filter.tab);
+    const listed = (status?: string) => listedRun(candidates, opened.get(issue.id), status);
+    const finished = filter.tab === 'Done';
+    if (finished && !done(issue, candidates)) continue;
+    const run = finished ? (listed('Merged') ?? listed()) : listed(filter.tab);
     if (!run && (candidates.length || (filter.tab !== 'All' && filter.tab !== fallback))) continue;
     if (!grouped.has(id))
       grouped.set(id, { id, title: sprint?.name || id, sprint, rows: [], active: 0, done: 0 });

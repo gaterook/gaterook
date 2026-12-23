@@ -1,0 +1,557 @@
+import { signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Announcer } from '../kit/announcer';
+import { Toasts } from '../kit/toast';
+import { workspaceIcons } from './icons';
+import type { Run, Tested, Thread } from './model';
+import { ReviewActions, type Closing } from './review-actions';
+import type { ReviewStep } from './run-review';
+import { RunReviews, type Pull, type PullAct } from './run-reviews';
+import type { RepoChanges } from './run-view';
+
+const run = {
+  id: 'r1',
+  title: 'PAY-318 · Show the refund reason',
+  ticket: 'jira.PAY-318',
+  agent: 'codex',
+  status: 'In review',
+  revision: 1,
+} as Run;
+const HEAD = '0f3c9d2b7a6e';
+const repo = (name: string, over: Partial<RepoChanges> = {}): RepoChanges => ({
+  id: name,
+  name,
+  base: 'main',
+  branch: 'update/r1',
+  head: HEAD,
+  direct: false,
+  merged: false,
+  dirty: false,
+  digest: 'd-' + name,
+  truncated: false,
+  patch: '',
+  files: [{ path: name + '.ts', added: 2, removed: 1, binary: false, lines: [] }],
+  github: true,
+  ...over,
+});
+const pull: Pull = {
+  number: 7,
+  state: 'open',
+  url: 'https://github.example/acme/api/pull/7',
+  title: 'Show the refund reason',
+  body: '',
+  draft: false,
+  scope: 'acme/api',
+  account: '@alex',
+  head: 'update/r1',
+  headSHA: HEAD,
+  base: 'main',
+  pushable: true,
+};
+const landed: Pull = { ...pull, state: 'merged', landed: HEAD };
+
+/** Stands in for the store: the block only shows it and calls its actions. */
+class Reviews {
+  readonly rows = signal<readonly RepoChanges[]>([]);
+  readonly pulls = signal<Readonly<Record<string, Pull>>>({});
+  readonly numbers = signal<Readonly<Record<string, number>>>({});
+  readonly failures = signal<Readonly<Record<string, string>>>({});
+  readonly acts = signal<Readonly<Record<string, PullAct>>>({});
+  /** Whether the last test was about the present work, which is unknown while that is being read. */
+  readonly covered = signal<boolean | undefined>(true);
+  readonly repos = () => this.rows();
+  readonly unread = () => [];
+  readonly pull = (_run: Run, folder: string) => this.pulls()[folder];
+  readonly pullNumber = (_run: Run, folder: string) =>
+    this.pulls()[folder]?.number ?? this.numbers()[folder];
+  readonly failure = (_run: Run, folder = '') => this.failures()[folder] ?? '';
+  readonly hosted = (folder: string) => folder !== 'local';
+  readonly doing = (_run: Run, folder: string) => this.acts()[folder];
+  readonly covers = () => this.covered();
+  readonly readPulls = vi.fn(async (..._args: unknown[]) => undefined);
+  readonly changePull = vi.fn(async (_run: Run, folder: string): Promise<Pull> => {
+    this.pulls.update((all) => ({ ...all, [folder]: landed }));
+    return landed;
+  });
+  readonly update = vi.fn(async (_run: Run, { id, head }: RepoChanges): Promise<Pull> => {
+    const updated = { ...this.pulls()[id], headSHA: head };
+    this.pulls.update((all) => ({ ...all, [id]: updated }));
+    return updated;
+  });
+}
+
+describe('Next step in the conversation', () => {
+  let reviews: Reviews;
+  /** How far the clock of the page goes on with each look at it, in milliseconds. */
+  let pace: number;
+  beforeEach(() => {
+    reviews = new Reviews();
+    pace = 1000;
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (clock += pace));
+    TestBed.configureTestingModule({
+      providers: [workspaceIcons(), { provide: RunReviews, useValue: reviews }],
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    TestBed.resetTestingModule();
+    document.body.replaceChildren();
+    delete window.workspace;
+  });
+  function show(closing?: Closing) {
+    const fixture = TestBed.createComponent(ReviewActions);
+    fixture.componentRef.setInput('run', run);
+    fixture.componentRef.setInput('closing', closing);
+    const { componentInstance: block } = fixture;
+    const steps: ReviewStep[] = [];
+    const [ask, pulls, manage, changed, failed] = Array.from({ length: 5 }, () => vi.fn());
+    block.show.subscribe((step) => steps.push(step));
+    block.ask.subscribe(ask);
+    block.pulls.subscribe(pulls);
+    block.manage.subscribe(manage);
+    block.changed.subscribe(changed);
+    block.failed.subscribe(failed);
+    const host: HTMLElement = fixture.nativeElement;
+    document.body.append(host);
+    fixture.detectChanges();
+    const words = (at?: Element | null) => at?.textContent?.trim().replace(/\s+/g, ' ');
+    return {
+      fixture,
+      host,
+      steps,
+      ask,
+      pulls,
+      manage,
+      changed,
+      failed,
+      main: () => host.querySelector<HTMLButtonElement>('.gw-btn--primary'),
+      label: () => words(host.querySelector('.gw-btn--primary')),
+      note: () => words(host.querySelector('#next-step-note')),
+      alert: () => words(host.querySelector('[role="alert"]')),
+      /** The buttons of the toolbar, without the items of its menu. */
+      offered: () => Array.from(host.querySelectorAll('.gw-toolbar .gw-btn'), words),
+      more: () =>
+        Array.from(host.querySelectorAll('#review-more [role="menuitem"]'), (item) =>
+          words(item.querySelector('.gw-menu__label')?.firstChild as Element),
+        ),
+      pick: (name: string) =>
+        Array.from(host.querySelectorAll<HTMLElement>('#review-more [role="menuitem"]'))
+          .find((item) => item.textContent!.includes(name))!
+          .click(),
+    };
+  }
+  type Block = ReturnType<typeof show>;
+  const refusal = (text: string, code: string) => Object.assign(new Error(text), { code });
+
+  it.each<
+    [label: string, repos: RepoChanges[], pulls: Record<string, Pull>, opens: boolean, step: object]
+  >([
+    ['Create PR', [repo('api')], {}, true, { kind: 'pull' }],
+    ['Merge to…', [repo('api', { github: false })], {}, true, { kind: 'merge' }],
+    [
+      'View PR #7',
+      [repo('api')],
+      { api: { ...pull, draft: true } },
+      true,
+      { kind: 'view', folder: 'api' },
+    ],
+    [
+      'Update PR #7',
+      [repo('api', { dirty: true })],
+      { api: pull },
+      true,
+      { kind: 'view', folder: 'api' },
+    ],
+  ])('leads to the window of its one main button: %s', (label, repos, pulls, opens, step) => {
+    reviews.rows.set(repos);
+    reviews.pulls.set(pulls);
+    const block = show();
+    expect(block.host.querySelectorAll('.gw-btn--primary')).toHaveLength(1);
+    expect(block.label()).toBe(label);
+    expect(block.offered()).toEqual([label, 'Review changes +2−1', 'More']);
+    expect(block.main()!.getAttribute('aria-haspopup')).toBe(opens ? 'dialog' : null);
+    block.main()!.click();
+    expect(block.steps).toEqual([step]);
+  });
+
+  it('leads to Changes for several repositories and for a pull request that cannot be read', () => {
+    reviews.rows.set([repo('api'), repo('web')]);
+    reviews.pulls.set({ api: landed });
+    const block = show();
+    expect(block.label()).toBe('Pull requests');
+    expect(block.main()!.getAttribute('aria-haspopup')).toBeNull();
+    expect(block.note()).toBe('1 of 2 PRs merged.');
+    expect(block.main()!.getAttribute('aria-describedby')).toBe('next-step-note');
+    block.main()!.click();
+    expect(block.pulls).toHaveBeenCalledOnce();
+    reviews.rows.set([repo('api')]);
+    reviews.pulls.set({});
+    reviews.numbers.set({ api: 7 });
+    block.fixture.detectChanges();
+    expect(block.label()).toBe('Checking PR #7…');
+    expect(block.main()!.getAttribute('aria-disabled')).toBe('true');
+    block.main()!.click();
+    expect(block.pulls).toHaveBeenCalledOnce();
+    reviews.failures.set({ api: 'OFFLINE' });
+    block.fixture.detectChanges();
+    expect(block.label()).toBe('View PR #7');
+    block.main()!.click();
+    expect(block.pulls).toHaveBeenCalledTimes(2);
+    expect(block.steps).toEqual([]);
+  });
+
+  it('leads back to a repository that left the run', () => {
+    reviews.rows.set([repo('api', { removed: true }), repo('web')]);
+    const block = show();
+    expect(block.label()).toBe('Manage repos');
+    expect(block.note()).toBe('Add api back to the run to finish its changes.');
+    // A merge could not take its work either.
+    expect(block.more()).toEqual(['Code review']);
+    block.main()!.click();
+    expect(block.manage).toHaveBeenCalledExactlyOnceWith(['api']);
+  });
+
+  it('keeps the less frequent actions under More', () => {
+    reviews.rows.set([repo('api')]);
+    const block = show();
+    expect(block.more()).toEqual(['Code review', 'Merge to…']);
+    expect(block.host.querySelector('#review-more')?.textContent).toContain(
+      'Drafts a request for Codex',
+    );
+    block.pick('Code review');
+    expect(block.ask).toHaveBeenCalledOnce();
+    block.pick('Merge to…');
+    expect(block.steps).toEqual([{ kind: 'merge' }]);
+    // The repository is on GitHub, and nobody is signed in there.
+    reviews.rows.set([repo('api', { github: false })]);
+    block.fixture.detectChanges();
+    expect(block.label()).toBe('Merge to…');
+    expect(block.more()).toEqual(['Code review', 'Connect GitHub']);
+    block.pick('Connect GitHub');
+    expect(block.steps.at(-1)).toEqual({ kind: 'pull' });
+    reviews.rows.set([repo('local', { github: false })]);
+    block.fixture.detectChanges();
+    expect(block.more()).toEqual(['Code review']);
+    // Another branch than the one that the run started from has the work.
+    reviews.rows.set([repo('local', { github: false, merged: true, into: 'develop', done: true })]);
+    block.fixture.detectChanges();
+    expect(block.main()).toBeNull();
+    expect(block.more()).toEqual(['Code review', 'Merge to…']);
+    expect(block.host.querySelector('[role="status"]')?.textContent).toContain(
+      'Merged · local → develop',
+    );
+  });
+
+  it('offers a review of direct edits and of a run without changes, and nothing to publish', () => {
+    reviews.rows.set([repo('api', { direct: true, github: false })]);
+    const block = show();
+    expect(block.offered()).toEqual(['Review changes +2−1', 'Code review']);
+    reviews.rows.set([]);
+    block.fixture.detectChanges();
+    expect(block.offered()).toEqual(['Code review']);
+    block.host.querySelector<HTMLElement>('.gw-toolbar .gw-btn')!.click();
+    expect(block.ask).toHaveBeenCalledOnce();
+  });
+
+  const settled = async (block: Block, check: () => void) =>
+    vi.waitFor(() => {
+      block.fixture.detectChanges();
+      check();
+    });
+
+  it('merges the pull request, ends the run and goes on to its ticket', async () => {
+    reviews.rows.set([repo('api')]);
+    reviews.pulls.set({ api: pull });
+    const run = vi.fn(async () => undefined);
+    const block = show({ label: 'Close issue', busy: false, run });
+    const say = vi.spyOn(TestBed.inject(Announcer), 'announce');
+    const main = block.main()!;
+    expect(block.label()).toBe('Merge PR #7');
+    main.focus();
+    main.click();
+    await settled(block, () => expect(block.label()).toBe('Close issue'));
+    expect(reviews.changePull).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 'r1' }),
+      'api',
+      'pull.merge',
+    );
+    expect(say.mock.calls.flat()).toContain('PR #7 merged into main');
+    expect(block.note()).toBe('PR #7 is merged into main.');
+    expect(block.changed).toHaveBeenCalledOnce();
+    // It is the same button, so the focus is on the next step now.
+    expect(document.activeElement).toBe(main);
+    expect(run).not.toHaveBeenCalled();
+    main.click();
+    expect(run).toHaveBeenCalledOnce();
+    block.fixture.componentRef.setInput('closing', undefined);
+    await settled(block, () => {
+      expect(block.main()).toBeNull();
+      expect((document.activeElement as HTMLElement).textContent).toContain('Review changes');
+    });
+    block.fixture.componentRef.setInput('run', {
+      ...block.fixture.componentInstance.run(),
+      status: 'Merged',
+    });
+    block.fixture.detectChanges();
+    expect(block.changed).toHaveBeenCalledOnce();
+  });
+
+  it('ignores a press that was meant for the step before', async () => {
+    reviews.rows.set([repo('api')]);
+    reviews.pulls.set({ api: pull });
+    const run = vi.fn(async () => undefined);
+    const block = show({ label: 'Move ticket to Done', busy: false, run });
+    block.main()!.click();
+    pace = 0;
+    await settled(block, () => expect(block.label()).toBe('Move ticket to Done'));
+    // A second click finds the same button with another label.
+    block.main()!.click();
+    expect(run).not.toHaveBeenCalled();
+    pace = 1000;
+    block.main()!.click();
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it('says why GitHub refused, and nothing after a closed question', async () => {
+    reviews.rows.set([repo('api')]);
+    reviews.pulls.set({ api: pull });
+    const block = show();
+    reviews.changePull.mockRejectedValueOnce(refusal('Cancelled.', 'CANCELLED'));
+    block.main()!.focus();
+    block.main()!.click();
+    await settled(block, () => expect(reviews.changePull).toHaveBeenCalledOnce());
+    expect(block.alert()).toBeUndefined();
+    expect(document.activeElement).toBe(block.main());
+    reviews.changePull.mockRejectedValueOnce(refusal('Reviews are missing.', 'REFUSED'));
+    block.main()!.click();
+    await settled(block, () => expect(block.alert()).toBe('Reviews are missing.'));
+    // The page reads the run again every other moment, which is no news.
+    block.fixture.componentRef.setInput('run', { ...run });
+    block.fixture.detectChanges();
+    expect(block.alert()).toBe('Reviews are missing.');
+    // The next stage says itself what is in the way.
+    reviews.pulls.set({ api: { ...pull, waits: ['review'] } });
+    block.fixture.detectChanges();
+    expect(block.alert()).toBeUndefined();
+    expect(block.note()).toBe('PR #7 can’t be merged yet: it needs an approving review.');
+    expect(block.changed).not.toHaveBeenCalled();
+  });
+
+  it('goes on with the action once the person has the sign-in that it lacked', async () => {
+    window.workspace = { 'github.signin': async () => ({ value: true }) };
+    reviews.rows.set([repo('api')]);
+    reviews.pulls.set({ api: pull });
+    const block = show();
+    reviews.changePull.mockRejectedValueOnce(refusal('Sign in first.', 'GITHUB_SIGN_IN'));
+    block.main()!.click();
+    await settled(block, () => expect(block.alert()).toBe('Sign in first.'));
+    block.host.querySelector<HTMLElement>('gw-remedy button')!.click();
+    await settled(block, () => expect(block.note()).toBe('PR #7 is merged into main.'));
+    expect(reviews.changePull).toHaveBeenCalledTimes(2);
+  });
+
+  it('pushes the newest commits of the run to its pull request', async () => {
+    const [api] = [repo('api', { head: 'fe12dc34ba56' })];
+    reviews.rows.set([api]);
+    reviews.pulls.set({ api: pull });
+    const block = show();
+    const say = vi.spyOn(TestBed.inject(Announcer), 'announce');
+    expect(block.label()).toBe('Update PR #7');
+    expect(block.note()).toBe('PR #7 doesn’t have the latest changes yet.');
+    block.main()!.click();
+    await settled(block, () => expect(block.label()).toBe('Merge PR #7'));
+    expect(reviews.update).toHaveBeenCalledExactlyOnceWith(run, api);
+    expect(say.mock.calls.flat()).toContain('PR #7 has the latest changes');
+  });
+
+  it('shows what Details does with the pull request, and starts nothing meanwhile', () => {
+    reviews.rows.set([repo('api')]);
+    reviews.pulls.set({ api: pull });
+    reviews.acts.set({ api: 'pull.draft' });
+    const block = show();
+    expect(block.main()!.getAttribute('aria-busy')).toBe('true');
+    block.main()!.click();
+    expect(reviews.changePull).not.toHaveBeenCalled();
+  });
+
+  it('tells about a failure when the person is in another run already', async () => {
+    reviews.rows.set([repo('api')]);
+    reviews.pulls.set({ api: pull });
+    const block = show();
+    let refuse = (_reason: Error) => {};
+    reviews.changePull.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+    block.main()!.click();
+    block.fixture.componentRef.setInput('run', { ...run, id: 'r2', title: 'Another run' });
+    block.fixture.detectChanges();
+    refuse(refusal('Reviews are missing.', 'REFUSED'));
+    await settled(block, () => expect(block.failed).toHaveBeenCalledOnce());
+    expect(block.failed).toHaveBeenCalledWith(
+      'PAY-318 · Show the refund reason: Reviews are missing.',
+    );
+    expect(block.alert()).toBeUndefined();
+  });
+
+  it('tells about a failure when the person has left the page', async () => {
+    reviews.rows.set([repo('api')]);
+    reviews.pulls.set({ api: pull });
+    const block = show();
+    let refuse = (_reason: Error) => {};
+    reviews.changePull.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+    block.main()!.click();
+    block.fixture.destroy();
+    refuse(refusal('Reviews are missing.', 'REFUSED'));
+    const news = { title: 'Show the refund reason', body: 'Reviews are missing.', tone: 'warning' };
+    await vi.waitFor(() => expect(TestBed.inject(Toasts).all()).toMatchObject([news]));
+    expect(block.failed).not.toHaveBeenCalled();
+  });
+
+  it('asks GitHub again while it cannot tell yet, and seldom while its checks run', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const after = async (seconds: number) => {
+      await vi.advanceTimersByTimeAsync(seconds * 1_000);
+      return reviews.readPulls.mock.calls.length;
+    };
+    reviews.rows.set([repo('api')]);
+    reviews.pulls.set({ api: pull });
+    const block = show();
+    const set = (over: Partial<Pull>) => {
+      reviews.pulls.set({ api: { ...pull, ...over } });
+      block.fixture.detectChanges();
+      reviews.readPulls.mockClear();
+    };
+    expect(await after(120)).toBe(0);
+    set({ waits: ['unknown'] });
+    expect(await after(4)).toBe(1);
+    expect(reviews.readPulls).toHaveBeenCalledWith(run, 0);
+    expect(await after(16)).toBe(5);
+    expect(await after(29)).toBe(5);
+    expect(await after(1)).toBe(6);
+    set({ waits: ['checks'], running: 2 });
+    expect(await after(29)).toBe(0);
+    expect(await after(1)).toBe(1);
+    // Nobody looks at the window.
+    hidden.mockReturnValue(true);
+    expect(await after(60)).toBe(1);
+    hidden.mockReturnValue(false);
+    expect(await after(30)).toBe(2);
+    // A person has to act first here, and the window reads again when they return to it.
+    set({ waits: ['review'] });
+    expect(await after(120)).toBe(0);
+    set({ draft: true, running: 2 });
+    expect(await after(120)).toBe(0);
+    set({ running: 1 });
+    block.fixture.destroy();
+    expect(await after(120)).toBe(0);
+  });
+
+  describe('with a test', () => {
+    const tested = (state: Tested['state'], over: Partial<Tested> = {}): Tested => ({
+      environment: 'Dev',
+      state,
+      agent: 'codex',
+      checks: [{ title: 'Dev runs the reviewed commits' }],
+      ...over,
+    });
+    function showWith(tests: Thread['tests'], over: Partial<Run> = {}) {
+      const block = show();
+      const set = (tests: Thread['tests'], over: Partial<Run> = {}, read: Partial<Run> = over) => {
+        block.fixture.componentRef.setInput('run', { ...run, ...over });
+        block.fixture.componentRef.setInput('thread', { run: { ...run, ...read }, tests });
+        block.fixture.detectChanges();
+      };
+      set(tests, over);
+      return { ...block, set, now: () => block.fixture.componentInstance.test() };
+    }
+
+    it('has nothing else to do while the agent tests or repairs', () => {
+      reviews.rows.set([repo('api')]);
+      reviews.pulls.set({ api: { ...pull, draft: true } });
+      const block = showWith({ Dev: tested('passed') });
+      expect(block.offered()).toEqual(['View PR #7', 'Review changes +2−1', 'More']);
+      expect(block.note()).toContain('is a draft');
+      for (const work of [tested('running'), tested('failed', { fixing: true })]) {
+        block.set({ Dev: work }, { status: 'Running' });
+        expect(block.offered()).toEqual(['Review changes +2−1']);
+        expect(block.note()).toBeUndefined();
+      }
+      // Work without changes has nothing to show then.
+      reviews.rows.set([]);
+      block.fixture.detectChanges();
+      expect(block.host.querySelector<HTMLElement>('.gw-toolbar')!.hidden).toBe(true);
+    });
+
+    it('keeps the keyboard close by when a step goes away', async () => {
+      const prompt = document.body.appendChild(document.createElement('textarea'));
+      prompt.id = 'prompt';
+      reviews.rows.set([repo('api')]);
+      const block = showWith({ Dev: tested('passed') });
+      block.main()!.focus();
+      block.set({ Dev: tested('running') }, { status: 'Running' });
+      await settled(block, () =>
+        expect(document.activeElement?.textContent).toContain('Review changes'),
+      );
+      reviews.rows.set([]);
+      await settled(block, () => expect(document.activeElement).toBe(prompt));
+    });
+
+    it('leads to the problem first when the test has failed', () => {
+      reviews.rows.set([repo('api')]);
+      const block = showWith({ Dev: tested('failed') });
+      expect(block.offered()[0]).toBe('Create PR');
+      expect(block.main()).toBeNull();
+      block.set({ Dev: tested('passed') });
+      expect(block.label()).toBe('Create PR');
+    });
+
+    it('tests on Dev until the merge and checks Production after it', () => {
+      reviews.rows.set([repo('api')]);
+      const block = showWith(undefined);
+      expect(block.now()).toEqual({ environment: 'Dev', state: 'idle' });
+      const dev = tested('passed');
+      block.set({ Dev: dev });
+      expect(block.now()).toEqual({ environment: 'Dev', state: 'passed', last: dev });
+      reviews.covered.set(false);
+      expect(block.now()).toMatchObject({ environment: 'Dev', state: 'outdated' });
+      block.set({ Dev: dev }, { status: 'Merged' });
+      expect(block.now()).toEqual({ environment: 'Production', state: 'idle' });
+    });
+
+    it('keeps the result on screen while the present work is being read', () => {
+      reviews.rows.set([repo('api')]);
+      const block = showWith({ Dev: tested('failed', { fixing: true }) });
+      // The fix has ended. Whether the result still counts is known a moment later.
+      reviews.covered.set(undefined);
+      block.set({ Dev: tested('failed') }, { revision: 2 });
+      expect(block.now()?.state).toBe('fixing');
+      reviews.covered.set(false);
+      expect(block.now()?.state).toBe('outdated');
+      // The conversation of the next revision is not there yet either.
+      block.set({ Dev: tested('failed') }, { revision: 3 }, { revision: 2 });
+      expect(block.now()?.state).toBe('outdated');
+      // Another run shows nothing of it.
+      block.set({ Dev: tested('failed') }, { id: 'r2', revision: 3 }, { revision: 2 });
+      expect(block.now()).toBeUndefined();
+      // Without the present work, nobody can tell whether the last result still counts.
+      reviews.covered.set(undefined);
+      reviews.failures.set({ '': 'UNAVAILABLE' });
+      const last = tested('passed');
+      block.set({ Dev: last }, { id: 'r2', revision: 3 });
+      expect(block.now()).toEqual({ environment: 'Dev', state: 'outdated', last, unread: true });
+      reviews.covered.set(true);
+      expect(block.now()).toEqual({ environment: 'Dev', state: 'passed', last });
+    });
+
+    it('keeps the result of merged work whose folder is gone', () => {
+      reviews.rows.set([repo('api')]);
+      reviews.covered.set(undefined);
+      reviews.failures.set({ '': 'STALE' });
+      const last = tested('passed', { environment: 'Production' });
+      const block = showWith({ Production: last }, { status: 'Merged' });
+      expect(block.now()).toEqual({ environment: 'Production', state: 'passed', last });
+    });
+  });
+});

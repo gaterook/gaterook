@@ -33,6 +33,7 @@ if [ "$1" = auth ]; then
   printf 'username=%s\npassword=%s\n' "$login" "$token"
   exit
 fi
+if [ "$1" = config ]; then [ -n "$login" ] && echo "$login"; exit; fi
 method=$6
 for path in "$@"; do :; done
 path=${path%%[?]*}
@@ -40,9 +41,9 @@ on() { "$git" --git-dir="$bare" "$@" 2>/dev/null; }
 say() { printf 'HTTP/2.0 200 OK\r\n\r\n%s' "$1"; exit; }
 none() { printf 'HTTP/2.0 404 Not Found\r\n\r\n{}'; exit 1; }
 side() { printf '{"ref":"%s","sha":"%s","repo":{"id":3,"full_name":"example/app"}}' "$1" "$(on rev-parse "refs/heads/$1")"; }
-state=open base=main
+state=open base=main merged=false
 [ ! -e "$bare/changed" ] || . "$bare/changed"
-opened() { printf '{"number":15,"node_id":"PR_1","state":"%s","merged":false,"title":"Work","body":"","draft":false,"user":{"id":5},"head":%s,"base":%s}' "$state" "$(side update/safe123)" "$(side "$base")"; }
+opened() { printf '{"number":15,"node_id":"PR_1","state":"%s","merged":%s,"title":"Work","body":"","draft":false,"user":{"id":5},"head":%s,"base":%s}' "$state" "$merged" "$(side update/safe123)" "$(side "$base")"; }
 case "$method $path" in
 "GET /user") say '{"id":5,"login":"'"$login"'"}';;
 "GET /repos/example/app") say '{"id":3,"full_name":"example/app","permissions":{"push":true}}';;
@@ -57,6 +58,7 @@ case "$method $path" in
 "GET /repos/example/app/pulls") [ -e "$bare/opened" ] && [ "$state $base" = 'open main' ] && say "[$(opened)]"; say '[]';;
 "POST /repos/example/app/pulls") cat > "$bare/opened"; say "$(opened)";;
 "GET /repos/example/app/pulls/15") say "$(opened)";;
+"PUT /repos/example/app/pulls/15/merge") echo 'state=closed merged=true' >> "$bare/changed"; say '{"merged":true}';;
 esac
 none
 `
@@ -131,6 +133,45 @@ func (p *published) commit(title string) string {
 func (p *published) create(preview string, push bool) (any, error) {
 	p.T.Helper()
 	return p.act("pull.create", map[string]any{"preview": preview, "push": push})
+}
+
+// open pushes the reviewed work and opens the pull request 15 for it.
+func (p *published) open() {
+	p.T.Helper()
+	id, _, err := p.preview()
+	if err == nil {
+		_, err = p.create(id, true)
+	}
+	if err != nil {
+		p.T.Fatal(err)
+	}
+}
+
+// says replaces what GitHub says about the pull request.
+func (p *published) says(text string) {
+	p.T.Helper()
+	if err := os.WriteFile(filepath.Join(p.bare, "changed"), []byte(text), 0600); err != nil {
+		p.T.Fatal(err)
+	}
+}
+
+// shown reads the changes as the page does.
+func (p *published) shown() reviewed {
+	p.T.Helper()
+	v, err := p.s.review(p.Context(), "review.diff", encodeRun(p.T, map[string]any{"id": p.run.ID}))
+	if err != nil {
+		p.T.Fatal(err)
+	}
+	return v.(map[string]any)["checkouts"].([]reviewed)[0]
+}
+
+func (p *published) read() trackers.PullPreview {
+	p.T.Helper()
+	v, err := p.s.Handle(p.Context(), "pull.read", encodeRun(p.T, map[string]any{"id": p.run.ID, "folder": "one"}))
+	if err != nil {
+		p.T.Fatal(err)
+	}
+	return v.(trackers.PullPreview)
 }
 
 // remote lists what GitHub has.
@@ -234,9 +275,8 @@ func TestLaterWorkGoesToThePullOfTheRun(t *testing.T) {
 	}
 	ahead := func(name string, want bool) {
 		t.Helper()
-		v, err := p.s.Handle(t.Context(), "pull.read", encodeRun(t, map[string]any{"id": p.run.ID, "folder": "one"}))
-		if err != nil || v.(trackers.PullPreview).Ahead != want {
-			t.Fatal(name, v, err)
+		if pull := p.read(); pull.Ahead != want {
+			t.Fatal(name, pull)
 		}
 	}
 	ahead("the first push", false)
@@ -262,16 +302,10 @@ func TestLaterWorkGoesToThePullOfTheRun(t *testing.T) {
 	if _, plan, err := p.update(); err != nil || plan.Push || plan.HeadSHA != second {
 		t.Fatal(plan, err)
 	}
-	says := func(text string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(p.bare, "changed"), []byte(text), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
 	// Somebody gave the pull request another base on GitHub.
 	p.Git(p.bare, "branch", "develop", "main")
 	base = strings.TrimSuffix(p.remote(), "\nupdate/safe123 "+second)
-	says("base=develop\n")
+	p.says("base=develop\n")
 	third := p.commit("third")
 	send("another base", "develop", third)
 	// A file that is not committed stays here, and so does the commit under it.
@@ -291,7 +325,7 @@ func TestLaterWorkGoesToThePullOfTheRun(t *testing.T) {
 	if err != nil || plan.HeadSHA != fourth {
 		t.Fatal(plan, err)
 	}
-	says("state=closed\n")
+	p.says("state=closed\n")
 	if _, err := p.create(id, true); err == nil || err.Error() != "CONFLICT" {
 		t.Fatal(err)
 	}

@@ -49,8 +49,7 @@ const changes = {
   head: 'aaa',
   branch: 'update/r1',
   dirty: true,
-  saved: {},
-  outdated: false,
+  tested: [],
 };
 const started = (id: string, over: Partial<Run> = {}): Run => ({
   id,
@@ -79,6 +78,9 @@ describe('Task page', () => {
   let saved: ReturnType<typeof vi.fn<(input: object) => Promise<Reply>>>;
 
   beforeEach(() => {
+    // Each look at the clock is later than the one before, so every press is meant.
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (clock += 1000));
     snapshot = {
       started: true,
       connected: { codex: true },
@@ -204,6 +206,28 @@ describe('Task page', () => {
   }
   const prompt = '#prompt';
   const selected = '.studio-runs [aria-selected="true"]';
+  /** A button of the block with the next steps, or an item of its menu. */
+  const step = (host: HTMLElement, name: string) =>
+    Array.from(host.querySelectorAll<HTMLButtonElement>('#review-actions button')).find((button) =>
+      button.textContent!.trim().startsWith(name),
+    )!;
+  /** The buttons that lead on. A page has one at most, so that the next step is plain. */
+  const mains = (host: HTMLElement) =>
+    Array.from(
+      host.querySelectorAll('#thread .gw-btn--primary, #composer [type="submit"].gw-btn--primary'),
+      (button) => button.textContent!.trim() || button.getAttribute('aria-label'),
+    );
+  const pull = {
+    ...{ number: 7, state: 'open', url: 'https://github.example/7', title: 'Show it', body: '' },
+    ...{ draft: false, scope: 'acme/api', account: 'alex', head: 'update/r1', headSHA: 'aaa' },
+    ...{ base: 'main', pushable: true },
+  };
+  /** What a review says about the repository of a run, with everything committed. */
+  const committed = (over: object = {}) => ({
+    ...changes,
+    dirty: false,
+    checkouts: [{ ...changes.checkouts[0], dirty: false, ...over }],
+  });
   const usageWindow = 'dialog[open][aria-label="Run usage"]';
 
   it('opens from the list row at once and fills in the rest without moving the person', async () => {
@@ -985,12 +1009,9 @@ describe('Task page', () => {
     expect(resize(200)).toBe(100);
   });
 
-  it('keeps the quick actions and the focus after a merge', async () => {
+  it('ends the run with a merge on this computer when nobody can use GitHub', async () => {
     let merged = false;
-    const [checkout] = changes.checkouts;
-    window.workspace!['review.diff'] = async () => ({
-      value: { ...changes, dirty: false, checkouts: [{ ...checkout, dirty: false, merged }] },
-    });
+    window.workspace!['review.diff'] = async () => ({ value: committed({ merged, done: merged }) });
     window.workspace!['review.execute'] = async () => {
       merged = true;
       snapshot.runs = [started('r1', { status: 'Merged', revision: 2, checkouts })];
@@ -998,38 +1019,114 @@ describe('Task page', () => {
     };
     snapshot.runs = [started('r1', { checkouts })];
     const { root, host, get, settled } = await open('#task/b.10001/r1');
-    const action = (name: string) =>
-      Array.from(host.querySelectorAll<HTMLButtonElement>('#review-actions button')).find((b) =>
-        b.textContent!.trim().startsWith(name),
-      );
-    await settled(() => expect(action('Merge to…')).toBeTruthy());
-    action('Merge to…')!.focus();
-    action('Merge to…')!.click();
+    await settled(() => expect(mains(host)).toEqual(['Merge to…']));
+    step(host, 'Merge to…').focus();
+    step(host, 'Merge to…').click();
     await settled(() => expect(get('dialog[open] .gw-btn--primary')).toBeTruthy());
     get('dialog[open] .gw-btn--primary').click();
     await settled(() => expect(root.run?.status).toBe('Merged'));
-    await settled(() => expect(document.activeElement).toBe(action('Review changes')));
+    await settled(() => expect(document.activeElement).toBe(step(host, 'Review changes')));
     // The branch that the run started from has the work, so no merge is left.
-    expect(action('Merge to…')).toBeUndefined();
+    expect(step(host, 'Merge to…')).toBeUndefined();
+    expect(mains(host)).toEqual(['Send message']);
     expect(get('#review-actions [role="status"]').textContent).toContain('Merged · API → main');
-    expect(host.querySelectorAll('#review-actions .studio-test')).toHaveLength(2);
+    expect(get('#check-title').textContent).toBe('Verify on Production');
+  });
+
+  it('merges the pull request from the conversation, and then offers to finish the ticket', async () => {
+    const done = { id: '31', name: 'Done', phase: 'done' as const };
+    const transitions = [{ id: '11', name: 'In progress', phase: 'active' as const }, done];
+    issue.mockResolvedValue({ value: { ...full, transitions } });
+    const own = [{ ...checkouts[0], pull: 7 }];
+    const merge = vi.fn(async (_input: object) => {
+      snapshot.runs = [started('r1', { status: 'Merged', revision: 2, checkouts: own })];
+      return { value: { ...pull, state: 'merged', landed: 'aaa' } };
+    });
+    const move = vi.fn(async (_input: object) => ({
+      value: { ...full, status: 'Done', phase: 'done', revision: '2', transitions: [] },
+    }));
+    Object.assign(window.workspace!, {
+      'review.diff': async () => ({ value: committed({ github: true }) }),
+      'pull.read': async () => ({ value: pull }),
+      'pull.merge': merge,
+      'issue.transition': move,
+    });
+    snapshot.runs = [started('r1', { checkouts: own })];
+    const { root, host, settled } = await open('#task/b.10001/r1');
+    await settled(() => expect(mains(host)).toEqual(['Merge PR #7']));
+    window.workspace!['pull.read'] = async () => ({
+      value: { ...pull, state: 'merged', landed: 'aaa' },
+    });
+    step(host, 'Merge PR #7').focus();
+    step(host, 'Merge PR #7').click();
+    // Nobody else tells the page about the end of the run.
+    await settled(() => expect(root.run?.status).toBe('Merged'));
+    await settled(() => expect(mains(host)).toEqual(['Move ticket to Done']));
+    expect(merge).toHaveBeenCalledExactlyOnceWith({ id: 'r1', folder: 'api' });
+    expect(host.querySelector('#next-step-note')?.textContent).toBe('PR #7 is merged into main.');
+    expect(document.activeElement).toBe(step(host, 'Move ticket to Done'));
+    // The merge leaves the ticket alone.
+    expect(move).not.toHaveBeenCalled();
+    step(host, 'Move ticket to Done').click();
+    await settled(() => expect(document.activeElement).toBe(step(host, 'Review changes')));
+    expect(move).toHaveBeenCalledExactlyOnceWith({ id: row.id, revision: '1', status: '31' });
+    expect(mains(host)).toEqual(['Send message']);
+  });
+
+  it.each([
+    ['is done', { phase: 'done' as const }],
+    [
+      'can be finished in two ways',
+      {
+        transitions: ['Done', "Won't do"].map((name) => ({
+          id: name,
+          name,
+          phase: 'done' as const,
+        })),
+      },
+    ],
+    [
+      'cannot be finished from here',
+      { transitions: [{ id: '11', name: 'In progress', phase: 'active' as const }] },
+    ],
+  ])('leaves a ticket alone that %s', async (_when, over) => {
+    issue.mockResolvedValue({ value: { ...full, ...over } });
+    window.workspace!['review.diff'] = async () => ({
+      value: committed({ merged: true, done: true }),
+    });
+    snapshot.runs = [started('r1', { status: 'Merged', checkouts })];
+    const { root, host, settled } = await open('#task/b.10001/r1');
+    await settled(() => expect(step(host, 'Review changes')).toBeTruthy());
+    await vi.waitFor(() => expect(issue).toHaveBeenCalled());
+    await settled(() => expect(root.tickets.detail(row.id)).toBeTruthy());
+    expect(mains(host)).toEqual(['Send message']);
+  });
+
+  it('leads back to the repository that left the run with its work', async () => {
+    const web = { ...checkouts[0], id: 'web', name: 'Web' };
+    snapshot.folders = { api: 'API', docs: 'Docs', web: 'Web' };
+    snapshot.runs = [started('r1', { checkouts, removed: [web] })];
+    const left = { ...web, head: 'bbb', changed: true, dirty: false, removed: true };
+    const { diff } = changes;
+    window.workspace!['review.diff'] = async () => {
+      const [api] = committed({ github: true }).checkouts;
+      return { value: { ...changes, checkouts: [api, left], others: { web: diff } } };
+    };
+    const { host, settled } = await open('#task/b.10001/r1');
+    await settled(() => expect(mains(host)).toEqual(['Manage repos']));
+    expect(host.querySelector('#next-step-note')?.textContent).toBe(
+      'Add Web back to the run to finish its changes.',
+    );
+    step(host, 'Manage repos').click();
+    await settled(() => expect(host.querySelector('dialog[open] [data-add-repo]')).toBeTruthy());
+    const offered = Array.from(host.querySelectorAll<HTMLElement>('dialog[open] [data-add-repo]'));
+    expect(offered.map((folder) => folder.dataset['addRepo'])).toEqual(['web', 'docs']);
+    expect(document.activeElement).toBe(offered[0]);
   });
 
   it('offers a commit from a terminal for the open pull request when the person comes back', async () => {
-    const pull = {
-      ...{ number: 7, state: 'open', url: 'https://github.example/7', title: 'Show it', body: '' },
-      ...{ draft: false, scope: 'acme/api', account: 'alex', head: 'update/r1', headSHA: 'aaa' },
-      ...{ base: 'main', pushable: true },
-    };
     let head = 'aaa';
-    const review = vi.fn(async () => ({
-      value: {
-        ...changes,
-        head,
-        checkouts: [{ ...changes.checkouts[0], head, dirty: false }],
-        dirty: false,
-      },
-    }));
+    const review = vi.fn(async () => ({ value: { ...committed({ head, github: true }), head } }));
     const preview = vi.fn(async (_input: object) => ({
       value: { preview: 'p1', pull: { ...pull, headSHA: head, push: true } },
     }));
@@ -1042,25 +1139,22 @@ describe('Task page', () => {
     });
     snapshot.runs = [started('r1', { checkouts: [{ ...checkouts[0], pull: 7 }] })];
     const { root, host, get, settled } = await open('#task/b.10001/r1');
-    const action = (name: string) =>
-      Array.from(host.querySelectorAll<HTMLButtonElement>('#review-actions button')).find((b) =>
-        b.textContent!.trim().startsWith(name),
-      )!;
     const main = () => get('dialog[open] .gw-btn--primary');
-    await settled(() => expect(action('View PR')).toBeTruthy());
+    await settled(() => expect(mains(host)).toEqual(['Merge PR #7']));
     // What the person decides about stays as it was opened.
-    action('Merge to…').click();
+    step(host, 'Merge to…').click();
     await settled(() => expect(main()?.textContent?.trim()).toBe('Merge to main'));
     head = 'bbb';
     const read = review.mock.calls.length;
     window.dispatchEvent(new Event('focus'));
     expect(review).toHaveBeenCalledTimes(read);
     get('dialog[open] footer button').click();
-    action('View PR').click();
+    root.show({ kind: 'view', folder: 'api' });
     await settled(() => expect(get('dialog[open] .gw-kv')).toBeTruthy());
     expect(main()).toBeNull();
     window.dispatchEvent(new Event('focus'));
-    await settled(() => expect(main()?.textContent?.trim()).toBe('Push new commits'));
+    await settled(() => expect(main()?.textContent?.trim()).toBe('Update PR'));
+    expect(mains(host)).toEqual(['Update PR #7']);
     main().click();
     await settled(() => expect(root.reviews.pull(root.run!, 'api')?.headSHA).toBe('bbb'));
     const target = { id: 'r1', folder: 'api', digest: 'd' };
@@ -1068,6 +1162,11 @@ describe('Task page', () => {
     expect(create).toHaveBeenCalledExactlyOnceWith({ ...target, preview: 'p1' });
     await settled(() => expect(main()).toBeNull());
     expect(get('dialog[open] .gw-kv').textContent).toContain('bbb');
+    // GitHub needs a moment to tell whether it can merge the new commit.
+    expect(mains(host)).toEqual(['View PR #7']);
+    expect(host.querySelector('#next-step-note')?.textContent).toBe(
+      'PR #7 can’t be merged yet: GitHub is still checking it.',
+    );
   });
 
   it('goes on with what came from an editor or a terminal, without another turn', async () => {
@@ -1079,9 +1178,7 @@ describe('Task page', () => {
     const review = vi.fn(async () => {
       const { patch, ...state } = folder;
       const diff = { ...changes.diff, patch, digest: digest() };
-      return {
-        value: { ...changes, ...state, diff, checkouts: [{ ...changes.checkouts[0], ...state }] },
-      };
+      return { value: { ...committed({ ...state, github: true }), ...state, diff } };
     });
     const commit = vi.fn(async (_input: object) => {
       Object.assign(folder, { head: 'bbb', dirty: false });
@@ -1101,10 +1198,7 @@ describe('Task page', () => {
     });
     snapshot.runs = [started('r1', { checkouts })];
     const { host, get, settled } = await open('#task/b.10001/r1');
-    const action = (name: string) =>
-      Array.from(host.querySelectorAll<HTMLButtonElement>('#review-actions button')).find((b) =>
-        b.textContent!.trim().startsWith(name),
-      )!;
+    const action = (name: string) => step(host, name);
     const main = () => get('dialog[open] .gw-btn--primary');
     const refused = (path: string) =>
       settled(() => {

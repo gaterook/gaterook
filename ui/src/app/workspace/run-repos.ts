@@ -171,6 +171,8 @@ export class RunRepos {
   protected readonly editing = signal<readonly Selection[]>([]);
   /** Folders to offer again: the ones of all projects, and those that this run had. */
   private readonly names = signal<FolderNames>({});
+  /** The folder that the person came here to add. */
+  protected readonly wanted = signal('');
   protected readonly adding = signal(false);
   private readonly changes = inject(RepoChanges);
   private readonly change = computed(() => this.changes.of(this.run()));
@@ -277,12 +279,13 @@ export class RunRepos {
     });
   }
 
-  open(opener?: HTMLElement | null) {
-    this.start(this.run());
+  /** Offers the named repositories first. They left the run with work that waits for them. */
+  open(opener?: HTMLElement | null, wanted: readonly string[] = []) {
+    this.start(this.run(), wanted);
     this.shown.set(true);
     this.dialog().openAfterRender(opener);
   }
-  private start(run: Run | undefined) {
+  private start(run: Run | undefined, wanted: readonly string[]) {
     this.opening++;
     this.subject = run?.id ?? '';
     this.shared.set('');
@@ -294,8 +297,11 @@ export class RunRepos {
     const all = Object.entries(this.folders()).map(([id, name]) => ({ id, name }));
     const defaults = this.defaults().flatMap((id) => all.filter((folder) => folder.id === id));
     const rows = this.editing();
-    const others = [...all, ...rows, ...(run?.removed ?? [])];
-    const named = [...defaults, ...rows.filter((row) => !row.extra), ...others];
+    const removed = run?.removed ?? [];
+    const back = removed.filter(({ name }) => wanted.includes(name));
+    this.wanted.set(back[0]?.id ?? '');
+    const first = [...back, ...defaults, ...rows.filter((row) => !row.extra)];
+    const named = [...first, ...all, ...rows, ...removed];
     this.names.set(Object.fromEntries(named.map(({ id, name }) => [id, name])));
   }
   protected close() {

@@ -612,7 +612,7 @@ func (s *session) answer(ctx context.Context, req Request, files roots, f frame,
 	return s.send(response)
 }
 
-func tools(count int, personal, sites, commands, trusted bool) []fields {
+func tools(count int, personal, sites, commands, trusted, reports bool) []fields {
 	var result []fields
 	add := func(name, desc string, props fields, required ...string) {
 		spec := fields{"type": "object", "properties": props, "additionalProperties": false}
@@ -631,15 +631,17 @@ func tools(count int, personal, sites, commands, trusted bool) []fields {
 		}
 		add(name, description, fields{"connection": text, "tool": text, "arguments": fields{"type": "object", "additionalProperties": true}}, "connection", "tool", "arguments")
 	}
-	for _, name := range []string{"approval_status", "approval_card"} {
-		add(name, "Check a GRAI approval returned to this turn. Only the developer can approve in GRAI.", fields{"handle": text}, "handle")
-	}
+	add("approval_status", "Check a GRAI approval returned to this run. GateRook shows the request to the developer, and only the developer can approve it in GRAI. Set wait_seconds to wait for the decision instead of asking again and again.", fields{"handle": text, "wait_seconds": fields{"type": "integer", "minimum": 0, "maximum": 30}}, "handle")
+	add("approval_card", "Read what a GRAI approval returned to this run asks for.", fields{"handle": text}, "handle")
 	if sites {
 		name, description, properties := siteTool()
 		add(name, description, properties, "action")
 	}
 	if trusted {
 		trustedTool(add)
+	}
+	if reports {
+		reportTool(add)
 	}
 	if personal {
 		add("workspace_user_tab", "Use only a personal tab the developer shared with this run. For open_link supply a ref from links.", fields{"action": fields{"type": "string", "enum": tabActions}, "ref": text}, "action")
@@ -679,7 +681,7 @@ func codexTool(ctx context.Context, req Request, files roots, tool string, args 
 	}
 	denied := []fields{{"type": "inputText", "text": "Access unavailable or declined. Stop and do not retry this action."}}
 	action := ParseBrowserAction(tool, args).Action
-	if ctx.Err() != nil || req.Agent != "codex" || req.current == nil || req.Browser == nil || action == "" {
+	if ctx.Err() != nil || req.Agent != "codex" || req.current == nil || req.Browser == nil || req.ReadOnly || action == "" {
 		return denied, false
 	}
 	result, err := req.Browser(ctx, tool, args)
@@ -704,6 +706,10 @@ func invokeTool(ctx context.Context, req Request, files roots, tool string, args
 	step, shown := stepOf(tool, args)
 	if tool == "workspace_user_tab" || tool == "workspace_app_window" || tool == SiteTool && req.Sites == nil {
 		err = unavailable
+	} else if req.ReadOnly && !reads(tool, args) {
+		err = readsOnly
+	} else if tool == ReportTool {
+		text, err = passFinding(req, args)
 	} else if tool == SiteTool {
 		action, ok := ParseSiteAction(args)
 		if !ok {

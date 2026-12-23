@@ -205,7 +205,7 @@
             type="button"
             class="gw-card gw-card--dashed"
             id="repo-choose"
-            autofocus
+            [attr.autofocus]="wanted() ? null : ''"
             aria-label="Choose folder"
             aria-describedby="repo-drop-hint repo-note repo-error"
             [gwBusy]="adding()"
@@ -234,6 +234,7 @@
                     type="button"
                     class="gw-btn gw-btn--sm"
                     [attr.data-add-repo]="folder.id"
+                    [attr.autofocus]="folder.id === wanted() ? '' : null"
                     [title]="folder.name"
                     (click)="add(folder)"
                   >

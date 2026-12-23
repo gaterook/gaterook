@@ -393,6 +393,312 @@ describe('shared UI behavior: menus, the rest', () => {
   });
 });
 
+describe('shared UI behavior: submenus', () => {
+  @Component({
+    imports: [GwDialog, GwMenu, GwMenuTrigger],
+    template: `
+      <div class="gw-menu-host">
+        <button id="trigger" type="button" aria-haspopup="menu" [gwMenuTrigger]="m">Model</button>
+        <div class="gw-menu" gwMenu gwMenuBound #m="gwMenu" id="models" role="menu" hidden (picked)="picks.push($event.value)">
+          <p id="note">Models</p>
+          <button id="one" class="gw-menu__item" type="button" role="menuitemradio" aria-checked="false" aria-keyshortcuts="1" data-value="one">One</button>
+          <button id="two" class="gw-menu__item" type="button" role="menuitemradio" aria-checked="true" aria-keyshortcuts="2" data-value="two">Two</button>
+          <button id="effort" class="gw-menu__item" type="button" role="menuitem" data-gw-submenu aria-haspopup="menu" aria-expanded="false" aria-controls="levels">Effort</button>
+          <button id="more" class="gw-menu__item" type="button" role="menuitem" data-gw-submenu aria-haspopup="dialog" aria-expanded="false" aria-controls="others">More models</button>
+          <button id="fast" class="gw-menu__item" type="button" role="menuitemcheckbox" aria-checked="false" data-value="fast">Fast mode</button>
+        </div>
+        @if (levels()) {
+          <div class="gw-menu" gwMenu gwMenuBound id="levels" role="menu" hidden (picked)="picks.push($event.value)">
+            <button id="back" class="gw-menu__item" type="button" role="menuitem" data-gw-menu-back hidden>Models</button>
+            <button id="low" class="gw-menu__item" type="button" role="menuitemradio" aria-checked="false" data-value="low">Low</button>
+            <button id="high" class="gw-menu__item" type="button" role="menuitemradio" aria-checked="true" data-value="high">High</button>
+            <button id="ask" #ask class="gw-menu__item" type="button" role="menuitem" data-value="ask" (click)="d.open(ask)">Ask…</button>
+          </div>
+        }
+        <div class="gw-menu" gwMenu gwMenuBound id="others" role="dialog" hidden (picked)="picks.push($event.value)">
+          <button id="models-row" class="gw-menu__item" type="button" data-gw-menu-back hidden>Models</button>
+          <input id="search" type="search">
+          <button id="three" class="gw-menu__item" type="button" role="option" aria-selected="false" data-value="three">Three</button>
+        </div>
+      </div>
+      <dialog gwDialog #d="gwDialog"><button id="answer" type="button" autofocus (click)="d.close()">Answer</button></dialog>
+      <button id="outside" type="button">Outside</button>
+    `,
+  })
+  class Host {
+    readonly levels = signal(true);
+    readonly picks: string[] = [];
+  }
+
+  /** The width of the window. The panels of jsdom have no size, so they fit beside each other in any other one than 0. */
+  let width = 1320;
+  beforeEach(() => {
+    width = 1320;
+    vi.spyOn(document.documentElement, 'clientWidth', 'get').mockImplementation(() => width);
+    vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(900);
+    // jsdom has no top layer, and takes a panel that waits for it as hidden.
+    for (const [name, display] of [['showPopover', 'block'], ['hidePopover', '']]) {
+      Object.defineProperty(HTMLElement.prototype, name, {
+        configurable: true,
+        value(this: HTMLElement) { this.style.display = display; },
+      });
+    }
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    for (const name of ['showPopover', 'hidePopover']) Reflect.deleteProperty(HTMLElement.prototype, name);
+  });
+
+  async function opened() {
+    const page = await render(Host);
+    const by = (id: string) => q(page.el, '#' + id);
+    const shown = () => ['models', 'levels', 'others'].filter((id) => page.el.querySelector<HTMLElement>('#' + id)?.hidden === false);
+    const at = () => document.activeElement?.id;
+    const click = (id: string) => {
+      by(id).dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      by(id).click();
+    };
+    /** The mouse comes onto an element, and rests there. */
+    const rest = (id: string, ms: number, pointerType = 'mouse') => {
+      by(id).dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType }));
+      vi.advanceTimersByTime(ms);
+    };
+    click('trigger');
+    return { ...page, by, shown, at, click, rest, press: (k: string, init?: KeyboardEventInit) => key(document.activeElement!, k, init) };
+  }
+
+  it('a click opens one at its checked item, and the next one or another item closes it', async () => {
+    const { by, shown, at, click } = await opened();
+    expect([shown(), at()]).toEqual([['models'], 'two']);
+    click('effort');
+    expect([shown(), at(), by('effort').getAttribute('aria-expanded')]).toEqual([['models', 'levels'], 'high', 'true']);
+    expect(by('trigger').getAttribute('aria-expanded')).toBe('true');
+    click('effort');
+    expect([shown(), at(), by('effort').getAttribute('aria-expanded')]).toEqual([['models'], 'effort', 'false']);
+    click('effort');
+    click('more');
+    expect([shown(), at()]).toEqual([['models', 'others'], 'search']);
+    click('note');
+    expect(shown()).toEqual(['models']);
+    click('more');
+    click('outside');
+    expect(shown()).toEqual([]);
+    // It opens again without the submenu.
+    click('trigger');
+    expect(shown()).toEqual(['models']);
+    click('effort');
+    click('trigger');
+    expect([shown(), at()]).toEqual([[], 'trigger']);
+  });
+
+  it('a pick closes the whole menu. A switch does not, and the marks stay with the template', async () => {
+    const { by, host, shown, at, click } = await opened();
+    click('fast');
+    click('effort');
+    expect(shown()).toEqual(['models', 'levels']);
+    click('low');
+    expect([shown(), at(), host.picks]).toEqual([[], 'trigger', ['fast', 'low']]);
+    expect(['fast', 'low', 'high'].map((id) => by(id).getAttribute('aria-checked'))).toEqual(['false', 'false', 'true']);
+  });
+
+  it('Right Arrow enters it. Left Arrow and Esc lead back to its item, and Tab closes everything', async () => {
+    const { shown, at, press } = await opened();
+    expect(press('ArrowRight').defaultPrevented).toBe(false);
+    press('ArrowDown');
+    expect(at()).toBe('effort');
+    for (const back of ['ArrowLeft', 'Escape']) {
+      expect(press('ArrowRight').defaultPrevented).toBe(true);
+      expect([shown(), at()]).toEqual([['models', 'levels'], 'high']);
+      press('Home');
+      expect(at()).toBe('low');
+      expect(press(back).defaultPrevented).toBe(true);
+      expect([shown(), at()]).toEqual([['models'], 'effort']);
+    }
+    // The first menu closes with Esc.
+    press('ArrowLeft');
+    expect(shown()).toEqual(['models']);
+    press('ArrowRight');
+    press('Tab');
+    expect(shown()).toEqual([]);
+    expect(at()).toBe('high');
+  });
+
+  it('a digit takes the item that names it, in the menu with the focus', async () => {
+    const { host, shown, at, click, press } = await opened();
+    const others: [string, KeyboardEventInit?][] = [['3'], ['1', { repeat: true }], ['1', { metaKey: true }], ['1', { ctrlKey: true }], ['1', { altKey: true }]];
+    for (const [name, init] of others) expect(press(name, init).defaultPrevented).toBe(false);
+    click('effort');
+    press('1');
+    click('more');
+    press('1');
+    expect([shown(), at(), host.picks]).toEqual([['models', 'others'], 'search', []]);
+    press('Escape');
+    expect(press('1').defaultPrevented).toBe(true);
+    expect([shown(), at(), host.picks]).toEqual([[], 'trigger', ['one']]);
+  });
+
+  it('a search keeps its own keys, and Left Arrow only leads back from the start of its text', async () => {
+    const { by, shown, at, click, press } = await opened();
+    click('more');
+    const field = by('search') as HTMLInputElement;
+    field.value = 'opus';
+    field.setSelectionRange(2, 2);
+    for (const name of ['ArrowLeft', 'ArrowRight', 'Home', 'End', ' ', '1']) expect(press(name).defaultPrevented).toBe(false);
+    field.setSelectionRange(0, 0);
+    expect(press('ArrowLeft', { repeat: true }).defaultPrevented).toBe(false);
+    press('ArrowDown', { isComposing: true });
+    press('Escape', { isComposing: true });
+    // A key that the page has used moves nothing here.
+    const used = (e: KeyboardEvent) => e.preventDefault();
+    field.addEventListener('keydown', used);
+    press('ArrowDown');
+    press('Escape');
+    field.removeEventListener('keydown', used);
+    expect([shown(), at()]).toEqual([['models', 'others'], 'search']);
+    press('ArrowLeft');
+    expect([shown(), at()]).toEqual([['models'], 'more']);
+  });
+
+  it('a mouse that rests on its item shows it without the focus, which the click then moves in', async () => {
+    vi.useFakeTimers();
+    const { shown, at, click, press, rest } = await opened();
+    rest('effort', 500, 'touch');
+    rest('effort', 119);
+    expect(shown()).toEqual(['models']);
+    vi.advanceTimersByTime(1);
+    expect([shown(), at()]).toEqual([['models', 'levels'], 'two']);
+    click('effort');
+    expect([shown(), at()]).toEqual([['models', 'levels'], 'high']);
+    click('effort');
+    expect([shown(), at()]).toEqual([['models'], 'effort']);
+
+    // The keys belong to the menu with the focus.
+    rest('one', 0);
+    rest('effort', 120);
+    expect(shown()).toEqual(['models', 'levels']);
+    press('ArrowUp');
+    expect([shown(), at()]).toEqual([['models'], 'two']);
+    rest('one', 0);
+    rest('effort', 120);
+    press('ArrowDown');
+    rest('one', 0);
+    rest('effort', 120);
+    press('ArrowRight');
+    expect([shown(), at()]).toEqual([['models', 'levels'], 'high']);
+  });
+
+  it('it stays while the mouse crosses to it, and goes once the mouse rests on another item', async () => {
+    vi.useFakeTimers();
+    const { shown, at, click, press, rest } = await opened();
+    rest('effort', 120);
+    rest('more', 200);
+    rest('low', 500);
+    expect(shown()).toEqual(['models', 'levels']);
+    rest('more', 249);
+    expect(shown()).toEqual(['models', 'levels']);
+    vi.advanceTimersByTime(1);
+    expect([shown(), at()]).toEqual([['models', 'others'], 'two']);
+    rest('one', 250);
+    expect(shown()).toEqual(['models']);
+    // Nothing is taken from somebody who is in it with the keyboard.
+    click('effort');
+    press('ArrowUp');
+    rest('one', 500);
+    expect([shown(), at()]).toEqual([['models', 'levels'], 'low']);
+    // The mouse leaves the window, or the menu closes.
+    press('Escape');
+    rest('more', 0);
+    document.documentElement.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }));
+    vi.advanceTimersByTime(500);
+    expect(shown()).toEqual(['models']);
+    rest('effort', 0);
+    press('Escape');
+    vi.advanceTimersByTime(500);
+    expect(shown()).toEqual([]);
+  });
+
+  it('it covers the menu where neither side has room: only for a click, with an item that leads back', async () => {
+    vi.useFakeTimers();
+    width = 0;
+    const { by, shown, at, click, rest } = await opened();
+    rest('effort', 500);
+    expect(shown()).toEqual(['models']);
+    click('effort');
+    expect([shown(), at(), by('back').hidden]).toEqual([['models', 'levels'], 'high', false]);
+    click('back');
+    expect([shown(), at()]).toEqual([['models'], 'effort']);
+    width = 1320;
+    click('effort');
+    expect(by('back').hidden).toBe(true);
+  });
+
+  it('it stands beside its item and keeps its place while a search shortens it', async () => {
+    const { by, click } = await opened();
+    const size = (id: string, box: { width: number; height: number }) => {
+      Object.defineProperty(by(id), 'offsetWidth', { configurable: true, get: () => box.width });
+      Object.defineProperty(by(id), 'offsetHeight', { configurable: true, get: () => Math.max(box.height, parseFloat(by(id).style.minHeight) || 0) });
+      return box;
+    };
+    const place = () => (['left', 'top', 'minHeight'] as const).map((name) => by('others').style[name]);
+    vi.spyOn(by('trigger'), 'getBoundingClientRect').mockReturnValue(new DOMRect(600, 860, 80, 28));
+    vi.spyOn(by('models'), 'getBoundingClientRect').mockReturnValue(new DOMRect(600, 556, 240, 300));
+    vi.spyOn(by('more'), 'getBoundingClientRect').mockReturnValue(new DOMRect(604, 760, 232, 32));
+    size('models', { width: 240, height: 300 });
+    const list = size('others', { width: 320, height: 400 });
+    const menus = TestBed.inject(MenuService);
+    click('more');
+    menus.place();
+    // The menu opened upward, so the lower edges are in line: 760 + 32 - 400.
+    expect([by('models').style.top, ...place()]).toEqual(['556px', '844px', '392px', '400px']);
+    list.height = 90;
+    menus.place();
+    expect(place()).toEqual(['844px', '392px', '400px']);
+    // Another size of the window measures it again. Without room on the right it stands on the left.
+    width = 1100;
+    window.dispatchEvent(new Event('resize'));
+    expect(place()).toEqual(['276px', '702px', '90px']);
+  });
+
+  it('one that leaves the page gives the focus back to its item, and the menu keeps the keys', async () => {
+    const { fixture, host, shown, at, click, press } = await opened();
+    click('effort');
+    host.levels.set(false);
+    fixture.detectChanges();
+    expect([shown(), at()]).toEqual([['models'], 'effort']);
+    press('ArrowUp');
+    expect(at()).toBe('two');
+    // A focused item that went leaves the focus nowhere.
+    q(document.body, '#two').remove();
+    expect(document.activeElement).toBe(document.body);
+    press('ArrowDown');
+    expect(at()).toBe('one');
+    press('Escape');
+    expect([shown(), at()]).toEqual([[], 'trigger']);
+  });
+
+  it('a dialog that opens from it returns the focus to the button of the menu', async () => {
+    const { shown, at, click } = await opened();
+    click('effort');
+    click('ask');
+    expect([shown(), at()]).toEqual([[], 'answer']);
+    click('answer');
+    expect(at()).toBe('trigger');
+  });
+
+  it('a search that loses the focus takes the menu along, but not when only its edge was pressed', async () => {
+    vi.useFakeTimers();
+    const { by, shown, click } = await opened();
+    click('more');
+    by('search').blur();
+    vi.advanceTimersByTime(0);
+    expect(shown()).toEqual(['models', 'others']);
+    by('search').focus();
+    by('outside').focus();
+    vi.advanceTimersByTime(0);
+    expect(shown()).toEqual([]);
+  });
+});
+
 describe('shared UI behavior: dialog guard and backdrop', () => {
   @Component({
     imports: [GwDialog],

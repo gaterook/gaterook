@@ -57,21 +57,27 @@ export class AgentMark {
   });
 }
 
-/** Tells a Jira ticket from a GitHub issue wherever only its key is shown. */
+/** Where work comes from. */
+export const sources = {
+  jira: { name: 'Jira', icon: 'layers', tone: 'info' },
+  github: { name: 'GitHub', icon: 'circle-dot', tone: 'primary' },
+  chat: { name: 'Quick chat', icon: 'message-square', tone: 'muted' },
+  // The ticket system is not connected any more.
+  task: { name: 'Task', icon: 'square-check', tone: 'muted' },
+} as const;
+export type Source = keyof typeof sources;
+
+/** Tells a Jira ticket from a GitHub issue or a chat wherever only its key or title is shown. */
 @Component({
   selector: 'gw-source-mark',
   imports: [GwIcon],
-  template: `<svg class="gw-icon" [lucideIcon]="source() === 'jira' ? 'layers' : 'circle-dot'"></svg
-    ><span class="gw-sr-only">{{ source() === 'jira' ? 'Jira' : 'GitHub' }}</span>`,
-  host: {
-    class: 'studio-meta',
-    '[class.gw-fg-info]': "source() === 'jira'",
-    '[class.gw-fg-primary]': "source() === 'github'",
-    '[title]': "source() === 'jira' ? 'Jira' : 'GitHub'",
-  },
+  template: `<svg class="gw-icon" [lucideIcon]="look().icon"></svg
+    ><span class="gw-sr-only">{{ look().name }}</span>`,
+  host: { '[class]': "'studio-meta gw-fg-' + look().tone", '[title]': 'look().name' },
 })
 export class SourceMark {
-  readonly source = input.required<string>();
+  readonly source = input.required<Source>();
+  protected readonly look = computed(() => sources[this.source()]);
 }
 
 @Component({
@@ -106,6 +112,18 @@ export class BusyButton {
       if (this.gwBusy()) announcer.announce('Working…');
     });
   }
+}
+
+/** A press sooner than this after a button has changed was meant for what it said before. */
+const MEANT_MS = 500;
+/** Tells whether a press can be meant for what a button does now. The signal is about that. */
+export function meantFor(action: () => unknown) {
+  let turned = 0;
+  effect(() => {
+    action();
+    turned = performance.now();
+  });
+  return () => performance.now() - turned >= MEANT_MS;
 }
 
 /**
