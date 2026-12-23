@@ -100,18 +100,30 @@
     @if (why) {
       <p class="gw-text-caption gw-fg-muted" [id]="id + '-reason'">{{ why }}</p>
     }
-    @if (pull && pushes(repo, pull)) {
+    @if (pull && next(repo, pull); as next) {
       <div>
-        <button
-          type="button"
-          class="gw-btn gw-btn--sm"
-          [gwBusy]="busy() === key"
-          [attr.aria-disabled]="busy() && busy() !== key ? 'true' : null"
-          [attr.aria-describedby]="id + '-reason'"
-          (click)="push(repo)"
-        >
-          Push new commits
-        </button>
+        @if (next === 'commit') {
+          <button
+            type="button"
+            class="gw-btn gw-btn--sm"
+            aria-haspopup="dialog"
+            [attr.aria-describedby]="id + '-reason'"
+            (click)="show.emit({ kind: 'view', folder: repo.id })"
+          >
+            Commit changes
+          </button>
+        } @else {
+          <button
+            type="button"
+            class="gw-btn gw-btn--sm"
+            [gwBusy]="busy() === key"
+            [attr.aria-disabled]="busy() && busy() !== key ? 'true' : null"
+            [attr.aria-describedby]="id + '-reason'"
+            (click)="push(repo)"
+          >
+            Push new commits
+          </button>
+        }
       </div>
     }
     @if (errors()[key]; as error) {
