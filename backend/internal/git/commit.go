@@ -68,7 +68,7 @@ func Commit(ctx context.Context, sourceRoot, baseSHA, expectedDigest, title stri
 		}
 	}()
 	if _, err := r.command(ctx, "diff", "--quiet", "--no-ext-diff", "--cached", r.Head, "--"); err != nil {
-		return "", errors.New("This checkout has staged changes. Preserve or commit them separately.")
+		return "", staged
 	}
 	review := func() bool {
 		d, err := Review(ctx, sourceRoot, baseSHA)

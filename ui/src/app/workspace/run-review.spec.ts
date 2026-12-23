@@ -6,7 +6,7 @@ import { Toasts } from '../kit/toast';
 import { workspaceIcons } from './icons';
 import type { Run } from './model';
 import { ReviewActions, RunChanges, RunDialogs, type ReviewStep } from './run-review';
-import { RunReviews, type Pull } from './run-reviews';
+import { Changed, RunReviews, type Pull } from './run-reviews';
 import { changedFiles, type RepoChanges } from './run-view';
 
 const run = {
@@ -317,6 +317,30 @@ describe('Finished run', () => {
       choose(host, 'manual');
       create(host).click();
       expect(steps).toEqual([{ kind: 'manual', folder: 'api' }]);
+    });
+
+    it.each([
+      ['a commit', { dirty: true }, 'draft', { kind: 'pull', folder: 'api', mode: 'draft' }],
+      ['the text', {}, 'manual', { kind: 'manual', folder: 'api' }],
+    ])('leaves it to the window for %s to say what stops the next try', async (...all) => {
+      const [, now, mode, step] = all;
+      const text = 'late.ts changed in the meantime. Check the changes, then try again.';
+      reviews.rows.set([repo('api')]);
+      reviews.publish.mockImplementationOnce(async () => {
+        reviews.rows.set([repo('api', now)]);
+        throw new Changed(text, []);
+      });
+      const { fixture, host, steps } = show();
+      create(host).click();
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(host.querySelector('[role="alert"]')?.textContent).toBe(text);
+      });
+      choose(host, mode);
+      create(host).click();
+      fixture.detectChanges();
+      expect(steps).toEqual([step]);
+      expect(host.querySelector('[role="alert"]')).toBeNull();
     });
 
     it('commits first when there is nothing to publish yet, and links an open pull request', () => {
@@ -893,6 +917,163 @@ describe('Finished run', () => {
       expect(say.mock.calls.flat().filter((text) => text !== 'Working…')).toEqual(
         draft ? [] : ['PR #7 created in api'],
       );
+    });
+
+    describe('when the run changed outside GateRook', () => {
+      const added = patch.replaceAll('src/refund.ts', 'by-hand.ts');
+      const both = { patch: patch + added, files: changedFiles(patch + added) };
+      const text = 'by-hand.ts changed in the meantime. Check the changes, then try again.';
+      /** The store reads the run again before it refuses, so the window has the new changes. */
+      const refuse =
+        (now: Partial<RepoChanges>, e: Error = new Changed(text, changedFiles(added))) =>
+        async () => {
+          reviews.rows.set([repo('api', now)]);
+          throw e;
+        };
+      const alert = (dialog: HTMLElement) => dialog.querySelector('[role="alert"]')?.textContent;
+      const listed = (dialog: HTMLElement) =>
+        Array.from(dialog.querySelectorAll('.gw-diff'), (file) => [
+          file.querySelector('.gw-diff__filename')!.textContent,
+          file.querySelectorAll('.gw-diff__line--add').length,
+        ]);
+      const label = (button: HTMLElement) => button.textContent!.trim();
+
+      it.each([
+        ['commit', 'pull', 'Commit changes'],
+        ['merge', 'merge', 'Merge to main'],
+      ] as const)(
+        'shows the new lines and acts on them with the next press: %s',
+        async (name, kind, action) => {
+          reviews.rows.set([repo('api', { dirty: true })]);
+          reviews[name].mockImplementationOnce(refuse({ dirty: true, ...both }));
+          const { dialog, confirm, send } = await show({ kind });
+          type(dialog.querySelector('input[required]')!, 'Show the reason');
+          confirm().focus();
+          await send();
+          expect(alert(dialog)).toBe(text);
+          expect(listed(dialog)).toEqual([['by-hand.ts', 2]]);
+          // The person goes on from here: the message, the button and the focus are still there.
+          const field = dialog.querySelector<HTMLInputElement>('input[required]')!;
+          expect([field.value, label(confirm()), confirm().disabled]).toEqual([
+            'Show the reason',
+            action,
+            false,
+          ]);
+          expect(document.activeElement).toBe(confirm());
+          await send();
+          expect(reviews[name].mock.calls.map(([, repos]) => repos)).toEqual([
+            [repo('api', { dirty: true })],
+            [repo('api', { dirty: true, ...both })],
+          ]);
+          expect(reviews[name].mock.lastCall?.[2]).toBe('Show the reason');
+          expect([alert(dialog), listed(dialog)]).toEqual([undefined, []]);
+        },
+      );
+
+      it.each(['pull', 'manual'] as const)(
+        'commits what came after the commit before a pull request has it: %s',
+        async (kind) => {
+          reviews.rows.set([repo('api')]);
+          reviews.publish.mockImplementationOnce(refuse({ dirty: true, ...both }));
+          const { fixture, dialog, confirm, send } = await show({ kind, folder: 'api' });
+          if (kind === 'manual') {
+            type(dialog.querySelector('input')!, 'Refund reason');
+            type(dialog.querySelector('textarea')!, 'Asked by support.');
+            fixture.detectChanges();
+          }
+          expect(label(confirm())).toBe('Create PR');
+          await send();
+          expect([alert(dialog), listed(dialog)]).toEqual([text, [['by-hand.ts', 2]]]);
+          expect(label(confirm())).toBe('Commit changes');
+          expect(notes(dialog)).toHaveLength(1);
+          expect(notes(dialog)[0]).toMatch(/^Commit the changes first.* Then create the pull/);
+          reviews.commit.mockImplementationOnce(async () => {
+            reviews.rows.set([repo('api', { ...newer, ...both })]);
+            return undefined;
+          });
+          await send();
+          expect(reviews.commit).toHaveBeenCalledExactlyOnceWith(
+            run,
+            [repo('api', { dirty: true, ...both })],
+            kind === 'manual' ? 'Refund reason' : run.title,
+          );
+          expect(reviews.publish).toHaveBeenCalledOnce();
+          expect([label(confirm()), notes(dialog)]).toEqual(['Create PR', [pushes]]);
+          await send();
+          await vi.waitFor(() => expect(dialog.open).toBe(false));
+          expect(reviews.publish).toHaveBeenLastCalledWith(run, reviews.rows()[0], {
+            title: kind === 'manual' ? 'Refund reason' : 'Show the refund reason',
+            body: kind === 'manual' ? 'Asked by support.' : 'The last answer',
+            draft: false,
+          });
+        },
+      );
+
+      it('goes on to the text of a pull request when the person made the commit', async () => {
+        const why = 'The files are the same, but the commits of this run changed.';
+        reviews.rows.set([repo('api', { dirty: true })]);
+        reviews.commit.mockImplementationOnce(refuse(newer, refusal(why, 'STALE')));
+        const { dialog, confirm, send } = await show({
+          kind: 'pull',
+          folder: 'api',
+          mode: 'manual',
+        });
+        await send();
+        expect(dialog.querySelector('h2')?.textContent).toBe('Manually create PR');
+        expect(dialog.textContent).toContain(newer.head);
+        expect([alert(dialog), listed(dialog)]).toEqual([why, []]);
+        expect(label(confirm())).toBe('Create PR');
+        await send();
+        expect(reviews.commit).toHaveBeenCalledOnce();
+        expect(reviews.publish).toHaveBeenCalledOnce();
+      });
+
+      it('offers the branches of a repository that has changes only now', async () => {
+        window.workspace = {
+          'repository.branches': async (input: object) => ({
+            value: { branches: 'id' in input && input.id === 'docs' ? ['main', 'next'] : ['main'] },
+          }),
+        };
+        reviews.rows.set([repo('api')]);
+        reviews.merge.mockImplementationOnce(async () => {
+          reviews.rows.set([repo('api'), repo('docs')]);
+          throw new Changed('guide.md in docs changed.', changedFiles(added));
+        });
+        const { fixture, dialog, send } = await show({ kind: 'merge' });
+        await send();
+        await vi.waitFor(() => {
+          fixture.detectChanges();
+          const menus = Array.from(dialog.querySelectorAll('gw-branch-menu'), (menu) =>
+            Array.from(menu.querySelectorAll('[role="option"]'), (o) => o.textContent!.trim()),
+          );
+          expect(menus).toEqual([['main'], ['main', 'next']]);
+        });
+      });
+
+      it('names a file that has no lines to show, and shows many files step by step', async () => {
+        const nothing = { added: 0, removed: 0, binary: false, lines: [] };
+        reviews.rows.set([repo('api')]);
+        reviews.merge.mockRejectedValueOnce(
+          new Changed(text, [
+            { path: 'old.ts', ...nothing, gone: true },
+            { path: 'logo.png', ...nothing, binary: true },
+            ...Array.from({ length: 20 }, (_, n) => ({ path: n + '.ts', ...nothing })),
+          ]),
+        );
+        const { fixture, dialog, send } = await show({ kind: 'merge' });
+        await send();
+        const files = () =>
+          Array.from(dialog.querySelectorAll('.gw-diff__text'), (row) => row.textContent);
+        expect(files().slice(0, 3)).toEqual([
+          'No longer part of the change',
+          'Binary file changed',
+          'No changes to the text',
+        ]);
+        expect(files()).toHaveLength(20);
+        named(dialog, 'Show 2 more files').click();
+        fixture.detectChanges();
+        expect(files()).toHaveLength(22);
+      });
     });
 
     it('goes on with one run while the person works on another', async () => {

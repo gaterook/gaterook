@@ -295,6 +295,43 @@ func TestReviewedCommit(t *testing.T) {
 	}
 }
 
+// An editor can stage a file by itself. Whoever staged it decides about it,
+// so the refusal has a code that the page explains.
+func TestCommitLeavesStagedChangesAlone(t *testing.T) {
+	gittest.Full(t)
+	root, head, _ := sample(t)
+	ctx := t.Context()
+	dest := filepath.Join(filepath.Dir(root), "run")
+	if _, err := Prepare(ctx, root, "main", head, "update/test", dest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "readme.md"), []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"add", "readme.md"}, "CHANGES_STAGED"},
+		{[]string{"reset", "--quiet"}, ""},
+	} {
+		if _, err := command(ctx, dest, step.args...); err != nil {
+			t.Fatal(err)
+		}
+		d, err := Review(ctx, dest, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if _, err := Commit(ctx, dest, head, d.Digest, "Edit"); err != nil {
+			got = err.Error()
+		}
+		if got != step.want {
+			t.Fatalf("after git %v: %q, not %q", step.args, got, step.want)
+		}
+	}
+}
+
 // The preview must read like the patch Git writes once the same files are staged.
 func TestUntrackedFilesReadLikeAPatch(t *testing.T) {
 	gittest.Full(t)

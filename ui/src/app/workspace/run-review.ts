@@ -26,8 +26,9 @@ import { Formatted } from './formatted';
 import { guides, steps, type Branches, type Run } from './model';
 import { AgentMark, BusyButton, agentName } from './parts';
 import { RemedyButton, hasRemedy } from './remedy';
-import { RunReviews, type Environment, type Pull } from './run-reviews';
+import { Changed, RunReviews, type Environment, type Pull } from './run-reviews';
 import {
+  apart,
   finished,
   plural,
   splitTitle,
@@ -116,10 +117,6 @@ function lag(run: Run, repo: RepoChanges | undefined, pull: Pull | undefined) {
   if (!pull.pushable)
     return { why: why + 'Without a sign-in in the GitHub CLI, push the branch yourself.' };
   return { why: why + 'Push them to update this PR.', push: true };
-}
-/** Whether a merge is left: the branch that the run started from does not have the work yet. */
-function apart(repo: RepoChanges) {
-  return !repo.merged || (repo.into ?? repo.base) !== repo.base;
 }
 /** The key of the ticket is in the description. */
 function pullTitle(run: Run) {
@@ -349,6 +346,8 @@ export class RunChanges {
     if (this.reason(repo) || this.busy()) return;
     const key = this.key(repo);
     const mode = this.mode()[key] ?? 'regular';
+    // A window can take over from here. It says itself what stops the next try.
+    this.explain(key);
     // An uncommitted change has nothing to publish yet, so that window commits it first.
     if (repo.dirty) return this.show.emit({ kind: 'pull', folder: repo.id, mode });
     if (mode === 'manual') return this.show.emit({ kind: 'manual', folder: repo.id });
@@ -389,17 +388,21 @@ export class RunChanges {
   }
   private async act(key: string, action: () => Promise<void>) {
     this.busy.set(key);
-    this.errors.update((all) => ({ ...all, [key]: undefined }));
+    this.explain(key);
     try {
       await action();
     } catch (e) {
       const found = problem(e, () => {
         if (!this.busy()) void this.act(key, action);
       });
-      this.errors.update((all) => ({ ...all, [key]: found }));
+      this.explain(key, found);
     } finally {
       this.busy.set('');
     }
+  }
+  /** Says what stopped the last try. Nothing does once the next one starts. */
+  private explain(key: string, problem?: Problem) {
+    this.errors.update((all) => ({ ...all, [key]: problem }));
   }
 }
 
@@ -414,13 +417,16 @@ const pushedPull = ({ headSHA, number }: Pull, { name }: RepoChanges) =>
 interface Problem {
   readonly text: string;
   readonly code: string;
+  /** The files that changed in the meantime. The person checks them before the next try. */
+  readonly files: readonly ChangedFile[];
   readonly again: () => void;
 }
 /** The person closed the system's confirmation, which needs no message. */
 function problem(e: unknown, again: () => void): Problem | undefined {
   const code = codeOf(e);
   if (code === 'CANCELLED') return undefined;
-  return { text: e instanceof Error ? e.message : 'Unavailable. Try again.', code, again };
+  const text = e instanceof Error ? e.message : 'Unavailable. Try again.';
+  return { text, code, files: e instanceof Changed ? e.files : [], again };
 }
 
 /** The windows of a run: the full diff, merging, pull requests and test checklists. */
@@ -575,7 +581,7 @@ export class RunDialogs {
         return {
           title: 'Manually create PR',
           subtitle: 'Edit the text before the pull request is created.',
-          confirm: 'Create PR',
+          confirm: waits ? 'Commit changes' : 'Create PR',
         };
       case 'view': {
         const pull = this.pull();
@@ -619,6 +625,7 @@ export class RunDialogs {
     this.draft.set(step.kind === 'pull' && step.mode === 'draft');
     this.excluded.set(new Set());
     this.into.set({});
+    this.branches.set({});
     this.limit.set(FILES);
     const { title } = this.run();
     this.message.set(
@@ -630,7 +637,6 @@ export class RunDialogs {
     if (step.kind === 'merge' && !this.incomplete()) this.loadBranches();
   }
   private loadBranches() {
-    this.branches.set({});
     for (const { id, branch } of this.targets()) {
       void request<Branches>('repository.branches', { id }).then(
         ({ branches }) =>
@@ -695,12 +701,11 @@ export class RunDialogs {
       else if (step.kind === 'check') {
         await this.reviews.check(run, step.env, this.checked());
         this.toasts.report('Checklist saved for this run');
-      } else if (step.kind === 'pull' && this.uncommitted().length) {
+      } else if (step.kind !== 'view' && this.uncommitted().length) {
         // The person sees the new commit before it goes to GitHub.
         await this.reviews.commit(run, this.uncommitted(), this.message());
         finished = false;
-        const { folder, mode } = step;
-        if (folder && mode === 'manual' && shown()) this.open({ kind: 'manual', folder });
+        if (shown()) this.writeByHand();
       } else if (step.kind === 'view') {
         const [repo] = this.shown();
         const pushed = pushedPull(await this.reviews.update(run, repo), repo);
@@ -713,12 +718,23 @@ export class RunDialogs {
       if (news) this.announcer.announce(news);
     } catch (e) {
       const found = problem(e, () => void this.apply());
-      if (shown()) this.error.set(found);
-      else if (found && !this.destroyRef.destroyed) this.failed.emit(`${run.title}: ${found.text}`);
+      if (shown()) {
+        this.writeByHand();
+        this.error.set(found);
+        // There can be other repositories and branches now.
+        if (found && step.kind === 'merge') this.loadBranches();
+      } else if (found && !this.destroyRef.destroyed)
+        this.failed.emit(`${run.title}: ${found.text}`);
     } finally {
       this.work(run.id, false);
       if (!this.destroyRef.destroyed) this.changed.emit();
     }
+  }
+  /** Whoever writes the pull request by hand gets to it once everything is committed. */
+  private writeByHand() {
+    const step = this.step();
+    if (step.kind !== 'pull' || step.mode !== 'manual' || !step.folder) return;
+    if (!this.uncommitted().length) this.open({ kind: 'manual', folder: step.folder });
   }
   private work(id: string, on: boolean) {
     this.working.update((all) => {
