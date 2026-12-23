@@ -1,6 +1,6 @@
-// Package gittest keeps most of the tests that start Git out of the usual run.
-// Together they start it thousands of times, and they matter after a change to
-// the code that works with repositories.
+// Package gittest keeps most of the tests that start Git out of a run of their
+// package. Together they start it thousands of times, and they matter after
+// a change to the code that works with repositories.
 package gittest
 
 import (
