@@ -76,8 +76,9 @@ func (c *CLI) Credentials(account string) (settings, env []string) {
 		site = "credential.https://github.com."
 		// The copy can be renewing the sign-in when a push has to end, and loses it
 		// if it ends too. With -m a shell gives a background job a process group of
-		// its own, which the end of the push does not reach. Not every shell can do
-		// that without a terminal. The one of macOS can.
+		// its own, which the end of the push does not reach. The shell of macOS can
+		// do that without a terminal, and others cannot. There the copy is asked to
+		// end like the rest, and version 2.108 finishes the renewal first.
 		helper = `!f() { (set -m) 2>/dev/null && set -m; HOME="$GATEROOK_HOME" "$GATEROOK_GH" auth git-credential "$1" <&3 & wait $!; }; exec 3<&0; f`
 	)
 	home, _ := os.UserHomeDir()

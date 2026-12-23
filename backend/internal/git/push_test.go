@@ -313,6 +313,39 @@ func TestAStoppedPushLeavesNothingRunning(t *testing.T) {
 	}
 }
 
+// The GitHub CLI puts off its end while it renews a sign-in. Whoever kills it then
+// loses the sign-in.
+func TestAStoppedPushLetsARenewalFinish(t *testing.T) {
+	p := publish(t)
+	dir := t.TempDir()
+	p.Program("renewing", `trap '' TERM
+echo > "$DIR/started"
+until [ -e "$DIR/renewed" ]; do /bin/sleep 0.05; done
+echo > "$DIR/kept"
+`)
+	until := func(name string) bool {
+		for began := time.Now(); time.Since(began) < 10*time.Second; time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+				return true
+			}
+		}
+		return false
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() { until("started"); cancel() }()
+	err := Push(ctx, p.root, "example/app", p.head, "update/issue", []string{"credential.https://github.com.helper=!\"$HELPER\""},
+		[]string{"HELPER=" + filepath.Join(p.Bin, "renewing"), "DIR=" + dir})
+	if _, e := os.Stat(filepath.Join(dir, "started")); err != Unsent || e != nil {
+		t.Fatal(err, e)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "renewed"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !until("kept") {
+		t.Fatal("the sign-in is lost")
+	}
+}
+
 func TestPushShowsNoToken(t *testing.T) {
 	p := publish(t)
 	p.Accounts[account] = "another-token"
