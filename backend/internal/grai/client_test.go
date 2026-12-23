@@ -74,24 +74,21 @@ func TestRevocationAndApprovalScope(t *testing.T) {
 	}
 	var client Client
 	args := dict{"connection": "a", "tool": "inspect", "arguments": dict{}}
-	if _, err := client.dispatch(ctx, invoke, "one", "call_tool", args); err != nil {
+	if _, err := client.dispatch(ctx, invoke, "call_tool", args); err != nil {
 		t.Fatal(err)
 	}
 	check := dict{"handle": "p"}
-	if _, err := client.dispatch(ctx, invoke, "two", "approval_status", check); err == nil {
-		t.Fatal("wrong daemon")
-	}
-	if _, err := new(Client).dispatch(ctx, invoke, "one", "approval_status", check); err == nil {
+	if _, err := new(Client).dispatch(ctx, invoke, "approval_status", check); err == nil {
 		t.Fatal("wrong recipient")
 	}
-	if data, err := client.dispatch(ctx, invoke, "one", "approval_status", check); !errors.Is(err, uncertain) || data != "" {
+	if data, err := client.dispatch(ctx, invoke, "approval_status", check); !errors.Is(err, uncertain) || data != "" {
 		t.Fatal(data, err)
 	}
-	if _, err := client.dispatch(ctx, invoke, "one", "call_tool", args); err == nil || calls != 1 {
+	if _, err := client.dispatch(ctx, invoke, "call_tool", args); err == nil || calls != 1 {
 		t.Fatal("replayed service call")
 	}
 	cancel()
-	if _, err := client.dispatch(ctx, invoke, "one", "list_connections", nil); err == nil {
+	if _, err := client.dispatch(ctx, invoke, "list_connections", nil); err == nil {
 		t.Fatal("expired")
 	}
 }
@@ -109,18 +106,18 @@ func TestCallsStayInTheirEnvironments(t *testing.T) {
 	limited := Client{Environments: []string{"dev", "stage"}}
 	for _, name := range []string{"call_read_tool", "call_tool"} {
 		for _, env = range []string{"prod", "PROD", "production", "", "dev "} {
-			if data, err := limited.dispatch(t.Context(), invoke, "one", name, args); err == nil || data != "" || calls != 0 {
+			if data, err := limited.dispatch(t.Context(), invoke, name, args); err == nil || data != "" || calls != 0 {
 				t.Errorf("%s reached %q: %q %v", name, env, data, err)
 			}
 		}
 		for _, env = range []string{"dev", "stage", "DEV"} {
-			if _, err := limited.dispatch(t.Context(), invoke, "one", name, args); err != nil || calls != 1 {
+			if _, err := limited.dispatch(t.Context(), invoke, name, args); err != nil || calls != 1 {
 				t.Errorf("%s did not reach %q: %v", name, env, err)
 			}
 			calls = 0
 		}
 		env = "prod"
-		if _, err := new(Client).dispatch(t.Context(), invoke, "one", name, args); err != nil || calls != 1 {
+		if _, err := new(Client).dispatch(t.Context(), invoke, name, args); err != nil || calls != 1 {
 			t.Error("a turn without limits is limited", name, err)
 		}
 		calls = 0
@@ -146,7 +143,7 @@ func TestSubagentsCallSideBySide(t *testing.T) {
 		var work sync.WaitGroup
 		for range 2 {
 			work.Go(func() {
-				if _, err := client.dispatch(t.Context(), invoke, "one", "call_tool", dict{"connection": "a", "tool": "inspect", "arguments": dict{}}); err != nil {
+				if _, err := client.dispatch(t.Context(), invoke, "call_tool", dict{"connection": "a", "tool": "inspect", "arguments": dict{}}); err != nil {
 					t.Error(err)
 				}
 			})
@@ -158,7 +155,7 @@ func TestSubagentsCallSideBySide(t *testing.T) {
 		close(release)
 		work.Wait()
 		for handle, known := range map[string]bool{"p1": true, "p2": true, "p3": false} {
-			if _, err := client.dispatch(t.Context(), invoke, "one", "approval_status", dict{"handle": handle}); (err == nil) != known {
+			if _, err := client.dispatch(t.Context(), invoke, "approval_status", dict{"handle": handle}); (err == nil) != known {
 				t.Error(handle, err)
 			}
 		}

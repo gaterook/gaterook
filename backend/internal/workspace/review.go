@@ -78,6 +78,12 @@ func (g grant) part(ctx context.Context, c checkout, repo git.Repository) (base 
 // inspect also finds out whether GitHub takes part. Then a merge into a local
 // branch is not the end of the work: others get it with a push or a pull request.
 func (s *Service) inspect(ctx context.Context, st *state, r *run, folder string) (reviewSet, error) {
+	return s.inspectFor(ctx, st, r, folder, sync.OnceValue(func() bool { return github.HasAccount(ctx) }))
+}
+
+// inspectFor is told whether the GitHub CLI has an account. Nobody on the network is
+// asked, so GitHub can still refuse it.
+func (s *Service) inspectFor(ctx context.Context, st *state, r *run, folder string, signedIn func() bool) (reviewSet, error) {
 	set, err := inspectSet(ctx, st, r, folder)
 	if err != nil {
 		return set, err
@@ -86,8 +92,6 @@ func (s *Service) inspect(ctx context.Context, st *state, r *run, folder string)
 	if _, err := s.DB.Get("bindings", &bindings); err != nil {
 		return set, err
 	}
-	// Nobody on the network is asked, so GitHub can still refuse this account.
-	signedIn := sync.OnceValue(func() bool { return github.HasAccount(ctx) })
 	var jobs sync.WaitGroup
 	for i := range set.rows {
 		if row := &set.rows[i]; row.Changed && !row.Direct {
@@ -346,8 +350,9 @@ func (s *Service) readReview(ctx context.Context, id, folder string, inspect fun
 	switch {
 	case e != nil:
 		return nil, e
-	case now.Revision != r.Revision:
-		// The run moved on in the meantime. The page reads it again.
+	case now.Revision != r.Revision && (now.testing() == nil || now.Since != r.Since):
+		// The run moved on in the meantime. The page reads it again. What an agent says
+		// during a test changes nothing here.
 		return nil, busy
 	case failed != nil:
 		return nil, failed
@@ -364,13 +369,15 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 	if m == "review.diff" {
 		return s.readReview(ctx, p.ID, p.Folder, s.inspect)
 	}
+	// The GitHub CLI can take seconds to answer. All other runs need the lock meanwhile.
+	account := github.HasAccount(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, n, r, e := s.reviewable(p.ID, false)
 	if e != nil {
 		return nil, e
 	}
-	set, e := s.inspect(ctx, st, r, p.Folder)
+	set, e := s.inspectFor(ctx, st, r, p.Folder, func() bool { return account })
 	if e != nil {
 		return nil, e
 	}

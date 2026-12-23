@@ -242,7 +242,7 @@ func TestATestNeedsFinishedWorkThatThePageShowed(t *testing.T) {
 			try("other work", stale, func(v map[string]any) { v["digest"] = "other" })
 			try("an earlier revision", stale, func(v map[string]any) { v["revision"] = 0 })
 			try("no check", invalid, func(v map[string]any) { v["checks"] = []string{} })
-			try("a check without words", invalid, func(v map[string]any) { v["checks"] = []string{"It works", " \u200b\n"} })
+			try("a check without words", invalid, func(v map[string]any) { v["checks"] = []string{" \u200b\n"} })
 			try("too many checks", invalid, func(v map[string]any) { v["checks"] = slices.Repeat([]string{"It works"}, maxChecks) })
 			try("a command to the agent", invalid, func(v map[string]any) { v["text"] = "Deploy it" })
 			for _, now := range []string{"Stopped", "Failed", "Interrupted", "Needs you"} {
@@ -274,6 +274,42 @@ func TestATestNeedsFinishedWorkThatThePageShowed(t *testing.T) {
 			d.Error(err)
 		}
 		d.quiet()
+	})
+}
+
+// A criterion of a ticket can consist of characters that nobody sees.
+func TestACriterionWithoutWordsIsNoCheck(t *testing.T) {
+	afterWork(t, "In review", func(d *desk) {
+		input := map[string]any{"environment": onDev, "digest": d.reviewed()["diff"].(git.Diff).Digest, "checks": []string{" \u200b\n", "Retries stop"}}
+		if err := d.give("check.start", input); err != nil {
+			d.Fatal(err)
+		}
+		d.begun()
+		if v := d.page().Tests[onDev].Checks; len(v) != 2 || v[1].Title != "Retries stop" {
+			d.Error(v)
+		}
+		d.stopTest()
+	})
+}
+
+// Merges from before a run could go on after them left no commit. A check needs none, and
+// new work shows all of the earlier one again.
+func TestACheckLeavesAnOldMergeAlone(t *testing.T) {
+	afterWork(t, "Merged", func(d *desk) {
+		change(d.T, d.s, func(st *state) { st.find("run").Checkouts[0].Merged = true })
+		d.check(onProduction, "Error rates stay low")
+		d.finish()
+		if r := storedRun(d.T, d.s); r.Status != "Merged" || !r.Checkouts[0].Merged {
+			d.Error(r.Status, r.Checkouts)
+		}
+		if err := d.do("run.send", command{Text: "Go on", DraftID: "run", DraftRevision: 3}); err != nil {
+			d.Fatal(err)
+		}
+		d.turn()
+		if storedRun(d.T, d.s).Checkouts[0].Merged {
+			d.Error("new work counts as merged")
+		}
+		d.finish()
 	})
 }
 

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -122,9 +123,12 @@ func described(call invoke, handle, policy string, source binding, now time.Time
 	return r, true
 }
 
-// brief keeps a line of GRAI short enough for a card.
+// brief keeps a line of GRAI short enough for a card, without characters that could
+// disguise it.
 func brief(text string, limit int) string {
-	text = strings.Join(strings.Fields(text), " ")
+	text = strings.Join(strings.FieldsFunc(text, func(c rune) bool {
+		return unicode.IsSpace(c) || unicode.IsControl(c) || unicode.In(c, unicode.Cf)
+	}), " ")
 	if utf8.RuneCountInString(text) > limit {
 		text = string([]rune(text)[:limit]) + "…"
 	}

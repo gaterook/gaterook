@@ -256,7 +256,7 @@ func (c checkout) work(head string, dirty, landed bool) string {
 	case c.plain():
 		return name + "a folder without Git"
 	case landed:
-		return name + fmt.Sprintf("commit %s, merged on GitHub into %q with pull request %d, which can have made other commits of it", head, c.Base, c.Pull)
+		return name + fmt.Sprintf("commit %s, merged on GitHub with pull request %d, which can have made other commits of it", head, c.Pull)
 	case c.Merged:
 		return name + fmt.Sprintf("commit %s, merged into %q", head, cmp.Or(c.Into, c.Base))
 	case dirty:
@@ -335,11 +335,13 @@ func (s *Service) startTest(ctx context.Context, raw []byte) (command, errand, e
 	t := &test{ID: rand.Text()}
 	t.Environment, t.State, t.Checks = p.Environment, running, make([]check, 1, len(p.Checks)+1)
 	for _, text := range p.Checks {
-		title := agents.OneLine(text, maxTitle)
-		if title == "" {
-			return command{}, nil, invalid
+		// A criterion of a ticket can consist of characters that nobody sees.
+		if title := agents.OneLine(text, maxTitle); title != "" {
+			t.Checks = append(t.Checks, check{Title: title})
 		}
-		t.Checks = append(t.Checks, check{Title: title})
+	}
+	if len(t.Checks) == 1 {
+		return command{}, nil, invalid
 	}
 	s.mu.Lock()
 	st, _, r, err := s.reviewable(p.ID, false)

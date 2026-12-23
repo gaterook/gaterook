@@ -689,6 +689,9 @@ func TestRunRecordsPlanAndWords(t *testing.T) {
 	r := &run{summary: summary{Agent: "codex"}}
 	r.record(agents.Event{Kind: "plan", Plan: []agents.PlanStep{{Text: "Read", State: "done"}, {Text: "Test", State: "pending"}}}, at)
 	r.record(agents.Event{Kind: "plan", Plan: []agents.PlanStep{{Text: "Test", State: "done"}}}, at)
+	// How a test goes says nothing about the work that it is about.
+	r.Tests = map[string]*test{onDev: {tested: tested{State: running}}}
+	r.record(agents.Event{Kind: "plan", Plan: []agents.PlanStep{{Text: "Open the shop", State: "done"}}}, at)
 	if len(r.Plan) != 1 || r.Plan[0].Text != "Test" {
 		t.Fatal(r.Plan)
 	}

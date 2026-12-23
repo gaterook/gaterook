@@ -95,9 +95,9 @@ func (r *run) meet(met grai.Request, now time.Time) {
 	i := slices.IndexFunc(r.Requests, func(q request) bool { return q.Handle == met.Handle })
 	if i < 0 {
 		for _, q := range r.expired() {
-			// The agent asked again.
+			// The agent asked again, for the same or for something else.
 			if q.Tool == met.Tool && q.Connection == met.Connection {
-				q.Open = false
+				r.drop(q, now)
 			}
 		}
 		r.Requests = append(r.Requests, request{Request: met, ID: rand.Text(), At: now})
@@ -141,9 +141,14 @@ func (r *run) letGo(now time.Time) {
 // on without an answer to it.
 func (r *run) passOver(now time.Time) {
 	for _, q := range r.expired() {
-		q.Open = false
-		r.remark(now, "The request for %s expired at %s. Nothing ran.", q.Connection, q.lapsed(now))
+		r.drop(q, now)
 	}
+}
+
+// drop leaves an expired request in the conversation, without a question about it.
+func (r *run) drop(q *request, now time.Time) {
+	q.Open = false
+	r.remark(now, "The request for %s expired at %s. Nothing ran.", q.Connection, q.lapsed(now))
 }
 
 const (

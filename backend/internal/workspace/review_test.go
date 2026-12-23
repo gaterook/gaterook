@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/git"
 	"github.com/gaterook/gaterook/backend/internal/git/gittest"
@@ -299,6 +300,7 @@ func TestAnOldMergedRunShowsAllOfItsWorkAgain(t *testing.T) {
 		if err := s.resume(t.Context(), st, st.find(r.ID)); err != nil {
 			t.Fatal(err)
 		}
+		st.find(r.ID).reopen()
 	})
 	if v := set(); v.rows[0].Merged || !v.rows[0].Changed || s.outcome(t.Context(), r.ID) != "In review" {
 		t.Fatal("work without a review", v.rows)
@@ -331,6 +333,24 @@ func TestNothingWaitsForTheChangesOfARun(t *testing.T) {
 	delete(s.turns, r.ID)
 	if err := during(func() { change(t, s, func(st *state) { st.find(r.ID).Revision++ }) }); !errors.Is(err, busy) {
 		t.Fatal("changes of an earlier revision", err)
+	}
+	// Only the reports of a test may come in between. Its end is news.
+	reports := func(st *state) { st.find(r.ID).Revision++ }
+	change(t, s, func(st *state) {
+		st.find(r.ID).Tests = map[string]*test{onDev: {tested: tested{Environment: onDev, State: running, Checks: []check{{Title: "It works"}}}, ID: "test"}}
+	})
+	s.turns[r.ID] = &turn{}
+	if err := during(func() { change(t, s, reports) }); err != nil {
+		t.Fatal("changes during a test", err)
+	}
+	if err := during(func() { change(t, s, func(st *state) { reports(st); st.find(r.ID).Since++ }) }); !errors.Is(err, busy) {
+		t.Fatal("changes from before a test", err)
+	}
+	if err := during(func() {
+		change(t, s, func(st *state) { reports(st); st.find(r.ID).closeTest(time.Now(), true, false) })
+		delete(s.turns, r.ID)
+	}); !errors.Is(err, busy) {
+		t.Fatal("changes from before the end of a test", err)
 	}
 	if err := during(func() { change(t, s, func(st *state) { st.Runs = nil }) }); !errors.Is(err, denied) {
 		t.Fatal("changes of a run that is gone", err)

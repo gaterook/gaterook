@@ -63,7 +63,7 @@ func meet(t *testing.T, handle string, answer func() (json.RawMessage, error)) [
 		}
 		t.Error("unexpected call", name)
 		return nil, denied
-	}, "one", "call_tool", execute)
+	}, "call_tool", execute)
 	var told struct{ Handle string }
 	if err != nil || json.Unmarshal([]byte(text), &told) != nil || told.Handle != handle {
 		t.Fatal("the agent lost its answer", text, err)
@@ -189,7 +189,7 @@ func TestAgentWaitsForADecision(t *testing.T) {
 	var heard []news
 	listener := func(handle, state string) { heard = append(heard, news{handle, state}) }
 	first := Client{Held: func(Request) {}, Heard: listener}
-	if _, err := first.dispatch(t.Context(), invoke, "one", "call_tool", execute); err != nil {
+	if _, err := first.dispatch(t.Context(), invoke, "call_tool", execute); err != nil {
 		t.Fatal(err)
 	}
 	for _, wait := range []any{json.Number("20"), json.Number("300"), json.Number("-4"), json.Number("1.5"), "30", nil} {
@@ -197,14 +197,14 @@ func TestAgentWaitsForADecision(t *testing.T) {
 		if wait != nil {
 			args["wait_seconds"] = wait
 		}
-		if _, err := first.dispatch(t.Context(), invoke, "one", "approval_status", args); err != nil {
+		if _, err := first.dispatch(t.Context(), invoke, "approval_status", args); err != nil {
 			t.Fatal(wait, err)
 		}
 	}
 	if !slices.Equal(waits, []any{20, 30, nil, nil, nil, nil}) {
 		t.Error("waits", waits)
 	}
-	if _, err := first.dispatch(t.Context(), invoke, "one", "approval_card", dict{"handle": held, "wait_seconds": json.Number("30")}); err != nil {
+	if _, err := first.dispatch(t.Context(), invoke, "approval_card", dict{"handle": held, "wait_seconds": json.Number("30")}); err != nil {
 		t.Error(err)
 	}
 
@@ -228,10 +228,10 @@ func TestAgentWaitsForADecision(t *testing.T) {
 				}
 				return invoke(name, args)
 			}
-			if _, err := first.dispatch(t.Context(), changed, "one", name, dict{"handle": held}); (err == nil) != readable {
+			if _, err := first.dispatch(t.Context(), changed, name, dict{"handle": held}); (err == nil) != readable {
 				t.Error(name, "during a change", readable, err)
 			}
-			if _, err := first.dispatch(t.Context(), changed, "one", name, dict{"handle": held}); (err == nil) != readable {
+			if _, err := first.dispatch(t.Context(), changed, name, dict{"handle": held}); (err == nil) != readable {
 				t.Error(name, "after a change", readable, err)
 			}
 		}
@@ -239,23 +239,19 @@ func TestAgentWaitsForADecision(t *testing.T) {
 
 	// Another turn knows the request only when the run hands it over.
 	heard = nil
-	source := binding{ID: "c1", Tool: "sql_execute", Instance: "one"}
-	source, err := identity(invoke, source.ID, source.Tool, source.Instance)
+	source, err := identity(invoke, "c1", "sql_execute")
 	if err != nil {
 		t.Fatal(err)
 	}
 	next := Client{Heard: listener}
 	check := dict{"handle": held}
-	if _, err := next.dispatch(t.Context(), invoke, "one", "approval_status", check); err == nil {
+	if _, err := next.dispatch(t.Context(), invoke, "approval_status", check); err == nil {
 		t.Error("read a request of another turn")
 	}
 	next.Resume(Request{Handle: held, Source: source})
 	state = "COMPLETED"
-	if _, err := next.dispatch(t.Context(), invoke, "one", "approval_status", check); err != nil {
+	if _, err := next.dispatch(t.Context(), invoke, "approval_status", check); err != nil {
 		t.Error(err)
-	}
-	if _, err := next.dispatch(t.Context(), invoke, "two", "approval_status", check); err == nil {
-		t.Error("read it from another daemon")
 	}
 	if !slices.Equal(heard, []news{{held, Completed}}) {
 		t.Error(heard)

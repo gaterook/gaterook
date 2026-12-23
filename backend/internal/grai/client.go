@@ -260,7 +260,7 @@ func open(ctx context.Context, connect bool, profile string) (*peer, Status) {
 		in.Close()
 		return nil, offline
 	}
-	p := &peer{cmd: cmd, in: in, out: bufio.NewScanner(out), instance: meta.Instance, version: meta.Version}
+	p := &peer{cmd: cmd, in: in, out: bufio.NewScanner(out), version: meta.Version}
 	p.out.Buffer(make([]byte, 4096), 8<<20)
 	var result struct {
 		ProtocolVersion string
@@ -297,12 +297,11 @@ func verified(ctx context.Context, path string) bool {
 }
 
 type peer struct {
-	cmd      *exec.Cmd
-	in       io.WriteCloser
-	out      *bufio.Scanner
-	id       int
-	instance string
-	version  string
+	cmd     *exec.Cmd
+	in      io.WriteCloser
+	out     *bufio.Scanner
+	id      int
+	version string
 }
 
 func (p *peer) close() {
@@ -420,9 +419,9 @@ func inventory(call invoke) ([]connection, error) {
 
 // binding is the tool of a connection as GRAI described it for one call.
 type binding struct {
-	ID, Tool, Instance string
-	Name, Environment  string
-	Mutates            bool `json:",omitempty"`
+	ID, Tool          string
+	Name, Environment string
+	Mutates           bool `json:",omitempty"`
 	// Of the whole description but the rule, so any change of it counts.
 	Digest string
 	// Rule says whether a call of the tool waits for the developer.
@@ -437,7 +436,7 @@ func (b binding) same(other binding) bool {
 	return b == other
 }
 
-func identity(call invoke, id, tool, instance string) (binding, error) {
+func identity(call invoke, id, tool string) (binding, error) {
 	raw, err := call("find_tools", dict{"connection": id, "names": []string{tool}})
 	var page struct {
 		Tools []json.RawMessage
@@ -467,7 +466,7 @@ func identity(call invoke, id, tool, instance string) (binding, error) {
 		return binding{}, denied
 	}
 	return binding{
-		ID: id, Tool: tool, Instance: instance,
+		ID: id, Tool: tool,
 		Name: t.ConnectionName, Environment: t.Env, Mutates: strings.EqualFold(t.Nature, "mutation"),
 		Digest: digest(description), Rule: rule,
 	}, nil
@@ -519,10 +518,10 @@ func (c *Client) Call(ctx context.Context, name string, raw json.RawMessage) (st
 		return "", errors.New(s.Message)
 	}
 	defer p.close()
-	return c.dispatch(ctx, p.call, p.instance, name, args)
+	return c.dispatch(ctx, p.call, name, args)
 }
 
-func (c *Client) dispatch(ctx context.Context, call invoke, instance, name string, args dict) (string, error) {
+func (c *Client) dispatch(ctx context.Context, call invoke, name string, args dict) (string, error) {
 	if ctx.Err() != nil {
 		return "", denied
 	}
@@ -551,10 +550,12 @@ func (c *Client) dispatch(ctx context.Context, call invoke, instance, name strin
 		c.mu.Lock()
 		b, ok := c.pending[handle]
 		c.mu.Unlock()
-		if !ok || instance != b.Instance {
+		if !ok {
 			return "", denied
 		}
-		before, err = identity(call, b.ID, b.Tool, instance)
+		// GRAI can have been started again since then. Each connection to it proves that
+		// it is the same one, with the same record.
+		before, err = identity(call, b.ID, b.Tool)
 		if err != nil || !before.same(b) {
 			return "", denied
 		}
@@ -573,7 +574,7 @@ func (c *Client) dispatch(ctx context.Context, call invoke, instance, name strin
 		if !ok {
 			return "", denied
 		}
-		before, err = identity(call, id, tool, instance)
+		before, err = identity(call, id, tool)
 		if err != nil {
 			return "", err
 		}
@@ -593,7 +594,7 @@ func (c *Client) dispatch(ctx context.Context, call invoke, instance, name strin
 		}
 		return "", denied
 	}
-	after, err := identity(call, before.ID, before.Tool, instance)
+	after, err := identity(call, before.ID, before.Tool)
 	reads := name == "approval_status" || name == "approval_card"
 	if err != nil || before != after && !(reads && before.same(after)) || ctx.Err() != nil {
 		return "", uncertain

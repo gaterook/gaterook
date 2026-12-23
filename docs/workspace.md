@@ -97,7 +97,7 @@ The card shows each result as soon as the agent reports it. You can leave the pa
 | **Stopped** | Choose **Test again**, which starts from the beginning |
 | **Out of date** | The code changed after the test. Test it again before you merge |
 
-A result is what the agent reported, not a proof. The conversation keeps it together with what the agent saw in each check. You can merge or open a pull request without a test. During a test the agent has [fewer rights](workspace-ai-apps.md#test-finished-work): it changes no files, and on Production it only reads.
+A result is what the agent reported, not a proof. The conversation keeps it together with what the agent saw in each check. You can merge or open a pull request without a test. During a test the agent has [fewer rights](workspace-ai-apps.md#test-finished-work). It gets no tool that changes files, and on Production it only reads.
 
 ## Organize projects
 

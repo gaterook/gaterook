@@ -454,6 +454,10 @@ func TestExpiredRequestAsksTheDeveloperOnce(t *testing.T) {
 		client.Held(asking("ap_one", "orders-dev", 5*time.Minute))
 		client.Heard("ap_one", grai.Expired)
 		client.Held(asking("ap_two", "orders-dev", 5*time.Minute))
+		// It can be about something else, so the first one says what became of it.
+		if p := d.expect("Needs you", ""); !strings.HasPrefix(p.Messages[len(p.Messages)-1].Text, "The request for orders-dev expired at ") {
+			d.Errorf("%+v", p.Messages)
+		}
 		d.graiSays("ap_two", grai.Completed)
 		client.Heard("ap_two", grai.Completed)
 		d.finish()
@@ -567,4 +571,90 @@ func TestRunRemembersFewEndedRequests(t *testing.T) {
 	if !slices.Equal(order, []string{"ap_one", "ap_two", "ap_none"}) {
 		t.Fatal(order)
 	}
+}
+
+// An approved action belongs to work that has begun. Only new words need the ticket.
+func TestAnApprovedActionNeedsNoTicket(t *testing.T) {
+	atDesk(t, func(d *desk) {
+		d.send("Cancel the order", false)
+		_, client := d.turn()
+		client.Held(asking("ap_one", "orders-dev", time.Hour))
+		// Its ticket system is out of reach from now on.
+		change(d.T, d.s, func(st *state) { st.find("run").Ticket = "jira.PAY-1" })
+		d.finish()
+		d.graiSays("ap_one", grai.Completed)
+		if prompt, _ := d.turn(); !strings.HasPrefix(prompt, "Go on with the task.") || !strings.Contains(prompt, "approved, and it ran") {
+			d.Error(prompt)
+		}
+		d.send("And the refund?", true)
+		d.finish()
+		d.quiet()
+		d.expect("In review", "Approved in GRAI. sql_execute ran on orders-dev.")
+		if r := storedRun(d.T, d.s); len(r.Queued) != 1 {
+			d.Error("lost the message", r.Queued)
+		}
+	})
+}
+
+// GRAI can record a decision at the very moment a turn ends. Nobody is left to go on then,
+// so the run must not look as if it worked.
+func TestADecisionAtTheEndOfATurnStartsNothing(t *testing.T) {
+	s := twoApps(t, run{Binding: "codex account", summary: summary{ID: "run", Agent: "codex", Mode: "manual", Revision: 1, Status: "In review"}})
+	t.Cleanup(s.jobs.Wait)
+	reports := make(chan func(string))
+	s.follow = func(ctx context.Context, _ string, _ grai.Request, report func(string)) {
+		reports <- report
+		<-ctx.Done()
+	}
+	began := make(chan agents.Request)
+	play := func(ctx context.Context, req agents.Request, _ func(agents.Event)) error {
+		began <- req
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	do := func(method string, p command) {
+		p.ID, p.Revision = "run", storedRun(t, s).Revision
+		if _, err := s.direct(t.Context(), method, encodeRun(t, p), oneModel("codex account"), play); err != nil {
+			t.Error(method, err)
+		}
+	}
+	// With readers beside them, the end of the turn and the decision take turns at the lock.
+	done := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 2 {
+		readers.Go(func() {
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					s.Handle(t.Context(), "run.items", []byte(`{"id":"run"}`))
+				}
+			}
+		})
+	}
+	for round := range 80 {
+		do("run.send", command{Text: "Go on"})
+		(<-began).Services.(*grai.Client).Held(asking(fmt.Sprintf("ap_%d", round), "orders-dev", time.Hour))
+		report := <-reports
+		var both sync.WaitGroup
+		both.Go(func() { do("run.stop", command{}) })
+		both.Go(func() {
+			time.Sleep(time.Duration(round%40) * 100 * time.Microsecond)
+			report(grai.Completed)
+		})
+		both.Wait()
+		for over := false; !over; time.Sleep(100 * time.Microsecond) {
+			s.mu.Lock()
+			over = s.turns["run"] == nil
+			s.mu.Unlock()
+		}
+		if r := storedRun(t, s); r.Status != "Stopped" {
+			t.Errorf("%q in round %d, without a turn", r.Status, round)
+			break
+		}
+		change(t, s, func(st *state) { r := st.find("run"); r.Messages, r.Requests = nil, nil })
+	}
+	close(done)
+	readers.Wait()
 }

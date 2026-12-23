@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"os"
@@ -420,6 +421,9 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 				return nil, err
 			}
 		}
+		if r.testing() == nil {
+			r.reopen()
+		}
 		r.passOver(now)
 		if r.Session == "" {
 			prompt = r.history() + prompt
@@ -533,7 +537,10 @@ func (r *run) waits() *wait {
 func (r *run) record(ev agents.Event, at time.Time) {
 	switch ev.Kind {
 	case "plan":
-		r.Plan = ev.Plan
+		// That of the finished work says more than how its test goes.
+		if r.testing() == nil {
+			r.Plan = ev.Plan
+		}
 	case "message", "status", "delta":
 		if ev.Text == "" {
 			return
@@ -727,8 +734,11 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			}
 		}
 		result := ""
-		if err == nil && ctx.Err() == nil && test == nil {
+		if test == nil && err == nil && ctx.Err() == nil {
 			result = s.outcome(ctx, r.ID)
+		} else if test != nil && test.Environment == onDev {
+			// Also after a stop: somebody can have merged the work during the test.
+			result = s.outcome(s.Ctx, r.ID)
 		}
 		edit(func(entry *run) {
 			now := time.Now().UTC()
@@ -737,8 +747,8 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			closed := entry.closeTest(now, ctx.Err() != nil, err != nil)
 			switch {
 			case closed != nil:
-				// The work is as finished as it was before.
-				entry.Status = tests[closed.Environment]
+				// The work is as finished as it was before, or more.
+				entry.Status = cmp.Or(result, tests[closed.Environment])
 				entry.endSubagents(now)
 			case ctx.Err() != nil:
 				entry.Status = "Stopped"
@@ -756,12 +766,16 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			}
 			entry.letGo(now)
 			s.change(entry)
+			// What GRAI records from now on finds a run without a turn.
+			delete(s.turns, r.ID)
 		})
 		break
 	}
 	s.mu.Lock()
-	delete(s.turns, r.ID)
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	if s.turns[r.ID] == t {
+		delete(s.turns, r.ID)
+	}
 }
 
 // Retain the original pilot's single-checkout history. Private paths and
@@ -1032,13 +1046,18 @@ func (s *Service) resume(ctx context.Context, st *state, r *run) error {
 		if e := st.intact(ctx, c, g); e != nil {
 			return e
 		}
-		// Merges from before a run could go on after them left no commit to compare
-		// with. The next review shows all of the work again.
+	}
+	return nil
+}
+
+// reopen is for new work. Merges from before a run could go on after them left no
+// commit to compare with, so the next review shows all of the work again.
+func (r *run) reopen() {
+	for i, g := range r.Grants {
 		if g.Merged == "" {
 			r.Checkouts[i].Merged, r.Checkouts[i].Into = false, ""
 		}
 	}
-	return nil
 }
 
 // Queue actions target the persisted recipient. A queued turn never changes
@@ -1128,7 +1147,8 @@ func (s *Service) advance(ctx context.Context, id string, t *turn) (*run, string
 	if current == nil || len(current.Queued) == 0 && !current.ran() {
 		return nil, ""
 	}
-	if current.Ticket != "" {
+	// An approved action belongs to work that has begun already.
+	if current.Ticket != "" && len(current.Queued) > 0 {
 		if _, err := s.issue(ctx, current.Ticket); err != nil {
 			return nil, ""
 		}
@@ -1155,6 +1175,9 @@ func (s *Service) advance(ctx context.Context, id string, t *turn) (*run, string
 	}
 	if !st.Connected[r.Agent] || r.Binding == "" || st.Bindings[r.Agent] != r.Binding || s.resume(ctx, st, r) != nil {
 		return nil, ""
+	}
+	if r.testing() == nil {
+		r.reopen()
 	}
 	if len(r.Queued) > 0 {
 		prompt = r.Queued[0].Text
