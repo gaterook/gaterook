@@ -456,7 +456,7 @@ func (s *Service) reply(m string, p command) (again bool, err error) {
 		for _, v := range r.expired() {
 			v.Open = false
 		}
-		r.Messages = append(r.Messages, answered(r.Agent, []agents.Question{*q}, p.Answers, false, now)...)
+		r.Messages = append(r.Messages, answered(r.Agent, []agents.Question{*q}, p.Answers, "", now)...)
 	}
 	r.Status, r.Waiting, r.Updated = "Stopped", time.Time{}, now
 	r.Revision++

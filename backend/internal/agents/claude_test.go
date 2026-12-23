@@ -137,7 +137,7 @@ func signedClaudeTurn(t *testing.T, profile string, req Request, emit func(Event
 	t.Helper()
 	p, req := signedClaude(t, profile, req, model)
 	turn := make(chan error, 1)
-	go func() { turn <- p.turn(t.Context(), req, 0, emit) }()
+	go func() { turn <- p.turn(t.Context(), req, len(req.Directories), emit) }()
 	return p, turn
 }
 func signedClaude(t *testing.T, profile string, req Request, model http.HandlerFunc) (*claudeStream, Request) {
@@ -148,8 +148,13 @@ func signedClaude(t *testing.T, profile string, req Request, model http.HandlerF
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Session, req.Prompt, req.Model = claudeTestSession, "MAIN", "sonnet"
-	b, _, err := openBridge(ctx, req, nil)
+	req.Session, req.Prompt, req.Model, req.Profile = claudeTestSession, "MAIN", "sonnet", profile
+	files, err := openRoots(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(files.close)
+	b, _, err := openBridge(ctx, req, files)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -28,6 +29,29 @@ const profile = `(version 1)
 (allow mach-lookup (global-name "com.apple.trustd.agent") (global-name "com.apple.SecurityServer"))
 (allow network-outbound (remote ip "localhost:%d"))
 `
+
+// The models of Codex reach every tool through a script, and a second program of
+// the same installation runs it. That program stays in the sandbox of Codex, and
+// Codex can start no other.
+const toolHost = `(allow process-fork)
+(allow process-exec (literal (param "HOST")))
+(allow file-read* file-map-executable (literal (param "HOST")))
+`
+
+var noToolHost = errors.New("This Codex installation has no signed codex-code-mode-host beside codex, so its models cannot use any tool. Install Codex " + codexVersion + " again and search again.")
+
+// codexHost returns the program that runs the scripts. Codex looks for it only in
+// its own folder.
+func codexHost(ctx context.Context, exe string) (string, error) {
+	host := filepath.Join(filepath.Dir(exe), "codex-code-mode-host")
+	if st, err := os.Lstat(host); err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0111 == 0 || !verifiedCode(ctx, host, "codex-code-mode-host", codexTeam) {
+		if ctx.Err() != nil {
+			return "", unavailable
+		}
+		return "", noToolHost
+	}
+	return host, nil
+}
 
 // Provide only TLS tunnels to the selected provider. The operating system
 // prevents the managed process from connecting directly to arbitrary hosts.
@@ -87,6 +111,10 @@ func sandbox(ctx context.Context, exe, dir string) (*exec.Cmd, error) {
 	if err := checkProfile(dir); err != nil {
 		return nil, err
 	}
+	host, err := codexHost(ctx, exe)
+	if err != nil {
+		return nil, err
+	}
 	scratch, err := os.MkdirTemp("", "gaterook-codex-*")
 	if err != nil {
 		return nil, unavailable
@@ -100,8 +128,8 @@ func sandbox(ctx context.Context, exe, dir string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"-D", "BINARY=" + exe, "-D", "WORK=" + scratch, "-D", "PROFILE=" + dir}
-	policy := fmt.Sprintf(profile, port)
+	args := []string{"-D", "BINARY=" + exe, "-D", "HOST=" + host, "-D", "WORK=" + scratch, "-D", "PROFILE=" + dir}
+	policy := fmt.Sprintf(profile, port) + toolHost
 	if usesCLIAccount(dir) {
 		params, rule, err := localAuthPolicy(dir, "codex")
 		if err != nil {
@@ -114,8 +142,9 @@ func sandbox(ctx context.Context, exe, dir string) (*exec.Cmd, error) {
 	for _, name := range []string{"apps", "plugins", "shell_tool", "shell_snapshot", "unified_exec", "in_app_browser", "in_app_local_automation"} {
 		args = append(args, "--disable", name)
 	}
-	// Without this feature a subagent has none of the tools GateRook provides.
-	args = append(args, "--enable", "multi_agent_v2_dynamic_tools", "-c", "suppress_unstable_features_warning=true")
+	// Without the first feature a subagent has none of the tools GateRook provides,
+	// without the second one Codex can ask the developer nothing.
+	args = append(args, "--enable", "multi_agent_v2_dynamic_tools", "--enable", "default_mode_request_user_input", "-c", "suppress_unstable_features_warning=true")
 	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", args...)
 	cmd.Dir = scratch
 	cmd.Env = []string{"HOME=" + scratch, "CODEX_HOME=" + dir, "TMPDIR=" + scratch, "PATH=/usr/bin:/bin", "HTTPS_PROXY=" + addr, "HTTP_PROXY=" + addr}

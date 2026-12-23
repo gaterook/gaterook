@@ -74,7 +74,8 @@ func TestCommandsAreOfferedOnlyWithAFolder(t *testing.T) {
 		return slices.ContainsFunc(req.offered(folders), func(f fields) bool { return f["name"] == CommandTool })
 	}
 	req := Request{Commands: func() bool { return false }}
-	if !has(req, 1) || has(req, 0) || has(Request{}, 1) || has(Request{Commands: req.Commands, Once: true}, 1) {
+	trusting := Request{Commands: req.Commands, Trusted: func() []TrustedFolder { return nil }}
+	if !has(req, 1) || !has(trusting, 0) || has(req, 0) || has(Request{}, 1) || has(Request{Commands: req.Commands, Once: true}, 1) {
 		t.Fatal("wrong offer")
 	}
 }
@@ -172,8 +173,8 @@ func TestCommandOutputAndNameAreLimited(t *testing.T) {
 		out.Write([]byte(strings.Repeat("a", maxOutput/2)))
 	}
 	out.Write([]byte("the end"))
-	if text := out.text(); len(text) != maxOutput || !out.cut || !strings.HasSuffix(text, "the end") {
-		t.Fatal(len(text), out.cut)
+	if text := out.text(); len(text) != maxOutput || out.cut() == "" || !strings.HasSuffix(text, "the end") {
+		t.Fatal(len(text), out.cut())
 	}
 	if name := commandName("npm\ttest \u202e\x1b\n --  all "); name != "npm test -- all" {
 		t.Fatalf("%q", name)

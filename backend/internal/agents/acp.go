@@ -486,6 +486,9 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 	if req.Trusted != nil {
 		guide += TrustedGuide
 	}
+	if req.commands(len(req.Directories)) {
+		guide += GitGuide
+	}
 	prompt := guide + "\n\nDeveloper request:\n" + req.Prompt
 	if req.Once {
 		prompt = "Answer in text without tools. The working directory is empty.\n\n" + req.Prompt

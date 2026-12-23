@@ -48,6 +48,10 @@ func start(ctx context.Context, exe, dir string) (*session, error) {
 		cancel()
 		return nil, err
 	}
+	return connect(cmd, cancel, dir)
+}
+
+func connect(cmd *exec.Cmd, cancel context.CancelFunc, dir string) (*session, error) {
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
@@ -62,11 +66,11 @@ func start(ctx context.Context, exe, dir string) (*session, error) {
 	s := &session{cmd: cmd, cancel: cancel, in: in, out: bufio.NewScanner(out)}
 	s.out.Buffer(make([]byte, 8192), 8<<20)
 	var result struct{ UserAgent, CodexHome string }
-	if err := s.call("initialize", fields{"clientInfo": fields{"name": "gaterook", "version": appversion.Version}, "capabilities": fields{"experimentalApi": true}}, &result); err != nil || result.CodexHome != dir || !strings.HasPrefix(result.UserAgent, "gaterook/0.173.0 ") {
+	if err := s.call("initialize", fields{"clientInfo": fields{"name": "gaterook", "version": appversion.Version}, "capabilities": fields{"experimentalApi": true}}, &result); err != nil || result.CodexHome != dir || !strings.HasPrefix(result.UserAgent, "gaterook/"+codexVersion+" ") {
 		s.close()
-		return nil, errors.New("The managed session requires a compatible Codex app-server (0.173.0).")
+		return nil, errors.New("The managed session requires a compatible Codex app-server (" + codexVersion + ").")
 	}
-	s.version = "0.173.0"
+	s.version = codexVersion
 	if err := s.send(fields{"method": "initialized", "params": fields{}}); err != nil {
 		s.close()
 		return nil, err
@@ -217,8 +221,14 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 	if req.Sites != nil {
 		instructions += SiteGuide + " If workspace_browser is missing in this thread, ask the developer to start a new run."
 	}
+	if req.Browser != nil || req.Sites != nil {
+		instructions += " In a script, the last line of a screenshot result is a data URL. Pass that line to image(), never to text()."
+	}
 	if req.Trusted != nil {
 		instructions += TrustedGuide + " If workspace_trusted is missing in this thread, ask the developer to start a new run."
+	}
+	if req.commands(len(files)) {
+		instructions += GitGuide + " If workspace_command is missing in this thread, ask the developer to start a new run."
 	}
 	if req.Once {
 		instructions = "Answer in text. There are no tools, project files or services. The process working directory is empty."
@@ -658,9 +668,9 @@ func tools(count int, personal, sites, commands, trusted, reports bool) []fields
 		add("workspace_list", "List granted project paths relative to the selected root. Start at root 0 with path .", fields{"root": root, "path": text}, "root", "path")
 		add("workspace_read", "Read granted text and its revision.", fields{"root": root, "path": text}, "root", "path")
 		add("workspace_write", "Save text using the exact revision just read or new for a new file. Manual mode requires user approval.", fields{"root": root, "path": text, "text": text, "revision": text}, "root", "path", "text", "revision")
-		if commands {
-			commandTool(add, root)
-		}
+	}
+	if commands {
+		commandTool(add, count, trusted)
 	}
 	return result
 }
@@ -767,8 +777,8 @@ func stepOf(tool string, args json.RawMessage) (Step, bool) {
 	case "workspace_list":
 		return Step{"listed", p.Path, p.Root}, true
 	case CommandTool:
-		_, command, ok := parseCommand(args)
-		return Step{Kind: "ran", Name: commandName(command)}, ok
+		p, ok := parseCommand(args)
+		return Step{Kind: "ran", Name: commandName(p.Command)}, ok
 	case "call_read_tool", "call_tool":
 		return Step{Kind: "used", Name: p.Tool}, serviceTool.MatchString(p.Tool)
 	case SiteTool:

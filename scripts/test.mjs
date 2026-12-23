@@ -21,7 +21,7 @@ const all = [
 /** Slow checks of one area. Run them after a change there. */
 const areas = {
   all: () => all,
-  git: () => [[['git', ['cd backend && go test ./internal/git ./internal/workspace'], { env: { GATEROOK_TEST_GIT: '1' } }]]],
+  git: () => [[['git', ['cd backend && go test ./internal/git ./internal/workspace ./internal/agents'], { env: { GATEROOK_TEST_GIT: '1' } }]]],
   native: () => [[['native',
     ['cd desktop && node --disable-warning=ExperimentalWarning --test test/computer-use-native.test.mjs test/run-window-caller.test.mjs'],
     { env: { GATEROOK_TEST_NATIVE: '1' } }]]],

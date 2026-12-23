@@ -81,10 +81,15 @@ type Question struct {
 	By string `json:"by,omitempty"`
 }
 
-// Edit is a change to a text file that waits for consent. By is the title of
-// the subagent that wants it, as in a Question.
+// Edit is a change to a text file, or a command, that waits for consent. By is the
+// title of the subagent that wants it, as in a Question.
 type Edit struct {
 	By, Title, Before, After string
+	// Command is a command of git or gh in place of a change. Whatever the run may do
+	// by itself, the developer decides about it. Root is the position of its folder
+	// among the ones of the run. Outside of them Title names the folder.
+	Command string
+	Root    int
 	// Outside is true for a folder that the run does not have. Only the developer
 	// can admit such a change, whatever the run may do in its own folders.
 	Outside bool
@@ -199,9 +204,10 @@ type Request struct {
 	Agent, Model, Effort, Directory, Session, Prompt, Profile string
 	Directories                                               []string
 	Ask                                                       func(context.Context, []Question) (map[string]string, error)
-	// Confirm admits every text edit before it is made. Without it none is.
+	// Confirm admits every text edit before it is made, and every command of git or
+	// gh that does more than read. Without it there are none.
 	Confirm func(context.Context, Edit) bool
-	// Commands tells whether the developer lets the agent run commands at this
+	// Commands tells whether the developer lets the agent run any command at this
 	// moment. Private lists the folders that no command and no file tool may touch,
 	// except for those of the run in them.
 	Commands func() bool
@@ -228,7 +234,12 @@ func (r Request) offered(folders int) []fields {
 	if r.Once {
 		return []fields{}
 	}
-	return tools(folders, r.Browser != nil, r.Sites != nil, r.Commands != nil, r.Trusted != nil, r.Found != nil || r.Agent == "codex")
+	return tools(folders, r.Browser != nil, r.Sites != nil, r.commands(folders), r.Trusted != nil, r.Found != nil || r.Agent == "codex")
+}
+
+// commands tells whether the turn has a folder in which a command can run.
+func (r Request) commands(folders int) bool {
+	return r.Commands != nil && (folders > 0 || r.Trusted != nil)
 }
 
 var (
@@ -285,6 +296,12 @@ func Locate(ctx context.Context, id, path string) error {
 	return nil
 }
 
+// The supported Codex and the team that signs its programs.
+const (
+	codexVersion = "0.173.0"
+	codexTeam    = "2DC432GLL2"
+)
+
 func verifiedCodex(ctx context.Context) (string, error) {
 	if runtime.GOOS != "darwin" {
 		return "", unavailable
@@ -308,7 +325,7 @@ func verifyBinary(ctx context.Context, paths []string) (string, error) {
 		if info, e := os.Stat(path); e != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 			continue
 		}
-		if verifiedCode(ctx, path, "codex", "2DC432GLL2") {
+		if verifiedCode(ctx, path, "codex", codexTeam) {
 			return path, nil
 		}
 	}

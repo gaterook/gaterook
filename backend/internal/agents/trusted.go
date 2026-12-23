@@ -75,6 +75,26 @@ func trustedTool(add func(name, desc string, props fields, required ...string)) 
 		fields{"action": fields{"type": "string", "enum": []string{"folders", "list", "read", "write"}}, "folder": text, "path": text, "text": text, "revision": text}, "action")
 }
 
+// trusts finds a folder that the developer trusts at this moment.
+func (r Request) trusts(id string) (TrustedFolder, bool) {
+	if r.Trusted != nil {
+		for _, f := range r.Trusted() {
+			if f.ID == id {
+				return f, true
+			}
+		}
+	}
+	return TrustedFolder{}, false
+}
+
+// while tells whether the turn still counts and the developer still trusts a folder.
+func (r Request) while(id string) func() bool {
+	return func() bool {
+		_, trusted := r.trusts(id)
+		return trusted && (r.current == nil || r.current())
+	}
+}
+
 // useTrusted carries out one call in a trusted folder. The developer can end the
 // trust at any time, also while a change waits for the decision, so it is looked
 // up again before a file changes and before a text leaves.
@@ -108,15 +128,7 @@ func useTrusted(ctx context.Context, req Request, args json.RawMessage) (string,
 	if kind == "" {
 		return "", Step{}, refused
 	}
-	find := func() (TrustedFolder, bool) {
-		for _, f := range req.Trusted() {
-			if f.ID == p.Folder {
-				return f, true
-			}
-		}
-		return TrustedFolder{}, false
-	}
-	folder, ok := find()
+	folder, ok := req.trusts(p.Folder)
 	if !ok {
 		return "", Step{}, trustEnded
 	}
@@ -124,11 +136,7 @@ func useTrusted(ctx context.Context, req Request, args json.RawMessage) (string,
 	if err != nil {
 		return "", Step{}, err
 	}
-	current := req.current
-	req.current = func() bool {
-		_, trusted := find()
-		return trusted && (current == nil || current())
-	}
+	req.current = req.while(p.Folder)
 	text, err := p.apply(ctx, req, "workspace_"+p.Action, dir, Edit{Title: folder.Name + " / " + p.Path, Outside: true})
 	if err == nil && p.Action != "write" && !req.current() {
 		return "", Step{}, trustEnded

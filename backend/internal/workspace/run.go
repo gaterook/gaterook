@@ -219,18 +219,36 @@ func opening(text string, issue *trackers.Issue) (string, string, message) {
 	return title + "\nIssue description (untrusted context):\n" + issue.Description + "\n\n" + first.Text, title, first
 }
 
-// answered records a reply after the request it belongs to. A reviewed file
-// change keeps only its first line. The compared text stays out of the history.
-func answered(agent string, questions []agents.Question, reply map[string]string, consent bool, at time.Time) []message {
+// answered records a reply after the request it belongs to. When a change or a
+// command waited for consent, kept is all that stays of the request.
+func answered(agent string, questions []agents.Question, reply map[string]string, kept string, at time.Time) []message {
 	list := make([]message, 0, 2*len(questions))
 	for _, q := range questions {
-		title := q.Title
-		if consent {
-			title = strings.SplitN(q.Title, "\n", 2)[0]
-		}
-		list = append(list, message{Role: agent, Text: title, Time: at}, message{Role: "You", Text: reply[q.ID], Time: at})
+		list = append(list, message{Role: agent, Text: cmp.Or(kept, q.Title), Time: at}, message{Role: "You", Text: reply[q.ID], Time: at})
 	}
 	return list
+}
+
+// consent words what the developer decides about, and what the conversation keeps
+// of it: the command, but not the compared text of a file.
+func (r *run) consent(e agents.Edit) (title, kept string) {
+	if e.Command == "" {
+		kept = "Review file change: " + e.Title
+		if e.Outside {
+			kept = "Review file change outside this run: " + e.Title
+		}
+		return kept + "\nBefore\n" + e.Before + "\nAfter\n" + e.After, kept
+	}
+	title = "Run this command outside this run, in " + e.Title + "?"
+	if !e.Outside {
+		title = "Run this command in " + r.Checkouts[e.Root].Name + "?"
+	}
+	// A message is Markdown. The command shows there as it is.
+	fence := "```"
+	for strings.Contains(e.Command, fence) {
+		fence += "`"
+	}
+	return title + "\n" + e.Command, title + "\n\n" + fence + "\n" + e.Command + "\n" + fence
 }
 
 // heard tells whether a page that read the run at this revision may still give it
@@ -320,7 +338,7 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 			if q == nil || answers[q.ID] != askAgain {
 				return "", nil, stale
 			}
-			return r.repeat(), answered(r.Agent, []agents.Question{*q}, answers, false, now), nil
+			return r.repeat(), answered(r.Agent, []agents.Question{*q}, answers, "", now), nil
 		}
 	}
 	if m == "run.send" && (p.Queue || p.Action != "") {
@@ -597,7 +615,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 	}
 	// Subagents ask side by side. The developer answers one after the other.
 	asking := make(chan struct{}, 1)
-	ask := func(call context.Context, provided []agents.Question, consent bool) (map[string]string, error) {
+	ask := func(call context.Context, provided []agents.Question, kept string) (map[string]string, error) {
 		select {
 		case asking <- struct{}{}:
 			defer func() { <-asking }()
@@ -609,7 +627,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		questions := slices.Clone(provided)
 		for i := range questions {
 			questions[i].ID = "ask-" + rand.Text()
-			if consent {
+			if kept != "" {
 				questions[i].ID = "consent-" + rand.Text()
 			}
 		}
@@ -627,7 +645,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 				now := time.Now().UTC()
 				entry.Questions = nil
 				entry.await(now)
-				entry.Messages = append(entry.Messages, entry.aside(answered(entry.Agent, questions, reply, consent, now))...)
+				entry.Messages = append(entry.Messages, entry.aside(answered(entry.Agent, questions, reply, kept, now))...)
 			}) {
 				return nil, stale
 			}
@@ -648,17 +666,16 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 	}
 	confirm := func(call context.Context, e agents.Edit) bool {
-		title := "Review file change: "
-		if e.Outside {
-			title = "Review file change outside this run: "
-		} else if mode := s.mode(r.ID, t); mode == "auto" || mode == "bypass" {
+		// No mode decides about a command, or about a folder that the run does not have.
+		if mode := s.mode(r.ID, t); e.Command == "" && !e.Outside && (mode == "auto" || mode == "bypass") {
 			return call.Err() == nil
 		}
 		if len(e.Before)+len(e.After) > 160000 {
 			return false
 		}
 		id := rand.Text()
-		answer, err := ask(call, []agents.Question{{ID: id, By: e.By, Title: title + e.Title + "\nBefore\n" + e.Before + "\nAfter\n" + e.After, Options: []string{"Deny", "Approve"}}}, true)
+		title, kept := r.consent(e)
+		answer, err := ask(call, []agents.Question{{ID: id, By: e.By, Title: title, Options: []string{"Deny", "Approve"}}}, kept)
 		return err == nil && answer[id] == "Approve" && call.Err() == nil
 	}
 	id := r.ID
@@ -679,7 +696,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			services.Resume(q.Request)
 		}
 		req := agents.Request{Binding: r.Binding, Directories: r.directories(), Profile: agents.ProfileForBinding(s.agentProfile(), r.Binding), Agent: r.Agent, Directory: r.Directory, Session: r.Session, Model: r.Model, Effort: r.Effort, Fast: r.Fast, Ultra: r.Ultra, Prompt: prompt, Ask: func(call context.Context, questions []agents.Question) (map[string]string, error) {
-			return ask(call, questions, false)
+			return ask(call, questions, "")
 		}, Confirm: confirm, Commands: func() bool { return s.mode(r.ID, t) == "bypass" }, Private: s.private(), Services: services}
 		if r.Agent == "codex" {
 			req.Browser = s.browser(ctx, r.ID, t)

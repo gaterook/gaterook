@@ -392,6 +392,50 @@ func TestAChangeOutsideTheRunIsAlwaysAsked(t *testing.T) {
 	}
 }
 
+// A command of git or gh can reach other people, so no permission of the run admits
+// one that changes something.
+func TestACommandOfGitIsAlwaysAsked(t *testing.T) {
+	for _, mode := range []string{"manual", "auto", "bypass"} {
+		s := twoApps(t, run{Binding: "codex account", Session: "opaque", Messages: []message{{Role: "You", Text: "Push it"}},
+			summary: summary{ID: "run", Agent: "codex", Revision: 1, Status: "Running", Mode: mode, Checkouts: []checkout{{Name: "web"}}}})
+		job := &turn{cancel: func() {}}
+		s.turns["run"] = job
+		s.jobs.Add(1)
+		s.work(t.Context(), storedRun(t, s), job, "Push it", func(ctx context.Context, req agents.Request, _ func(agents.Event)) error {
+			for _, tc := range []struct {
+				edit agents.Edit
+				want string
+			}{
+				{agents.Edit{Command: "git push origin HEAD"}, "Run this command in web?\ngit push origin HEAD"},
+				{agents.Edit{Command: "git push", Title: "work/orders", Root: -1, Outside: true}, "Run this command outside this run, in work/orders?\ngit push"},
+			} {
+				for _, answer := range []string{"Deny", "Approve"} {
+					reply := make(chan bool)
+					go func() { reply <- req.Confirm(ctx, tc.edit) }()
+					q := answerNext(t, s, answer)
+					if q.Title != tc.want || !strings.HasPrefix(q.ID, "consent-") {
+						t.Error(mode, q)
+					}
+					if <-reply != (answer == "Approve") {
+						t.Error("did not follow the answer", mode, answer)
+					}
+				}
+			}
+			ended, end := context.WithCancel(ctx)
+			end()
+			if req.Confirm(ended, agents.Edit{Command: "git push"}) {
+				t.Error("admitted the command of an ended call", mode)
+			}
+			return nil
+		})
+		r := storedRun(t, s)
+		data, _ := json.Marshal(r.Messages)
+		if !strings.Contains(string(data), `"Run this command in web?\n\n`+"```"+`\ngit push origin HEAD\n`+"```"+`"`) {
+			t.Fatal(mode, string(data))
+		}
+	}
+}
+
 func TestAStepOutsideTheRunKeepsItsName(t *testing.T) {
 	r := &run{summary: summary{Agent: "codex", Checkouts: []checkout{{Name: "web"}, {Name: "api"}}}}
 	for _, tc := range []struct {
