@@ -26,7 +26,15 @@ import { TicketFields } from './ticket-fields';
 import { ticketIcons } from './ticket-icons';
 import { TicketStart, type StartSetup } from './ticket-start';
 import { TicketText } from './ticket-text';
-import { Binding, Issue, Provider, TicketsStore, failure, hasError } from './tickets-store';
+import {
+  Binding,
+  Issue,
+  Provider,
+  TicketsStore,
+  failure,
+  hasError,
+  systemName,
+} from './tickets-store';
 
 /** What the window for a new ticket starts from. */
 export interface TicketOrigin {
@@ -138,10 +146,10 @@ export class NewTicket {
   });
 
   readonly selected = signal<Provider>('jira');
-  readonly binding = computed(() =>
-    this.store.bindings().find((b) => b.provider === this.selected()),
-  );
-  protected readonly tracker = computed(() => (this.selected() === 'jira' ? 'Jira' : 'GitHub'));
+  /** The account that the ticket goes to. */
+  private readonly account = signal('');
+  readonly binding = computed(() => this.store.bindings().find((b) => b.id === this.account()));
+  protected readonly tracker = computed(() => systemName(this.selected()));
   readonly scope = signal('');
   protected readonly place = computed(
     () => this.binding()?.scopeNames?.[this.scope()] ?? this.scope(),
@@ -282,9 +290,9 @@ export class NewTicket {
     this.subject.set({ source: this.selected(), scope, key: scope, title: this.summary });
   }
 
-  /** The project in front decides first, then the ticket system for new tickets. */
+  /** The project in front decides first, then the account for new tickets. */
   private first(bindings: Binding[]) {
-    const usual = bindings.find((b) => b.provider === this.store.preferred());
+    const usual = this.store.usual();
     const options = usual ? [usual, ...bindings.filter((b) => b !== usual)] : bindings;
     for (const binding of options) {
       const scope = binding.scopes.find((s) =>
@@ -296,6 +304,7 @@ export class NewTicket {
   }
   switchProvider(binding: Binding, scope = binding.scopes[0]) {
     this.selected.set(binding.provider);
+    this.account.set(binding.id);
     this.editor()?.screenshots.set(0);
     this.editor()?.unlink();
     const proposal = this.proposal();

@@ -3,13 +3,12 @@ import type { Core } from './core.ts';
 type Input = Record<string, unknown>;
 type Call = Pick<Core, 'call'>;
 
-function providerOf(input: Input, begin: boolean) {
+function providerOf(input: Input, ...others: string[]) {
   const provider = input['provider'];
   if (
     !Object.hasOwn(input, 'provider') ||
     (provider !== 'jira' && provider !== 'github') ||
-    Object.keys(input).length !== (begin ? 2 : 1) ||
-    (begin && (!Object.hasOwn(input, 'method') || input['method'] !== 'signin'))
+    !Object.keys(input).every((key) => key === 'provider' || others.includes(key))
   )
     throw new Error('INVALID_INPUT');
   return provider;
@@ -25,13 +24,16 @@ export class TrackerLogins {
   }
 
   async begin(input: Input, core: Call, valid: () => boolean, revoke: () => void | Promise<void>) {
-    const provider = providerOf(input, true);
+    const provider = providerOf(input, 'method', 'id');
+    // The account that the person signs in to again. Without it, they add one.
+    const { method, id } = input;
+    if (method !== 'signin' || (id !== undefined && (typeof id !== 'string' || !id))) throw new Error('INVALID_INPUT');
     if (this.active.has(provider)) throw new Error('BUSY');
     const stop = new AbortController();
     const done = (async () => {
       await revoke();
       if (stop.signal.aborted || !valid()) throw new Error('CANCELLED');
-      const result = await core.call('private.integration.signin', { provider }, stop.signal);
+      const result = await core.call('private.integration.signin', id ? { provider, id } : { provider }, stop.signal);
       if (stop.signal.aborted || !valid()) throw new Error('CANCELLED');
       return result;
     })();
@@ -44,7 +46,7 @@ export class TrackerLogins {
   }
 
   async cancel(input: Input, core: Call) {
-    const provider = providerOf(input, false);
+    const provider = providerOf(input);
     const pending = this.active.get(provider);
     if (pending) {
       pending.stop.abort();

@@ -3,6 +3,9 @@ import {
   ChangeDetectorRef,
   Component,
   DestroyRef,
+  ElementRef,
+  Injector,
+  afterNextRender,
   booleanAttribute,
   inject,
   input,
@@ -73,6 +76,8 @@ export class TicketSettings {
   readonly waiting = signal(false);
   private readonly lifetime = inject(DestroyRef);
   private readonly announcer = inject(Announcer);
+  private readonly injector = inject(Injector);
+  private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly change = inject(ChangeDetectorRef);
   private attempt = 0;
   checked(date: string) {
@@ -86,7 +91,8 @@ export class TicketSettings {
             ? Math.floor(minutes / 60) + 'h'
             : Math.floor(minutes / 1440) + 'd') + ' ago';
   }
-  async signIn(provider: Provider) {
+  /** Adds an account, or signs in again to a connected one. */
+  async signIn(provider: Provider, account?: Binding) {
     if (!this.browserAuth() || this.busy() || this.waiting()) return;
     const id = ++this.attempt;
     const valid = () => id === this.attempt && !this.lifetime.destroyed;
@@ -94,10 +100,10 @@ export class TicketSettings {
     try {
       const login = this.store.configure(
         'integration.begin',
-        { provider, method: 'signin' },
+        { provider, method: 'signin', ...(account && { id: account.id }) },
         valid,
       );
-      this.open(provider, 'choose');
+      this.open(provider, 'choose', account);
       await login;
       if (!valid()) return;
       const pending = this.sites(provider)[0];
@@ -130,8 +136,12 @@ export class TicketSettings {
   readonly dialog = viewChild.required(GwDialog);
   selected = providers[0] as (typeof providers)[number];
   mode: 'choose' | 'connect' | 'review' | 'disconnect' = 'connect';
+  /** The connected account that gets a new token or sign-in. Without one, the person adds an account. */
+  renewed?: Binding;
   host = '';
   email = '';
+  /** The page holds the token only until the core has it. */
+  token = '';
   /** The GitHub repositories as the person enters them. */
   scope = '';
   current?: Binding;
@@ -151,8 +161,8 @@ export class TicketSettings {
       void this.cancel();
   }
 
-  find(provider: Provider) {
-    return this.store.bindings().find((b) => b.provider === provider);
+  accounts(provider: Provider) {
+    return this.store.bindings().filter((b) => b.provider === provider);
   }
   sites(provider: Provider) {
     return this.store.pending().filter((b) => b.provider === provider && b.method === 'signin');
@@ -179,11 +189,24 @@ export class TicketSettings {
     this.host = binding?.host ?? (provider === 'github' ? 'github.com' : '');
     this.scope = binding?.scopes.join(', ') ?? '';
     this.email = '';
+    this.token = '';
     this.current = binding;
+    if (mode !== 'review') this.renewed = binding;
     this.selectedScopes = this.preselected(binding);
     // The page around it can open the window too.
     this.change.markForCheck();
-    this.dialog().open();
+    // The first field of the new content gets the focus, so the content has to be there.
+    this.dialog().openAfterRender();
+  }
+
+  /** From the choice of how to connect to the form. Its first field gets the focus, because the pressed button goes away. */
+  protected useToken() {
+    this.mode = 'connect';
+    this.error.set('');
+    afterNextRender(
+      () => this.element.nativeElement.querySelector<HTMLElement>('dialog [autofocus]')?.focus(),
+      { injector: this.injector },
+    );
   }
 
   /** A Jira token lists its projects, so the person chooses from them instead of entering keys. */
@@ -193,15 +216,26 @@ export class TicketSettings {
   /** What is ticked at first. A new token keeps the connected projects, and a single one needs no choice. */
   private preselected(account?: Binding): string[] {
     if (!account) return [];
-    const { provider, scopes, pending, truncated, method } = account;
+    const { scopes, pending, truncated, method } = account;
     if (!pending) return scopes.slice();
     if (this.choosesProjects(account) && scopes.length > 1)
-      return this.find(provider)?.scopes.filter((s) => truncated || scopes.includes(s)) ?? [];
-    return method === 'signin' && !this.simulated() ? [] : scopes.slice();
+      return this.replaced(account)?.scopes.filter((s) => truncated || scopes.includes(s)) ?? [];
+    if (method === 'signin' && !this.simulated()) return [];
+    const taken = this.store.taken(account);
+    return scopes.filter((s) => !taken.has(s));
+  }
+  /** The connected account that a new token or sign-in belongs to. */
+  private replaced({ replaces }: Binding) {
+    return this.store.bindings().find((b) => b.id === replaces);
+  }
+  /** The connection of somebody who adds an account that is there already. */
+  protected known(account: Binding) {
+    return !!this.replaced(account) && account.replaces !== this.renewed?.id;
   }
 
   toggle(scope: string) {
     if (this.busy() || !this.current?.scopes.includes(scope)) return;
+    if (this.store.taken(this.current).has(scope)) return;
     if (this.selectedScopes.length >= 20 && !this.selectedScopes.includes(scope)) return;
     this.selectedScopes = this.selectedScopes.includes(scope)
       ? this.selectedScopes.filter((s) => s !== scope)
@@ -219,11 +253,14 @@ export class TicketSettings {
         const provider = this.selected.id;
         const jira = provider === 'jira';
         await this.store.configure('integration.begin', {
+          ...(this.renewed && { id: this.renewed.id }),
           provider,
           host: jira ? siteOf(this.host) : this.host.trim().toLowerCase(),
           scope: jira ? '' : this.scope.trim(),
           email: this.email.trim(),
+          token: this.token.trim(),
         });
+        this.token = '';
         this.current = this.store
           .pending()
           .find((b) => b.provider === provider && b.method !== 'signin');
@@ -268,23 +305,24 @@ export class TicketSettings {
       return 'Access denied. Check that your account can open every selected project.';
     if (this.mode !== 'connect') return failure(e);
     const jira = this.selected.id === 'jira';
+    if (hasError(e, 'INVALID_INPUT'))
+      return 'This is not a token. Copy the whole token, without anything else.';
     if (hasError(e, 'AUTH_REQUIRED'))
       return jira
         ? 'Atlassian did not accept this email and token. Enter the email of the account that has the token, and use a token without scopes.'
         : 'GitHub did not accept this token. Check that it is complete and has not expired.';
     if (jira && hasError(e, 'DENIED'))
-      return this.find('jira')
-        ? 'Access denied. Check the site and your projects there. To use another account, disconnect this one first.'
-        : 'Access denied. Check the site, and that your account can open a project there.';
+      return 'Access denied. Check the site, and that your account can open a project there.';
     return failure(e);
   }
 
   /** What a person hears when the window closes. The page behind it shows the same. */
-  private news({ provider, pending, method }: Binding) {
+  private news(account: Binding) {
+    const { pending, method } = account;
     const { label, name, noun } = this.selected;
     if (this.mode === 'disconnect') return label + ' disconnected';
     if (!pending) return `${name} ${noun} updated`;
-    const before = this.find(provider);
+    const before = this.replaced(account);
     const replaced = method !== 'signin' && before && before.method !== 'signin';
     return replaced ? name + ' token replaced' : label + ' connected';
   }
@@ -297,6 +335,7 @@ export class TicketSettings {
   async cancel() {
     const account = this.current;
     this.current = undefined;
+    this.token = '';
     if (this.waiting() || (account?.pending && account.method === 'signin')) {
       ++this.attempt;
       this.waiting.set(false);

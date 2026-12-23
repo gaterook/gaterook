@@ -24,6 +24,8 @@ import (
 var (
 	invalid      = errors.New("INVALID_INPUT")
 	denied       = errors.New("DENIED")
+	inUse        = errors.New("IN_USE")
+	otherAccount = errors.New("OTHER_ACCOUNT")
 	stale        = errors.New("STALE")
 	unavailable  = errors.New("UNAVAILABLE")
 	unknown      = errors.New("OUTCOME_UNKNOWN")
@@ -46,6 +48,8 @@ type Account struct {
 	ScopeNames map[string]string `json:"scopeNames,omitempty"`
 	Pending    bool              `json:"pending"`
 	Truncated  bool              `json:"truncated,omitempty"`
+	// Replaces is the connected account that a pending one takes the place of.
+	Replaces string `json:"replaces,omitempty"`
 }
 
 // Binding is private to the encrypted profile. Only Account and Person can cross the UI boundary.
@@ -297,7 +301,8 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 	case "integration.status":
 		err = decode(raw, &empty)
 	case "integration.begin":
-		var input struct{ Provider, Host, Scope, Email, Token string }
+		// The ID names the connected account that gets a new token. Without it, the person adds an account.
+		var input struct{ ID, Provider, Host, Scope, Email, Token string }
 		if decode(raw, &input) != nil {
 			return Result{}, invalid
 		}
@@ -319,10 +324,8 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 		if err = c.verify(); err != nil {
 			return Result{}, err
 		}
-		for _, old := range bindings {
-			if old.Provider == c.Provider && !old.Imported && !old.Pending && (old.Principal != c.Principal || old.Host != c.Host) {
-				return Result{}, denied
-			}
+		if c.Replaces, err = replaces(bindings, c.Binding, input.ID); err != nil {
+			return Result{}, err
 		}
 		if c.takesProjects() {
 			if err = c.discoverScopes(maxChoices); err != nil {
@@ -373,8 +376,8 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 		bindings = slices.Clone(bindings)
 		if method == "integration.disconnect" {
 			bindings = slices.DeleteFunc(bindings, func(b Binding) bool {
-				return b.ID == action.ID || !c.Imported && !b.Imported && b.Provider == c.Provider &&
-					(!c.Pending || c.Method == "signin" && b.Method == "signin" && b.Pending)
+				return b.ID == c.ID || b.Pending && (b.Replaces == c.ID ||
+					c.Pending && c.Method == "signin" && b.Method == "signin" && b.Provider == c.Provider)
 			})
 		} else {
 			if c.Imported {
@@ -410,18 +413,26 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 			if !bindings[idx].reviewCurrent() {
 				return Result{}, expired
 			}
-			for _, b := range bindings {
-				if b.Provider == c.Provider && !b.Pending && !b.Imported {
-					if !sameAccount(b, c.Binding) {
-						return Result{}, denied
-					}
-					c.Account.ID = b.ID
+			if c.Pending {
+				old, err := replaces(bindings, c.Binding, c.Replaces)
+				if err != nil {
+					return Result{}, err
+				}
+				// Tasks and chats name the account by its ID, so a new token keeps it.
+				if old != "" {
+					c.ID = old
 				}
 			}
-			c.Truncated = false
-			c.Pending = false
-			bindings = slices.DeleteFunc(bindings, func(b Binding) bool { return b.Provider == c.Provider && !b.Imported })
-			bindings = append(bindings, c.Binding)
+			if slices.ContainsFunc(bindings, func(b Binding) bool { return b.ID != c.ID && !b.Pending && b.shares(c.Binding) }) {
+				return Result{}, inUse
+			}
+			c.Truncated, c.Pending, c.Replaces = false, false, ""
+			bindings = slices.DeleteFunc(bindings, func(b Binding) bool { return b.Provider == c.Provider && b.Pending && !b.Imported })
+			if at := slices.IndexFunc(bindings, func(b Binding) bool { return b.ID == c.ID }); at >= 0 {
+				bindings[at] = c.Binding
+			} else {
+				bindings = append(bindings, c.Binding)
+			}
 		}
 	case "issue.list":
 		var list struct{ ID, Cursor, Since string }

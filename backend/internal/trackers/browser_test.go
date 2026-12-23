@@ -148,11 +148,11 @@ func TestBrowserGitHubExchangeAndScopeReview(t *testing.T) {
 		t.Fatal("provider query escaped selected repository")
 		return nil, nil
 	})
-	proposed, err := browserSignIn(ctx, "github", rt, open)
+	proposed, err := browserSignIn(ctx, "github", false, rt, open)
 	if err != nil || len(proposed) != 1 || exchanges != 1 {
 		t.Fatal("expected exactly one verified GitHub exchange", err)
 	}
-	list, err := MergePending(nil, proposed)
+	list, err := MergePending(nil, proposed, "")
 	if err != nil || !list[0].Pending || list[0].Method != "signin" || !slices.Equal(list[0].Scopes, []string{"demo/app", "demo/second"}) {
 		t.Fatal("missing pending review", err)
 	}
@@ -208,8 +208,11 @@ func TestBrowserCancellationAndRefusal(t *testing.T) {
 			ctx, cancel = context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 			want = expired
 		}
-		_, err := browserSignIn(ctx, "github", transport, func(ctx context.Context, address string) error {
+		_, err := browserSignIn(ctx, "github", true, transport, func(ctx context.Context, address string) error {
 			u, _ := url.Parse(address)
+			if u.Query().Get("prompt") != "select_account" {
+				t.Fatal("no choice of another account")
+			}
 			state := u.Query().Get("state")
 			if state == previous {
 				t.Fatal("OAuth state reused")

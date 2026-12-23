@@ -3,6 +3,7 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"testing"
 	"time"
@@ -21,13 +22,13 @@ func proposedTracker() trackers.Binding {
 func TestBrowserTrackerReview(t *testing.T) {
 	s := runWorkspace(t)
 	input := []byte(`{"provider":"github"}`)
-	authorize := func(ctx context.Context, provider string) ([]trackers.Binding, error) {
-		if provider != "github" || ctx.Err() != nil {
+	authorize := func(ctx context.Context, provider string, another bool) ([]trackers.Binding, error) {
+		if provider != "github" || another || ctx.Err() != nil {
 			t.Fatal("unexpected authorization request")
 		}
 		return []trackers.Binding{proposedTracker()}, nil
 	}
-	for _, raw := range []string{`{}`, `{"provider":"file"}`, `{"provider":"jira","url":"https://example.invalid"}`, `{"provider":"github","scope":"demo/app"}`} {
+	for _, raw := range []string{`{}`, `{"provider":"file"}`, `{"provider":"jira","url":"https://example.invalid"}`, `{"provider":"github","scope":"demo/app"}`, `{"provider":"github","id":"none"}`} {
 		if _, err := s.trackerSignIn(t.Context(), []byte(raw), authorize); err == nil {
 			t.Fatal("untrusted authorization inputs")
 		}
@@ -61,7 +62,7 @@ func TestBrowserTrackerDiscardLateResults(t *testing.T) {
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
 			s := runWorkspace(t)
-			_, err := s.trackerSignIn(ctx, []byte(`{"provider":"github"}`), func(context.Context, string) ([]trackers.Binding, error) {
+			_, err := s.trackerSignIn(ctx, []byte(`{"provider":"github"}`), func(context.Context, string, bool) ([]trackers.Binding, error) {
 				b := proposedTracker()
 				switch reason {
 				case "cancelled":
@@ -85,6 +86,42 @@ func TestBrowserTrackerDiscardLateResults(t *testing.T) {
 				t.Fatal("invalidated authorization published credentials")
 			}
 		})
+	}
+}
+
+func TestBrowserSignInAddsAnAccountOrRenewsTheNamedOne(t *testing.T) {
+	s := runWorkspace(t)
+	active := proposedTracker()
+	active.ID, active.Pending = "active", false
+	if err := s.DB.Put("bindings", 0, []trackers.Binding{active}); err != nil {
+		t.Fatal(err)
+	}
+	signIn := func(input, principal string) error {
+		_, err := s.trackerSignIn(t.Context(), []byte(input), func(_ context.Context, _ string, another bool) ([]trackers.Binding, error) {
+			if !another {
+				t.Fatal("the browser does not offer another account")
+			}
+			b := proposedTracker()
+			b.ID, b.Principal = rand.Text(), principal
+			return []trackers.Binding{b}, nil
+		})
+		return err
+	}
+	replaces := func() string {
+		var list []trackers.Binding
+		if _, err := s.DB.Get("bindings", &list); err != nil || len(list) != 2 || list[0].ID != "active" || !list[1].Pending {
+			t.Fatal("wrong accounts", err, len(list))
+		}
+		return list[1].Replaces
+	}
+	if err := signIn(`{"provider":"github","id":"active"}`, "7"); err == nil || err.Error() != "OTHER_ACCOUNT" {
+		t.Fatal("somebody else took the place of an account", err)
+	}
+	if err := signIn(`{"provider":"github"}`, "7"); err != nil || replaces() != "" {
+		t.Fatal("no second account", err)
+	}
+	if err := signIn(`{"provider":"github","id":"active"}`, "42"); err != nil || replaces() != "active" {
+		t.Fatal("the same account cannot sign in again", err)
 	}
 }
 

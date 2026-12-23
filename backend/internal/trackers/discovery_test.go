@@ -15,7 +15,7 @@ import (
 func TestBrowserJiraRegisteredRedirect(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	grant, err := awaitCode(ctx, "jira", func(ctx context.Context, address string) error {
+	grant, err := awaitCode(ctx, "jira", false, func(ctx context.Context, address string) error {
 		u, e := url.Parse(address)
 		if e != nil || u.Scheme != "https" || u.Host != "auth.atlassian.com" || u.Path != "/authorize" {
 			t.Fatal("untrusted destination")
@@ -99,7 +99,7 @@ func TestJiraMultiSiteSelectionAndRevocation(t *testing.T) {
 	if err != nil || len(choices) != 2 {
 		t.Fatal("expected two Jira sites", err)
 	}
-	list, err := MergePending(nil, choices)
+	list, err := MergePending(nil, choices, "")
 	if err != nil || list[1].Host != "two.atlassian.net" || !list[1].Pending ||
 		!slices.Equal(list[1].Scopes, []string{"APP", "DBG"}) || list[1].ScopeNames["APP"] != "Application" {
 		t.Fatal("wrong account choices", err)
@@ -136,18 +136,25 @@ func TestJiraMultiSiteSelectionAndRevocation(t *testing.T) {
 	scenario = ""
 	fresh := slices.Clone(choices)
 	fresh[0].ID, fresh[1].ID = "proposal-a", "proposal-b"
-	reconnected, err := MergePending(grant.Bindings, fresh)
-	if err != nil || len(reconnected) != 2 || reconnected[0].Pending || reconnected[1].Host != "two.atlassian.net" {
+	reconnected, err := MergePending(grant.Bindings, fresh, id)
+	if err != nil || len(reconnected) != 2 || reconnected[0].Pending || reconnected[1].Host != "two.atlassian.net" || reconnected[1].Replaces != id {
 		t.Fatal("reconnection offered a different site")
 	}
+	added, err := MergePending(grant.Bindings, fresh, "")
+	if err != nil || len(added) != 3 || added[1].Replaces != "" || added[2].Replaces != id {
+		t.Fatal("another site cannot be added", err)
+	}
 	fresh[1].CloudID = "changed"
-	if _, err := MergePending(grant.Bindings, fresh); err == nil {
+	if _, err := MergePending(grant.Bindings, fresh, id); err != otherAccount {
 		t.Fatal("new cloud identity accepted")
 	}
 	fresh[1].CloudID = "second"
 	fresh[0].Principal, fresh[1].Principal = "another", "another"
-	if _, err := MergePending(grant.Bindings, fresh); err == nil {
+	if _, err := MergePending(grant.Bindings, fresh, id); err != otherAccount {
 		t.Fatal("new principal accepted")
+	}
+	if _, err := MergePending(grant.Bindings, fresh, "none"); err != denied {
+		t.Fatal("renewed an account that is not connected")
 	}
 }
 
@@ -254,7 +261,7 @@ func TestPendingLimitsAndInvalidRecipients(t *testing.T) {
 	b.Pending = true
 	b.ExpiresAt = time.Now().Add(time.Hour)
 	b.Checked = time.Now().Add(-6 * time.Minute)
-	if _, err := MergePending(nil, []Binding{b}); err != expired {
+	if _, err := MergePending(nil, []Binding{b}, ""); err != expired {
 		t.Fatal("stale proposal accepted")
 	}
 	b.Checked = time.Now()

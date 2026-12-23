@@ -21,6 +21,7 @@ const offered = (scopes: string[], more: Partial<Binding> = {}): Binding => ({
   ...connected,
   id: 'new',
   pending: true,
+  replaces: 'jira',
   scopes,
   scopeNames: named(scopes),
   ...more,
@@ -210,6 +211,25 @@ describe('The choice of Jira projects', () => {
     expect(view.ticked()).toEqual(['WEB', 'APP', 'ZOO']);
   });
 
+  it('leaves out the projects of another account on the same site', async () => {
+    bindings = [connected];
+    const view = await review(offered(['OPS', 'WEB'], { replaces: undefined, truncated: true }));
+    expect(view.rows()).toEqual(['OPS', 'WEB']);
+    expect(view.ticked()).toEqual([]);
+    expect(view.box('WEB').disabled).toBe(true);
+    const note = 'Already connected through Demo Person.';
+    expect(view.box('WEB').closest('label')!.textContent).toContain(note);
+    // The search takes keys that the list does not reach, but not this one.
+    view.search('app');
+    expect(view.box('APP').disabled).toBe(true);
+    expect(view.text()).toContain(note);
+    view.search('');
+    view.click('OPS');
+    view.confirm.click();
+    expect(view.save).toHaveBeenCalledExactlyOnceWith({ id: 'new', scopes: ['OPS'] });
+    await view.fixture.whenStable();
+  });
+
   it('asks for the token again when the person took too long', async () => {
     const view = await review(offered(['WEB']));
     view.save.mockResolvedValueOnce({ error: 'EXPIRED' });
@@ -217,7 +237,7 @@ describe('The choice of Jira projects', () => {
     await vi.waitFor(() => expect(view.component.mode).toBe('connect'));
     view.fixture.detectChanges();
     expect(view.text()).toContain('for only five minutes');
-    expect(view.confirm.textContent).toContain('Enter token');
+    expect(view.confirm.textContent).toContain('Continue');
     expect(view.confirm.dataset['trackerId']).toBeUndefined();
   });
 });

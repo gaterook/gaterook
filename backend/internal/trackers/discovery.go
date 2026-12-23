@@ -229,23 +229,46 @@ func sameAccount(a, b Binding) bool {
 		(a.CloudID == "" || b.CloudID == "" || a.CloudID == b.CloudID)
 }
 
-// MergePending never grants access or changes a live account. Reconnecting a
-// provider already in use can only offer its original site and principal.
-func MergePending(existing, incoming []Binding) ([]Binding, error) {
+// replaces names the connected account that b takes the place of once the person confirms it, if there is one.
+// A person who renews one account names it with id, and only the same account can take its place.
+func replaces(bindings []Binding, b Binding, id string) (string, error) {
+	known := false
+	for _, live := range bindings {
+		if live.Pending || id != "" && live.ID != id {
+			continue
+		}
+		if sameAccount(live, b) {
+			return live.ID, nil
+		}
+		known = true
+	}
+	switch {
+	case id == "":
+		return "", nil
+	case known:
+		return "", otherAccount
+	}
+	return "", denied
+}
+
+// shares reports whether both accounts have the same project or repository. Each one belongs to a single account.
+// Otherwise its tasks would be in the lists twice, and nobody could tell which account acts on them.
+func (b Binding) shares(other Binding) bool {
+	return b.Provider == other.Provider && b.Host == other.Host && slices.ContainsFunc(b.Scopes, func(scope string) bool {
+		return slices.ContainsFunc(other.Scopes, func(s string) bool { return other.Containers[s] == b.Containers[scope] })
+	})
+}
+
+// MergePending never grants access or changes a live account. A person who
+// signs in to one account again names it with id, and gets no other one.
+func MergePending(existing, incoming []Binding, id string) ([]Binding, error) {
 	if len(incoming) == 0 || len(incoming) > maxSites {
 		return nil, denied
 	}
 	first := incoming[0]
 	ids, hosts := map[string]bool{}, map[string]bool{}
-	var live *Binding
-	for i, b := range existing {
+	for _, b := range existing {
 		ids[b.ID] = true
-		if b.Provider == first.Provider && !b.Imported && !b.Pending {
-			if live != nil {
-				return nil, denied
-			}
-			live = &existing[i]
-		}
 	}
 	var verified []Binding
 	count := 0
@@ -267,12 +290,16 @@ func MergePending(existing, incoming []Binding) ([]Binding, error) {
 				return nil, denied
 			}
 		}
-		if live == nil || sameAccount(*live, b) {
-			verified = append(verified, b)
+		var err error
+		if b.Replaces, err = replaces(existing, b, id); err == otherAccount {
+			continue
+		} else if err != nil {
+			return nil, err
 		}
+		verified = append(verified, b)
 	}
 	if len(verified) == 0 {
-		return nil, denied
+		return nil, otherAccount
 	}
 	out := slices.DeleteFunc(slices.Clone(existing), func(b Binding) bool { return b.Provider == first.Provider && b.Pending && !b.Imported })
 	return append(out, verified...), nil

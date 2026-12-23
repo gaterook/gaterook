@@ -13,7 +13,17 @@ export function isRunnerButton(method: string) {
   return actions.has(method);
 }
 export class RunnerClick {
-  private pending?: { event: MouseEvent; method: string; id: string; scopes?: string[]; profile?: string; run?: string };
+  private pending?: {
+    event: MouseEvent;
+    method: string;
+    id: string;
+    scopes?: string[];
+    profile?: string;
+    run?: string;
+    /** A sign-in in the browser, and the account that gets a new credential. */
+    signin?: boolean;
+    account?: string;
+  };
   capture(event: MouseEvent) {
     this.pending = undefined;
     if (!event.isTrusted || event.button !== 0 || !navigator.userActivation?.isActive || !document.hasFocus())
@@ -52,8 +62,11 @@ export class RunnerClick {
         this.pending = { event, method: 'repository.trust', id: trustFolder };
       return;
     }
-    if (trackerAction === 'signin' && trackerProvider) {
-      this.pending = { event, method: 'integration.begin', id: trackerProvider };
+    if ((trackerAction === 'signin' || trackerAction === 'token') && trackerProvider) {
+      const signin = trackerAction === 'signin';
+      // A token counts only from the window where the person has entered it.
+      if (!signin && !button.closest('dialog[open]')?.querySelector('input[type="password"]')) return;
+      this.pending = { event, method: 'integration.begin', id: trackerProvider, signin, account: trackerId ?? '' };
       return;
     }
     if (trackerAction === 'confirm' && trackerId) {
@@ -79,7 +92,12 @@ export class RunnerClick {
     if (method === 'browser.import') return args['profile'] === p.id;
     if (method === 'browser.excludeSite') return args['domain'] === p.id && args['profile'] === p.profile;
     if (method === 'browser.siteAllow') return args['origin'] === p.id && args['runId'] === p.run;
-    if (method === 'integration.begin') return args['provider'] === p.id && args['method'] === 'signin';
+    if (method === 'integration.begin')
+      return (
+        args['provider'] === p.id &&
+        (args['id'] ?? '') === p.account &&
+        (p.signin ? args['method'] === 'signin' : !Object.hasOwn(args, 'method'))
+      );
     if (!Object.hasOwn(args, 'id') || args['id'] !== p.id) return false;
     if (method !== 'integration.result') return true;
     const scopes = args['scopes'];

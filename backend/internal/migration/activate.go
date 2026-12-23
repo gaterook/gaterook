@@ -32,7 +32,7 @@ func viewTracker(r *LocalRecord, live []trackerapi.Binding) TrackerPreview {
 		view.Account = "…" + t.AccountID[max(n-4, 1):]
 	}
 	if slices.ContainsFunc(live, func(b trackerapi.Binding) bool {
-		return b.Imported && b.ID == r.ID && b.Host == view.Host && b.Principal == t.AccountID && b.Provider == t.Kind
+		return b.ID == r.ID && b.Host == view.Host && b.Principal == t.AccountID && b.Provider == t.Kind
 	}) {
 		view.Reason = "linked"
 	} else if t.Reason == needsSignIn || r.Activated {

@@ -18,6 +18,8 @@ const errors: Record<string, string> = {
   CANCELLED: 'Cancelled.',
   INVALID_INPUT: 'Check the selected values and try again.',
   AUTH_REQUIRED: 'Reconnect this account in Settings.',
+  OTHER_ACCOUNT: 'This is a different account. To connect it as well, use “Add account”.',
+  IN_USE: 'Another connected account already shows one of these projects or repositories. Choose others.',
   LIMIT: 'The response is too large. Narrow the selection.',
   FILE_CHANGED: 'An attached file changed or its access expired. Remove it from the message, then add it again.',
   SOURCE_BUSY: 'Close GateRook 2 and inspect the source again.',

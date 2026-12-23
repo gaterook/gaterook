@@ -21,6 +21,9 @@ test('only a named provider is forwarded to native browser sign-in', async () =>
     { ...begin, token: 'untrusted' },
     { ...begin, scope: 'new' },
     { ...begin, method: 'SIGNIN' },
+    { provider: 'github' },
+    { ...begin, id: '' },
+    { ...begin, id: ['account'] },
   ]) {
     await assert.rejects(
       logins.begin(
@@ -48,7 +51,16 @@ test('only a named provider is forwarded to native browser sign-in', async () =>
     () => true,
     () => {},
   );
-  assert.deepEqual(calls, [['private.integration.signin', { provider: 'github' }]]);
+  await logins.begin(
+    { ...begin, id: 'account' },
+    core,
+    () => true,
+    () => {},
+  );
+  assert.deepEqual(calls, [
+    ['private.integration.signin', { provider: 'github' }],
+    ['private.integration.signin', { provider: 'github', id: 'account' }],
+  ]);
 });
 
 test('cancelling during setup never starts the browser or clears other credentials', async () => {

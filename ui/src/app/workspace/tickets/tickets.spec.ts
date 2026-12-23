@@ -390,6 +390,7 @@ describe('Direct tracker workflows', () => {
     await c.confirm();
     expect(disconnect).not.toHaveBeenCalled();
     c.open('github', 'review', proposed);
+    f.detectChanges();
     c.dialog().close();
     await f.whenStable();
     expect(disconnect).toHaveBeenCalledWith({ id: 'b' });

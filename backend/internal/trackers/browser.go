@@ -52,7 +52,9 @@ func nonce() string {
 	return base64.RawURLEncoding.EncodeToString(data[:])
 }
 
-func authorization(provider, redirect, state, verifier string) string {
+// authorization is the address of the consent page. GitHub takes the account that the browser is signed in with, so a
+// person who adds another one has to be asked for it.
+func authorization(provider, redirect, state, verifier string, another bool) string {
 	q := url.Values{"state": {state}, "redirect_uri": {redirect}}
 	switch provider {
 	case "github":
@@ -61,6 +63,9 @@ func authorization(provider, redirect, state, verifier string) string {
 		q.Set("scope", "repo read:user")
 		q.Set("code_challenge_method", "S256")
 		q.Set("code_challenge", base64.RawURLEncoding.EncodeToString(digest[:]))
+		if another {
+			q.Set("prompt", "select_account")
+		}
 		return "https://github.com/login/oauth/authorize?" + strings.ReplaceAll(q.Encode(), "+", "%20")
 	case "jira":
 		q.Set("client_id", jiraClient)
@@ -87,19 +92,20 @@ func openBrowser(ctx context.Context, address string) error {
 
 // BrowserSignIn returns private review candidates. No issue operation can
 // use these candidates until an explicit selection has been verified again.
-func BrowserSignIn(ctx context.Context, provider string) ([]Binding, error) {
-	return browserSignIn(ctx, provider, direct, openBrowser)
+// With another, the person can choose an account that the browser does not use now.
+func BrowserSignIn(ctx context.Context, provider string, another bool) ([]Binding, error) {
+	return browserSignIn(ctx, provider, another, direct, openBrowser)
 }
 
 type openFunc func(context.Context, string) error
 
-func browserSignIn(parent context.Context, provider string, transport http.RoundTripper, open openFunc) ([]Binding, error) {
+func browserSignIn(parent context.Context, provider string, another bool, transport http.RoundTripper, open openFunc) ([]Binding, error) {
 	if provider != "jira" && provider != "github" {
 		return nil, invalid
 	}
 	ctx, cancel := context.WithTimeout(parent, 3*time.Minute)
 	defer cancel()
-	grant, err := awaitCode(ctx, provider, open)
+	grant, err := awaitCode(ctx, provider, another, open)
 	if err != nil {
 		return nil, contextFailure(ctx, err)
 	}
@@ -169,7 +175,7 @@ func (cb *callback) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cb.code <- q.Get("code")
 }
 
-func awaitCode(ctx context.Context, provider string, open openFunc) (grantRequest, error) {
+func awaitCode(ctx context.Context, provider string, another bool, open openFunc) (grantRequest, error) {
 	if ctx.Err() != nil {
 		return grantRequest{}, contextFailure(ctx, unavailable)
 	}
@@ -213,7 +219,7 @@ func awaitCode(ctx context.Context, provider string, open openFunc) (grantReques
 			stopped <- struct{}{}
 		}()
 	}
-	if ctx.Err() != nil || open(ctx, authorization(provider, redirect, cb.state, verifier)) != nil {
+	if ctx.Err() != nil || open(ctx, authorization(provider, redirect, cb.state, verifier, another)) != nil {
 		return grantRequest{}, contextFailure(ctx, unavailable)
 	}
 	select {

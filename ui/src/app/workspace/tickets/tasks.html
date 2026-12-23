@@ -359,7 +359,7 @@
             [title]="limitText(binding) || binding.host"
             (click)="loadMore(binding.id)"
           >
-            Load more from {{ binding.provider === 'jira' ? 'Jira' : 'GitHub' }}
+            Load more from {{ store.sourceName(binding) }}
           </button>
         }
       </div>

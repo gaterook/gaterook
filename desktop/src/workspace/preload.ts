@@ -35,11 +35,13 @@ contextBridge.exposeInMainWorld(
     ...rendererMethods.map((method) => [
       method,
       (input: object) => {
-        const browserLogin = method === 'integration.begin' && input && Object.hasOwn(input, 'method');
         // Only taking trust in a folder away needs no click.
         const trust = method === 'repository.trust' && (input as { trusted?: unknown } | null)?.trusted !== false;
         if (
-          (isRunnerButton(method) || browserLogin || trust || method === 'integration.result') &&
+          (isRunnerButton(method) ||
+            trust ||
+            method === 'integration.begin' ||
+            method === 'integration.result') &&
           !clicks.take(method, input)
         )
           return Promise.resolve({ error: 'DENIED' });
