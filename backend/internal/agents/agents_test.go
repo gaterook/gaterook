@@ -43,7 +43,7 @@ func TestSignedAppServer(t *testing.T) {
 		t.Fatalf("isolated profile: %v", e)
 	}
 	var thread struct{ Thread struct{ ID string } }
-	if e := p.call("thread/start", fields{"cwd": p.cmd.Dir, "sandbox": "read-only", "approvalPolicy": "untrusted", "dynamicTools": tools(1, true, true, true, true)}, &thread); e != nil || !uuid.MatchString(thread.Thread.ID) {
+	if e := p.call("thread/start", fields{"cwd": p.cmd.Dir, "sandbox": "read-only", "approvalPolicy": "untrusted", "dynamicTools": tools(1, true, true, true, true, true)}, &thread); e != nil || !uuid.MatchString(thread.Thread.ID) {
 		t.Error("thread", e)
 	}
 	var once struct {
@@ -214,7 +214,7 @@ func TestPersonalToolsAndAccountChange(t *testing.T) {
 		t.Fatal("valid personal actions rejected")
 	}
 	for _, enabled := range []bool{true, false} {
-		b, _ := json.Marshal(tools(0, enabled, false, true, false))
+		b, _ := json.Marshal(tools(0, enabled, false, true, false, false))
 		if strings.Contains(string(b), name) != enabled || strings.Contains(string(b), "workspace_read") {
 			t.Fatal("invalid capability declaration")
 		}

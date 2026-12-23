@@ -271,7 +271,11 @@ func (r *run) conclude(q *request, state string, live, told bool, now time.Time)
 		}
 		// Another question or request can still wait for the developer.
 		if stop = live && was == "" && len(r.Questions) == 0 && !r.holds(); stop {
-			text += " Tell the agent how to continue."
+			if t := r.testing(); t != nil {
+				t.Why = text
+			} else {
+				text += " Tell the agent how to continue."
+			}
 		}
 		r.remark(now, "%s", text)
 	case grai.Expired:

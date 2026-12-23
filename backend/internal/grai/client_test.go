@@ -96,6 +96,37 @@ func TestRevocationAndApprovalScope(t *testing.T) {
 	}
 }
 
+func TestCallsStayInTheirEnvironments(t *testing.T) {
+	env, calls := "", 0
+	invoke := func(name string, _ dict) (json.RawMessage, error) {
+		if name == "find_tools" {
+			return fmt.Appendf(nil, `{"total":1,"tools":[{"connectionId":"a","endpointSlug":"default","toolName":"inspect","mode":"read","env":%q,"inputSchema":{"type":"object"}}]}`, env), nil
+		}
+		calls++
+		return []byte(`{"rows":[]}`), nil
+	}
+	args := dict{"connection": "a", "tool": "inspect", "arguments": dict{}}
+	limited := Client{Environments: []string{"dev", "stage"}}
+	for _, name := range []string{"call_read_tool", "call_tool"} {
+		for _, env = range []string{"prod", "PROD", "production", "", "dev "} {
+			if data, err := limited.dispatch(t.Context(), invoke, "one", name, args); err == nil || data != "" || calls != 0 {
+				t.Errorf("%s reached %q: %q %v", name, env, data, err)
+			}
+		}
+		for _, env = range []string{"dev", "stage", "DEV"} {
+			if _, err := limited.dispatch(t.Context(), invoke, "one", name, args); err != nil || calls != 1 {
+				t.Errorf("%s did not reach %q: %v", name, env, err)
+			}
+			calls = 0
+		}
+		env = "prod"
+		if _, err := new(Client).dispatch(t.Context(), invoke, "one", name, args); err != nil || calls != 1 {
+			t.Error("a turn without limits is limited", name, err)
+		}
+		calls = 0
+	}
+}
+
 func TestSubagentsCallSideBySide(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32

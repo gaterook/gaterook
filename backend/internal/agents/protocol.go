@@ -612,7 +612,7 @@ func (s *session) answer(ctx context.Context, req Request, files roots, f frame,
 	return s.send(response)
 }
 
-func tools(count int, personal, sites, commands, trusted bool) []fields {
+func tools(count int, personal, sites, commands, trusted, reports bool) []fields {
 	var result []fields
 	add := func(name, desc string, props fields, required ...string) {
 		spec := fields{"type": "object", "properties": props, "additionalProperties": false}
@@ -639,6 +639,9 @@ func tools(count int, personal, sites, commands, trusted bool) []fields {
 	}
 	if trusted {
 		trustedTool(add)
+	}
+	if reports {
+		reportTool(add)
 	}
 	if personal {
 		add("workspace_user_tab", "Use only a personal tab the developer shared with this run. For open_link supply a ref from links.", fields{"action": fields{"type": "string", "enum": tabActions}, "ref": text}, "action")
@@ -678,7 +681,7 @@ func codexTool(ctx context.Context, req Request, files roots, tool string, args 
 	}
 	denied := []fields{{"type": "inputText", "text": "Access unavailable or declined. Stop and do not retry this action."}}
 	action := ParseBrowserAction(tool, args).Action
-	if ctx.Err() != nil || req.Agent != "codex" || req.current == nil || req.Browser == nil || action == "" {
+	if ctx.Err() != nil || req.Agent != "codex" || req.current == nil || req.Browser == nil || req.ReadOnly || action == "" {
 		return denied, false
 	}
 	result, err := req.Browser(ctx, tool, args)
@@ -703,6 +706,10 @@ func invokeTool(ctx context.Context, req Request, files roots, tool string, args
 	step, shown := stepOf(tool, args)
 	if tool == "workspace_user_tab" || tool == "workspace_app_window" || tool == SiteTool && req.Sites == nil {
 		err = unavailable
+	} else if req.ReadOnly && !reads(tool, args) {
+		err = readsOnly
+	} else if tool == ReportTool {
+		text, err = passFinding(req, args)
 	} else if tool == SiteTool {
 		action, ok := ParseSiteAction(args)
 		if !ok {

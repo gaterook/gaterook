@@ -159,7 +159,7 @@ func (s *Service) useTrusted(job context.Context, r run, t *turn) func() []agent
 	return func() []agents.TrustedFolder {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		st, own := s.live(job, &r, t)
+		st, _, own := s.live(job, &r, t)
 		if own == nil {
 			return nil
 		}

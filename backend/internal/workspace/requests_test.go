@@ -78,23 +78,34 @@ func (d *desk) send(text string, queue bool) {
 // turn is the one that has begun by now.
 func (d *desk) turn() (string, *grai.Client) {
 	d.Helper()
+	req := d.begun()
+	return req.Prompt, req.Services.(*grai.Client)
+}
+
+func (d *desk) begun() agents.Request {
+	d.Helper()
 	synctest.Wait()
 	select {
 	case req := <-d.turns:
 		synctest.Wait()
-		return req.Prompt, req.Services.(*grai.Client)
+		return req
 	default:
 		d.Fatal("no turn has begun", storedRun(d.T, d.s).Status)
-		return "", nil
+		return agents.Request{}
 	}
 }
 
 // finish ends the turn of the agent.
 func (d *desk) finish() {
 	d.Helper()
+	d.finishWith(nil)
+}
+
+func (d *desk) finishWith(err error) {
+	d.Helper()
 	synctest.Wait()
 	select {
-	case d.end <- nil:
+	case d.end <- err:
 	default:
 		d.Fatal("the agent does not work")
 	}
@@ -135,6 +146,7 @@ type page struct {
 	Decisions map[string]string
 	Questions []agents.Question
 	Messages  []message
+	Tests     map[string]tested
 }
 
 func (d *desk) page() (p page) {

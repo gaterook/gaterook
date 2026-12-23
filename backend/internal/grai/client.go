@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -477,6 +478,9 @@ func identity(call invoke, id, tool, instance string) (binding, error) {
 // The agent and its subagents call services at the same time.
 type Client struct {
 	Profile string
+	// Environments names those whose connections the agent may call. Without any it may
+	// call each connection that GRAI offers.
+	Environments []string
 	// Held gets a request that a call has just met, once GRAI confirmed it.
 	Held func(Request)
 	// Heard gets the state of a request that the agent has just read.
@@ -572,6 +576,10 @@ func (c *Client) dispatch(ctx context.Context, call invoke, instance, name strin
 		before, err = identity(call, id, tool, instance)
 		if err != nil {
 			return "", err
+		}
+		// A connection without a known environment is none of them.
+		if len(c.Environments) > 0 && !slices.Contains(c.Environments, strings.ToLower(before.Environment)) {
+			return "", errors.New("This turn uses only connections that GRAI marks as " + strings.Join(c.Environments, " or ") + ". Nothing ran.")
 		}
 		args = dict{"connection": id, "tool": tool, "arguments": payload}
 	}

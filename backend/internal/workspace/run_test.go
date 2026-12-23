@@ -137,8 +137,8 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 		t.Fatal("duplicate reservation", err)
 	}
 	for _, method := range []string{"review.commit", "review.execute", "run.send"} {
-		if _, err := s.Handle(ctx, method, encodeRun(t, map[string]any{"id": r.ID, "revision": 1})); !errors.Is(err, busy) {
-			t.Fatal(method, "while publishing")
+		if _, err := s.Handle(ctx, method, encodeRun(t, map[string]any{"id": r.ID})); !errors.Is(err, busy) {
+			t.Fatal(method, "while publishing", err)
 		}
 	}
 	s.release(r.ID)
@@ -162,23 +162,22 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 	if result["folder"] != "one" || len(result["checkouts"].([]reviewed)) != 2 {
 		t.Fatal(result)
 	}
-	save := encodeRun(t, map[string]any{"id": r.ID, "environment": "Dev", "digest": first.Digest, "steps": []string{"revision"}})
-	if _, err := s.review(ctx, "checklist.save", save); err != nil {
-		t.Fatal(err)
-	}
+	passTest(t, s, r.ID)
 	result = review("two")
-	if result["folder"] != "two" || result["saved"].(map[string]checklist)["Dev"].Revision != 1 || first.Digest == result["diff"].(git.Diff).Digest {
-		t.Fatal("checklist or selection binding", result)
+	if result["folder"] != "two" || !slices.Equal(result["tested"].([]string), []string{onDev}) || first.Digest == result["diff"].(git.Diff).Digest {
+		t.Fatal("test or selection binding", result)
 	}
 	if err := os.WriteFile(filepath.Join(two, "change"), []byte("secondary edits"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.review(ctx, "checklist.save", save); err == nil {
-		t.Fatal("stale checklist")
-	}
 	result = review("one")
-	if result["outdated"] != true || len(result["saved"].(map[string]checklist)) != 0 || result["diff"].(git.Diff).Digest == first.Digest {
+	if len(result["tested"].([]string)) != 0 || result["diff"].(git.Diff).Digest == first.Digest {
 		t.Fatal("secondary change did not invalidate review", result)
+	}
+	for title, digest := range map[string]string{"stale": first.Digest, "another folder": review("two")["diff"].(git.Diff).Digest} {
+		if _, err := s.Handle(ctx, "check.start", encodeRun(t, map[string]any{"id": r.ID, "revision": 1, "environment": onDev, "folder": "one", "digest": digest, "checks": []string{"It works"}})); !errors.Is(err, stale) {
+			t.Fatal("tests other work than the page showed:", title, err)
+		}
 	}
 	direct := review("two")["diff"].(git.Diff)
 	if !strings.Contains(direct.Patch, "secondary edits") {
@@ -201,10 +200,13 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 		if _, err := s.review(ctx, "review.diff", encodeRun(t, map[string]any{"id": r.ID, "folder": "two"})); (err == nil) != readable {
 			t.Fatal(status, err)
 		}
-		for _, method := range []string{"review.commit", "review.execute", "checklist.save"} {
+		for _, method := range []string{"review.commit", "review.execute"} {
 			if _, err := s.review(ctx, method, encodeRun(t, map[string]any{"id": r.ID, "folder": "two", "digest": direct.Digest})); !errors.Is(err, busy) {
 				t.Fatal(method, status, err)
 			}
+		}
+		if _, err := s.Handle(ctx, "check.start", encodeRun(t, map[string]any{"id": r.ID, "revision": 1, "environment": onDev, "folder": "two", "digest": direct.Digest, "checks": []string{"It works"}})); !errors.Is(err, busy) {
+			t.Fatal("check.start", status, err)
 		}
 	}
 	delete(s.turns, r.ID)

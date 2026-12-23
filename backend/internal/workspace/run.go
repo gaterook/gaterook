@@ -91,6 +91,10 @@ type message struct {
 	Steps []agents.Step `json:"steps,omitempty"`
 	// A status that is no failure.
 	Note bool `json:"note,omitempty"`
+	// How a test ended.
+	Test *tested `json:"test,omitempty"`
+	// The developer said it during a test. It asks for no new work.
+	Aside bool `json:"aside,omitempty"`
 }
 
 // A longer list says no more, and every reader of the conversation loads it.
@@ -113,7 +117,10 @@ type run struct {
 	Questions []agents.Question
 	// What GRAI held for the developer, the oldest first.
 	Requests []request `json:",omitempty"`
-	Checks   map[string]checklist
+	// The last test on Dev and on Production.
+	Tests map[string]*test `json:",omitempty"`
+	// The present session knows the tool that a test reports with.
+	Reports bool `json:",omitempty"`
 	// What subagents used, where the app leaves them out of its totals.
 	Helped agents.Tokens `json:",omitzero"`
 	// What this session had used by the end of each earlier day.
@@ -153,19 +160,19 @@ func (t *turn) end() {
 // live returns the run of a turn that still goes on with the app and the account
 // it began with. The run is the one from the start of the turn. The caller holds
 // s.mu.
-func (s *Service) live(job context.Context, own *run, t *turn) (*state, *run) {
+func (s *Service) live(job context.Context, own *run, t *turn) (*state, int64, *run) {
 	if job.Err() != nil || s.turns[own.ID] != t || t.finishing {
-		return nil, nil
+		return nil, 0, nil
 	}
-	st, _, err := s.read()
+	st, n, err := s.read()
 	if err != nil {
-		return nil, nil
+		return nil, 0, nil
 	}
 	r := st.find(own.ID)
 	if r == nil || r.Status != "Running" && r.Status != "Needs you" || r.Agent != own.Agent || r.Binding != own.Binding || !siteAccount(st, r) {
-		return nil, nil
+		return nil, 0, nil
 	}
-	return st, r
+	return st, n, r
 }
 
 type command struct {
@@ -281,20 +288,39 @@ func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error
 // direct carries out a command for a run. A test stands in for the apps.
 func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func(context.Context, string, ...string) agents.App, begin func(context.Context, agents.Request, func(agents.Event)) error) (any, error) {
 	var p command
-	if ipc.Decode(raw, &p) != nil || utf8.RuneCountInString(p.Text) > 10000 {
-		return nil, invalid
+	// The core has its own words for some turns.
+	var own errand
+	var err error
+	switch m {
+	case "check.start":
+		p, own, err = s.startTest(ctx, raw)
+	case "check.fix":
+		p, own, err = s.fixTest(raw)
+	default:
+		if ipc.Decode(raw, &p) != nil || utf8.RuneCountInString(p.Text) > 10000 {
+			return nil, invalid
+		}
 	}
-	again := false
+	if err != nil {
+		return nil, err
+	}
 	if m == "run.stop" || m == "run.answer" {
-		var err error
-		if again, err = s.answer(m, p); err != nil {
+		again, err := s.answer(m, p)
+		if err != nil {
 			return nil, err
 		}
 		if !again {
 			return true, nil
 		}
-		// What the developer wrote meanwhile stays a draft.
-		p = command{ID: p.ID, Revision: p.Revision, Answers: p.Answers}
+		answers := p.Answers
+		p = command{ID: p.ID, Revision: p.Revision}
+		own = func(r *run, now time.Time) (string, []message, error) {
+			q := r.again(now)
+			if q == nil || answers[q.ID] != askAgain {
+				return "", nil, stale
+			}
+			return r.repeat(), answered(r.Agent, []agents.Question{*q}, answers, false, now), nil
+		}
 	}
 	if m == "run.send" && (p.Queue || p.Action != "") {
 		return s.queue(p)
@@ -304,11 +330,11 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 	if e != nil {
 		return nil, e
 	}
-	if !again && !validDraft(st, p, start) {
+	if own == nil && !validDraft(st, p, start) {
 		return nil, stale
 	}
 	present := func(r *run) bool {
-		return r != nil && (r.Revision == p.Revision || again && r.heard(p.Revision))
+		return r != nil && (r.Revision == p.Revision || own != nil && r.heard(p.Revision))
 	}
 	if !start {
 		s.mu.Lock()
@@ -346,7 +372,7 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 			prompt, title, first = opening(p.Text, &issue)
 		}
 	}
-	if prompt == "" && !again || len(prompt) > 128000 {
+	if prompt == "" && own == nil || len(prompt) > 128000 {
 		return nil, invalid
 	}
 	s.mu.Lock()
@@ -358,7 +384,7 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 	if e != nil {
 		return nil, e
 	}
-	if !st.Connected[p.Agent] || st.Bindings[p.Agent] != binding || !again && !validDraft(st, p, start) {
+	if !st.Connected[p.Agent] || st.Bindings[p.Agent] != binding || own == nil && !validDraft(st, p, start) {
 		return nil, stale
 	}
 	names, contextText, e := s.attach(p.Files)
@@ -373,7 +399,7 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		if p.ID != "" || p.Queue || p.Action != "" || !validMode(p.Mode) || len(p.Model) > 128 || len(p.Effort) > 24 {
 			return nil, invalid
 		}
-		r = &run{Binding: binding, summary: summary{ID: rand.Text(), Title: title, Ticket: p.Ticket, Project: p.Project, Agent: p.Agent, Mode: p.Mode, Model: p.Model, Effort: p.Effort, Fast: p.Fast, Ultra: p.Ultra}, Checks: map[string]checklist{}}
+		r = &run{Binding: binding, summary: summary{ID: rand.Text(), Title: title, Ticket: p.Ticket, Project: p.Project, Agent: p.Agent, Mode: p.Mode, Model: p.Model, Effort: p.Effort, Fast: p.Fast, Ultra: p.Ultra}}
 		if e := s.prepare(ctx, st, r, p); e != nil {
 			return nil, e
 		}
@@ -388,13 +414,11 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		if err := s.resume(ctx, st, r); err != nil {
 			return nil, err
 		}
-		if again {
-			q := r.again(now)
-			if q == nil || p.Answers[q.ID] != askAgain {
-				return nil, stale
+		if own != nil {
+			var err error
+			if prompt, said, err = own(r, now); err != nil {
+				return nil, err
 			}
-			said = answered(r.Agent, []agents.Question{*q}, p.Answers, false, now)
-			prompt = r.repeat()
 		}
 		r.passOver(now)
 		if r.Session == "" {
@@ -596,7 +620,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 				now := time.Now().UTC()
 				entry.Questions = nil
 				entry.await(now)
-				entry.Messages = append(entry.Messages, answered(entry.Agent, questions, reply, consent, now)...)
+				entry.Messages = append(entry.Messages, entry.aside(answered(entry.Agent, questions, reply, consent, now))...)
 			}) {
 				return nil, stale
 			}
@@ -642,7 +666,8 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		r.settle(ctx, 0)
 	}
 	for {
-		services := &grai.Client{Profile: s.Root, Held: held, Heard: heard}
+		test := r.testing()
+		services := &grai.Client{Profile: s.Root, Environments: test.connections(), Held: held, Heard: heard}
 		for _, q := range r.Requests {
 			services.Resume(q.Request)
 		}
@@ -654,6 +679,11 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 		req.Sites = s.useSites(ctx, r, t)
 		req.Trusted = s.useTrusted(ctx, r, t)
+		if test != nil {
+			own, id := r, test.ID
+			req.Found = func(f agents.Finding) (string, error) { return s.found(ctx, &own, t, id, f) }
+			test.limit(&req)
+		}
 		before := r.spent()
 		var err error
 		if req.Session == "" && r.Agent != "codex" {
@@ -672,8 +702,11 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 				edit(func(entry *run) {
 					switch ev.Kind {
 					case "session":
-						t.personal.bind(ctx, ev.Recipient, ev.Current)
+						if !req.ReadOnly {
+							t.personal.bind(ctx, ev.Recipient, ev.Current)
+						}
 						t.halt = ev.Stop
+						entry.Reports = entry.Reports || entry.Session == ""
 						entry.Session = ev.Session
 					case "usage":
 						entry.use(ev, before)
@@ -694,13 +727,19 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			}
 		}
 		result := ""
-		if err == nil && ctx.Err() == nil {
+		if err == nil && ctx.Err() == nil && test == nil {
 			result = s.outcome(ctx, r.ID)
 		}
 		edit(func(entry *run) {
 			now := time.Now().UTC()
 			entry.Questions, entry.Waiting = nil, time.Time{}
+			entry.repaired()
+			closed := entry.closeTest(now, ctx.Err() != nil, err != nil)
 			switch {
+			case closed != nil:
+				// The work is as finished as it was before.
+				entry.Status = tests[closed.Environment]
+				entry.endSubagents(now)
 			case ctx.Err() != nil:
 				entry.Status = "Stopped"
 				entry.endSubagents(now)
@@ -1104,14 +1143,19 @@ func (s *Service) advance(ctx context.Context, id string, t *turn) (*run, string
 	if r == nil || !r.listens() || r.Session == "" || len(r.Queued) == 0 && !r.ran() || s.turns[id] != t || ctx.Err() != nil {
 		return nil, ""
 	}
+	r.Updated = time.Now().UTC()
+	prompt := "Go on with the task."
 	if len(r.Queued) > 0 {
+		// New words end a test and the work on what it found.
+		r.closeTest(r.Updated, false, false)
+		r.repaired()
 		s.change(r)
+	} else if r.testing() != nil {
+		prompt = "Go on with the test."
 	}
 	if !st.Connected[r.Agent] || r.Binding == "" || st.Bindings[r.Agent] != r.Binding || s.resume(ctx, st, r) != nil {
 		return nil, ""
 	}
-	r.Updated = time.Now().UTC()
-	prompt := "Go on with the task."
 	if len(r.Queued) > 0 {
 		prompt = r.Queued[0].Text
 		said := message{Role: "You", Text: prompt, Time: r.Updated}

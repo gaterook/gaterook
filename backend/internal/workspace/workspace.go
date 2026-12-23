@@ -137,6 +137,10 @@ func (s *Service) Recover() error {
 		// The question about an expired request has no turn, so it stays.
 		if r.Status == "Running" || r.Status == "Needs you" && r.again(now) == nil {
 			r.Status = "Interrupted"
+			if t := r.closeTest(now, true, false); t != nil {
+				r.Status = tests[t.Environment]
+			}
+			r.repaired()
 			r.Questions, r.Waiting = nil, time.Time{}
 			r.passOver(now)
 			r.letGo(now)
@@ -195,6 +199,7 @@ type runView struct {
 	Messages           int       `json:"messages"`
 	Asked              time.Time `json:"asked,omitzero"`
 	Waits              *wait     `json:"waits,omitempty"`
+	Test               *testLine `json:"test,omitempty"`
 	AppAccessRequested bool      `json:"appAccessRequested,omitempty"`
 	AccountMismatch    bool      `json:"accountMismatch,omitempty"`
 }
@@ -202,7 +207,7 @@ type runView struct {
 func (st *state) view(r *run, turns map[string]*turn, accounts map[string]string) runView {
 	t := turns[r.ID]
 	answers, binding := r.next()
-	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(), Waits: r.waits(),
+	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(), Waits: r.waits(), Test: r.lastTest(),
 		AppAccessRequested: t != nil && t.personal.waiting() && t.personal.matches(st, r),
 		AccountMismatch:    st.Connected[answers.Agent] && binding != "" && binding != st.Bindings[answers.Agent],
 		Unmeasured:         r.Next != nil || r.Previous != nil || len(r.Parts) > 0 && r.Tokens == 0 && r.Cost == nil && r.Usage == nil}
@@ -465,8 +470,10 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		default:
 			return s.hub.read(ctx, m == "services.refresh")
 		}
-	case "run.start", "run.send", "run.stop", "run.answer":
+	case "run.start", "run.send", "run.stop", "run.answer", "check.start", "check.fix":
 		return s.control(ctx, m, b)
+	case "check.stop":
+		return s.stopTest(b)
 	case "run.configure":
 		return s.configure(ctx, b, agents.InspectApp)
 	case "run.checkouts.set":
@@ -475,7 +482,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.stopSubagent(b)
 	case "private.run.request":
 		return s.requestHandle(b)
-	case "review.commit", "review.diff", "review.execute", "checklist.get", "checklist.save":
+	case "review.commit", "review.diff", "review.execute":
 		return s.review(ctx, m, b)
 	case "context.pick":
 		return s.pick(b)
@@ -634,6 +641,9 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		view := map[string]any{"run": r.summary, "messages": r.Messages, "questions": r.open(time.Now()), "plan": r.Plan}
 		if len(r.Requests) > 0 {
 			view["request"], view["decisions"] = r.request(), r.decisions()
+		}
+		if len(r.Tests) > 0 {
+			view["tests"] = r.testViews()
 		}
 		if len(r.Subagents) > 0 {
 			view["subagents"], view["stoppable"] = r.Subagents, s.halt(r.ID) != nil

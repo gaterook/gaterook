@@ -198,7 +198,10 @@ func (p fileCall) apply(ctx context.Context, req Request, tool string, root *os.
 		return "", refused
 	}
 	edit.Before, edit.After = before, *p.Text
-	if req.Confirm == nil || !req.Confirm(ctx, edit) {
+	if req.Confirm == nil {
+		return "", noEdits
+	}
+	if !req.Confirm(ctx, edit) {
 		return "", refused
 	}
 	if ctx.Err() != nil {

@@ -16,26 +16,6 @@ import (
 	"github.com/gaterook/gaterook/backend/internal/trackers"
 )
 
-type checklist struct {
-	Steps    []string  `json:"steps"`
-	Revision int64     `json:"revision"`
-	Verified bool      `json:"verified"`
-	Digest   string    `json:"digest"`
-	Actor    string    `json:"actor"`
-	Saved    time.Time `json:"saved"`
-}
-
-var steps = []string{"revision", "behavior", "regression"}
-
-func validateSteps(ids []string) bool {
-	for i, id := range ids {
-		if !slices.Contains(steps, id) || slices.Contains(ids[:i], id) {
-			return false
-		}
-	}
-	return true
-}
-
 type reviewed struct {
 	checkout
 	Head    string `json:"head"`
@@ -61,7 +41,6 @@ type reviewSet struct {
 	diff        git.Diff
 	localDigest string
 	digest      string
-	incomplete  bool
 	// others has the patches of the remaining repositories that fit into the
 	// same answer, by folder.
 	others map[string]git.Diff
@@ -134,8 +113,8 @@ func (v reviewed) arrived(ctx context.Context) bool {
 	return git.Holds(ctx, v.grant.Root, pushed, v.Head)
 }
 
-// A displayed patch authorizes only the selected repository. Both manual
-// checklists use the complete ordered set, regardless of the visible tab.
+// A displayed patch authorizes only the selected repository. A test is about the
+// complete ordered set, regardless of the visible tab.
 func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSet, error) {
 	var set reviewSet
 	r.normalize()
@@ -200,7 +179,7 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 			if v.err != nil {
 				return set, stale
 			}
-			// Nothing tells what changed there. A check counts until the next turn.
+			// Nothing tells what changed there. A test counts until the next turn.
 			fmt.Fprintf(hash, "plain/%q/%s/%d\n", c.ID, g.Identity, r.rounds())
 			if c.ID == folder {
 				set.selected = len(set.rows)
@@ -226,7 +205,6 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 			c.Merged, c.Into = false, ""
 		}
 		fmt.Fprintf(hash, "%q/%q/%q/%t/%s/%s/%s\n", c.ID, c.Base, c.Branch, c.Direct, g.Identity, base, d.Digest)
-		set.incomplete = set.incomplete || d.Truncated
 		if c.ID == folder {
 			set.selected = len(set.rows)
 			set.diff = d
@@ -256,10 +234,11 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 	return set, nil
 }
 
-// rounds counts the turns of a run. Each of them starts with words of the developer.
+// rounds counts the turns that can have changed something. Each of them starts with words
+// of the developer. A test changes no files.
 func (r *run) rounds() (n int) {
 	for _, m := range r.Messages {
-		if m.Role == "You" {
+		if m.Role == "You" && !m.Aside {
 			n++
 		}
 	}
@@ -326,16 +305,10 @@ func (s *Service) outcome(ctx context.Context, id string) string {
 	return "In review"
 }
 
-// answer is what the page shows of the changes and of the checks saved for them.
+// answer is what the page shows of the changes, and which tests were about them.
 func (set reviewSet) answer(r *run) map[string]any {
 	row := set.rows[set.selected]
-	saved := map[string]checklist{}
-	for _, env := range []string{"Dev", "Production"} {
-		if v, ok := r.Checks[env+"/v1/"+set.digest]; ok {
-			saved[env] = v
-		}
-	}
-	return map[string]any{"diff": set.diff, "others": set.others, "checkouts": set.rows, "unread": set.unread, "folder": row.ID, "head": row.Head, "branch": row.Branch, "dirty": row.Dirty, "saved": saved, "outdated": len(r.Checks) > len(saved)}
+	return map[string]any{"diff": set.diff, "others": set.others, "checkouts": set.rows, "unread": set.unread, "folder": row.ID, "head": row.Head, "branch": row.Branch, "dirty": row.Dirty, "tested": set.current(r)}
 }
 
 // reviewable finds a run that no turn or publication holds. The work so far can
@@ -383,12 +356,7 @@ func (s *Service) readReview(ctx context.Context, id, folder string, inspect fun
 }
 
 func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error) {
-	var p struct {
-		ID, Environment, Digest, Target, Title, Folder string
-		Revision                                       int64
-		Steps                                          []string
-		Verified                                       bool
-	}
+	var p struct{ ID, Digest, Target, Title, Folder string }
 	if ipc.Decode(raw, &p) != nil {
 		return nil, invalid
 	}
@@ -407,59 +375,45 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 	}
 	row := &set.rows[set.selected]
 	g := row.grant
-	if m == "review.commit" || m == "review.execute" {
-		if row.Removed || !r.finished() || row.Direct || row.held() || !row.Changed || set.diff.Truncated || p.Digest != set.diff.Digest || len(r.Queued) > 0 {
-			return nil, stale
-		}
-		var head string
-		if m == "review.commit" {
-			if !row.Dirty {
-				return nil, stale
-			}
-			head, e = git.Commit(ctx, g.Directory, row.base, set.localDigest, p.Title)
-		} else {
-			if row.Dirty {
-				return nil, stale
-			}
-			// Another agent may be editing the original folder.
-			if s.reserved(st, r.ID, g.Root) {
-				return nil, busy
-			}
-			head, e = git.Merge(ctx, g.Root, g.Directory, row.base, set.localDigest, p.Target)
-			if e == nil {
-				c, g := &r.Checkouts[set.selected], &r.Grants[set.selected]
-				c.Merged, c.Into = true, p.Target
-				g.From, g.Merged = row.base, row.Head
-				row.checkout = *c
-				row.Done = row.arrived(ctx)
-			}
-		}
-		if e != nil {
-			return nil, e
-		}
-		r.Status = set.status()
-		r.Revision++
-		r.Updated = time.Now().UTC()
-		if e = s.DB.Put("state", n, st); e != nil {
-			return nil, stale
-		}
-		return head, nil
+	if row.Removed || !r.finished() || row.Direct || row.held() || !row.Changed || set.diff.Truncated || p.Digest != set.diff.Digest || len(r.Queued) > 0 {
+		return nil, stale
 	}
-	if m == "checklist.save" {
-		if set.incomplete || !r.finished() || p.Environment != "Dev" && p.Environment != "Production" || p.Digest != set.diff.Digest || !validateSteps(p.Steps) || p.Verified != (len(p.Steps) == len(steps)) {
-			return nil, invalid
-		}
-		key := p.Environment + "/v1/" + set.digest
-		if r.Checks[key].Revision != p.Revision {
+	var head string
+	if m == "review.commit" {
+		if !row.Dirty {
 			return nil, stale
 		}
-		if r.Checks == nil {
-			r.Checks = map[string]checklist{}
+		head, e = git.Commit(ctx, g.Directory, row.base, set.localDigest, p.Title)
+	} else {
+		if row.Dirty {
+			return nil, stale
 		}
-		r.Checks[key] = checklist{p.Steps, p.Revision + 1, p.Verified, set.digest, "local", time.Now().UTC()}
-		if e = s.DB.Put("state", n, st); e != nil {
-			return nil, e
+		// Another agent may be editing the original folder.
+		if s.reserved(st, r.ID, g.Root) {
+			return nil, busy
+		}
+		head, e = git.Merge(ctx, g.Root, g.Directory, row.base, set.localDigest, p.Target)
+		if e == nil {
+			c, g := &r.Checkouts[set.selected], &r.Grants[set.selected]
+			c.Merged, c.Into = true, p.Target
+			g.From, g.Merged = row.base, row.Head
+			row.checkout = *c
+			row.Done = row.arrived(ctx)
 		}
 	}
-	return set.answer(r), nil
+	if e != nil {
+		return nil, e
+	}
+	if m == "review.commit" && len(r.Tests) > 0 {
+		if after, e := inspectSet(ctx, st, r, p.Folder); e == nil {
+			r.keepTests(set, after, head)
+		}
+	}
+	r.Status = set.status()
+	r.Revision++
+	r.Updated = time.Now().UTC()
+	if e = s.DB.Put("state", n, st); e != nil {
+		return nil, stale
+	}
+	return head, nil
 }

@@ -209,6 +209,12 @@ type Request struct {
 	// this moment. It lists none once the turn is over.
 	Trusted  func() []TrustedFolder
 	Services Services
+	// Found takes what the agent saw in one check, and answers it. It is nil unless a
+	// test of the developer is running.
+	Found func(Finding) (string, error)
+	// ReadOnly lets the turn only read, whatever the mode of its run is. It holds where
+	// a tool runs, so also for subagents and for a tool that the app still knows.
+	ReadOnly bool
 	// Fast and Ultra apply to this turn alone, whatever the session used before.
 	Fast, Ultra bool
 	// Once asks for a single answer. The runner gets no tools, folders or
@@ -221,7 +227,7 @@ func (r Request) offered(folders int) []fields {
 	if r.Once {
 		return []fields{}
 	}
-	return tools(folders, r.Browser != nil, r.Sites != nil, r.Commands != nil, r.Trusted != nil)
+	return tools(folders, r.Browser != nil, r.Sites != nil, r.Commands != nil, r.Trusted != nil, r.Found != nil || r.Agent == "codex")
 }
 
 var (
@@ -570,7 +576,7 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if req.Model != "" && !validModel(req.Agent, req.Model) {
 		return invalid
 	}
-	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil || req.Trusted != nil) {
+	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil || req.Trusted != nil || req.Found != nil) {
 		return invalid
 	}
 	if req.Effort != "" && !validEffort(req.Effort) || (req.Fast || req.Ultra) && req.Agent != "codex" && req.Agent != claudeID {

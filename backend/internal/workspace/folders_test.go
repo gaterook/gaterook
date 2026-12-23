@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -285,7 +286,7 @@ func TestARunInAPlainFolder(t *testing.T) {
 	}
 	name := "safe123"
 	start := func(confirmed bool, list ...selection) (*run, error) {
-		r := &run{summary: summary{ID: name, Project: "project", Revision: 1, Status: "In review"}, Checks: map[string]checklist{}}
+		r := &run{summary: summary{ID: name, Project: "project", Revision: 1, Status: "In review"}}
 		return r, s.prepare(ctx, st, r, command{Project: "project", ProjectRevision: 1, DirectConfirmed: confirmed, Checkouts: list})
 	}
 	here, there := selection{ID: plain.ID, Direct: true}, selection{ID: tracked.ID, Base: "main", Head: head}
@@ -349,19 +350,16 @@ func TestARunInAPlainFolder(t *testing.T) {
 	if _, err := s.pull(ctx, "pull.preview", encodeRun(t, map[string]any{"id": r.ID, "folder": plain.ID, "digest": digest, "title": "Work", "body": "", "draft": false})); !errors.Is(err, stale) {
 		t.Fatal(err)
 	}
-	// A saved check counts for this turn alone.
-	if _, err := s.review(ctx, "checklist.save", encodeRun(t, map[string]any{"id": r.ID, "folder": plain.ID, "environment": "Dev", "digest": digest, "steps": steps, "verified": true})); err != nil {
-		t.Fatal(err)
-	}
-	if v := review(""); !v["saved"].(map[string]checklist)["Dev"].Verified || v["outdated"] != false {
-		t.Fatal(v)
-	}
-	change(t, s, func(st *state) {
-		entry := st.find(r.ID)
-		entry.Messages = append(entry.Messages, message{Role: "You", Text: "Go on"})
-	})
-	if v := review(""); len(v["saved"].(map[string]checklist)) != 0 || v["outdated"] != true {
-		t.Fatal("a check of earlier work still counts", v)
+	// A test counts until the next turn that can change something.
+	passTest(t, s, r.ID)
+	for _, said := range []message{{Role: "You", Text: "Test these changes on Dev.", Aside: true}, {Role: "You", Text: "Go on"}} {
+		change(t, s, func(st *state) {
+			entry := st.find(r.ID)
+			entry.Messages = append(entry.Messages, said)
+		})
+		if v := review("")["tested"].([]string); slices.Contains(v, onDev) != said.Aside {
+			t.Fatal(said.Text, v)
+		}
 	}
 	if got := s.outcome(ctx, r.ID); got != "In review" {
 		t.Fatal(got)
