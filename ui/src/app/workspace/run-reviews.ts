@@ -2,7 +2,7 @@ import { Injectable, inject, signal } from '@angular/core';
 import { codeOf, request } from './client';
 import { Origins } from './folders';
 import { steps, type Review, type Run } from './model';
-import { repoChanges, type RepoChanges } from './run-view';
+import { changedSince, plural, repoChanges, type ChangedFile, type RepoChanges } from './run-view';
 
 export type Environment = 'Dev' | 'Production';
 /** A pull request that a run opened, as GitHub had it when it was read last. */
@@ -45,8 +45,31 @@ const NONE: readonly never[] = [];
 const checkoutsOf = (run: Run) => [...(run.checkouts ?? []), ...(run.removed ?? [])];
 
 const refusal = (text: string, code: string) => Object.assign(new Error(text), { code });
+/** The run is not what the person saw. An action that ends with this finds out what changed. */
 const outdated = () =>
-  refusal('These changes are out of date. Close this window and review them again.', 'STALE');
+  refusal('The folder of this run changed at that moment. Try again.', 'STALE');
+const NOT_LOADED =
+  'The changes did not load. Check that the folder of this run is still there, on its branch and without new links or very large files. Then try again.';
+/** An action stopped because the run changed after the person saw it. */
+export class Changed extends Error {
+  readonly code = 'STALE';
+  constructor(
+    message: string,
+    /** The files that are different, as they are now. There are none when only the commits are. */
+    readonly files: readonly ChangedFile[] = [],
+  ) {
+    super(message);
+  }
+}
+const joined = (names: readonly string[]) => new Intl.ListFormat('en').format(names);
+/** Names a few files and counts the others. */
+function listed(files: readonly ChangedFile[]) {
+  const names = files.map(({ path }) => path);
+  if (names.length > 3) names.splice(2, Infinity, plural(names.length - 2, 'more file'));
+  return joined(names);
+}
+/** Tells that an action wrote to a repository, and what is different there since. */
+type Wrote = (change: Partial<RepoChanges>) => void;
 
 /** Why a branch did not take the work. The backend changed nothing then. */
 const refusals: Readonly<Record<string, (branch: string) => string>> = {
@@ -58,6 +81,8 @@ const refusals: Readonly<Record<string, (branch: string) => string>> = {
     `The project folder has ${branch} open with uncommitted changes. Commit them first, or choose another branch.`,
   TARGET_OPEN: (branch) =>
     `Another folder has ${branch} open. Switch it to another branch, or choose another one here.`,
+  STALE: (branch) =>
+    `${branch} changed at that moment, or it is not there anymore. Try again, or choose another branch.`,
 };
 
 /** Why GitHub, or the backend, did not change a pull request. */
@@ -89,6 +114,8 @@ const publishRefusals: Readonly<Record<string, (repo: RepoChanges, scope: string
     `${branch} did not reach GitHub. Check your connection, then try again. If that does not help, push the branch in a terminal.`,
   PULL_MISSING: ({ branch }) =>
     `${branch} is on GitHub now, but it has no pull request yet. Try again.`,
+  STALE: () =>
+    'GateRook sent nothing to GitHub. The question was open for too long, or something changed there. Try again.',
 };
 /** Why later commits did not get to the pull request that a run has already. */
 const updateRefusals: typeof publishRefusals = {
@@ -267,16 +294,10 @@ export class RunReviews {
 
   /** Commits the reviewed changes on the run's own branches. */
   async commit(run: Run, repos: readonly RepoChanges[], title: string) {
-    let writes = 0;
-    try {
-      for (const repo of repos) {
-        const { diff } = await this.unchanged(run, repo);
-        await this.record(run, repo, diff.digest, title);
-        writes++;
-      }
-    } finally {
-      await this.reread(run, writes);
-    }
+    await this.act(run, repos, async (repo, wrote) => {
+      const { diff } = await this.unchanged(run, repo);
+      await this.record(run, repo, diff.digest, title, wrote);
+    });
   }
   /**
    * Commits what is not committed yet and merges it into the chosen branch of each repository,
@@ -288,15 +309,11 @@ export class RunReviews {
     title: string,
     into: Readonly<Record<string, string>> = {},
   ) {
-    let writes = 0;
     const merged: string[] = [];
     try {
-      for (const repo of repos) {
+      await this.act(run, repos, async (repo, wrote) => {
         let { digest } = (await this.unchanged(run, repo)).diff;
-        if (repo.dirty) {
-          digest = await this.record(run, repo, digest, title);
-          writes++;
-        }
+        if (repo.dirty) digest = await this.record(run, repo, digest, title, wrote);
         const target = into[repo.id] ?? repo.base;
         try {
           await request('review.execute', { id: run.id, folder: repo.id, digest, target });
@@ -304,15 +321,13 @@ export class RunReviews {
           const reason = refusals[codeOf(e)]?.(target);
           throw reason ? refusal(reason, codeOf(e)) : e;
         }
-        writes++;
+        wrote({ merged: true, into: target });
         merged.push(repo.name + ' → ' + target);
-      }
+      });
     } catch (e) {
-      if (!merged.length || !(e instanceof Error)) throw e;
-      const message = 'Merged ' + merged.join(', ') + '. The rest stopped: ' + e.message;
-      throw refusal(message, codeOf(e));
-    } finally {
-      await this.reread(run, writes);
+      if (merged.length && e instanceof Error)
+        e.message = 'Merged ' + merged.join(', ') + '. The rest stopped: ' + e.message;
+      throw e;
     }
   }
   /**
@@ -324,7 +339,9 @@ export class RunReviews {
     repo: RepoChanges,
     text: { title: string; body: string; draft: boolean },
   ) {
-    const { pull, isNew } = await this.send(run, repo, text, publishRefusals);
+    const [{ pull, isNew }] = await this.act(run, [repo], () =>
+      this.send(run, repo, text, publishRefusals),
+    );
     return isNew ? pull : undefined;
   }
   /**
@@ -374,7 +391,7 @@ export class RunReviews {
   }
   async check(run: Run, environment: Environment, done: readonly string[]) {
     const reading = this.readings().get(run.id);
-    if (!reading) throw outdated();
+    if (!reading) throw refusal(NOT_LOADED, 'STALE');
     const { saved } = await request<Review>('checklist.save', {
       id: run.id,
       folder: reading.folder,
@@ -401,16 +418,102 @@ export class RunReviews {
     }
     return next;
   }
-  private async record(run: Run, repo: RepoChanges, digest: string, title: string) {
+  private async record(run: Run, repo: RepoChanges, digest: string, title: string, wrote: Wrote) {
     const folder = repo.id;
-    const head = await request<string>('review.commit', { id: run.id, folder, digest, title });
+    const input = { id: run.id, folder, digest, title };
+    const head = await request<string>('review.commit', input).catch((e) => {
+      if (codeOf(e) !== 'STALE') throw e;
+      throw refusal(
+        'Git could not commit this. If a merge, a rebase or another Git command is not finished in the folder of this run, finish it. Then try again.',
+        'STALE',
+      );
+    });
+    wrote({ head, dirty: false });
     const next = await this.read(run, folder);
     if (next.head !== head || next.dirty) throw outdated();
     return next.diff.digest;
   }
-  /** Each write raises the run's revision by one. */
-  private async reread(run: Run, writes: number) {
-    if (writes) await this.load({ ...run, revision: run.revision + writes }, true);
+  /**
+   * Works on the repositories one by one, with the changes that the person saw. When the run has
+   * others by now, they are read before the reason is given. So the next try is about what is on
+   * screen again, and nobody has to wait for another turn of the agent.
+   */
+  private async act<T>(
+    run: Run,
+    repos: readonly RepoChanges[],
+    work: (repo: RepoChanges, wrote: Wrote) => Promise<T>,
+  ) {
+    const reading = this.readings().get(run.id);
+    const seen = new Map([...this.repos(run), ...repos].map((repo) => [repo.id, repo]));
+    const done: T[] = [];
+    let writes = 0;
+    let failed: unknown;
+    try {
+      for (const repo of repos) {
+        const result = await work(repo, (change) => {
+          seen.set(repo.id, { ...seen.get(repo.id)!, ...change });
+          writes++;
+        });
+        done.push(result);
+      }
+    } catch (e) {
+      failed = e;
+    }
+    const stale = codeOf(failed) === 'STALE';
+    // Each write raises the run's revision by one.
+    if (writes || stale) await this.load({ ...run, revision: run.revision + writes }, true);
+    if (!failed) return done;
+    const left = repos.slice(done.length);
+    throw (stale && this.difference(run, left, seen, reading)) || failed;
+  }
+  /** What is not as the person saw it, or nothing when something else was in the way. */
+  private difference(
+    run: Run,
+    left: readonly RepoChanges[],
+    seen: ReadonlyMap<string, RepoChanges>,
+    reading?: Reading,
+  ) {
+    const failed = this.failure(run);
+    if (failed) return refusal(NOT_LOADED, failed);
+    const now = new Map(this.repos(run).map((repo) => [repo.id, repo]));
+    const several = (run.checkouts?.length ?? 0) > 1;
+    const files = (repos: Iterable<RepoChanges>) =>
+      [...repos].flatMap(({ id, name }) =>
+        changedSince(seen.get(id), now.get(id)).map((file) =>
+          several ? { ...file, path: `${file.path} in ${name}` } : file,
+        ),
+      );
+    if (!left.some(({ id }) => now.get(id)?.truncated === false)) {
+      // Nothing can go on here. The page keeps what it had, which counts again once it is back.
+      if (reading) this.keep(run.id, { ...reading, repos: [...seen.values()] });
+      if (!left.some(({ id }) => now.has(id))) {
+        const where = several ? ' in ' + joined(left.map(({ name }) => name)) : '';
+        return refusal(
+          `The changes${where} are not in the folder of this run anymore. Put them back, then try again.`,
+          'STALE',
+        );
+      }
+      const unclear = files(left);
+      return new Changed(
+        `${listed(unclear) || 'Something'} changed in the meantime, and GateRook cannot check that here. Undo it and try again, or finish in your Git client.`,
+        unclear,
+      );
+    }
+    const other = files(new Map([...seen, ...now]).values());
+    if (other.length)
+      return new Changed(
+        `${listed(other)} changed in the meantime. Check the changes, then try again.`,
+        other,
+      );
+    const moved = [...seen.values()].some(({ id, head, dirty }) => {
+      const repo = now.get(id);
+      return repo && (repo.head !== head || repo.dirty !== dirty);
+    });
+    return moved
+      ? new Changed(
+          'The files are the same, but the commits of this run changed in the meantime. Check the commit, then try again.',
+        )
+      : undefined;
   }
   private keep(id: string, reading: Reading) {
     this.readings.update((all) => {

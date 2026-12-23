@@ -4,6 +4,7 @@ import {
   activityOf,
   briefOf,
   changedFiles,
+  changedSince,
   comparison,
   conversation,
   repoChanges,
@@ -11,6 +12,7 @@ import {
   runPath,
   totals,
   workBranch,
+  type RepoChanges,
 } from './run-view';
 
 const project = (id: string, over: Partial<Project> = {}): Project => ({
@@ -121,6 +123,82 @@ it('keeps the repositories of a run apart and leaves out the unchanged ones', ()
   expect(rows[0]).toMatchObject({ id: 'web', name: 'Web', head: 'bbb', digest: 'd2' });
   expect(rows[0].removed).toBe(true);
   expect(rows[0].files.map((f) => f.path)).toEqual(['x']);
+});
+
+describe('changedSince', () => {
+  const file = (path: string, text: string, header = '') =>
+    `diff --git a/${path} b/${path}\n${header}--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+${text}\n`;
+  const added = 'new file mode 100644\n';
+  const repo = (patch: string, over: Partial<RepoChanges> = {}): RepoChanges => ({
+    id: 'api',
+    name: 'API',
+    base: 'main',
+    branch: 'update/1',
+    head: 'aaa',
+    direct: false,
+    merged: false,
+    dirty: true,
+    digest: '',
+    truncated: false,
+    patch,
+    files: changedFiles(patch),
+    ...over,
+  });
+  const names = (before?: RepoChanges, after?: RepoChanges) =>
+    changedSince(before, after).map(({ path, gone }) => (gone ? '-' : '') + path);
+
+  it('names the files whose change is another one, is new or is gone', () => {
+    const before = repo(file('a.ts', 'one') + file('b.ts', 'one') + file('c.ts', 'one'));
+    const after = repo(file('a.ts', 'one') + file('b.ts', 'two') + file('d.ts', 'one'));
+    expect(names(before, after)).toEqual(['b.ts', 'd.ts', '-c.ts']);
+    expect(changedSince(before, after)[0].lines.at(-1)?.text).toBe('two');
+    expect(names(before, undefined)).toEqual(['-a.ts', '-b.ts', '-c.ts']);
+    expect(names(undefined, after)).toEqual(['a.ts', 'b.ts', 'd.ts']);
+    expect(names(undefined, undefined)).toEqual([]);
+  });
+
+  it('sees through a commit, which adds hashes and sorts the new files in', () => {
+    const before = repo(file('b.ts', 'one', 'index 1..2 100644\n') + file('a.ts', 'one', added));
+    const committed = file('a.ts', 'one', added + 'index 0..3\n');
+    const same = committed + file('b.ts', 'one', 'index 1..2 100644\n');
+    expect(names(before, repo(same, { head: 'bbb', dirty: false }))).toEqual([]);
+    // The mode is a part of the change that no line shows.
+    const mode = 'old mode 100644\nnew mode 100755\nindex 1..2\n';
+    expect(names(before, repo(committed + file('b.ts', 'one', mode)))).toEqual(['b.ts']);
+    // Text inside a file cannot pass for a hash.
+    const inside = (text: string) => repo(file('a.ts', 'x\u2028index ' + text, added));
+    expect(names(inside('one'), inside('two'))).toEqual(['a.ts']);
+    expect(names(inside('one'), inside('one'))).toEqual([]);
+  });
+
+  it('knows that the same commit has the same content, also when Git shows it in another way', () => {
+    const clean = { dirty: false, head: 'bbb' };
+    const apart = repo(file('new.ts', 'one', added) + file('old.ts', 'one'), clean);
+    const renamed = 'similarity index 90%\nrename from old.ts\nrename to new.ts\n';
+    expect(names(apart, repo(file('new.ts', 'one', renamed), clean))).toEqual([]);
+  });
+
+  it('counts only what is new after a merge, which has taken the rest', () => {
+    const both = file('a.ts', 'one') + file('b.ts', 'one');
+    const merged = { merged: true, dirty: false };
+    expect(names(repo(both, merged), repo(file('c.ts', 'one')))).toEqual(['c.ts']);
+    // Another branch has the work then, so the change stays complete.
+    const elsewhere = repo(both, { ...merged, into: 'release' });
+    expect(names(elsewhere, repo(file('a.ts', 'one')))).toEqual(['-b.ts']);
+  });
+
+  it('does not take a file for gone because the patch was cut short', () => {
+    const before = repo(file('a.ts', 'one') + file('b.ts', 'one'));
+    const after = repo(file('a.ts', 'two').slice(0, -3), { truncated: true });
+    expect(names(before, after)).toEqual(['a.ts']);
+  });
+
+  it('tells two entries of one path apart', () => {
+    // Git does not know the file anymore, but it is still there.
+    const forgotten = file('a.ts', 'none', 'deleted file mode 100644\nindex 1..0\n');
+    const there = (text: string) => repo(forgotten + file('a.ts', text, added));
+    expect(names(there('one'), there('two'))).toEqual(['a.ts']);
+  });
 });
 
 describe('briefOf', () => {

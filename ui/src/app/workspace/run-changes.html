@@ -127,7 +127,7 @@
       </div>
     }
     @if (errors()[key]; as error) {
-      <p class="gw-field__error" role="alert">{{ error.text }}</p>
+      <p class="gw-field__error gw-wrap-anywhere" role="alert">{{ error.text }}</p>
       <gw-remedy [code]="error.code" (done)="error.again()" />
     }
     @if (number && !pull && !hidden().has(key)) {
