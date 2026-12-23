@@ -63,13 +63,16 @@ Keep README commands and links aligned with actual scripts. Record architectural
 
 ## Verification
 
-Keep test runs short. `docs/workspace.md` lists the commands.
+Only the tests of the most important functions are on by default. `npm test` runs the ones that `scripts/essential-tests.json` names, and a build or a merge needs no others. Every other test is off until the code that it covers changes. Then you run it yourself. `docs/workspace.md` lists the commands.
 
-- While you work, run only the tests of the packages and specs you changed.
-- Run `npm test` once before a merge, on the merged tree. Do not repeat it when nothing has changed since.
-- Run the slow checks of one area only after a change there and before a release: `npm run test:git` for repositories, `npm run test:native` for the Swift helper, `go test -race` for the changed package when goroutines, locks or channels change. Do the same with connectors and Java where a branch still has them.
+- After a change, run all tests of the packages, files and specs you changed, and the tests of code that relies on a behavior you changed. `npm test` does not do this for you.
+- Run `npm test` once before a merge or a build, on the merged tree. Do not repeat it when nothing has changed since.
+- A new test stays out of the list. Add one only if its failure means that data is lost or leaked, that something happens without the person's permission, or that a main function does not work: the start, AI apps, chats and runs, reviews and merges, tickets, GRAI, the browser or updates. Look first for a listed test that it can replace. The run has to stay under half a minute on an idle computer.
+- When you rename or remove a listed test, change the list too. `npm test` fails when a listed test did not run.
+- Run `npm run test:all` only after an upgrade of Go, Node.js, Angular or Electron, or when the person asks for it.
+- Run the slow checks of one area only after a change there: `npm run test:git` for repositories, `npm run test:native` for the Swift helper, `go test -race` for the changed package when goroutines, locks or channels change. Do the same with connectors and Java where a branch still has them.
 - Do not add `-count=1` by habit. It turns off Go's cache of results.
-- At most ten tests that start Git belong to the usual run. A new one calls `gittest.Full(t)`, or replaces one of the ten.
+- At most ten listed tests start Git. A new test that starts Git calls `gittest.Full(t)`, so that only `npm run test:git` and the list run it.
 - Run one full test run at a time on a computer.
 
 For UI changes, also run `npm run build -w ui`. For documentation, check local links, English-only prose, file selection, ignore behavior, and `git diff --check`. Report checks actually completed and any limitations; a local build is not proof of a signed installer or published release.

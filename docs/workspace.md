@@ -155,7 +155,18 @@ For version 3.0.0 the local builder produces `GateRook-3.0.0-mac-arm64.dmg` and 
 
 ## Verify
 
-While you work, run only the tests of what you changed:
+### Tests
+
+Only the tests of the most important functions are on by default. [`scripts/essential-tests.json`](../scripts/essential-tests.json) names them: approvals and closed folders, credentials, the start of the core, AI apps, chats and runs, reviews and merges, tickets, GRAI, the browser and the update package. A build or a merge needs no others:
+
+```sh
+npm test
+npm run build -w ui
+```
+
+`npm test` also compiles the code of all other tests. It fails when a listed test did not run, for example because it has a new name.
+
+The other tests are off until the code that they cover changes. Run them by hand then, for each package, file or spec that you changed and for the code that relies on it:
 
 ```sh
 (cd backend && go vet ./internal/agents && go test ./internal/agents)
@@ -163,29 +174,23 @@ npm test -w ui -- --include src/app/workspace/run-view.spec.ts
 (cd desktop && node --test test/run-window.test.ts)
 ```
 
-Run the whole set once before a merge. Its parts run at the same time:
-
-```sh
-npm test
-npm run build -w ui
-```
-
 Go repeats the result of a package whose code and inputs are unchanged, so a second run takes seconds. `-count=1` turns that off. Use it only when you doubt a result.
 
 Go keeps its build cache in a folder of your account and never limits its size. To keep it in the repository instead, set `GOCACHE` to the absolute path of `.cache/go-build` in the main checkout. Git ignores that folder, and all worktrees can share it.
 
-Some checks belong to one area. Run them after a change there and before a release:
+Some checks belong to one area:
 
 | Command | After a change to |
 | --- | --- |
 | `npm run test:git` | `backend/internal/git`, `backend/internal/programs`, or the code in `backend/internal/workspace` that works with folders, runs, reviews and merges |
 | `npm run test:native` | `desktop/native`, `desktop/scripts/build-native-window.mjs` or `desktop/src/main/run-window.ts` |
+| `node --test "scripts/*.test.mjs"` | `scripts` |
 | `cd backend && go test -race ./internal/<package>` | Goroutines, locks or channels of that package |
-| `GATEROOK_TEST_CORE=1 node --test desktop/test/workspace-core.test.ts` | The start of the core, its keys or its profiles |
+| `npm run test:all` | The version of Go, Node.js, Angular or Electron. It runs every test of this page except the race check |
 
-At most ten tests that start Git belong to the usual run. A new one calls `gittest.Full(t)` first, or replaces one of the ten.
+At most ten listed tests start Git. Every other test that starts Git calls `gittest.Full(t)` first, so that `go test` leaves it out until `npm run test:git` asks for it.
 
-The last command starts the Go binary with temporary test keys and checks restart, profile isolation and invalid input. It does not access a personal keychain.
+One listed test starts the Go binary with temporary test keys and checks restart, profile isolation and invalid input. It does not access a personal keychain.
 
 ### Visual comparison
 
