@@ -1015,6 +1015,61 @@ describe('Task page', () => {
     expect(host.querySelectorAll('#review-actions .studio-test')).toHaveLength(2);
   });
 
+  it('offers a commit from a terminal for the open pull request when the person comes back', async () => {
+    const pull = {
+      ...{ number: 7, state: 'open', url: 'https://github.example/7', title: 'Show it', body: '' },
+      ...{ draft: false, scope: 'acme/api', account: 'alex', head: 'update/r1', headSHA: 'aaa' },
+      ...{ base: 'main', pushable: true },
+    };
+    let head = 'aaa';
+    const review = vi.fn(async () => ({
+      value: {
+        ...changes,
+        head,
+        checkouts: [{ ...changes.checkouts[0], head, dirty: false }],
+        dirty: false,
+      },
+    }));
+    const preview = vi.fn(async (_input: object) => ({
+      value: { preview: 'p1', pull: { ...pull, headSHA: head, push: true } },
+    }));
+    const create = vi.fn(async (_input: object) => ({ value: { ...pull, headSHA: head } }));
+    Object.assign(window.workspace!, {
+      'review.diff': review,
+      'pull.read': async () => ({ value: pull }),
+      'pull.preview': preview,
+      'pull.create': create,
+    });
+    snapshot.runs = [started('r1', { checkouts: [{ ...checkouts[0], pull: 7 }] })];
+    const { root, host, get, settled } = await open('#task/b.10001/r1');
+    const action = (name: string) =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>('#review-actions button')).find((b) =>
+        b.textContent!.trim().startsWith(name),
+      )!;
+    const main = () => get('dialog[open] .gw-btn--primary');
+    await settled(() => expect(action('View PR')).toBeTruthy());
+    // What the person decides about stays as it was opened.
+    action('Merge to…').click();
+    await settled(() => expect(main()?.textContent?.trim()).toBe('Merge to main'));
+    head = 'bbb';
+    const read = review.mock.calls.length;
+    window.dispatchEvent(new Event('focus'));
+    expect(review).toHaveBeenCalledTimes(read);
+    get('dialog[open] footer button').click();
+    action('View PR').click();
+    await settled(() => expect(get('dialog[open] .gw-kv')).toBeTruthy());
+    expect(main()).toBeNull();
+    window.dispatchEvent(new Event('focus'));
+    await settled(() => expect(main()?.textContent?.trim()).toBe('Push new commits'));
+    main().click();
+    await settled(() => expect(root.reviews.pull(root.run!, 'api')?.headSHA).toBe('bbb'));
+    const target = { id: 'r1', folder: 'api', digest: 'd' };
+    expect(preview).toHaveBeenCalledExactlyOnceWith({ ...target, update: true });
+    expect(create).toHaveBeenCalledExactlyOnceWith({ ...target, preview: 'p1' });
+    await settled(() => expect(main()).toBeNull());
+    expect(get('dialog[open] .gw-kv').textContent).toContain('bbb');
+  });
+
   it('reads the changes of a run that waits for an answer, but not of one that works', async () => {
     snapshot.runs = [started('r1', { status: 'Running', checkouts })];
     const review = vi.fn(async () => ({ value: changes }));

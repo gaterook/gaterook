@@ -6,8 +6,10 @@ import {
   Injector,
   afterNextRender,
   computed,
+  effect,
   inject,
   input,
+  linkedSignal,
   output,
   signal,
   viewChild,
@@ -94,6 +96,35 @@ function open(repos: readonly RepoChanges[]) {
 /** Whether a repository left the run with work that no merge has. It has to come back first. */
 function away(repos: readonly RepoChanges[]) {
   return repos.some((r) => r.removed);
+}
+/** Why the open pull request of a finished run differs from it, and what GateRook can do next. */
+function lag(
+  run: Run,
+  repo: RepoChanges | undefined,
+  pull: Pull | undefined,
+): { readonly why: string; readonly next?: 'commit' | 'push' } | undefined {
+  if (!repo || repo.removed || pull?.state !== 'open' || !finished(run)) return undefined;
+  if (repo.dirty) {
+    const why = 'This run has changes that are not committed. ';
+    if (repo.truncated)
+      return {
+        why: why + 'They are too large to check here, so commit and push them in your Git client.',
+      };
+    return { why: why + 'Commit them first, then push them to this PR.', next: 'commit' };
+  }
+  if (repo.head === pull.headSHA) return undefined;
+  if (pull.ahead)
+    return {
+      why: 'This PR has commits that this run does not have. Pull them in its worktree first.',
+    };
+  const why = 'This run has new commits. ';
+  if (repo.truncated)
+    return {
+      why: why + 'The change is too large to check here, so push the branch in your Git client.',
+    };
+  if (!pull.pushable)
+    return { why: why + 'Without a sign-in in the GitHub CLI, push the branch yourself.' };
+  return { why: why + 'Push them to update this PR.', next: 'push' };
 }
 /** Whether a merge is left: the branch that the run started from does not have the work yet. */
 function apart(repo: RepoChanges) {
@@ -281,14 +312,18 @@ export class RunChanges {
   }
   /** Why an open pull request cannot be merged or turned into a draft from here. */
   protected held(repo: RepoChanges, pull: Pull) {
+    const behind = lag(this.run(), repo, pull);
+    if (behind) return behind.why;
     if (pull.state !== 'open' || pull.draft) return '';
     if (repo.removed) return 'Add this repository back to the run to change this PR.';
     if (this.run().status === 'Needs you') return 'Answer the agent first to finish this run.';
     if (this.run().status === 'Running') return 'Change this PR when the agent finishes.';
     if (!finished(this.run())) return 'Change this PR on GitHub.';
-    if (repo.dirty || repo.head !== pull.headSHA)
-      return 'The branch or commit has changed since this PR was prepared.';
     return '';
+  }
+  /** What GateRook can do next so that an open pull request gets the newest work. */
+  protected next(repo: RepoChanges, pull: Pull) {
+    return lag(this.run(), repo, pull)?.next;
   }
   protected choose(key: string, value: string) {
     const mode = pullModes.find(([id]) => id === value)?.[0];
@@ -348,6 +383,16 @@ export class RunChanges {
     });
     this.focus(key, 'more');
   }
+  protected async push(repo: RepoChanges) {
+    if (this.busy()) return;
+    const key = this.key(repo);
+    const run = this.run();
+    await this.act(key, async () => {
+      this.announcer.announce(pushedPull(await this.reviews.update(run, repo), repo));
+      // The button goes away once the pull request has the commits.
+      this.focus(key, this.hidden().has(key) ? 'restore' : 'more');
+    });
+  }
   protected reread() {
     void this.reviews.readPulls(this.run(), 0);
   }
@@ -370,6 +415,9 @@ export class RunChanges {
 /** What a person hears whose new pull request appears in Details. */
 const createdPull = ({ draft, number }: Pull, { name }: RepoChanges) =>
   `${draft ? 'Draft PR' : 'PR'} #${number} created in ${name}`;
+/** What a person hears about new commits. They can also have got there in another way. */
+const pushedPull = ({ headSHA, number }: Pull, { name }: RepoChanges) =>
+  `PR #${number} in ${name} has commit ${headSHA.slice(0, 12)} now`;
 
 /** Why an action failed, and how to do it again once the person has what it lacks. */
 interface Problem {
@@ -484,6 +532,28 @@ export class RunDialogs {
   protected readonly pull = computed<Pull | undefined>(() =>
     this.reviews.pull(this.run(), this.folder() ?? ''),
   );
+  /** Why the pull request on screen differs from its run. */
+  protected readonly behind = computed(() => {
+    const repo = this.repos().find((r) => r.id === this.folder());
+    return this.step().kind === 'view' ? lag(this.run(), repo, this.pull()) : undefined;
+  });
+  /**
+   * The changes that the window of a pull request asks to commit. They stay the ones that it began
+   * with, so that later ones are not committed before the person has looked at them.
+   */
+  protected readonly asked = linkedSignal<
+    { readonly step: ReviewStep; readonly repo?: RepoChanges },
+    RepoChanges | undefined
+  >({
+    source: () => ({
+      step: this.step(),
+      repo: this.behind()?.next === 'commit' ? this.shown()[0] : undefined,
+    }),
+    computation: ({ step, repo }, before) =>
+      repo && before?.source.step === step ? (before.value ?? repo) : repo,
+  });
+  /** Whether a window waits for a decision about the changes that it opened with. */
+  readonly deciding = computed(() => this.dialog().isOpen() && this.step().kind !== 'view');
   protected readonly environment = computed(() => {
     const step = this.step();
     return environments.find((e) => step.kind === 'check' && e.env === step.env) ?? environments[0];
@@ -535,7 +605,11 @@ export class RunDialogs {
         const pull = this.pull();
         if (!pull) return { title: 'Pull request' };
         const name = pull.scope.split('/').at(-1);
-        return { title: `${name} #${pull.number} · ${pullLook(pull).label}` };
+        const next = this.behind()?.next;
+        return {
+          title: `${name} #${pull.number} · ${pullLook(pull).label}`,
+          confirm: next && { commit: 'Commit changes', push: 'Push new commits' }[next],
+        };
       }
       case 'check': {
         const { label, icon, hint } = this.environment();
@@ -551,10 +625,18 @@ export class RunDialogs {
   protected readonly blocked = computed(() => {
     const { kind } = this.step();
     if (this.busy()) return true;
-    if (kind === 'manual') return !this.message().trim();
+    if (kind === 'manual' || this.asked()) return !this.message().trim();
     if (kind !== 'merge' && kind !== 'pull') return false;
     return !this.chosen().length || (this.uncommitted().length > 0 && !this.message().trim());
   });
+
+  constructor() {
+    const action = computed(() => this.view().confirm);
+    // "Push new commits" goes away once the pull request has them, or is not open anymore.
+    effect(() => {
+      if (!action()) this.stay();
+    });
+  }
 
   open(step: ReviewStep, opener?: HTMLElement | null) {
     this.step.set(step);
@@ -601,6 +683,17 @@ export class RunDialogs {
       { injector: this.injector },
     );
   }
+  /** The focus of a button that went away stays in the window. */
+  private stay() {
+    afterNextRender(
+      () => {
+        const { element } = this.dialog();
+        if (!element.open || element.contains(document.activeElement)) return;
+        element.querySelector<HTMLElement>('footer button')?.focus({ preventScroll: true });
+      },
+      { injector: this.injector },
+    );
+  }
   protected include(id: string, on: boolean) {
     this.excluded.update((all) => {
       const next = new Set(all);
@@ -633,6 +726,16 @@ export class RunDialogs {
         finished = false;
         const { folder, mode } = step;
         if (folder && mode === 'manual' && shown()) this.open({ kind: 'manual', folder });
+      } else if (step.kind === 'view') {
+        const [repo] = this.shown();
+        const asked = this.asked();
+        const done = asked
+          ? await this.record(run, asked)
+          : pushedPull(await this.reviews.update(run, repo), repo);
+        // The window stays and shows the new commit, before it goes to GitHub and after.
+        finished = false;
+        if (shown()) news = done;
+        else this.toasts.report(done);
       } else news = await this.publish(run, step.kind === 'manual');
       if (finished && shown()) this.close();
       if (news) this.announcer.announce(news);
@@ -644,6 +747,17 @@ export class RunDialogs {
       this.work(run.id, false);
       if (!this.destroyRef.destroyed) this.changed.emit();
     }
+  }
+  /** Commits what an open pull request does not have yet. The person pushes it in the next step. */
+  private async record(run: Run, repo: RepoChanges) {
+    try {
+      await this.reviews.commit(run, [repo], this.message());
+    } catch (e) {
+      // The changes can be different by now. The person finds them behind the window.
+      await this.reviews.refresh(run);
+      throw e;
+    }
+    return `Committed the changes in ${repo.name}`;
   }
   private work(id: string, on: boolean) {
     this.working.update((all) => {

@@ -193,6 +193,11 @@ func TestWhatTwoHistoriesShare(t *testing.T) {
 			t.Fatal(tc)
 		}
 	}
+	for commit, want := range map[string]bool{base: false, other: false, two: true, strings.Repeat("a", 40): true} {
+		if Lacks(ctx, root, commit) != want || Lacks(ctx, t.TempDir(), commit) {
+			t.Fatal(commit)
+		}
+	}
 	for _, name := range []string{"", "main", "--all", strings.Repeat("a", 40)} {
 		if _, err := Missing(ctx, root, name, two); err == nil || Holds(ctx, root, two, name) || Holds(ctx, root, name, two) {
 			t.Fatal("accepted", name)

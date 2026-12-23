@@ -430,6 +430,119 @@ describe('RunReviews', () => {
     expect(actions()).toEqual(['preview api', 'preview api', 'create api p1']);
   });
 
+  describe('with an open pull request', () => {
+    /** The run went on after its pull request was opened. */
+    beforeEach(async () => {
+      opened = { api: 7 };
+      Object.assign(repos['api'], { dirty: false, head: 'bbb' });
+      found = { ...pull, number: 7, pushable: true };
+      await reviews.load(run());
+      await reviews.readPulls(run());
+      found = { ...found, headSHA: 'bbb', push: true };
+      calls = [];
+    });
+    const update = () => reviews.update(run(), reviews.repos(run())[0]);
+    const shown = () => reviews.pull(run(), 'api');
+
+    it('pushes the commits that GitHub does not have', async () => {
+      const preview = vi.spyOn(window.workspace!, 'pull.preview');
+      expect(shown()?.headSHA).toBe('aaa');
+      expect(await update()).toMatchObject({ number: 7, headSHA: 'bbb' });
+      expect(shown()?.headSHA).toBe('bbb');
+      expect(actions()).toEqual(['preview api', 'create api p1']);
+      // The page names no number and sends no text. The core knows the pull request.
+      const target = { id: 'r1', folder: 'api', digest: digest('api') };
+      expect(preview).toHaveBeenCalledExactlyOnceWith({ ...target, update: true });
+    });
+
+    it('asks nothing when the commits got there in another way', async () => {
+      found = { ...found, push: false };
+      expect(await update()).toMatchObject({ number: 7, headSHA: 'bbb' });
+      expect(shown()?.headSHA).toBe('bbb');
+      expect(actions()).toEqual(['preview api']);
+    });
+
+    it.each([
+      ['preview', 'CONFLICT', 'CONFLICT', 'is not open for update/r1 anymore, so GateRook pushed'],
+      ['create', 'CONFLICT', 'CONFLICT', 'is not open for update/r1 anymore, so GateRook pushed'],
+      ['preview', 'DENIED', 'GITHUB_ACCESS', 'Your GitHub account cannot push to acme/api.'],
+      ['preview', 'BRANCH_DIVERGED', 'BRANCH_DIVERGED', 'has commits on update/r1 that this run'],
+      ['preview', 'STALE', '', 'GitHub does not have this commit on update/r1. Push the branch'],
+      [
+        'create',
+        'STALE',
+        'STALE',
+        'GateRook pushed nothing. The changes are different now, or the',
+      ],
+      ['create', 'PUSH_REFUSED', 'PUSH_REFUSED', 'GitHub refused update/r1.'],
+    ])(
+      'says why after %s ended with %s, and reads both sides again',
+      async (at, code, kept, why) => {
+        failing = { [at + ' api']: code };
+        const refused = update();
+        await expect(refused).rejects.toThrow(why);
+        await expect(refused).rejects.toSatisfy((e: { code?: string }) => (e.code ?? '') === kept);
+        // By the time the person reads the reason, the page has the state behind it.
+        const again = ['read pull api', 'read api', 'read origins api,docs,web', 'read web'];
+        expect(calls.slice(-again.length)).toEqual(again);
+      },
+    );
+
+    it('changes nothing when the person closes the question', async () => {
+      failing = { 'create api': 'CANCELLED' };
+      await expect(update()).rejects.toMatchObject({ code: 'CANCELLED' });
+      expect(calls).toEqual(['read api', 'preview api']);
+      expect(shown()?.headSHA).toBe('aaa');
+    });
+
+    it('pushes only the content that is on screen', async () => {
+      const [old] = reviews.repos(run());
+      repos['api'].head = 'ccc';
+      await expect(reviews.update(run(), old)).rejects.toThrow('The changes are different now');
+      expect(actions()).toEqual([]);
+      // The person has the new content on screen by then and can push again.
+      expect(reviews.repos(run())[0].head).toBe('ccc');
+      await expect(update()).resolves.toMatchObject({ number: 7 });
+    });
+
+    it('notices commits and pushes from a terminal', async () => {
+      await reviews.refresh(run());
+      // The pull request was read a moment ago, so only the changes are read again.
+      expect(calls).toEqual(['read api', 'read origins api,docs,web', 'read web']);
+      const later = Date.now() + 6_000;
+      const now = vi.spyOn(Date, 'now').mockReturnValue(later);
+      repos['api'].head = 'ccc';
+      found = { ...found, headSHA: 'ccc' };
+      await reviews.refresh(run());
+      expect(reviews.repos(run())[0].head).toBe('ccc');
+      expect(shown()?.headSHA).toBe('ccc');
+      // Both sides have the same commit, so GitHub is left alone.
+      now.mockReturnValue(later + 6_000);
+      calls = [];
+      await reviews.refresh(run());
+      expect(calls).not.toContain('read pull api');
+      // The agent has the files now, and nothing else waits for a terminal.
+      calls = [];
+      await reviews.refresh({ ...run(), status: 'Running' });
+      opened = {};
+      await reviews.refresh({ ...run(), id: 'r2' });
+      expect(calls).toEqual([]);
+      now.mockRestore();
+    });
+
+    it('does not keep an answer about commits that only GitHub had', async () => {
+      found = { ...found, headSHA: 'theirs', ahead: true };
+      await reviews.readPulls(run(), 0);
+      expect(shown()).toMatchObject({ headSHA: 'theirs', ahead: true });
+      // A moment later the person has pulled them in a terminal and gone on.
+      repos['api'].head = 'ccc';
+      found = { ...found, ahead: undefined };
+      await reviews.refresh(run());
+      expect(reviews.repos(run())[0].head).toBe('ccc');
+      expect(shown()?.ahead).toBeUndefined();
+    });
+  });
+
   it('reads the pull requests of a run once for each revision, and again when time passed', async () => {
     await reviews.readPulls(run());
     expect(calls).toEqual([]);
