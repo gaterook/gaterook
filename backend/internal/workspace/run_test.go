@@ -16,6 +16,7 @@ import (
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/git"
 	"github.com/gaterook/gaterook/backend/internal/git/gittest"
+	"github.com/gaterook/gaterook/backend/internal/grai"
 	"github.com/gaterook/gaterook/backend/internal/programs"
 	"github.com/gaterook/gaterook/backend/internal/store"
 	"github.com/gaterook/gaterook/backend/internal/trackers"
@@ -1010,7 +1011,7 @@ func TestPickedModelWaitsForTheNextTurn(t *testing.T) {
 		if r := stored(); r.Model != "two" || r.Effort != "high" || !r.Ultra || r.Status != "Running" || r.Usage != nil {
 			t.Error("the context of another model", r.summary)
 		}
-		if _, err := s.queue(command{ID: "run", Revision: stored().Revision, Text: "Next", Queue: true}); err != nil {
+		if _, err := s.queue(t.Context(), command{ID: "run", Revision: stored().Revision, Text: "Next", Queue: true}); err != nil {
 			t.Error(err)
 		}
 		return nil
@@ -1046,17 +1047,17 @@ func TestQueueDispatchAndInterruption(t *testing.T) {
 		t.Helper()
 		p.ID = "run"
 		p.Revision = revision
-		result, err := s.queue(p)
+		result, err := s.queue(t.Context(), p)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.queue(p); !errors.Is(err, stale) {
+		if _, err := s.queue(t.Context(), p); !errors.Is(err, stale) {
 			t.Fatal("replayed command", err)
 		}
 		revision++
 		return result.(summary)
 	}
-	if _, err := s.queue(command{ID: "run", Revision: 1, Text: "stale", Queue: true}); !errors.Is(err, stale) {
+	if _, err := s.queue(t.Context(), command{ID: "run", Revision: 1, Text: "stale", Queue: true}); !errors.Is(err, stale) {
 		t.Fatal("unowned draft", err)
 	}
 	first := submit(command{Queue: true, Text: "one", DraftID: "run", DraftRevision: 2}).Queued[0]
@@ -1066,9 +1067,6 @@ func TestQueueDispatchAndInterruption(t *testing.T) {
 	removed := submit(command{Queue: true, Text: "remove me"}).Queued[2]
 	submit(command{Action: "cancel", QueuedID: removed.ID})
 	turn.finishing = true
-	if _, err := s.queue(command{ID: "run", Revision: revision, Text: "late", Queue: true}); err == nil {
-		t.Fatal("late queue admission")
-	}
 	if next, prompt := s.advance(t.Context(), "run", turn); next == nil || prompt != "edited" || next.Session != "opaque" || turn.finishing {
 		t.Fatal("dispatch", next, prompt)
 	}
@@ -1089,6 +1087,234 @@ func TestQueueDispatchAndInterruption(t *testing.T) {
 	st, _, err = s.read()
 	if err != nil || st.Runs[0].Status != "Interrupted" || len(st.Runs[0].Queued) != 1 {
 		t.Fatal("interrupted queue lost", err)
+	}
+}
+
+// write is what a page sends that read the run at this revision and saw an agent at work.
+func (d *desk) write(revision int64, text string, begin func(context.Context, agents.Request, func(agents.Event)) error) error {
+	_, err := d.s.direct(d.Context(), "run.send", encodeRun(d.T, command{ID: "run", Revision: revision, Text: text, Queue: true}), oneModel("codex account"), begin)
+	return err
+}
+
+// The page learns a moment late that the agent has finished. What the developer sends
+// until then was written for the turn, and starts the next one.
+func TestAMessageForATurnThatIsOver(t *testing.T) {
+	for name, end := range map[string]func(*desk, *grai.Client){
+		"finished": func(d *desk, _ *grai.Client) { d.finish() },
+		"failed":   func(d *desk, _ *grai.Client) { d.finishWith(errors.New("lost the app")) },
+		"stopped": func(d *desk, _ *grai.Client) {
+			if err := d.do("run.stop", command{}); err != nil {
+				d.Fatal(err)
+			}
+		},
+		"declined": func(d *desk, client *grai.Client) {
+			client.Held(asking("ap_one", "orders-dev", 5*time.Minute))
+			d.graiSays("ap_one", grai.Rejected)
+		},
+		"expired": func(d *desk, client *grai.Client) {
+			client.Held(asking("ap_one", "orders-dev", 5*time.Minute))
+			d.graiSays("ap_one", grai.Expired)
+			d.finish()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			atDesk(t, func(d *desk) {
+				d.send("Cancel the order", false)
+				_, client := d.turn()
+				seen := storedRun(d.T, d.s).Revision
+				end(d, client)
+				if r := storedRun(d.T, d.s); d.s.turns["run"] != nil || r.Status == "Running" || r.Revision == seen {
+					d.Fatal("the turn goes on", r.summary)
+				}
+				if err := d.write(seen, "And then the refund", d.play); err != nil {
+					d.Fatal(err)
+				}
+				if prompt, _ := d.turn(); !strings.HasPrefix(prompt, "And then the refund") {
+					d.Error(prompt)
+				}
+				if p := d.expect("Running", "And then the refund"); len(storedRun(d.T, d.s).Queued) != 0 || len(p.Questions) != 0 {
+					d.Errorf("%+v", p)
+				}
+				// It goes out once, and a command from before it is out of date.
+				if err := d.write(seen, "And then the refund", d.play); !errors.Is(err, stale) {
+					d.Error("sent twice", err)
+				}
+				d.finish()
+				d.quiet()
+			})
+		})
+	}
+}
+
+// An app needs a moment to end. Until then nobody can say whether the turn goes on.
+func TestAMessageWaitsForTheEndOfATurn(t *testing.T) {
+	// slowly is a turn whose app takes this long to end after a stop.
+	slowly := func(d *desk, took time.Duration) (seen int64) {
+		_, err := d.s.direct(d.Context(), "run.send", encodeRun(d.T, command{ID: "run", Revision: 1, Text: "Cancel the order"}), oneModel("codex account"),
+			func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
+				err := d.play(ctx, req, emit)
+				time.Sleep(took)
+				return err
+			})
+		if err != nil {
+			d.Fatal(err)
+		}
+		d.turn()
+		seen = storedRun(d.T, d.s).Revision
+		if err := d.do("run.stop", command{}); err != nil {
+			d.Fatal(err)
+		}
+		return seen
+	}
+	atDesk(t, func(d *desk) {
+		seen := slowly(d, 3*time.Second)
+		sent := make(chan error, 1)
+		go func() { sent <- d.write(seen, "Use the test order", d.play) }()
+		time.Sleep(2 * time.Second)
+		d.quiet()
+		if p := d.expect("Running", "Cancel the order"); len(sent) != 0 || len(p.Messages) != 1 {
+			d.Error("did not wait", p.Messages)
+		}
+		time.Sleep(2 * time.Second)
+		if prompt, _ := d.turn(); prompt != "Use the test order" {
+			d.Error(prompt)
+		}
+		if err := <-sent; err != nil {
+			d.Error(err)
+		}
+		d.expect("Running", "Use the test order")
+		d.finish()
+	})
+	atDesk(t, func(d *desk) {
+		// A stop counts for the message as well when it comes after it.
+		d.send("Cancel the order", false)
+		d.turn()
+		seen := storedRun(d.T, d.s).Revision
+		d.s.mu.Lock()
+		d.s.turns["run"].finishing = true
+		d.s.mu.Unlock()
+		sent := make(chan error, 1)
+		go func() { sent <- d.write(seen, "Use the test order", d.play) }()
+		time.Sleep(time.Second)
+		if err := d.do("run.stop", command{}); err != nil {
+			d.Fatal(err)
+		}
+		if err := <-sent; !errors.Is(err, stale) {
+			d.Error(err)
+		}
+		d.quiet()
+		if r := storedRun(d.T, d.s); r.Status != "Stopped" || len(r.Queued) != 0 || len(r.Messages) != 1 {
+			d.Errorf("%+v", r.summary)
+		}
+	})
+	atDesk(t, func(d *desk) {
+		// It does not wait forever, and is not sent later either.
+		seen := slowly(d, time.Hour)
+		if err := d.write(seen, "Use the test order", d.play); !errors.Is(err, busy) {
+			d.Error(err)
+		}
+		time.Sleep(2 * time.Hour)
+		d.quiet()
+		if r := storedRun(d.T, d.s); r.Status != "Stopped" || len(r.Queued) != 0 || len(r.Messages) != 1 {
+			d.Errorf("%+v", r.summary)
+		}
+	})
+	atDesk(t, func(d *desk) {
+		// GRAI still holds a request of the turn, so it goes on and takes the message.
+		d.send("Cancel the order", false)
+		d.turn()
+		job := d.s.turns["run"]
+		finishing := func(v bool) {
+			d.s.mu.Lock()
+			defer d.s.mu.Unlock()
+			job.finishing = v
+		}
+		finishing(true)
+		sent := make(chan error, 1)
+		go func() { sent <- d.write(storedRun(d.T, d.s).Revision, "Use the test order", d.play) }()
+		time.Sleep(time.Second)
+		if len(sent) != 0 {
+			d.Fatal("did not wait", <-sent)
+		}
+		finishing(false)
+		if err := <-sent; err != nil {
+			d.Fatal(err)
+		}
+		if r := storedRun(d.T, d.s); len(r.Queued) != 1 || len(r.Messages) != 1 {
+			d.Errorf("%+v", r.summary)
+		}
+		d.finish()
+		if prompt, _ := d.turn(); prompt != "Use the test order" {
+			d.Error(prompt)
+		}
+		d.finish()
+	})
+}
+
+// The page learns a moment late that the agent asks something. The message is no answer.
+func TestAMessageWaitsBesideAQuestion(t *testing.T) {
+	atDesk(t, func(d *desk) {
+		d.send("Cancel the order", false)
+		req := d.begun()
+		seen := storedRun(d.T, d.s).Revision
+		answers := make(chan map[string]string, 1)
+		go func() {
+			reply, _ := req.Ask(d.Context(), []agents.Question{{ID: "q", Title: "Which shop?", Options: []string{"A", "B"}}})
+			answers <- reply
+		}()
+		q := d.expect("Needs you", "").Questions[0]
+		if err := d.write(seen, "A", d.play); err != nil {
+			d.Fatal(err)
+		}
+		if p := d.expect("Needs you", "Cancel the order"); len(answers) != 0 || len(p.Questions) != 1 || len(storedRun(d.T, d.s).Queued) != 1 {
+			d.Fatalf("%+v", p)
+		}
+		if err := d.do("run.answer", command{Answers: map[string]string{q.ID: "B"}}); err != nil {
+			d.Fatal(err)
+		}
+		if reply := <-answers; reply["q"] != "B" {
+			d.Error(reply)
+		}
+		d.finish()
+		if prompt, _ := d.turn(); prompt != "A" {
+			d.Error(prompt)
+		}
+		d.finish()
+	})
+}
+
+// A late message is as little a way around a check as any other one.
+func TestALateMessageIsStillRefused(t *testing.T) {
+	for name, c := range map[string]struct {
+		meanwhile func(*desk)
+		want      error
+	}{
+		"new settings": {func(d *desk) {
+			change(d.T, d.s, func(st *state) { r := st.find("run"); r.Revision++; r.Since = r.Revision })
+		}, stale},
+		"another draft": {func(d *desk) {
+			change(d.T, d.s, func(st *state) { st.Drafts["run"] = draft{Text: "a note", Revision: 3} })
+		}, stale},
+		"a publication":   {func(d *desk) { d.s.publishing = map[string]bool{"run": true} }, stale},
+		"no app":          {func(d *desk) { change(d.T, d.s, func(st *state) { st.Connected["codex"] = false }) }, denied},
+		"another account": {func(d *desk) { change(d.T, d.s, func(st *state) { st.Bindings["codex"] = "other account" }) }, denied},
+	} {
+		t.Run(name, func(t *testing.T) {
+			atDesk(t, func(d *desk) {
+				d.send("Cancel the order", false)
+				d.turn()
+				seen := storedRun(d.T, d.s).Revision
+				d.finish()
+				c.meanwhile(d)
+				if err := d.write(seen, "And then the refund", d.play); !errors.Is(err, c.want) {
+					d.Error(err)
+				}
+				d.quiet()
+				if r := storedRun(d.T, d.s); len(r.Queued) != 0 || len(r.Messages) != 1 || r.Status == "Running" {
+					d.Errorf("%+v", r.summary)
+				}
+			})
+		})
 	}
 }
 

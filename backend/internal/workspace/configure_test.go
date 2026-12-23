@@ -189,7 +189,7 @@ func TestPickedAppTakesTheNextMessage(t *testing.T) {
 		}
 		emit(agents.Event{Kind: "step", Step: &agents.Step{Kind: "changed", Name: "total.go"}})
 		emit(agents.Event{Kind: "message", Text: "Still mine: a < b && c."})
-		if _, err := s.queue(command{ID: "run", Revision: storedRun(t, s).Revision, Text: "Now test it", Queue: true}); err != nil {
+		if _, err := s.queue(t.Context(), command{ID: "run", Revision: storedRun(t, s).Revision, Text: "Now test it", Queue: true}); err != nil {
 			t.Error(err)
 		}
 		return nil
