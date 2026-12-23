@@ -255,7 +255,7 @@ func (s *Service) mode(id string, t *turn) string {
 }
 
 // private lists the folders with keys, accounts, approvals and other runs. They
-// stay closed to the commands of an agent.
+// stay closed to the commands and the file tools of an agent.
 func (s *Service) private() []string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -264,6 +264,11 @@ func (s *Service) private() []string {
 	dirs := []string{filepath.Join(home, ".gaterook"), filepath.Join(home, ".grai"), s.Root}
 	if s.Legacy != "" {
 		dirs = append(dirs, s.Legacy)
+		// A source checkout keeps the profiles of its development builds side by
+		// side. The earlier ones have keys as well.
+		if all := filepath.Dir(s.Legacy); filepath.Base(all) == ".dev" {
+			dirs = append(dirs, all)
+		}
 	}
 	return dirs
 }

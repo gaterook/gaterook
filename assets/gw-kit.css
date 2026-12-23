@@ -12315,13 +12315,6 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
   text-overflow: ellipsis;
   min-width: 0;
 }
-.gw-shell.gw-studio .studio-project-hint {
-  padding-inline: var(--gw-space-2);
-  overflow-wrap: anywhere;
-}
-.gw-shell.gw-studio .studio-scope:has(+ .studio-project-hint) [aria-controls=pick-repo] {
-  color: var(--gw-color-brand-fg);
-}
 @container studio (width < 46rem) {
   .gw-shell.gw-studio .studio-project-map {
     grid-template-columns: minmax(0, 1fr);

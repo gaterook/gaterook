@@ -31,7 +31,7 @@ func openRoots(req Request) (roots, error) {
 	var result roots
 	for _, name := range req.Directories {
 		real, err := filepath.EvalSymlinks(name)
-		if err != nil || real != name || !filepath.IsAbs(name) || filepath.Dir(name) == name || strings.HasPrefix(req.Profile, name+string(filepath.Separator)) || strings.HasPrefix(name, req.Profile+string(filepath.Separator)) || name == req.Profile {
+		if err != nil || real != name || !filepath.IsAbs(name) || filepath.Dir(name) == name || inside(req.Profile, name) && !req.closes(name) || inside(name, req.Profile) || name == req.Profile {
 			result.close()
 			return nil, invalid
 		}
@@ -43,6 +43,40 @@ func openRoots(req Request) (roots, error) {
 		result = append(result, dir)
 	}
 	return result, nil
+}
+
+// inside compares the paths alone.
+func inside(path, dir string) bool {
+	return strings.HasPrefix(path, dir+string(filepath.Separator))
+}
+
+// closes tells whether the profile lies in private data that the file tools keep
+// closed in this folder. The checkout of GateRook itself has the data of its
+// development build, for example.
+func (r Request) closes(name string) bool {
+	return slices.ContainsFunc(r.Private, func(dir string) bool {
+		return inside(dir, name) && (r.Profile == dir || inside(r.Profile, dir))
+	})
+}
+
+// closedFolders are the folders that no file tool enters, wherever they lie. They
+// are compared as folders, because one can have paths that look different.
+type closedFolders []os.FileInfo
+
+func (r Request) closed() (closedFolders, error) {
+	var list closedFolders
+	for _, dir := range r.Private {
+		if st, err := os.Stat(dir); err == nil {
+			list = append(list, st)
+		} else if !os.IsNotExist(err) {
+			return nil, refused
+		}
+	}
+	return list, nil
+}
+
+func (c closedFolders) has(st os.FileInfo) bool {
+	return slices.ContainsFunc(c, func(dir os.FileInfo) bool { return os.SameFile(dir, st) })
 }
 
 var refused = errors.New("File access denied. Check the selected root, file type, revision or permission.")
@@ -60,7 +94,7 @@ func allowedPart(part string) bool {
 	return !slices.Contains([]string{".ssh", ".aws", ".kube", ".grai", ".gaterook", ".codex", ".claude", ".npmrc", ".netrc", "auth.json", "credentials", "id_rsa", "id_ed25519"}, lower)
 }
 
-func subfolder(root *os.Root, name string) (*os.Root, error) {
+func subfolder(root *os.Root, name string, closed closedFolders) (*os.Root, error) {
 	if name == "." {
 		return root.OpenRoot(".")
 	}
@@ -73,7 +107,7 @@ func subfolder(root *os.Root, name string) (*os.Root, error) {
 	}
 	for _, part := range strings.Split(name, string(filepath.Separator)) {
 		st, err := d.Lstat(part)
-		if !allowedPart(part) || err != nil || !st.IsDir() {
+		if !allowedPart(part) || err != nil || !st.IsDir() || closed.has(st) {
 			d.Close()
 			return nil, refused
 		}
@@ -83,6 +117,11 @@ func subfolder(root *os.Root, name string) (*os.Root, error) {
 			return nil, refused
 		}
 		d = n
+		// A link can have taken the place of the folder in the meantime.
+		if now, err := d.Stat("."); err != nil || !os.SameFile(st, now) {
+			d.Close()
+			return nil, refused
+		}
 	}
 	return d, nil
 }
@@ -153,7 +192,11 @@ func (p fileCall) apply(ctx context.Context, req Request, tool string, root *os.
 	if tool == "workspace_list" {
 		parent = p.Path
 	}
-	d, err := subfolder(root, filepath.Clean(parent))
+	closed, err := req.closed()
+	if err != nil {
+		return "", err
+	}
+	d, err := subfolder(root, filepath.Clean(parent), closed)
 	if err != nil {
 		return "", err
 	}
@@ -174,6 +217,9 @@ func (p fileCall) apply(ctx context.Context, req Request, tool string, root *os.
 				continue
 			}
 			if entry.IsDir() {
+				if st, err := d.Lstat(entry.Name()); err != nil || closed.has(st) {
+					continue
+				}
 				names = append(names, entry.Name()+"/")
 			} else if entry.Type().IsRegular() {
 				names = append(names, entry.Name())
