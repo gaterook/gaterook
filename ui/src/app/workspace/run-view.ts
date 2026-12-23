@@ -297,6 +297,8 @@ export interface Entry {
   readonly text: string;
   readonly time?: string;
   readonly files: readonly string[];
+  /** The pictures that the person sent. They are not among the files. */
+  readonly pictures?: readonly { readonly id: string; readonly name: string }[];
   /** The agent's name goes above its first message in a row. */
   readonly heading: boolean;
   /** What the agent was given with the task. */
@@ -374,7 +376,12 @@ export function conversation(messages: readonly Message[], agent: string): Entry
         const { key, title } = splitTitle(name);
         brief = { key: key || 'Task', title, text: rest.join('\n').trim() };
       }
-      if (!joined && (text || files.length)) say({ by: 'you', agent: '', text, time, files });
+      if (!joined && (text || files.length)) {
+        const pictures = files.map((name, i) => ({ name, id: m.pictures?.[i] ?? '' }));
+        const others = files.filter((_, i) => !pictures[i].id);
+        const shown = pictures.filter(({ id }) => id);
+        say({ by: 'you', agent: '', text, time, files: others, pictures: shown });
+      }
     } else if (m.role === 'Status')
       say({
         by: m.note ? 'note' : 'failure',

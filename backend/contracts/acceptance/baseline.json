@@ -64,7 +64,7 @@
     }
   },
   "contracts": {
-    "acceptance/decisions.csv": "e0a219c5a67c93b21f9810f488da5d2f1133ff9c7cc60612971b4569e070366c",
+    "acceptance/decisions.csv": "fe89d8cb34e77f524661515825205453791317fc6b2aa9511e34f623c5c0ec5c",
     "acceptance/design-cases.csv": "b0140640b2cbd80520a1468eebc0bd9e29735a64db4fc88fec31cf5041383079",
     "acceptance/scope.csv": "8cc7ace6092aa0332d3b3d53c6023ecb9d8c8513f4b3fdb92e3f8826c2b04d21",
     "acceptance/studio-v3.csv": "6c378047f25112d17157e830b5185d03e56250f849ee799a70f70dc1e2edff34",
@@ -91,7 +91,7 @@
     "assets/gaterook/gaterook-icon-macos.png": "c9bc31661362327440ece98966e7739eafe4076c4e9a6220b65c3d7971a15c87",
     "assets/gaterook/gaterook-icon.png": "40e89703257152fa850cfbb67cb6df8d82963979fab5658647b4e0ff316eabb8",
     "assets/gaterook/gaterook-mark-mono.png": "4b7d63b18c60d1586347f0d291ed45f10c4267be6876f76bec9260b24ec29a0f",
-    "assets/gw-kit.css": "b7fe0e6951579e53b4e9e8a77c2caa6111d8ff0224410dd3370ffd517249e1a6",
+    "assets/gw-kit.css": "0dfc43fe53fed3d61000e8675d3c653db986f0bb4d19d875ec7c5e5cc9ef4165",
     "assets/integrations/LICENSE-Octicons.md": "da259c8bd0de62713ccdcf88910aebca810644f98c2c912bad814fc79ea778df",
     "assets/integrations/SOURCES.md": "7f5089584da8dd2b2954c8cb2dc40ce163bae62e4a6ae257c485d03cee915333",
     "assets/integrations/algolia.svg": "92490f716cf1752c0a909cd90412551f4537fbab2f2883be76a22d1a8ec49866",

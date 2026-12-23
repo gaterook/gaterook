@@ -1185,7 +1185,7 @@
   @if (run; as r) {
     @if (thread; as t) {
       @defer (on immediate) {
-        <gw-transcript [thread]="t" (ready)="toEnd()" />
+        <gw-transcript [thread]="t" (ready)="toEnd()" (grown)="follow()" />
       } @placeholder {
         <ng-container *ngTemplateOutlet="reading" />
       } @error {
@@ -1547,18 +1547,34 @@
       @if (files.length) {
         <ul class="gw-tag-list gw-composer__added" aria-label="Context">
           @for (f of files; track f.id) {
-            <li class="gw-tag"
-              ><svg [lucideIcon]="fileIcon(f.name)" class="gw-icon gw-icon--sm"></svg
-              ><bdi class="gw-tag__label" [title]="f.name">{{ f.name }}</bdi
-              ><button
-                type="button"
-                class="gw-tag__remove"
-                [attr.aria-label]="'Remove ' + f.name"
-                (click)="files.splice($index, 1)"
-                ><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button
-            ></li>
+            @let picture = f.picture ? pictures.of(f.id) : undefined;
+            @if (picture && picture.src() !== null) {
+              <li
+                ><gw-picture [name]="f.name" [file]="picture" (view)="viewPicture(f)"
+                  ><button
+                    type="button"
+                    class="gw-picture__remove"
+                    [attr.aria-label]="'Remove ' + f.name"
+                    (click)="files.splice($index, 1)"
+                    ><svg lucideIcon="x" class="gw-icon"></svg></button></gw-picture
+              ></li>
+            } @else {
+              <li class="gw-tag"
+                ><svg [lucideIcon]="fileIcon(f.name)" class="gw-icon gw-icon--sm"></svg
+                ><bdi class="gw-tag__label" [title]="f.name">{{ f.name }}</bdi
+                ><button
+                  type="button"
+                  class="gw-tag__remove"
+                  [attr.aria-label]="'Remove ' + f.name"
+                  (click)="files.splice($index, 1)"
+                  ><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button
+              ></li>
+            }
           }
         </ul>
+        @if (viewing; as v) {
+          <gw-picture-viewer [pictures]="v.pictures" [start]="v.start" (closed)="viewing = undefined" />
+        }
       }
       <label class="gw-sr-only" for="prompt">{{
         starting ? 'Optional instructions for ' + (issue?.key || 'this task') : 'Your message'
@@ -1586,8 +1602,11 @@
             title="Add context"
             [disabled]="busy"
             (click)="attaching = true"
-            ><svg lucideIcon="plus" class="gw-icon"></svg
-          ></button>
+            >@if (slowPaste === draftID) {
+              <span class="gw-spinner" role="status" aria-label="Reading the pasted files"></span>
+            } @else {
+              <svg lucideIcon="plus" class="gw-icon"></svg>
+            }</button>
           <span class="gw-divider gw-divider--vertical"></span>
           @let connected = available;
           @let unlinked = detected;

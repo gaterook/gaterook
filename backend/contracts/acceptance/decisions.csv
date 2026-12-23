@@ -18,5 +18,5 @@ P16,AI app installation and extra profiles,Undecided,,,"The v3 apps keep Scan, L
 P17,History tools and extra settings,Undecided,,,"Keep durable conversations, draft recovery, v3 settings, theme and the bell. Historical backups remain permanently outside scope."
 P18,Former gateway administration screens,Undecided,,,"The old firewall map, connector editor, secrets manager, teams, tunnels, notifications and generic administration API leave GateRook. GRAI owns services and future sharing."
 P19,Additional Git controls,Approved,262-275 422-435 544-556,W07 W10 W11,"Recheck repository, authorization, actual heads and uncommitted work. Require distinct confirmation before destructive operations. Never infer an agent grant."
-P20,Extended context and attachments,Undecided,,,"Keep v3 file attachments, ticket context, Jira screenshots and run repository controls."
+P20,Extended context and attachments,Undecided,,,"Keep v3 file attachments, ticket context, Jira screenshots and run repository controls. Files and pictures pasted into a message and pictures in a conversation are approved. The rest stays undecided."
 P21,External openers,Undecided,,,"Keep verified provider sign-in, supported rich-text links and GitHub PR navigation. No general-purpose launcher."

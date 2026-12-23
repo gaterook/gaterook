@@ -1,4 +1,7 @@
 <ng-container *ngTemplateOutlet="blocks; context: { $implicit: tokens(), depth: 0 }" />
+@if (viewing(); as v) {
+  <gw-picture-viewer [pictures]="v.pictures" [start]="v.start" (closed)="viewing.set(undefined)" />
+}
 <ng-template #blocks let-items let-depth="depth">
   @for (t of items; track $index) {
     @let inner = { $implicit: t.tokens ?? [], depth: depth + 1 };
@@ -74,6 +77,9 @@
             </table>
           </div>
         }
+        @case ('pictures') {
+          <p class="studio-copy"><ng-container *ngTemplateOutlet="row; context: { $implicit: t }" /></p>
+        }
         @case ('hr') {
           <hr class="gw-divider" />
         }
@@ -124,6 +130,9 @@
         @case ('link') {
           <span [title]="t.href"><ng-container *ngTemplateOutlet="inline; context: inner" /></span>
         }
+        @case ('pictures') {
+          <ng-container *ngTemplateOutlet="row; context: { $implicit: t }" />
+        }
         @case ('image') {
           <span class="gw-fg-muted" [title]="t.href || ''"
             >Picture{{ t.text ? ': ' + t.text : '' }}</span
@@ -147,6 +156,29 @@
         }
       }
     }
+  }
+</ng-template>
+<ng-template #row let-t>
+  @if (t.pictures.length === 1) {
+    @let p = t.pictures[0];
+    <gw-picture
+      inline
+      [name]="p.name"
+      [file]="p.file"
+      (view)="viewing.set({ pictures: t.pictures, start: 0 })"
+      (grown)="grown.emit()"
+      ><span class="gw-fg-muted" [title]="p.path">{{ p.words }}</span></gw-picture
+    >
+  } @else {
+    <span class="gw-picture-list">
+      @for (p of t.pictures; track $index) {
+        <gw-picture
+          [name]="p.name"
+          [file]="p.file"
+          (view)="viewing.set({ pictures: t.pictures, start: $index })"
+        />
+      }
+    </span>
   }
 </ng-template>
 <ng-template #box let-t>

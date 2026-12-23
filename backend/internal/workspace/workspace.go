@@ -486,6 +486,12 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.review(ctx, m, b)
 	case "context.pick":
 		return s.pick(b)
+	case "context.picture":
+		return s.showPicture(b)
+	case "run.picture":
+		return s.runPicture(b)
+	case "private.context.paste":
+		return s.paste(b)
 	case "issue.draft":
 		return s.draftIssue(ctx, b, agents.Run)
 	case "issue.draft.cancel":

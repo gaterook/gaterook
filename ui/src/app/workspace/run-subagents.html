@@ -114,7 +114,7 @@
         }
         @if (a.answer) {
           @defer (on immediate) {
-            <gw-message-text [text]="a.answer" />
+            <gw-message-text [text]="a.answer" [run]="run().id" />
           } @placeholder {
             <p class="studio-copy">{{ a.answer }}</p>
           }

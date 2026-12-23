@@ -31,6 +31,7 @@ import { Tasks, Ticket, TicketSettings, TicketsStore, systemName, type Issue } f
 import { AccessBanner, WebPeek, WorkspaceBrowser, BrowserSettings } from './browser/browser';
 import { FolderSettings, FolderTrustDialog } from './folder-trust';
 import { AddContext } from './add-context';
+import { MOST_FILES, TOO_MANY, takeFiles } from './attachments';
 import { fileIcon } from './file-view';
 import { codeOf, request } from './client';
 import { folderIcon } from './folders';
@@ -70,6 +71,7 @@ import { RunUsage } from './usage/run-usage';
 import { UsageDialog } from './usage/usage-dialog';
 import { UsagePage } from './usage/usage-page';
 import { Chats } from './work/chats';
+import { Pictures, PictureTile, PictureViewer, type Viewing } from './pictures';
 import { ProjectForm } from './work/project-form';
 import { ProjectPage } from './work/project-page';
 import { RecentWork } from './work/recent-work';
@@ -192,6 +194,8 @@ interface Setup {
     GwToasts,
     GraiConsole,
     ApprovalRequestCard,
+    PictureTile,
+    PictureViewer,
     Loading,
     ProjectForm,
     ProjectPage,
@@ -252,6 +256,7 @@ export class Workspace {
   readonly finished = finished;
   readonly plural = plural;
   readonly fileIcon = fileIcon;
+  readonly pictures = inject(Pictures);
   readonly encode = encodeURIComponent;
   readonly reviews = inject(RunReviews);
   private readonly toasts = inject(Toasts);
@@ -2362,6 +2367,11 @@ export class Workspace {
     });
   }
   paste(e: ClipboardEvent) {
+    // The desktop has kept the copied files out of the text.
+    if (e.defaultPrevented) {
+      if (!this.busy) this.pasteFiles();
+      return;
+    }
     if (this.run || this.draftID !== 'launch') return;
     const value = e.clipboardData?.getData('text/plain').trim() ?? '';
     const matches = this.tickets
@@ -2371,6 +2381,48 @@ export class Workspace {
       e.preventDefault();
       this.selectIssue(matches[0]);
     }
+  }
+  /** The pasted files that are on their way into a message, and whether they got there. */
+  private readonly pasting = new Map<string, Promise<boolean>>();
+  /** The draft whose pasted files take a while. */
+  slowPaste = '';
+  /** The desktop hands the files over only while it is still the same event. */
+  private pasteFiles() {
+    const { draftID: id, files } = this;
+    const added = this.addPasted(id, files, takeFiles('context.paste', files));
+    this.pasting.set(id, added);
+    void added.then(() => {
+      if (this.pasting.get(id) === added) this.pasting.delete(id);
+    });
+  }
+  private async addPasted(id: string, files: Attachment[], taken: ReturnType<typeof takeFiles>) {
+    const sent = files.map((file) => file.id);
+    const timer = window.setTimeout(() => {
+      this.slowPaste = id;
+      this.change.markForCheck();
+    }, 300);
+    const before = (await this.pasting.get(id)) ?? true;
+    const answer = await taken;
+    window.clearTimeout(timer);
+    if (this.slowPaste === id) this.slowPaste = '';
+    // The person can have changed the list in the meantime.
+    const known = files.map((file) => answer.files.find((f) => f.id === file.id) ?? file);
+    const fresh = answer.files.filter((file) => !sent.includes(file.id));
+    const full = known.length + fresh.length > MOST_FILES;
+    const error = full ? TOO_MANY : answer.error;
+    if (!full) files.splice(0, files.length, ...known, ...fresh);
+    if (this.draftID === id) this.error = error;
+    this.change.markForCheck();
+    return before && !error;
+  }
+  /** A picture of the message in full size. */
+  viewing?: Viewing;
+  viewPicture(file: Attachment) {
+    const shown = this.files.filter((f) => f.picture);
+    this.viewing = {
+      pictures: shown.map((f) => ({ name: f.name, file: this.pictures.of(f.id) })),
+      start: shown.indexOf(file),
+    };
   }
   /** Whether there are tasks to start with. Until the ticket systems are known, the page counts on one. */
   get canTrack() {
@@ -2401,9 +2453,19 @@ export class Workspace {
     if (stops) this.stop();
     else void this.send();
   }
+  private held = false;
   /** `from` is the page where the person sent the message. A run that starts from it opens only there. */
   async send(from = this.path) {
-    if (this.busy) return;
+    if (this.busy || this.held) return;
+    const pasted = this.pasting.get(this.draftID);
+    if (pasted) {
+      // The message goes with the files that were pasted right before.
+      const id = this.draftID;
+      this.held = true;
+      const added = await pasted;
+      this.held = false;
+      if (!added || id !== this.draftID || this.busy) return;
+    }
     const d = this.draft;
     const id = this.draftID;
     const r = this.run;

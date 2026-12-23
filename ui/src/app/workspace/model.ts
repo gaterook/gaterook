@@ -301,6 +301,8 @@ export interface Message {
   context?: string;
   /** Names of the attached files. */
   files?: string[];
+  /** The id of each of them that is a picture, and an empty text for the others. */
+  pictures?: string[];
   /** What the agent did before it wrote the text. */
   steps?: Step[];
   /** A line of GateRook itself that reports no failure. */
@@ -373,6 +375,8 @@ export interface Attachment {
   id: string;
   name: string;
   size: number;
+  /** The page can show it as a picture. */
+  picture?: boolean;
 }
 export const navigation = [
   ['new', 'New chat', 'square-pen'],
