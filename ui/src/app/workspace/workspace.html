@@ -1462,11 +1462,6 @@
           <span>Switch back to the original account, or choose an agent to continue this conversation.</span>
           <a href="#settings/apps" class="gw-btn gw-btn--sm">Manage AI apps</a>
         </div>
-      } @else if (!app && provider) {
-        <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status">
-          <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
-          Checking your {{ provider.name }} account before sending…
-        </div>
       } @else if (disconnected; as lost) {
         <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status">
           <gw-agent-mark [agent]="lost.id" />
@@ -1478,10 +1473,10 @@
             <a href="#settings/apps" class="gw-btn gw-btn--sm">Manage AI apps</a>
           }
         </div>
-      } @else if (!app) {
+      } @else if (!app && !scanning) {
         <div id="app-needed" class="gw-text-small gw-fg-secondary" role="status"
           ><gw-agent-mark [agent]="missing || 'claude-desktop'"
-          /><span>{{ scanning ? 'Looking for apps…' : scanFailed ? 'Some apps could not be checked.' :
+          /><span>{{ scanFailed ? 'Some apps could not be checked.' :
             missing ? agentName(missing) + ' was not found' :
             found ? 'Connect a coding app to send your draft.' : 'No AI apps found' }}</span
           ><a href="#settings/apps" class="gw-btn gw-btn--sm">Find AI apps</a></div
@@ -1593,16 +1588,19 @@
             <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" aria-haspopup="menu"
               [gwMenuTrigger]="agentMenu" [disabled]="!!run && busy && !configuring"
               [attr.aria-label]="'Agent and account: ' + (provider ? accountLabel(provider) : answering || 'Choose an app')"
-              [title]="provider ? accountLabel(provider) : answering || 'Choose app'">
+              [title]="appCheck || (provider ? accountLabel(provider) : answering || 'Choose app')">
               @if (answering) {
                 <gw-agent-mark [agent]="provider?.id ?? draft.agent" />
                 {{ answering }}
-              } @else if (scanning) {
-                <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> Choose app
               } @else {
                 <svg lucideIcon="bot" class="gw-icon gw-icon--sm"></svg> Choose app
               }
-              <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
+              <!-- The spinner is as large as the chevron, so the message box keeps its size. -->
+              @if (appCheck) {
+                <span class="gw-spinner gw-spinner--sm gw-fg-muted" aria-hidden="true"></span>
+              } @else {
+                <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
+              }
             </button>
             <div id="studio-agent" class="gw-menu gw-menu--wide" role="menu"
               aria-label="Agent and account" gwMenu #agentMenu="gwMenu" hidden>
@@ -1735,8 +1733,8 @@
               [disabled]="!app || occupied || (queues && files.length > 0)"
               [attr.aria-busy]="busy && !occupied ? 'true' : null"
               [attr.aria-label]="sendLabel"
-              [title]="sendLabel + ' (Enter)'"
-              [attr.aria-describedby]="app ? null : 'app-needed'"
+              [title]="appCheck || sendLabel + ' (Enter)'"
+              [attr.aria-describedby]="app ? null : appCheck ? 'app-check' : 'app-needed'"
               (click)="send()"
               >@if (sending) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}{{
                 starting ? sendLabel : ''
@@ -1773,6 +1771,7 @@
       }
     </div>
     <p class="gw-sr-only" role="status">{{ sending ? (starting ? 'Starting the agent' : 'Sending your message') : '' }}</p>
+    <p class="gw-sr-only" id="app-check" role="status">{{ appCheck }}</p>
     <div class="gw-toolbar studio-scope">
       @if (run; as r) {
         <div class="gw-toolbar__start gw-fg-muted gw-text-caption">

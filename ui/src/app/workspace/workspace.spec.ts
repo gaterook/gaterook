@@ -483,6 +483,28 @@ describe('Workspace', () => {
     expect(menu.querySelector('.gw-spinner')).toBeNull();
     expect(send).not.toHaveBeenCalled();
   });
+  it('puts nothing above the message while it looks for apps, and says what is missing afterwards', async () => {
+    snapshot.connected = {};
+    const { fixture, root, host, pending } = await startDiscovery();
+    const trigger = host.querySelector<HTMLElement>('[aria-controls="studio-agent"]')!;
+    const box = host.querySelector('.gw-composer__box')!;
+    const status = host.querySelector('#app-check')!;
+    expect(box.firstElementChild?.matches('label[for="prompt"]')).toBe(true);
+    expect(box.querySelectorAll('.gw-btn .gw-spinner')).toHaveLength(1);
+    // The spinner stands in for the chevron.
+    expect(trigger.lastElementChild?.matches('.gw-spinner')).toBe(true);
+    expect(trigger.title).toBe('Looking for apps…');
+    expect(status.textContent).toBe('Looking for apps…');
+    for (const finish of pending.values()) finish({ value: [] });
+    await vi.waitFor(() => expect(root.scanning).toBe(false));
+    fixture.detectChanges();
+    expect(box.querySelector('.gw-spinner')).toBeNull();
+    expect(trigger.lastElementChild?.matches('.gw-btn__chevron')).toBe(true);
+    expect(trigger.title).toBe('Choose app');
+    expect(status.textContent).toBe('');
+    expect(host.querySelector('#app-needed')?.textContent).toContain('No AI apps found');
+    expect(host.querySelector('#send')?.getAttribute('aria-describedby')).toBe('app-needed');
+  });
   it('shows results in AI apps as they arrive and keeps the default independent of response order', async () => {
     history.replaceState(null, '', '#settings/apps');
     snapshot.connected = { 'claude-desktop': true, cursor: true };
@@ -544,9 +566,14 @@ describe('Workspace', () => {
     expect(root.available).toEqual([]);
     expect(root.app).toBeUndefined();
     expect(host.querySelector('#studio-agent [role="menuitemradio"]')).toBeNull();
-    expect(host.querySelector('#app-needed')?.textContent).toContain('Checking your Cursor account');
+    expect(host.querySelector('#app-needed')).toBeNull();
+    expect(host.querySelector('#app-check')?.textContent).toBe('Checking your Cursor account…');
+    const choice = host.querySelector<HTMLElement>('[aria-controls="studio-agent"]')!;
+    expect(choice.querySelector('gw-agent-mark')).not.toBeNull();
+    expect(choice.querySelectorAll('.gw-spinner')).toHaveLength(1);
     const submit = host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!;
     expect(submit.disabled).toBe(true);
+    expect(submit.getAttribute('aria-describedby')).toBe('app-check');
     root.draft.text = 'Read the parser';
     const click = (selector: string) => { host.querySelector<HTMLElement>(selector)!.click(); fixture.detectChanges(); };
     click('#studio-model-picker');
