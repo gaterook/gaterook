@@ -217,6 +217,15 @@ export class Ticket {
       const issue = this.issue();
       if (issue && this.fresh()) untracked(() => this.follow(issue));
     });
+    let seen = { id: '', merged: 0 };
+    effect(() => {
+      const id = this.ticketId();
+      const merged = this.runs().filter((run) => run.status === 'Merged').length;
+      const more = id === seen.id && merged > seen.merged;
+      seen = { id, merged };
+      // A merge can change the ticket too, as when its pull request closes the issue.
+      if (more && untracked(this.fresh)) untracked(() => void this.read(true));
+    });
     effect(() => {
       this.view();
       this.settle();

@@ -197,7 +197,6 @@ describe('A list of work', () => {
       waiting('lost', 1, { ticket: 'x.OPS-1' }),
     ];
     const ids = (list: readonly Run[]) => list.map((r) => r.id);
-    expect(ids(waitingOf(runs, (ticket) => ticket.startsWith('b.')))).toEqual(['first', 'chat']);
     expect(ids(waitingOf(runs))).toEqual(['lost', 'first', 'chat']);
     expect(ids(runs)).toEqual(['chat', 'later', 'first', 'works', 'lost']);
     // GRAI declines a request on its own when its time is over, so that one cannot wait.

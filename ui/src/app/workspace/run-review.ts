@@ -33,8 +33,8 @@ import {
   apart,
   finished,
   plural,
-  splitTitle,
   totals,
+  workTitle,
   type ChangedFile,
   type RepoChanges,
 } from './run-view';
@@ -75,8 +75,7 @@ function away(repos: readonly RepoChanges[]) {
 }
 /** The key of the ticket is in the description. */
 function pullTitle(run: Run) {
-  const { title } = run.ticket ? splitTitle(run.title) : run;
-  return title.replaceAll(/\s+/g, ' ').slice(0, 256);
+  return workTitle(run).replaceAll(/\s+/g, ' ').slice(0, 256);
 }
 function joined(names: readonly string[]) {
   return [...new Set(names)].join(' and ');

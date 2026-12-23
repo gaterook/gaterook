@@ -2,6 +2,7 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Announcer } from '../kit/announcer';
+import { Toasts } from '../kit/toast';
 import { workspaceIcons } from './icons';
 import type { Run, Tested, Thread } from './model';
 import { ReviewActions, type Closing } from './review-actions';
@@ -82,14 +83,20 @@ class Reviews {
 
 describe('Next step in the conversation', () => {
   let reviews: Reviews;
+  /** How far the clock of the page goes on with each look at it, in milliseconds. */
+  let pace: number;
   beforeEach(() => {
     reviews = new Reviews();
+    pace = 1000;
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (clock += pace));
     TestBed.configureTestingModule({
       providers: [workspaceIcons(), { provide: RunReviews, useValue: reviews }],
     });
   });
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     TestBed.resetTestingModule();
     document.body.replaceChildren();
     delete window.workspace;
@@ -292,6 +299,22 @@ describe('Next step in the conversation', () => {
     expect(block.changed).toHaveBeenCalledOnce();
   });
 
+  it('ignores a press that was meant for the step before', async () => {
+    reviews.rows.set([repo('api')]);
+    reviews.pulls.set({ api: pull });
+    const run = vi.fn(async () => undefined);
+    const block = show({ label: 'Move ticket to Done', busy: false, run });
+    block.main()!.click();
+    pace = 0;
+    await settled(block, () => expect(block.label()).toBe('Move ticket to Done'));
+    // A second click finds the same button with another label.
+    block.main()!.click();
+    expect(run).not.toHaveBeenCalled();
+    pace = 1000;
+    block.main()!.click();
+    expect(run).toHaveBeenCalledOnce();
+  });
+
   it('says why GitHub refused, and nothing after a closed question', async () => {
     reviews.rows.set([repo('api')]);
     reviews.pulls.set({ api: pull });
@@ -371,6 +394,20 @@ describe('Next step in the conversation', () => {
     expect(block.alert()).toBeUndefined();
   });
 
+  it('tells about a failure when the person has left the page', async () => {
+    reviews.rows.set([repo('api')]);
+    reviews.pulls.set({ api: pull });
+    const block = show();
+    let refuse = (_reason: Error) => {};
+    reviews.changePull.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+    block.main()!.click();
+    block.fixture.destroy();
+    refuse(refusal('Reviews are missing.', 'REFUSED'));
+    const news = { title: 'Show the refund reason', body: 'Reviews are missing.', tone: 'warning' };
+    await vi.waitFor(() => expect(TestBed.inject(Toasts).all()).toMatchObject([news]));
+    expect(block.failed).not.toHaveBeenCalled();
+  });
+
   it('asks GitHub again while it cannot tell yet, and seldom while its checks run', async () => {
     vi.useFakeTimers();
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
@@ -447,6 +484,20 @@ describe('Next step in the conversation', () => {
       expect(block.host.querySelector<HTMLElement>('.gw-toolbar')!.hidden).toBe(true);
     });
 
+    it('keeps the keyboard close by when a step goes away', async () => {
+      const prompt = document.body.appendChild(document.createElement('textarea'));
+      prompt.id = 'prompt';
+      reviews.rows.set([repo('api')]);
+      const block = showWith({ Dev: tested('passed') });
+      block.main()!.focus();
+      block.set({ Dev: tested('running') }, { status: 'Running' });
+      await settled(block, () =>
+        expect(document.activeElement?.textContent).toContain('Review changes'),
+      );
+      reviews.rows.set([]);
+      await settled(block, () => expect(document.activeElement).toBe(prompt));
+    });
+
     it('leads to the problem first when the test has failed', () => {
       reviews.rows.set([repo('api')]);
       const block = showWith({ Dev: tested('failed') });
@@ -484,11 +535,14 @@ describe('Next step in the conversation', () => {
       // Another run shows nothing of it.
       block.set({ Dev: tested('failed') }, { id: 'r2', revision: 3 }, { revision: 2 });
       expect(block.now()).toBeUndefined();
-      // Without the present work, the last result is all that there is.
+      // Without the present work, nobody can tell whether the last result still counts.
       reviews.covered.set(undefined);
       reviews.failures.set({ '': 'UNAVAILABLE' });
-      block.set({ Dev: tested('failed') }, { id: 'r2', revision: 3 });
-      expect(block.now()?.state).toBe('failed');
+      const last = tested('passed');
+      block.set({ Dev: last }, { id: 'r2', revision: 3 });
+      expect(block.now()).toEqual({ environment: 'Dev', state: 'outdated', last, unread: true });
+      reviews.covered.set(true);
+      expect(block.now()).toEqual({ environment: 'Dev', state: 'passed', last });
     });
   });
 });

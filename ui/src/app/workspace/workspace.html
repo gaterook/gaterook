@@ -1205,7 +1205,7 @@
         <gw-questions [questions]="questions" [busy]="busy" (answer)="answer($event)" (custom)="focus()" />
       } @else if (approval; as q) {
         @defer (on immediate) {
-          <gw-approval-request [request]="q" [agent]="agentName(r.agent)" (ready)="follow()" />
+          <gw-approval-request [request]="q" [agent]="agentName(r.agent)" (ready)="follow(); goOn()" />
         }
       } @else if (reviewable || testing) {
         <gw-review-actions

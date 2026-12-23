@@ -55,7 +55,9 @@ export function lag(
   run: Run,
   repo: RepoChanges | undefined,
   pull: Pull | undefined,
-): { readonly why: string; readonly next?: 'commit' | 'push' } | undefined {
+):
+  | { readonly why: string; readonly next?: 'commit' | 'push'; readonly ahead?: boolean }
+  | undefined {
   if (!repo || repo.removed || pull?.state !== 'open' || !finished(run)) return undefined;
   if (repo.dirty) {
     const why = 'This run has changes that are not committed. ';
@@ -69,6 +71,7 @@ export function lag(
   if (pull.ahead)
     return {
       why: 'This PR has commits that this run does not have. Pull them in its worktree first.',
+      ahead: true,
     };
   const why = 'This run has new commits. ';
   if (repo.truncated)
@@ -174,8 +177,14 @@ function noteOf(run: Run, stage: Stage, state: State) {
     // One that can never have a pull request does not count.
     const all = counted.filter(({ number, repo }) => number || repo.github).length;
     const late = left.filter(({ repo, pull }) => lag(run, repo, pull));
+    const ahead = late.filter(({ repo, pull }) => lag(run, repo, pull)?.ahead);
+    const behind = late.filter((work) => !ahead.includes(work));
     if (landed.length) notes.push(`${landed.length} of ${all} PRs merged.`);
-    if (late.length) notes.push(lacks(late));
+    if (behind.length) notes.push(lacks(behind));
+    if (ahead.length)
+      notes.push(
+        `${list(ahead.map(named))} ${ahead.length > 1 ? 'have' : 'has'} commits that this run does not have.`,
+      );
   } else {
     const [work] = opened;
     if (landed.length > 1) notes.push(`${list(landed.map(named))} are merged.`);
@@ -208,6 +217,9 @@ function noteOf(run: Run, stage: Stage, state: State) {
   return notes.join(' ');
 }
 
+/** The stages that are about one pull request. */
+const single: readonly Stage[] = ['reading', 'view', 'update', 'merge'];
+
 /** The one next step for the work of a finished run, and what to say about it. */
 export function nextStep(run: Run, reviews: Reviews): NextStep {
   const state = stateOf(run, reviews);
@@ -215,7 +227,7 @@ export function nextStep(run: Run, reviews: Reviews): NextStep {
   const { works, opened, gone, unread } = state;
   return {
     stage,
-    work: stage === 'several' ? undefined : opened[0],
+    work: single.includes(stage) ? opened[0] : undefined,
     note: noteOf(run, stage, state),
     back: [...gone, ...unread],
     mergeable: works.some(

@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Announcer } from '../kit/announcer';
 import { workspaceIcons } from './icons';
-import type { Check, Environment, Message, Run, Snapshot, Tested } from './model';
+import type { Check, Environment, Message, Run, Snapshot, Tested, Thread } from './model';
 import type { Issue } from './tickets/tickets-store';
 import { Workspace } from './workspace';
 
@@ -37,6 +37,8 @@ class Core {
   readonly tests: Partial<Record<Environment, Tested>> = {};
   /** The commit that the last test of an environment was about. */
   readonly about: Partial<Record<Environment, string>> = {};
+  /** What the agent waits for. */
+  asks: Partial<Thread> = {};
   head = 'aaa';
   patch = 'diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\n';
   /** The pull request of the run, as GitHub has it. */
@@ -82,6 +84,7 @@ class Core {
         questions: null,
         plan: null,
         tests: { ...this.tests },
+        ...this.asks,
       },
     }),
     'review.diff': async () => {
@@ -398,6 +401,38 @@ describe('A run under test', { timeout: 20_000 }, () => {
     expect(reads).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    [
+      'a question',
+      { questions: [{ id: 'q1', title: 'Which refund?', options: ['The last', 'All'] }] },
+      { question: 'Which refund?' },
+      'agent-question',
+    ],
+    [
+      'a request in GRAI',
+      {
+        request: {
+          ...{ id: 'Q1', connection: 'orders-dev', tool: 'sql_execute', change: true },
+          ...{ environment: 'dev', endpoint: 'default', text: 'DELETE FROM carts;' },
+        },
+      },
+      { request: { id: 'Q1', connection: 'orders-dev', tool: 'sql_execute', change: true } },
+      'agent-request',
+    ],
+  ])('leads the keyboard to %s during the test', async (_what, asks, waits, id) => {
+    plays();
+    const page = await open('#task/b.10001/r1');
+    page.press('Start test');
+    await page.settled(() => expect(page.title()).toBe('Codex is testing on Dev'));
+    await vi.waitFor(() => expect(document.activeElement).toBe(page.named('Stop test')));
+    core.asks = asks;
+    core.change({ status: 'Needs you', waits: { since: '2026-01-01T00:00:00Z', ...waits } });
+    await page.root.poll();
+    // It takes the place of the card with the button.
+    await page.settled(() => expect(page.card()).toBeNull());
+    await page.settled(() => expect(document.activeElement?.id).toBe(id));
+  });
+
   /** A test on Dev that has found a problem. */
   async function failing(over: Partial<Run> = {}, pull?: Core['pull']) {
     plays(over);
@@ -535,6 +570,12 @@ describe('A run under test', { timeout: 20_000 }, () => {
     // The person reads and sends it. The merged run stays as it is.
     expect(core.calls).toHaveLength(1);
     expect(core.run).toBe(before);
+    // Another press finds the request there already.
+    await page.go('task/b.10001/r1');
+    await page.settled(() => expect(page.named('Fix in a new run')).toBeTruthy());
+    page.press('Fix in a new run');
+    await page.settled(() => expect(page.root.tab).toBe('new'));
+    await page.settled(() => expect(prompt(page.host).value).toBe(request));
   });
 
   it('continues after a failed check of Production in a new chat', async () => {
@@ -549,6 +590,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
     await page.settled(() =>
       expect(dialog()?.textContent).toContain('This replaces the current unsent chat draft.'),
     );
+    expect(dialog()?.getAttribute('aria-label')).toBe('Start a new chat?');
     page.press('Cancel');
     await page.settled(() => expect(dialog()).toBeNull());
     expect(page.root.page).toBe('chat');

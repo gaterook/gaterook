@@ -212,6 +212,20 @@ describe('Next step of finished work', () => {
       'PR #7 in api and PR #7 in web don’t have the latest changes yet.',
     ],
     [
+      'GitHub has other commits of one',
+      [repo('api', { head: 'fe12dc34ba56' }), repo('web', { dirty: true })],
+      { pulls: { api: pull({ ahead: true }), web: pull({ number: 8 }) } },
+      'several',
+      'PR #8 doesn’t have the latest changes yet. PR #7 has commits that this run does not have.',
+    ],
+    [
+      'GitHub has other commits of both',
+      [repo('api', { head: 'fe12dc34ba56' }), repo('web', { head: 'fe12dc34ba56' })],
+      { pulls: { api: pull({ ahead: true }), web: pull({ number: 8, ahead: true }) } },
+      'several',
+      'PR #7 and PR #8 have commits that this run does not have.',
+    ],
+    [
       'both are merged',
       [repo('api'), repo('web')],
       { pulls: { api: pull(merged), web: pull({ ...merged, number: 8 }) } },
@@ -248,6 +262,13 @@ describe('Next step of finished work', () => {
     ],
   ])('counts several repositories when %s', (_when, repos, known, stage, note) => {
     expect(stepOf(repos, known)).toMatchObject({ stage, note });
+  });
+
+  it('names a pull request only when the next step is about it', () => {
+    const web = repo('web', { github: false });
+    const { stage, work } = stepOf([repo('api'), web], { pulls: { api: pull(merged) } });
+    expect([stage, work]).toEqual(['local', undefined]);
+    expect(stepOf([repo('api')], { pulls: { api: pull() } }).work?.number).toBe(7);
   });
 
   it('leads back to the repositories that left the run', () => {

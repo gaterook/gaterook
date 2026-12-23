@@ -14,9 +14,11 @@ import {
 } from '@angular/core';
 import { Announcer } from '../kit/announcer';
 import { GwIcon } from '../kit/icons';
+import { Toasts } from '../kit/toast';
 import type { Check, Environment, Run } from './model';
-import { BusyButton, agentName } from './parts';
+import { BusyButton, agentName, meantFor } from './parts';
 import { RunReviews } from './run-reviews';
+import { workTitle } from './run-view';
 import { environments, type TestNow, type TestState } from './test-state';
 
 type Action = 'start' | 'stop' | 'fix' | 'anew';
@@ -50,8 +52,6 @@ const general: Readonly<Record<Environment, readonly string[]>> = {
 };
 /** The core takes one check less than forty from the page and adds the first one. */
 const MOST = 39;
-/** A press sooner than this after a button has changed was meant for what it said before. */
-const MEANT_MS = 500;
 
 /** The time of today, or the day as well. */
 function moment(time: string) {
@@ -98,11 +98,14 @@ export class RunCheck {
   readonly ready = output<void>();
   private readonly reviews = inject(RunReviews);
   private readonly announcer = inject(Announcer);
+  private readonly toasts = inject(Toasts);
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
   private readonly host: HTMLElement = inject(ElementRef).nativeElement;
 
-  private readonly stands = computed(() => this.run().id + '/' + this.test().state);
+  private readonly about = computed(() => this.run().id + '/' + this.test().environment);
+  private readonly stands = computed(() => this.about() + '/' + this.test().state);
+  private readonly meant = meantFor(this.stands);
   /** What the person asked for, until the card shows what came of it. */
   protected readonly busy = linkedSignal<string, Action | undefined>({
     source: this.stands,
@@ -110,10 +113,9 @@ export class RunCheck {
   });
   /** Why nothing was started. It stays until something is. */
   protected readonly error = linkedSignal<string, string>({
-    source: computed(() => this.run().id + '/' + ['running', 'fixing'].includes(this.test().state)),
+    source: computed(() => this.about() + '/' + ['running', 'fixing'].includes(this.test().state)),
     computation: () => '',
   });
-  private turned = 0;
 
   /** All that the agent is about to check. The core sets the first line by the same rule. */
   protected readonly plan = computed<readonly string[]>(() => {
@@ -146,7 +148,7 @@ export class RunCheck {
     });
   });
   protected readonly view = computed<View>(() => {
-    const { environment, state, last } = this.test();
+    const { environment, state, last, unread } = this.test();
     const { title, name, noun, icon, tone, plan, busy, blocked } = environments[environment];
     const worker = agentName(last?.agent ?? this.run().agent);
     const checks = this.checks();
@@ -214,8 +216,10 @@ export class RunCheck {
       outdated: {
         tone: 'neutral',
         icon: 'history',
-        title: name + ' is out of date',
-        text: `The code changed after the last ${noun}.`,
+        title: name + (unread ? ' may be out of date' : ' is out of date'),
+        text: unread
+          ? 'GateRook could not read the changes, so it cannot tell whether this result still counts.'
+          : `The code changed after the last ${noun}.`,
         buttons: [again],
         list: 'plan',
       },
@@ -242,16 +246,12 @@ export class RunCheck {
 
   constructor() {
     afterNextRender(() => this.ready.emit());
-    effect(() => {
-      this.stands();
-      this.turned = performance.now();
-    });
   }
 
   protected async press(action: Action) {
     const run = this.run();
     const { environment, last } = this.test();
-    if (this.busy() || performance.now() - this.turned < MEANT_MS) return;
+    if (this.busy() || !this.meant()) return;
     if (action === 'anew') {
       const found = last?.checks.filter((c) => c.result === 'failed') ?? [];
       return this.startOver.emit(repairOf(found));
@@ -270,7 +270,11 @@ export class RunCheck {
       refused = e instanceof Error ? e.message : 'Unavailable. Try again.';
     }
     await this.refresh()();
-    if (this.destroyRef.destroyed) return;
+    if (this.destroyRef.destroyed) {
+      // The person has gone to a page that has no place for the reason.
+      if (refused) this.toasts.report(workTitle(run), refused, 'warning');
+      return;
+    }
     if (this.run().id !== run.id) {
       if (refused) this.failed.emit(`${run.title}: ${refused}`);
       return;

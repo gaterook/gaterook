@@ -15,12 +15,14 @@ import {
 import { Announcer } from '../kit/announcer';
 import { GwIcon } from '../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../kit/menu';
+import { Toasts } from '../kit/toast';
 import type { Run, Thread } from './model';
 import { lag, nextStep, type Stage } from './next-step';
-import { BusyButton, agentName } from './parts';
+import { BusyButton, agentName, meantFor } from './parts';
 import { RemedyButton } from './remedy';
 import { DiffStats, changedPull, problem, type Problem, type ReviewStep } from './run-review';
 import { RunReviews } from './run-reviews';
+import { workTitle } from './run-view';
 import { testOf, type TestNow } from './test-state';
 
 /** The change that finishes the ticket of a run. The person makes it, and no merge does. */
@@ -73,6 +75,7 @@ export class ReviewActions {
   readonly failed = output<string>();
   protected readonly reviews = inject(RunReviews);
   private readonly announcer = inject(Announcer);
+  private readonly toasts = inject(Toasts);
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
   private readonly host: HTMLElement = inject(ElementRef).nativeElement;
@@ -111,6 +114,7 @@ export class ReviewActions {
     const label = text + (work ? ' #' + work.number : '') + (stage === 'reading' ? '…' : '');
     return { label, icon, opens: stage !== 'several' };
   });
+  private readonly meant = meantFor(computed(() => this.run().id + '/' + this.main()?.label));
   protected readonly busy = computed(() => {
     const { stage, work } = this.next();
     if (stage === 'merged') return !!this.closing()?.busy;
@@ -144,6 +148,12 @@ export class ReviewActions {
     effect(() => {
       if (over()) untracked(() => this.changed.emit());
     });
+    const steps = computed(() => [!!this.main(), !!this.files().length, this.extra()].join());
+    effect(() => {
+      steps();
+      // The one with the focus can go away with what has just been read.
+      if (this.host.contains(document.activeElement)) this.settle();
+    });
     const id = computed(() => this.run().id);
     const open = computed(() =>
       this.repos().flatMap((repo) => {
@@ -175,7 +185,7 @@ export class ReviewActions {
   protected press() {
     const run = this.run();
     const { stage, work, back } = this.next();
-    if (this.busy() || stage === 'reading') return;
+    if (this.busy() || stage === 'reading' || !this.meant()) return;
     switch (stage) {
       case 'create':
         return this.show.emit({ kind: 'pull' });
@@ -207,24 +217,31 @@ export class ReviewActions {
   }
   private async act(run: Run, action: () => Promise<void> | undefined) {
     this.error.set(undefined);
+    let found: Problem | undefined;
     try {
       await action();
     } catch (e) {
-      const found = problem(e, () => {
+      found = problem(e, () => {
         if (this.run().id === run.id && !this.busy()) void this.act(run, action);
       });
-      if (this.destroyRef.destroyed || !found) return;
-      if (this.run().id === run.id) this.error.set(found);
-      else this.failed.emit(`${run.title}: ${found.text}`);
     }
-    this.settle();
+    if (this.destroyRef.destroyed) {
+      // The person has gone to a page that has no place for the reason.
+      if (found) this.toasts.report(workTitle(run), found.text, 'warning');
+    } else if (this.run().id !== run.id) {
+      if (found) this.failed.emit(`${run.title}: ${found.text}`);
+    } else {
+      this.error.set(found);
+      this.settle();
+    }
   }
-  /** The main button can be gone now. The focus then stays with the other steps. */
+  /** A step can be gone after the next render. The focus then goes on with the other ones. */
   private settle() {
     afterNextRender(
       () => {
         if (document.activeElement !== document.body) return;
-        this.host.querySelector<HTMLElement>('.gw-btn')?.focus({ preventScroll: true });
+        const next = this.host.querySelector<HTMLElement>('.gw-btn');
+        (next ?? document.getElementById('prompt'))?.focus({ preventScroll: true });
       },
       { injector: this.injector },
     );

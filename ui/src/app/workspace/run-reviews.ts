@@ -182,6 +182,9 @@ export class RunReviews {
   /** The run revision that was asked for last, by run. */
   private readonly asked = new Map<string, number>();
   private readonly pullsAsked = new Map<string, PullReading>();
+  /** When each pull request on the page was asked for, or changed here, in the order of these. */
+  private readonly turns = new Map<string, number>();
+  private turn = 0;
 
   repos(run: Run | undefined): readonly RepoChanges[] {
     return (run && this.readings().get(run.id)?.repos) || NONE;
@@ -268,15 +271,19 @@ export class RunReviews {
   }
   private async readPull(run: Run, folder: string) {
     const key = run.id + '/' + folder;
+    const turn = ++this.turn;
     this.fail(key, '');
     try {
-      this.keepPull(key, await request<Pull>('pull.read', { id: run.id, folder }));
+      this.keepPull(key, await request<Pull>('pull.read', { id: run.id, folder }), turn);
     } catch (e) {
       // What GitHub said last stays useful without a connection.
-      if (!this.pulls().has(key)) this.fail(key, access(codeOf(e)) || 'UNAVAILABLE');
+      if (!this.pull(run, folder)) this.fail(key, access(codeOf(e)) || 'UNAVAILABLE');
     }
   }
-  private keepPull(key: string, pull: Pull) {
+  /** An answer that comes late does not know what happened since it was asked for. */
+  private keepPull(key: string, pull: Pull, turn = ++this.turn) {
+    if (turn < (this.turns.get(key) ?? 0)) return;
+    this.turns.set(key, turn);
     this.pulls.update((all) => new Map(all).set(key, pull));
     this.fail(key, '');
   }
@@ -300,12 +307,13 @@ export class RunReviews {
   }
 
   /**
-   * Reads the changes of a run with a pull request again. The next commits for it can come from a
-   * terminal, which does not change the revision of the run. They can also go to GitHub from there.
+   * Reads the changes of a run again that has a pull request or a test. The next commits can come
+   * from a terminal, which does not change the revision of the run. They can also go to GitHub from
+   * there.
    */
   async refresh(run: Run) {
     if (run.status === 'Running') return;
-    if (!checkoutsOf(run).some((c) => this.pullNumber(run, c.id))) return;
+    if (!run.test && !checkoutsOf(run).some((c) => this.pullNumber(run, c.id))) return;
     await this.load(run, true);
     const apart = this.repos(run).flatMap((repo) => {
       const pull = this.pull(run, repo.id);

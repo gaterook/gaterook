@@ -352,6 +352,10 @@ export function splitTitle(name: string) {
   return at > 0 ? { key: name.slice(0, at), title: name.slice(at + 3) } : { key: '', title: name };
 }
 
+/** What the work of a run is called without the key of its ticket. */
+export const workTitle = ({ ticket, title }: Pick<Run, 'ticket' | 'title'>) =>
+  ticket ? splitTitle(title).title : title;
+
 /** Turns the saved messages of a run into the conversation shown for it. */
 export function conversation(messages: readonly Message[], agent: string): Entry[] {
   const list: Entry[] = [];

@@ -1,7 +1,7 @@
 @let q = request();
 <header class="gw-card__header gw-approval-request__header">
   <div class="gw-card__heading">
-    <h2 class="gw-card__title gw-approval-request__title" id="agent-request">
+    <h2 class="gw-card__title gw-approval-request__title" id="agent-request" tabindex="-1">
       {{ agent() }} wants to
       @if (q.change) {
         change

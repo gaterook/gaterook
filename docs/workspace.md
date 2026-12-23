@@ -95,7 +95,7 @@ The card shows each result as soon as the agent reports it. You can leave the pa
 | **Failed** | On Dev, choose **Ask Codex to fix it**. The fix is normal work of the run in its approval mode. Merged work stays as it is, so on Production **Fix in a new run** or **Fix in a new chat** prepares the request there. You read it and send it |
 | **Couldn’t test** | Read the reason in the card. The environment runs other work, an approval was missing, or the agent did not finish. Then choose **Try again** |
 | **Stopped** | Choose **Test again**, which starts from the beginning |
-| **Out of date** | The code changed after the test. Test it again before you merge |
+| **Out of date** | The code changed after the test. GateRook also says so when it cannot read the changes. Test the work again before you merge |
 
 A result is what the agent reported, not a proof. The conversation keeps it together with what the agent saw in each check. You can merge or open a pull request without a test. During a test the agent has [fewer rights](workspace-ai-apps.md#test-finished-work). It gets no tool that changes files, and on Production it only reads.
 

@@ -78,6 +78,9 @@ describe('Task page', () => {
   let saved: ReturnType<typeof vi.fn<(input: object) => Promise<Reply>>>;
 
   beforeEach(() => {
+    // Each look at the clock is later than the one before, so every press is meant.
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (clock += 1000));
     snapshot = {
       started: true,
       connected: { codex: true },

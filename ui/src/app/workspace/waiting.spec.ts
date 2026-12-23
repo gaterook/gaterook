@@ -93,6 +93,7 @@ describe('Work that waits for the person', () => {
       r1: [question('How many retries?')],
       c1: [{ ...question('Review file change: queue.ts\nBefore\na\nAfter\nb'), id: 'consent-1' }],
       r3: [question('Which queue?')],
+      r4: [question('Which host?')],
     };
     requests = {};
     items = vi.fn(async (input) => {
@@ -183,19 +184,20 @@ describe('Work that waits for the person', () => {
 
   it('is the same on Home, in the menu and at the bell', async () => {
     const { root, host, settled, get, click, waiting, numbers, recent } = await open();
-    // What waits longest comes first. A ticket out of reach has no page that leads to the question.
+    // What waits longest comes first, also on a ticket that is out of reach by now.
     const order = [
+      ['Out of reach OPS-9 · Waiting for your answer', '#task/x.OPS-9/r4'],
       ['Not in the lists PAY-9 · Waiting for your answer', '#task/b.PAY-9/r3'],
       ['Webhooks fail at night Chat · Review file change: queue.ts', '#chat/c1'],
       ['Retry the webhooks PAY-311 · How many retries?', '#task/b.PAY-311/r1'],
     ];
     expect(waiting('#waiting')).toEqual(order);
-    expect(numbers()).toEqual(['3', '3', '3']);
-    expect(get('.gw-nav a[href="#home"]').getAttribute('aria-label')).toBe('Home, 3 waiting');
+    expect(numbers()).toEqual(['4', '4', '4']);
+    expect(get('.gw-nav a[href="#home"]').getAttribute('aria-label')).toBe('Home, 4 waiting');
     expect(get('.gw-nav a[href="#tasks"]').getAttribute('aria-label')).toBe('Tasks');
-    expect(get(bell).getAttribute('aria-label')).toBe('Notifications, 3 waiting');
+    expect(get(bell).getAttribute('aria-label')).toBe('Notifications, 4 waiting');
     // Of a ticket in the list above, only a run that is still in work is news here.
-    expect(recent()).toEqual(['#task/b.PAY-311/r2', '#task/x.OPS-9/r4', '#chat/c2']);
+    expect(recent()).toEqual(['#task/b.PAY-311/r2', '#chat/c2']);
     expect(
       Array.from(host.querySelectorAll('[role=tab]'), (tab) => tab.textContent!.trim()),
     ).toEqual(['Recent work', 'Running', 'In review']);
@@ -218,9 +220,16 @@ describe('Work that waits for the person', () => {
     };
     await root.poll();
     get('.gw-nav a[href="#home"]').click();
-    await settled(() => expect(waiting('#waiting')).toEqual(order.slice(0, 2)));
-    expect(numbers()).toEqual(['2', '2', '2']);
+    await settled(() => expect(waiting('#waiting')).toEqual(order.slice(0, 3)));
+    expect(numbers()).toEqual(['3', '3', '3']);
     expect(recent()).toContain('#task/b.PAY-311/r1');
+    // The conversation stays with its page, so the agent gets its answer.
+    click('#waiting a[aria-label="Answer: Out of reach"]');
+    await settled(() => expect(document.activeElement).toBe(get('#agent-question')));
+    expect([root.run?.id, get('#agent-question').textContent!.trim()]).toEqual([
+      'r4',
+      'Which host?',
+    ]);
   });
 
   it('leaves no empty block or number', async () => {
@@ -318,6 +327,7 @@ describe('Work that waits for the person', () => {
       };
       await root.poll();
     };
+    await without('r4');
     await without('r3');
     await settled(() => expect(waiting('#waiting')).toHaveLength(2));
     expect(document.activeElement).toBe(get('#waiting ' + answer('Webhooks fail at night')));
@@ -381,13 +391,14 @@ describe('Work that waits for the person', () => {
         'Retry the webhooks PAY-311 · Wants to change orders-dev · auto-deny in 4 min',
         '#task/b.PAY-311/r1',
       ]);
-      expect(second[0]).toBe('Not in the lists PAY-9 · Waiting for your answer');
+      expect(second[0]).toBe('Out of reach OPS-9 · Waiting for your answer');
       const buttons = Array.from(host.querySelectorAll('#waiting .gw-btn'), (a) => [
         a.textContent!.trim(),
         a.classList.contains('gw-btn--primary'),
       ]);
       expect(buttons).toEqual([
         ['Review', true],
+        ['Answer', false],
         ['Answer', false],
         ['Answer', false],
       ]);

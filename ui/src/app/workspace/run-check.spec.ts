@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Announcer } from '../kit/announcer';
+import { Toasts } from '../kit/toast';
 import { workspaceIcons } from './icons';
 import type { Check, Run, Tested } from './model';
 import { RunCheck } from './run-check';
@@ -253,6 +254,14 @@ describe('Test of the finished work', () => {
     // The next test has its own list, and the results of the last one are gone.
     expect(card.rows()).toEqual([]);
     expect(card.plan()[0]).toBe('Dev runs the reviewed commits');
+    // A repository that cannot be read hides whether anything has changed.
+    card.set({ ...now('outdated', { state: 'passed' }), unread: true });
+    expect([card.title(), card.tile()]).toEqual(['Dev test may be out of date', 'neutral']);
+    expect(card.text()).toBe(
+      'GateRook could not read the changes, so it cannot tell whether this result still counts.',
+    );
+    expect(card.offered()).toEqual(['Test again']);
+    expect(card.rows()).toEqual([]);
   });
 
   it('asks the agent for a fix and leaves the focus close by', async () => {
@@ -304,6 +313,26 @@ describe('Test of the finished work', () => {
     clock += 700;
     await card.press();
     expect(reviews.repair).toHaveBeenCalledOnce();
+  });
+
+  it('takes nothing from the test on Dev into the check of Production', async () => {
+    const card = show({ environment: 'Dev', state: 'idle' });
+    reviews.test.mockRejectedValueOnce(refusal('BUSY'));
+    await card.press();
+    expect(card.alert()).toBe('Text of the client');
+    card.set({ environment: 'Production', state: 'idle' }, { status: 'Merged' });
+    expect(card.alert()).toBeUndefined();
+    // The button was still about Dev when the person reached for it.
+    clock -= 700;
+    await card.press();
+    expect(reviews.test).toHaveBeenCalledOnce();
+    clock += 700;
+    await card.press();
+    expect(reviews.test).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'Production',
+      expect.anything(),
+    );
   });
 
   it('starts nothing without the AI app', async () => {
@@ -361,6 +390,20 @@ describe('Test of the finished work', () => {
     expect(card.failed).toHaveBeenCalledExactlyOnceWith(
       'PAY-318 · Show the refund reason: Text of the client',
     );
+  });
+
+  it('tells about a failure when the person has left the page', async () => {
+    const card = show({ environment: 'Dev', state: 'idle' });
+    let fail!: () => void;
+    reviews.test.mockReturnValue(
+      new Promise((_, reject) => (fail = () => reject(refusal('BUSY')))),
+    );
+    await card.press();
+    card.fixture.destroy();
+    fail();
+    const news = { title: 'Show the refund reason', body: 'Text of the client', tone: 'warning' };
+    await vi.waitFor(() => expect(TestBed.inject(Toasts).all()).toMatchObject([news]));
+    expect(card.failed).not.toHaveBeenCalled();
   });
 
   it('shows the words of the agent and of the ticket as plain text', () => {

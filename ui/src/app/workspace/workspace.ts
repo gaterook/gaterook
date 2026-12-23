@@ -59,6 +59,7 @@ import {
   splitTitle,
   wide,
   workBranch,
+  workTitle,
   type ChangedFile,
 } from './run-view';
 import { TaskPicker } from './task-picker';
@@ -492,6 +493,7 @@ export class Workspace {
     if (load < this.loaded) return;
     this.loaded = load;
     this.holdWaiting();
+    this.holdSteps();
     this.reportTests(state);
     this.state = state;
     if (includeModels && this.state.cachedModels) {
@@ -513,11 +515,11 @@ export class Workspace {
   }
   /** A test goes on while the person is on another page, where its card does not show how it ended. */
   private reportTests({ runs }: Snapshot) {
-    for (const { id, ticket, title, test } of runs) {
+    for (const run of runs) {
+      const { id, test } = run;
       if (!test || test.state === 'running' || id === this.run?.id) continue;
       if (this.state?.runs.find((r) => r.id === id)?.test?.state !== 'running') continue;
-      const name = ticket ? splitTitle(title).title : title;
-      this.toasts.report(testEnd(test), name, test.state === 'passed' ? 'success' : 'warning');
+      this.toasts.report(testEnd(test), workTitle(run), test.state === 'passed' ? 'success' : 'warning');
     }
   }
   private scanAgain = false;
@@ -1315,10 +1317,7 @@ export class Workspace {
   /** What cannot go on without the person. Home, its place in the menu and the bell show the same list. */
   get waiting() {
     const runs = this.state?.runs;
-    const { tickets } = this;
-    return this.waitingOnce([runs, tickets.ready(), tickets.bindings(), tickets.denied()], () =>
-      waitingOf(runs ?? [], (ticket) => tickets.allows(ticket)),
-    );
+    return this.waitingOnce([runs], () => waitingOf(runs ?? []));
   }
   /** Whose workspace this is. Without a connected ticket system nobody has a name yet. */
   get person() {
@@ -1571,7 +1570,7 @@ export class Workspace {
     thread.scrollTop = thread.scrollHeight;
     // A question that the person has come to answer shows from its start.
     const { activeElement } = document;
-    if (activeElement?.id === 'agent-question') activeElement.scrollIntoView?.({ block: 'nearest' });
+    if (activeElement?.matches('#agent-question, #agent-request')) activeElement.scrollIntoView?.({ block: 'nearest' });
     this.end = thread.scrollTop;
   }
   /** Whether the person reads the latest messages, also when more has appeared below them since. */
@@ -1748,6 +1747,22 @@ export class Workspace {
       { injector: this.injector },
     );
   }
+  private stepsHeld = false;
+  /** While the agent tests, it can need the person. What it asks then takes the place of the steps and of their focus. */
+  private holdSteps() {
+    if (!document.activeElement?.closest('#review-actions')) return;
+    this.stepsHeld = true;
+    afterNextRender(() => this.goOn(), { injector: this.injector });
+  }
+  /** The keyboard goes on with what is there now. The card of a request loads a moment later, and calls again. */
+  goOn() {
+    if (!this.stepsHeld) return;
+    const next = document.querySelector<HTMLElement>('#agent-question, #agent-request, #review-actions .gw-btn');
+    if (!next && this.approval) return;
+    this.stepsHeld = false;
+    if (document.activeElement !== document.body) return;
+    (next ?? document.getElementById('prompt'))?.focus({ preventScroll: true });
+  }
   /** The tabs scroll sideways in a narrow window. */
   private showTab() {
     const tab = '.studio-settings [aria-selected=true]';
@@ -1794,6 +1809,7 @@ export class Workspace {
           this.keepThread(t);
           if (id === this.run?.id) {
             const end = !this.thread || this.atEnd;
+            this.holdSteps();
             this.thread = t;
             this.showSubagents();
             this.threadFailed = '';
@@ -1885,7 +1901,7 @@ export class Workspace {
   }
   get dialogTitle() {
     if (this.dialog === 'Account') return this.person.name;
-    if (this.dialog === 'New chat') return `Start a new chat in ${this.project?.name}?`;
+    if (this.dialog === 'New chat') return `Start a new chat${this.project ? ' in ' + this.project.name : ''}?`;
     if (this.dialog === 'Disconnect app') return `Disconnect ${this.leaving?.name}?`;
     return this.dialog;
   }
@@ -2176,8 +2192,10 @@ export class Workspace {
     if (!run) return;
     const id = run.ticket ? TASK + run.ticket : 'launch';
     const draft = this.draftOf(id);
-    if (run.ticket) draft.text += (draft.text ? '\n' : '') + request;
-    else {
+    // An earlier press has brought it there already.
+    const there = draft.text.includes(request);
+    if (run.ticket) draft.text += there ? '' : (draft.text ? '\n' : '') + request;
+    else if (!there) {
       if (!replace && (draft.text || this.attachments.get(id)?.length)) {
         this.open('New chat');
         this.repair = request;

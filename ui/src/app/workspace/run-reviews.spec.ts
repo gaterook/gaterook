@@ -942,6 +942,48 @@ describe('RunReviews', () => {
     expect(reviews.pull(again, 'api')).toMatchObject({ number: 7 });
   });
 
+  it('takes no answer about a pull request from before the last change of it', async () => {
+    opened = { api: 7 };
+    const read = window.workspace!['pull.read'];
+    const answers: (() => void)[] = [];
+    window.workspace!['pull.read'] = async (input) => {
+      const reply = await read(input);
+      await new Promise<void>((answer) => answers.push(answer));
+      return reply;
+    };
+    const state = () => reviews.pull(run(), 'api')?.state;
+    const first = reviews.readPulls(run(), 0);
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    await reviews.changePull(run(), 'api', 'pull.merge');
+    expect(state()).toBe('merged');
+    answers[0]();
+    await first;
+    expect(state()).toBe('merged');
+    // Two readings can answer in the other order as well.
+    const second = reviews.readPulls(run(), 0);
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    found = { ...found, state: 'closed' };
+    const third = reviews.readPulls(run(), -1);
+    await vi.waitFor(() => expect(answers).toHaveLength(3));
+    answers[2]();
+    await third;
+    answers[1]();
+    await second;
+    expect(state()).toBe('closed');
+  });
+
+  it('says why the pull request of another branch cannot be read', async () => {
+    opened = { api: 7 };
+    await reviews.readPulls(run());
+    // The repository has started again in this run, and nobody knows the new one yet.
+    const [api, ...rest] = run().checkouts!;
+    const again = { ...run(), checkouts: [{ ...api, branch: 'update/r1-2', pull: 8 }, ...rest] };
+    failing = { 'pull api': 'OFFLINE' };
+    await reviews.readPulls(again);
+    expect(reviews.pull(again, 'api')).toBeUndefined();
+    expect(reviews.failure(again, 'api')).toBe('OFFLINE');
+  });
+
   it('keeps what GitHub said last while it does not answer', async () => {
     opened = { api: 7 };
     failing = { 'pull api': 'OFFLINE' };
@@ -1082,6 +1124,21 @@ describe('RunReviews', () => {
     expect(reviews.covers(run(), 'Dev')).toBeUndefined();
     tested = [];
     await reviews.load(run());
+    expect(reviews.covers(run(), 'Dev')).toBe(false);
+  });
+
+  it('notices work from a terminal after a test, also without a pull request', async () => {
+    tested = ['Dev'];
+    await reviews.load(run());
+    // The core has nothing on record about these commits.
+    repos['api'].head = 'bbb';
+    tested = [];
+    calls = [];
+    await reviews.refresh(run());
+    expect(calls).toEqual([]);
+    const test = { environment: 'Dev', state: 'passed', done: 1, total: 1 } as const;
+    await reviews.refresh({ ...run(), test });
+    expect(reviews.repos(run())[0].head).toBe('bbb');
     expect(reviews.covers(run(), 'Dev')).toBe(false);
   });
 

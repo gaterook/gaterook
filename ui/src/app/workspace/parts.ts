@@ -114,6 +114,18 @@ export class BusyButton {
   }
 }
 
+/** A press sooner than this after a button has changed was meant for what it said before. */
+const MEANT_MS = 500;
+/** Tells whether a press can be meant for what a button does now. The signal is about that. */
+export function meantFor(action: () => unknown) {
+  let turned = 0;
+  effect(() => {
+    action();
+    turned = performance.now();
+  });
+  return () => performance.now() - turned >= MEANT_MS;
+}
+
 /**
  * Bars that hold the place of text on its way. The kit shows them only when the wait is long enough
  * to notice. Announce the wait once per region with a separate status.

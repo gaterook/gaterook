@@ -48,6 +48,8 @@ export interface TestNow {
   readonly environment: Environment;
   readonly state: TestState;
   readonly last?: Tested;
+  /** The changes cannot be read, so nobody can tell whether the last result still counts. */
+  readonly unread?: boolean;
 }
 
 /**
@@ -71,6 +73,7 @@ export function testOf(
   const last = tests[environment];
   if (!last) return { environment, state: 'idle' };
   const covers = reviews.covers(run, environment);
-  if (covers === undefined && !reviews.failure(run)) return undefined;
-  return { environment, state: covers === false ? 'outdated' : last.state, last };
+  if (covers) return { environment, state: last.state, last };
+  if (covers === false) return { environment, state: 'outdated', last };
+  return reviews.failure(run) ? { environment, state: 'outdated', last, unread: true } : undefined;
 }
