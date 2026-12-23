@@ -1789,7 +1789,9 @@
             {{ projectName || 'No project' }}
           }
         </div>
-        <span class="gw-sr-only" id="send-hint">Enter sends · Shift+Enter for a new line</span>
+        <span class="gw-sr-only" id="send-hint"
+          >{{ continues ? 'Enter tells the agent to continue' : 'Enter sends' }} · Shift+Enter for a new line</span
+        >
         <gw-run-usage [run]="r" [limits]="accountOf(r)?.limits ?? {}" (open)="showUsage(r)" />
       } @else {
         <div class="gw-toolbar__start">
