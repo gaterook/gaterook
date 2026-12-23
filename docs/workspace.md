@@ -57,6 +57,7 @@ A task opens at once with what the task list already knows. The description, com
 - **Repositories & branches** sets the folders, base branches and worktrees of a new run. A folder without a branch is used as it is. A run takes up to 16 folders. Besides the folders of the project, it can use folders of other projects or one that you pick or drop in the window. GateRook asks about a new folder [as for a project](#trust-folders). The project's first folder leads. GateRook names the new branch after the ticket.
 - **Manage repos** in the details of a started run opens the same window. While the agent is not working, you can add folders, remove any but the first one and take a removed one back. A folder that the run has used keeps its base branch and its place of work. After a change, your next message starts a new session of the agent, which reads the conversation so far. Nothing in a removed folder is deleted. **Changes** still shows the work in its worktree until it is merged. Take the folder back before you merge this work or create a pull request for it. **Manage repos** is then also the main button in the conversation. An original folder is yours alone again as soon as you remove it, so **Changes** does not show it anymore.
 - **Add context** adds up to 10 text files to a message. Browse for them or drop them in the window. A file can have up to 64 KB, and the files of one message up to 96 KB together. GateRook accepts UTF-8 text and follows no links. The files stay on this computer until you send the message to the selected agent. If a file changes or its access expires after 30 minutes, remove it from the message and add it again.
+- While the agent works, the conversation ends with a line that says so. The button of the message box is then **Stop**. Once you type a text it is **Queue message**, and the agent gets the text after its current turn. Enter in an empty message box never stops the agent.
 - Each reply starts with the files and tools that the agent used. GateRook records only their names. You can read the changes while the agent waits for an answer. You can choose another [model, effort](workspace-ai-apps.md#choose-a-model-and-effort) or [agent](workspace-ai-apps.md#change-the-agent-of-a-conversation) for the next message at any time. A new approval mode counts from the next edit.
 - **Details** lists the [subagents](workspace-ai-apps.md#follow-subagents) of a run with their steps and answers. The line under the message field shows its [context, tokens and cost](workspace-ai-apps.md#check-usage-and-limits).
 - **Waiting for you** on **Home** lists every task and chat that cannot go on without you. What GRAI declines first on its own is at the top, then what waits longest. Each row says what the agent asks. **Answer** leads to the question, and **Review** to the [request in GRAI](#decide-what-grai-asks). The bell opens the same list on any page. Its number and the one beside **Home** count this work. Nothing is answered or approved in the list itself.
@@ -117,9 +118,11 @@ A project can use any folder. In a Git repository with a local branch, a run get
 
 GateRook does not open folders that hold keys or its own data, such as `.git`, `.ssh`, `.aws`, `.gnupg` and `.kube`. Your home folder and `Library` need a folder inside them. Synchronized drives in `Library` work.
 
-Git comes from this computer. GateRook looks where Homebrew, MacPorts, Nix, the Git installer and Xcode put it, and takes the first copy with version 2.38 or later. Your name and email address, line endings, ignored files and filters such as Git LFS count as they do in a terminal. Hooks, password helpers and commit signatures do not run. Only a [push that you confirm](#push-the-branch-of-a-run) connects to another computer. A Git LFS file whose content is not on this computer yet therefore stays a pointer. When the settings of a repository start programs or lead to other files, GateRook uses the folder without Git, so opening somebody else's folder starts nothing.
+Git comes from this computer. GateRook looks where Homebrew, MacPorts, Nix, the Git installer and Xcode put it, and takes the first copy with version 2.38 or later. Your name and email address, line endings, ignored files and filters such as Git LFS count as they do in a terminal. Hooks, password helpers and commit signatures do not run. GateRook itself connects to another computer only for a [push that you confirm](#push-the-branch-of-a-run). A Git LFS file whose content is not on this computer yet therefore stays a pointer. When the settings of a repository start programs or lead to other files, GateRook uses the folder without Git, so opening somebody else's folder starts nothing.
 
 Pull requests go through the GitHub CLI, version 2.40 or later, with the account that is signed in there. GateRook asks it whether somebody is signed in, but never reads that sign-in. A GitHub account from **Settings → Ticket systems** counts when the GitHub CLI has none for the repository. It opens pull requests, but it cannot push a branch.
+
+Agents [use the same Git and GitHub CLI](workspace-ai-apps.md#let-an-agent-use-git-and-github). What only reads runs at once, and **Permissions** decides about the rest.
 
 If something is missing, the window offers it where you need it:
 
@@ -156,7 +159,7 @@ When you choose a folder for the first time, for a project, for a task or in Set
 
 | Answer | What agents can do |
 | --- | --- |
-| **Trust folder** | The agents of every task and chat can read it when their work needs it. In a run that does not include it, each change waits for your answer, also in **Auto** and **Bypass** |
+| **Trust folder** | The agents of every task and chat can read it when their work needs it. In a run that does not include it, each change waits for your answer, also in **Auto** and **Bypass**. The same goes for `git` and `gh` |
 | **Only where I add it** | Agents can use it only in the runs that include it |
 
 **Settings → Folders** lists the folders of all projects and every other folder with an answer. Turning a folder off ends the access at once, also for agents at work. **Add folder** takes another one.
@@ -166,7 +169,7 @@ When you choose a folder for the first time, for a project, for a task or in Set
 - Folders of existing projects are not trusted until you turn them on.
 - If another folder or repository takes the place of a trusted one, agents no longer reach it. GateRook asks again when you choose it.
 - Your home folder and folders in the private data of GateRook or GRAI cannot be trusted. If a repository has private data of GateRook inside, such as a source checkout with the data of a development build, you can trust it. Agents neither see nor reach that part.
-- [Commands in **Bypass**](workspace-ai-apps.md#change-the-agent-of-a-conversation) have your user rights. This list does not limit them.
+- [Commands in **Bypass**](workspace-ai-apps.md#let-an-agent-run-any-command) have your user rights. This list does not limit them.
 
 ## Manage GRAI
 
@@ -267,7 +270,7 @@ Some checks belong to one area:
 
 | Command | After a change to |
 | --- | --- |
-| `npm run test:git` | `backend/internal/git`, `backend/internal/programs`, or the code in `backend/internal/workspace` that works with folders, runs, reviews and merges |
+| `npm run test:git` | `backend/internal/git`, `backend/internal/programs`, the code in `backend/internal/workspace` that works with folders, runs, reviews and merges, or the code in `backend/internal/agents` that starts Git and the GitHub CLI |
 | `npm run test:native` | `desktop/native`, `desktop/scripts/build-native-window.mjs` or `desktop/src/main/run-window.ts` |
 | `node --test "scripts/*.test.mjs"` | `scripts` |
 | `cd backend && go test -race ./internal/<package>` | Goroutines, locks or channels of that package |
