@@ -99,6 +99,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"funnel","size":24,"node":[["path",{"d":"M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z","key":"sc7q7i"}]],"aliases":["filter"]},
   // LucideGitBranch
   {"name":"git-branch","size":24,"node":[["path",{"d":"M15 6a9 9 0 0 0-9 9V3","key":"1cii5b"}],["circle",{"cx":"18","cy":"6","r":"3","key":"1h7g24"}],["circle",{"cx":"6","cy":"18","r":"3","key":"fqmcym"}]]},
+  // LucideGitBranchPlus
+  {"name":"git-branch-plus","size":24,"node":[["path",{"d":"M6 3v12","key":"qpgusn"}],["path",{"d":"M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z","key":"1d02ji"}],["path",{"d":"M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z","key":"chk6ph"}],["path",{"d":"M15 6a9 9 0 0 0-9 9","key":"or332x"}],["path",{"d":"M18 15v6","key":"9wciyi"}],["path",{"d":"M21 18h-6","key":"139f0c"}]]},
   // LucideGitMerge
   {"name":"git-merge","size":24,"node":[["circle",{"cx":"18","cy":"18","r":"3","key":"1xkwt0"}],["circle",{"cx":"6","cy":"6","r":"3","key":"1lh9wr"}],["path",{"d":"M6 21V9a9 9 0 0 0 9 9","key":"7kw0sc"}]]},
   // LucideGitPullRequest
@@ -209,6 +211,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"user-round","size":24,"node":[["circle",{"cx":"12","cy":"8","r":"5","key":"1hypcn"}],["path",{"d":"M20 21a8 8 0 0 0-16 0","key":"rfgkzh"}]],"aliases":["user-2"]},
   // LucideUsersRound
   {"name":"users-round","size":24,"node":[["path",{"d":"M18 21a8 8 0 0 0-16 0","key":"3ypg7q"}],["circle",{"cx":"10","cy":"8","r":"5","key":"o932ke"}],["path",{"d":"M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3","key":"10s06x"}]],"aliases":["users-2"]},
+  // LucideWrench
+  {"name":"wrench","size":24,"node":[["path",{"d":"M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z","key":"1ngwbx"}]]},
   // LucideX
   {"name":"x","size":24,"node":[["path",{"d":"M18 6 6 18","key":"1bl5f8"}],["path",{"d":"m6 6 12 12","key":"d8bk6v"}]]},
 ];

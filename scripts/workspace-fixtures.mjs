@@ -294,6 +294,19 @@ const views = {
     ready: "#review-actions .gw-btn--primary",
     pull: "open",
   },
+  // A test of finished work by its agent, in each state that it can be in.
+  ...Object.fromEntries(
+    ["running", "passed", "failed", "blocked", "stopped", "outdated"].map((state) => [
+      "test-" + state + "-populated",
+      { task: "ORD-482", query: "test=" + state, ready: ".studio-check" },
+    ]),
+  ),
+  "check-failed-populated": {
+    task: "PAY-311",
+    query: "review=ready&pr=merged&test=failed",
+    ready: ".studio-check",
+    pull: "merged",
+  },
 };
 export const populatedRoutes = Object.keys(views);
 
@@ -574,6 +587,31 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       answer,
     };
   }
+  // The kit keeps its tests to itself, so this is what it shows of the one on screen.
+  const card = document.querySelector(".studio-check");
+  const { status: shown, check: place } = card?.dataset ?? {};
+  const test = card &&
+    shown !== "idle" && {
+      environment: place === "prod" ? "Production" : "Dev",
+      // The core knows how a test ended and whether the work has changed since.
+      state: shown === "outdated" ? "passed" : shown,
+      checks: Array.from(
+        card.querySelectorAll(".studio-check-list .gw-text-small, .studio-bullets li"),
+        (line) => {
+          const result = line.previousElementSibling?.textContent.toLowerCase().slice(0, -1);
+          return {
+            title: line.firstChild.textContent,
+            ...(["passed", "failed"].includes(result)
+              ? { result, finding: line.querySelector(".gw-text-caption").textContent }
+              : {}),
+          };
+        },
+      ),
+      ...(shown === "blocked"
+        ? { why: card.querySelector(".gw-card__description").textContent }
+        : {}),
+      ...(shown === "running" ? {} : { ended: posted("14:31") }),
+    };
   const threads = {};
   const changes = {};
   function run(i, n, ticket = "", more = false) {
@@ -603,13 +641,19 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
         now + (parseInt(i.request.left, 10) + 0.75) * 60000,
       ).toISOString(),
     };
+    const own = !more && test && location.hash === "#task/" + i.key && { ...test, agent };
+    // The kit has the agent say how a test ended. In the app that is a line of GateRook.
+    const last = own && !["running", "outdated"].includes(shown) && i.messages.at(-1);
     threads[id] = {
       messages: i.messages.map((m) => ({
         role: m.by === "you" ? "You" : agent,
         text: m.text,
         time: posted(m.time),
-        steps: steps(m, i.files ?? []),
+        ...(m === last
+          ? { role: "Status", note: true, test: own }
+          : { steps: steps(m, i.files ?? []) }),
       })),
+      ...(own ? { tests: { [own.environment]: own }, outdated: shown === "outdated" } : {}),
       questions: question ? [question] : null,
       ...(held
         ? {
@@ -668,6 +712,15 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       ...(cents ? { cost: { micros: cents * 10000, estimated } } : {}),
       updated: revision(i.ago),
       asked: revision((recent.indexOf(i.key) + 1 || 99) + "m"),
+      ...(own
+        ? {
+            test: {
+              ...{ environment: own.environment, state: own.state, ended: own.ended },
+              done: own.checks.filter((c) => c.result).length,
+              total: own.checks.length,
+            },
+          }
+        : {}),
       ...(i.stateLabel === "Needs you"
         ? {
             waits: {
@@ -949,7 +1002,38 @@ function install({
       });
     }
   }
+  // The agent of the sample never reports anything, so its test and its fix go on until the person stops them.
+  const report = async ({ id, environment = "Dev" }, change) => {
+    const run = state.runs.find((r) => r.id === id);
+    const thread = threads[id];
+    const test = { ...thread.tests?.[environment], environment, agent: run.agent, ...change };
+    thread.tests = { ...thread.tests, [environment]: test };
+    thread.outdated = false;
+    const works = test.state === "running" || test.fixing;
+    Object.assign(run, {
+      status: works ? "Running" : environment === "Dev" ? "In review" : "Merged",
+      revision: run.revision + 1,
+      test: {
+        ...{ environment, state: test.state, fixing: test.fixing, ended: test.ended },
+        done: test.checks.filter((c) => c.result).length,
+        total: test.checks.length,
+      },
+    });
+    return { value: true };
+  };
   window.workspace = {
+    "check.start": (input) => {
+      const build = input.environment === "Dev" ? "Dev runs the reviewed" : "The release contains the merged";
+      const checks = [build + " commits", ...input.checks].map((title) => ({ title }));
+      return report(input, { state: "running", checks, ended: undefined, why: undefined });
+    },
+    "check.stop": (input) => {
+      const { tests } = threads[input.id];
+      const { environment } = Object.values(tests).find((test) => test.state === "running");
+      const ended = new Date().toISOString();
+      return report({ ...input, environment }, { state: "stopped", ended });
+    },
+    "check.fix": (input) => report(input, { fixing: true }),
     "review.execute": async (input) => {
       Object.assign(part(input), { merged: true, into: input.target });
       state.runs.find((r) => r.id === input.id).revision++;
@@ -992,11 +1076,12 @@ function install({
     "workspace.snapshot": async () => ({ value: structuredClone(state) }),
     "usage.refresh": ok(true),
     "run.items": async ({ id }) => ({
-      value: { run: state.runs.find((r) => r.id === id), ...threads[id] },
+      value: structuredClone({ run: state.runs.find((r) => r.id === id), ...threads[id] }),
     }),
     "review.diff": async ({ id, folder }) => {
       const run = state.runs.find((r) => r.id === id);
-      if (run.status === "Running") return { error: "BUSY" };
+      if (run.status === "Running" && run.test?.state !== "running")
+        return { error: "BUSY" };
       const patches = changes[id];
       const diff = (of) => ({
         digest: of,
@@ -1022,8 +1107,7 @@ function install({
           dirty: false,
           diff: diff(folder),
           others: Object.fromEntries(others.map((c) => [c.id, diff(c.id)])),
-          saved: {},
-          outdated: false,
+          tested: threads[id].outdated ? [] : Object.keys(threads[id].tests ?? {}),
         },
       };
     },

@@ -1,10 +1,9 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { codeOf, request } from './client';
 import { Origins } from './folders';
-import { steps, type Review, type Run } from './model';
+import type { Environment, Review, Run } from './model';
 import { changedSince, plural, repoChanges, type ChangedFile, type RepoChanges } from './run-view';
 
-export type Environment = 'Dev' | 'Production';
 /** A pull request that a run opened, as GitHub had it when it was read last. */
 export interface Pull {
   readonly number: number;
@@ -40,9 +39,12 @@ export const brought = (pull: Pull, repo: RepoChanges) =>
 interface Reading {
   readonly repos: readonly RepoChanges[];
   readonly unread: readonly string[];
-  readonly saved: Review['saved'];
+  /** Where the last test was about exactly these changes. */
+  readonly tested: readonly Environment[];
   readonly folder: string;
   readonly digest: string;
+  /** The revision of the run that was asked for. */
+  readonly revision: number;
 }
 interface PullReading {
   /** What was asked for: the run's revision and the numbers of its pull requests. */
@@ -169,13 +171,17 @@ export class RunReviews {
   unread(run: Run | undefined): readonly string[] {
     return (run && this.readings().get(run.id)?.unread) || NONE;
   }
-  /** The checklist steps done for the current content. New changes start them again. */
-  done(run: Run, env: Environment): readonly string[] {
-    return this.readings().get(run.id)?.saved[env]?.steps ?? [];
-  }
-  /** Whether a checklist can be saved: it belongs to the exact revision of the run's repositories. */
+  /** Whether the work of a run has been read, so that a test can be about exactly that. */
   ready(run: Run) {
     return this.readings().has(run.id);
+  }
+  /**
+   * Whether the last test there was about exactly the present work. Nobody can tell while the reading
+   * is from an earlier revision of the run.
+   */
+  covers(run: Run, environment: Environment) {
+    const reading = this.readings().get(run.id);
+    return reading?.revision === run.revision ? reading.tested.includes(environment) : undefined;
   }
   /** Why the changes of a run, or its pull request in one folder, could not be read. */
   failure(run: Run, folder = '') {
@@ -314,9 +320,10 @@ export class RunReviews {
       this.keep(run.id, {
         repos: repoChanges(reviews, ids),
         unread: main.unread ?? NONE,
-        saved: main.saved,
+        tested: main.tested,
         folder: first,
         digest: main.diff.digest,
+        revision: run.revision,
       });
       this.fail(run.id, '');
       return true;
@@ -329,6 +336,20 @@ export class RunReviews {
     }
   }
 
+  /** Lets the agent repair what its test on Dev has found, in the mode of the run. */
+  async repair({ id, revision }: Run) {
+    await request('check.fix', { id, revision });
+  }
+  /** Stops a test, and tells whether there was one. It can have ended by itself at that moment. */
+  async stopTest({ id, revision }: Run) {
+    try {
+      await request('check.stop', { id, revision });
+      return true;
+    } catch (e) {
+      if (codeOf(e) !== 'STALE') throw e;
+      return false;
+    }
+  }
   /** Commits the reviewed changes on the run's own branches. */
   async commit(run: Run, repos: readonly RepoChanges[], title: string) {
     await this.act(run, repos, async (repo, wrote) => {
@@ -430,19 +451,20 @@ export class RunReviews {
     this.keepPull(run.id + '/' + repo.id, { waits: ['unknown'], ...pull });
     return { pull, isNew: !number };
   }
-  async check(run: Run, environment: Environment, done: readonly string[]) {
+  /**
+   * Gives the work to its agent for a test. It is about the changes that the person sees, so the
+   * backend refuses it for any other ones.
+   */
+  async test(run: Run, environment: Environment, checks: readonly string[]) {
     const reading = this.readings().get(run.id);
-    if (!reading) throw refusal(NOT_LOADED, 'STALE');
-    const { saved } = await request<Review>('checklist.save', {
-      id: run.id,
-      folder: reading.folder,
-      environment,
-      steps: done,
-      verified: done.length === steps.length,
-      revision: reading.saved[environment]?.revision ?? 0,
-      digest: reading.digest,
-    });
-    if (this.readings().get(run.id) === reading) this.keep(run.id, { ...reading, saved });
+    try {
+      if (reading?.revision !== run.revision) throw refusal(NOT_LOADED, 'STALE');
+      const { folder, digest, revision } = reading;
+      await request('check.start', { id: run.id, revision, environment, folder, digest, checks });
+    } catch (e) {
+      if (['STALE', 'CONFLICT'].includes(codeOf(e))) await this.load(run, true);
+      throw e;
+    }
   }
 
   private read(run: Run, folder: string) {

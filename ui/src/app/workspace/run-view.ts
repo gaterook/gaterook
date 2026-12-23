@@ -7,6 +7,7 @@ import {
   type Review,
   type Run,
   type Step,
+  type Tested,
 } from './model';
 import { UNDECIDED } from './project-picker';
 import type { Issue } from './tickets/tickets-store';
@@ -312,6 +313,18 @@ const verbs = { read: 'Read', changed: 'Changed', listed: 'Listed', used: 'Used'
 export const stepWords = ({ kind, name }: Step) =>
   [verbs[kind], kind === 'ran' ? name : name === '.' ? 'the project folder' : name.replace(/\/\.$/, '')] as const;
 
+/** What a test has found. A later test replaces the card, and the conversation keeps this. */
+function findings({ environment, checks }: Tested): Entry['activity'] {
+  const reported = checks.filter((c) => c.result);
+  if (!reported.length) return undefined;
+  const good = reported.filter((c) => c.result === 'passed').length;
+  const what = environment === 'Dev' ? 'Tested on Dev' : 'Checked Production';
+  return {
+    label: `${what} · ${good} of ${checks.length} checks passed`,
+    lines: reported.map((c) => `${c.title}: ${c.finding}`),
+  };
+}
+
 /** Sums up the work of an agent in one line. The details name every file and tool. */
 export function activityOf(steps: readonly Step[] = []): Entry['activity'] {
   if (!steps.length) return undefined;
@@ -359,7 +372,14 @@ export function conversation(messages: readonly Message[], agent: string): Entry
       }
       if (!joined && (text || files.length)) say({ by: 'you', agent: '', text, time, files });
     } else if (m.role === 'Status')
-      say({ by: m.note ? 'note' : 'failure', agent, text, time, files });
+      say({
+        by: m.note ? 'note' : 'failure',
+        agent,
+        text,
+        time,
+        files,
+        activity: m.test && findings(m.test),
+      });
     else {
       say({ by: 'agent', agent: m.role, text, time, files, brief, activity: activityOf(m.steps) });
       brief = undefined;

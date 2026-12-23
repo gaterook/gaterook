@@ -24,11 +24,11 @@ import { BranchMenu } from './branch-menu';
 import { codeOf, request } from './client';
 import { DiffLines } from './diff-lines';
 import { Formatted } from './formatted';
-import { guides, steps, type Branches, type Run } from './model';
+import type { Branches, Run } from './model';
 import { lag, waitsFor } from './next-step';
 import { AgentMark, BusyButton, agentName } from './parts';
 import { RemedyButton, hasRemedy } from './remedy';
-import { Changed, RunReviews, type Environment, type Pull } from './run-reviews';
+import { Changed, RunReviews, type Pull } from './run-reviews';
 import {
   apart,
   finished,
@@ -44,39 +44,13 @@ export type ReviewStep =
   | { readonly kind: 'changes'; readonly folder?: string; readonly path?: string }
   | { readonly kind: 'merge' }
   | { readonly kind: 'pull'; readonly folder?: string; readonly mode?: PullMode }
-  | { readonly kind: 'manual' | 'view'; readonly folder: string }
-  | { readonly kind: 'check'; readonly env: Environment };
+  | { readonly kind: 'manual' | 'view'; readonly folder: string };
 
 type PullMode = 'regular' | 'draft' | 'manual';
 const pullModes: readonly (readonly [PullMode, string])[] = [
   ['regular', 'Create PR'],
   ['draft', 'Create draft PR'],
   ['manual', 'Manually create PR'],
-];
-export const environments: readonly {
-  env: Environment;
-  label: string;
-  icon: string;
-  tone: string;
-  summary: string;
-  hint: string;
-}[] = [
-  {
-    env: 'Dev',
-    label: 'Test on Dev',
-    icon: 'flask-conical',
-    tone: 'dev',
-    summary: 'Check the acceptance criteria.',
-    hint: 'Use a test account and isolated sample data.',
-  },
-  {
-    env: 'Production',
-    label: 'Verify on Production',
-    icon: 'activity',
-    tone: 'prod',
-    summary: 'Watch service health after rollout.',
-    hint: 'Read-only checks after an approved rollout. Use existing data.',
-  },
 ];
 /** How the state of a pull request looks. */
 function pullLook(pull: Pull) {
@@ -315,7 +289,7 @@ export function problem(e: unknown, again: () => void): Problem | undefined {
   return { text, code, files: e instanceof Changed ? e.files : [], again };
 }
 
-/** The windows of a run: the full diff, merging, pull requests and test checklists. */
+/** The windows of a run: the full diff, merging and pull requests. */
 @Component({
   selector: 'gw-run-dialogs',
   imports: [
@@ -340,9 +314,6 @@ export class RunDialogs {
   readonly changed = output<void>();
   /** Quote code in the composer. */
   readonly quote = output<string>();
-  /** Draft a testing guide. */
-  readonly guide = output<Environment>();
-  readonly browse = output<void>();
   /** An action failed after the person had closed its window. */
   readonly failed = output<string>();
   protected readonly reviews = inject(RunReviews);
@@ -363,7 +334,6 @@ export class RunDialogs {
   /** The branches that were chosen for a merge, by repository. The others go where they started. */
   protected readonly into = signal<Readonly<Record<string, string>>>({});
   private readonly branches = signal<Readonly<Record<string, readonly string[]>>>({});
-  protected readonly checked = signal<readonly string[]>([]);
   protected readonly limit = signal(FILES);
   protected readonly agentName = agentName;
   protected readonly plural = plural;
@@ -438,15 +408,6 @@ export class RunDialogs {
   });
   /** Whether a window waits for a decision about the changes that it opened with. */
   readonly deciding = computed(() => this.dialog().isOpen() && this.step().kind !== 'view');
-  protected readonly environment = computed(() => {
-    const step = this.step();
-    return environments.find((e) => step.kind === 'check' && e.env === step.env) ?? environments[0];
-  });
-  protected readonly guides = computed(() => {
-    const { env } = this.environment();
-    return steps.map((id, i) => ({ id, text: guides[env][i] }));
-  });
-  protected readonly revisions = computed(() => revisionsOf(this.repos()));
 
   protected readonly view = computed(() => {
     const step = this.step();
@@ -495,15 +456,6 @@ export class RunDialogs {
           confirm: next && { commit: 'Commit changes', push: 'Update PR' }[next],
         };
       }
-      case 'check': {
-        const { label, icon, hint } = this.environment();
-        return {
-          title: label,
-          tile: icon,
-          subtitle: hint,
-          confirm: this.checked().length === steps.length ? 'Mark verified' : 'Save progress',
-        };
-      }
     }
   });
   protected readonly blocked = computed(() => {
@@ -535,7 +487,6 @@ export class RunDialogs {
       step.kind === 'manual' ? pullTitle(this.run()) : title.replaceAll(/\s+/g, ' ').slice(0, 256),
     );
     this.text.set(step.kind === 'manual' ? this.body()() : '');
-    this.checked.set(step.kind === 'check' ? this.reviews.done(this.run(), step.env) : []);
     this.dialog().openAfterRender(opener);
     if (step.kind === 'merge' && !this.incomplete()) this.loadBranches();
   }
@@ -586,9 +537,6 @@ export class RunDialogs {
       return next;
     });
   }
-  protected mark(id: string, on: boolean) {
-    this.checked.update((all) => steps.filter((s) => (s === id ? on : all.includes(s))));
-  }
   protected async apply() {
     if (this.blocked()) return;
     const run = this.run();
@@ -601,10 +549,7 @@ export class RunDialogs {
       let news = '';
       if (step.kind === 'merge')
         await this.reviews.merge(run, this.chosen(), this.message(), this.into());
-      else if (step.kind === 'check') {
-        await this.reviews.check(run, step.env, this.checked());
-        this.toasts.report('Checklist saved for this run');
-      } else if (step.kind !== 'view' && this.uncommitted().length) {
+      else if (step.kind !== 'view' && this.uncommitted().length) {
         // The person sees the new commit before it goes to GitHub.
         await this.reviews.commit(run, this.uncommitted(), this.message());
         finished = false;

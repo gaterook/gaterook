@@ -909,8 +909,6 @@
         [body]="pullBody"
         (changed)="poll()"
         (quote)="append($event)"
-        (guide)="askGuide($event)"
-        (browse)="showBrowser(true)"
         (failed)="error = $event"
       />
     }
@@ -1209,9 +1207,11 @@
         @defer (on immediate) {
           <gw-approval-request [request]="q" [agent]="agentName(r.agent)" (ready)="follow()" />
         }
-      } @else if (reviewable) {
+      } @else if (reviewable || testing) {
         <gw-review-actions
+          #steps
           [run]="r"
+          [thread]="t"
           [closing]="closing"
           (show)="show($event)"
           (ask)="askReview()"
@@ -1219,7 +1219,22 @@
           (manage)="manageRepos($event)"
           (changed)="poll()"
           (failed)="error = $event"
-        />
+        >
+          @defer (on immediate) {
+            @if (steps.test(); as test) {
+              <gw-run-check
+                [run]="r"
+                [test]="test"
+                [criteria]="criteria"
+                [allowed]="canWork"
+                [refresh]="refresh"
+                (startOver)="startOver($event)"
+                (failed)="error = $event"
+                (ready)="follow()"
+              />
+            }
+          }
+        </gw-review-actions>
       } @else if (changed) {
         <div class="gw-toolbar">
           <button type="button" class="gw-btn gw-btn--sm" (click)="show({ kind: 'changes' })"

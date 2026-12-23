@@ -17,20 +17,25 @@ import { topLayer } from './top-layer';
 interface Toast {
   readonly id: number;
   readonly title: string;
+  readonly body: string;
+  readonly tone: 'success' | 'warning';
 }
 /** A fourth toast takes the place of the oldest. */
 const MOST = 3;
 const SHOWN_MS = 15_000;
 
-/** Short confirmations of what the person has just changed. A problem needs a place that stays. */
+/**
+ * Short confirmations of what the person has just changed, and news about work on another page. A
+ * problem needs a place that stays.
+ */
 @Injectable({ providedIn: 'root' })
 export class Toasts {
   private readonly list = signal<readonly Toast[]>([]);
   readonly all = this.list.asReadonly();
   private last = 0;
 
-  report(title: string) {
-    this.list.update((all) => [...all.slice(1 - MOST), { id: ++this.last, title }]);
+  report(title: string, body = '', tone: Toast['tone'] = 'success') {
+    this.list.update((all) => [...all.slice(1 - MOST), { id: ++this.last, title, body, tone }]);
   }
   dismiss(id: number) {
     this.list.update((all) => all.filter((toast) => toast.id !== id));
@@ -41,7 +46,7 @@ export class Toasts {
 @Directive({
   selector: '[gwToast]',
   host: {
-    class: 'gw-toast gw-toast--success',
+    class: 'gw-toast',
     '[hidden]': 'waits()',
     '(mouseenter)': 'pause()',
     '(focusin)': 'pause()',
@@ -89,10 +94,16 @@ export class GwToast {
   imports: [GwIcon, GwToast],
   template: `
     @for (toast of toasts.all(); track toast.id) {
-      <div [gwToast]="toast.id" [waits]="toast.id <= before()">
-        <svg class="gw-icon gw-toast__icon" lucideIcon="circle-check"></svg>
+      <div [gwToast]="toast.id" [waits]="toast.id <= before()" [class]="'gw-toast--' + toast.tone">
+        <svg
+          class="gw-icon gw-toast__icon"
+          [lucideIcon]="toast.tone === 'success' ? 'circle-check' : 'triangle-alert'"
+        ></svg>
         <div class="gw-toast__content">
           <p class="gw-toast__title">{{ toast.title }}</p>
+          @if (toast.body) {
+            <p class="gw-toast__body">{{ toast.body }}</p>
+          }
         </div>
         <button
           type="button"

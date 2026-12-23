@@ -47,7 +47,8 @@ import { RemedyButton } from './remedy';
 import { nextStep } from './next-step';
 import { ReviewActions } from './review-actions';
 import { DiffStats, RunDialogs, revisionsOf, type ReviewStep } from './run-review';
-import { RunReviews, type Environment } from './run-reviews';
+import { RunCheck } from './run-check';
+import { RunReviews } from './run-reviews';
 import {
   active,
   briefOf,
@@ -61,6 +62,7 @@ import {
   type ChangedFile,
 } from './run-view';
 import { TaskPicker } from './task-picker';
+import { testEnd, testOf } from './test-state';
 import { WorkspaceUpgrade } from './upgrade';
 import { answering, sharesOf } from './usage/usage';
 import { RunUsage } from './usage/run-usage';
@@ -196,6 +198,7 @@ interface Setup {
     Questions,
     RemedyButton,
     ReviewActions,
+    RunCheck,
     RunDetails,
     RunDialogs,
     RunRepos,
@@ -319,6 +322,8 @@ export class Workspace {
   usageOf = '';
   /** When the usage page, or the account of a run, last asked what is left. */
   private readonly usageAsked = new Map<string, number>();
+  /** What has to be fixed in a new chat, while the person decides about an unsent one. */
+  private repair = '';
   /** The window for a project, while it is open. A new project comes without one. */
   editing?: { readonly project?: Project };
   selections: Selection[] = [];
@@ -487,6 +492,7 @@ export class Workspace {
     if (load < this.loaded) return;
     this.loaded = load;
     this.holdWaiting();
+    this.reportTests(state);
     this.state = state;
     if (includeModels && this.state.cachedModels) {
       const { cachedModels, ...workspace } = this.state;
@@ -504,6 +510,15 @@ export class Workspace {
     this.matchRun();
     if (this.page) this.entitle();
     this.change.markForCheck();
+  }
+  /** A test goes on while the person is on another page, where its card does not show how it ended. */
+  private reportTests({ runs }: Snapshot) {
+    for (const { id, ticket, title, test } of runs) {
+      if (!test || test.state === 'running' || id === this.run?.id) continue;
+      if (this.state?.runs.find((r) => r.id === id)?.test?.state !== 'running') continue;
+      const name = ticket ? splitTitle(title).title : title;
+      this.toasts.report(testEnd(test), name, test.state === 'passed' ? 'success' : 'warning');
+    }
   }
   private scanAgain = false;
   private discovery?: Promise<void>;
@@ -1605,15 +1620,21 @@ export class Workspace {
     void this.loadBranches();
     this.change.markForCheck();
   }
+  /** The unsent message of a run, of a new run on a task or of a new chat, wherever the person is. */
+  private draftOf(id: string) {
+    const known = this.drafts.get(id);
+    if (known) return known;
+    const task = id.startsWith(TASK) ? id.slice(TASK.length) : '';
+    const saved = this.state?.drafts[id];
+    if (task && saved && saved.project !== UNDECIDED) this.chosen.add(id);
+    const draft = id === 'launch' ? this.launch(saved) : (saved ?? (task ? this.prepared(task) : blank()));
+    this.drafts.set(id, draft);
+    return draft;
+  }
   useDraft(id: string) {
     this.draftID = id;
-    const task = id.startsWith(TASK) ? id.slice(TASK.length) : '';
-    const saved = this.drafts.get(id) ?? this.state?.drafts[id];
-    if (task && saved && !this.drafts.has(id) && saved.project !== UNDECIDED) this.chosen.add(id);
-    if (id === 'launch') this.draft = this.drafts.get(id) ?? this.launch(saved);
-    else this.draft = saved ?? (task ? this.prepared(task) : blank());
+    this.draft = this.draftOf(id);
     this.matchRun();
-    this.drafts.set(id, this.draft);
     this.files = this.attachments.get(id) ?? [];
     this.attachments.set(id, this.files);
     this.branchEpoch++;
@@ -1757,7 +1778,7 @@ export class Workspace {
   private async read() {
     const { id } = this.run ?? {};
     // The state on screen. Another action can have read a newer one already.
-    const { status: before, agent: worker } = (this.thread?.run.id === id && this.thread?.run) || { status: '', agent: '' };
+    const { status: before, agent: worker, test } = (this.thread?.run.id === id && this.thread?.run) || { status: '', agent: '' };
     try {
       await this.reload();
       if (this.unread && this.error === this.unread) this.error = '';
@@ -1782,14 +1803,16 @@ export class Workspace {
         this.toQuestion();
         // Each part of an answer raises the revision, so both wait for the end of the turn.
         const over = run.status !== 'Running';
-        const review = over && run.checkouts?.length ? this.reviews.load(run) : undefined;
+        // A test changes nothing, so its work can be read as well. Once is enough.
+        const readable = over || (run.test?.state === 'running' && !this.reviews.ready(run));
+        const review = readable && run.checkouts?.length ? this.reviews.load(run) : undefined;
         if (review) {
           void review.then((fresh) => {
             if (fresh && id === this.run?.id) this.follow();
           });
           void this.reviews.readPulls(run);
         }
-        if (over && before === 'Running') void this.tell(run, review);
+        if (over && before === 'Running') void this.tell(run, review, test?.state === 'running');
       }
       await this.leaveRequest();
     } catch (e) {
@@ -1801,9 +1824,10 @@ export class Workspace {
     }
   }
   /** What a person hears who does not see that the agent has stopped working. */
-  private async tell(run: Run, review?: Promise<unknown>) {
+  private async tell(run: Run, review?: Promise<unknown>, tested = false) {
     await review;
     if (run.id !== this.run?.id) return;
+    if (tested && run.test && run.test.state !== 'running') return this.announcer.announce(testEnd(run.test) + '.');
     const done = finished(run);
     const changed = done && this.reviews.repos(run).some((r) => r.files.length);
     const asks = run.waits?.request && !run.waits.question ? 'needs your decision in GRAI.' : 'needs your answer.';
@@ -1851,6 +1875,7 @@ export class Workspace {
     if (this.dialog && this.dialog !== SEARCH) this.error = '';
     this.sheet()?.nativeElement.close();
     this.dialog = '';
+    this.repair = '';
     this.editing = undefined;
     this.successor = undefined;
   }
@@ -2141,8 +2166,40 @@ export class Workspace {
       this.change.markForCheck();
     });
   }
+  /**
+   * Merged work stays as it is, so what a check of Production has found is the first request of a new run on the
+   * task, or of a new chat with the settings of this one. It stays a draft that the person reads and sends. An unsent
+   * chat gives way when they agree.
+   */
+  startOver(request: string, replace = false) {
+    const { run } = this;
+    if (!run) return;
+    const id = run.ticket ? TASK + run.ticket : 'launch';
+    const draft = this.draftOf(id);
+    if (run.ticket) draft.text += (draft.text ? '\n' : '') + request;
+    else {
+      if (!replace && (draft.text || this.attachments.get(id)?.length)) {
+        this.open('New chat');
+        this.repair = request;
+        return;
+      }
+      const { mode, project } = run;
+      const { agent, model, effort, fast = false, ultra = false } = run.next ?? run;
+      const known = this.state?.projects.some((p) => p.id === project);
+      const how = { agent, mode, model, effort, fast, ultra };
+      Object.assign(draft, { ticket: '', project: known ? project : '', ...how, text: request });
+      this.attachments.delete(id);
+      this.setups.delete(id);
+      this.chosen.add(id);
+    }
+    this.save(id, draft);
+    if (!run.ticket) return this.go('new');
+    this.arriving = 'new';
+    this.openTab('new');
+  }
   /** On the page of a project the chat works there. An unsent chat from elsewhere gives way when the person agrees. */
   newChat(replace = false) {
+    if (replace && this.repair) return this.startOver(this.repair, true);
     const { project, draft } = this;
     if (project) {
       if (draft.project !== project.id || draft.ticket) {
@@ -2502,14 +2559,26 @@ export class Workspace {
       this.go(runPath(run));
     });
   }
+  /** Stopping a test loses nothing, so only the system window for other work asks before it. */
   stop() {
-    const run = this.run;
+    const { run } = this;
     if (!run) return;
     void this.attempt(async () => {
-      await request('run.stop', { id: run.id, revision: run.revision });
+      if (run.test?.state === 'running') await this.reviews.stopTest(run);
+      else await request('run.stop', { id: run.id, revision: run.revision });
       await this.poll();
     });
   }
+  /**
+   * Whether the agent of this conversation can work now. Otherwise the keyboard goes to what its AI app lacks. The
+   * message box knows nothing about it when the next message goes to another agent, so the core answers then.
+   */
+  readonly canWork = () => {
+    if (this.app || this.run?.agent !== this.draft.agent) return true;
+    document.querySelector<HTMLElement>('#app-needed :is(a, button), #prompt')?.focus();
+    return false;
+  };
+  readonly refresh = () => this.poll();
   /** Answers belong to the questions on screen, so the core refuses them once the run has moved on. */
   async answer(answers: Record<string, string>) {
     const run = this.thread?.run;
@@ -2558,8 +2627,18 @@ export class Workspace {
   /** The work of the run on screen has a next step here. */
   private get goesOn() {
     if (!this.run || !this.reviewable) return false;
+    if (testOf(this.run, this.thread, this.reviews)?.state === 'failed') return true;
     const { stage } = nextStep(this.run, this.reviews);
     return stage === 'merged' ? !!this.closing : stage !== 'none';
+  }
+  /** The agent tests the finished work, or repairs what the test has found. */
+  get testing() {
+    const { test } = this.run ?? {};
+    return test?.state === 'running' || !!test?.fixing;
+  }
+  /** What the ticket of the run on screen asks for. */
+  get criteria() {
+    return this.page === 'task' ? this.taskPage()?.brief().criteria : undefined;
   }
   /** What finishes the ticket of the run on screen. */
   get closing() {
@@ -2633,7 +2712,7 @@ export class Workspace {
     const repos = this.reviews.repos(this.run);
     return this.changedFilesOnce([repos], () => repos.flatMap((r) => r.files));
   }
-  /** What a review or a guide is about: the task and the exact revisions. */
+  /** What a review is about: the task and the exact revisions. */
   private get subject() {
     const name = this.page === 'task' ? this.taskKey || 'this task' : 'this chat';
     const revisions = revisionsOf(this.reviews.repos(this.run));
@@ -2643,15 +2722,6 @@ export class Workspace {
     this.append(
       `Review ${this.subject} against the acceptance criteria. Start with the highest-risk change, ` +
         'cite files and lines, and flag missing tests. Keep the review read-only.',
-    );
-  }
-  askGuide(env: Environment) {
-    this.append(
-      env === 'Dev'
-        ? `Write a Dev test guide for ${this.subject}. Check the acceptance criteria. ` +
-            'Include prerequisites, steps and expected results. Do not deploy or change data.'
-        : `Write a read-only production verification guide for ${this.subject}. Watch service health after ` +
-            'rollout. Include prerequisites, steps and expected results. Do not deploy or change data.',
     );
   }
   /** The text of a new pull request: the task and the last answer of the agent. */

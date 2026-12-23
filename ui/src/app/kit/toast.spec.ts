@@ -39,6 +39,20 @@ describe('Toasts', () => {
     vi.advanceTimersByTime(14_000);
     expect(titles()).toEqual([]);
   });
+  it('says what the news is about, and whether they are good', () => {
+    toasts.report('Dev test passed', 'Show the refund reason');
+    toasts.report('Dev test failed', 'Retry refunds', 'warning');
+    titles();
+    const shown = Array.from(region.querySelectorAll('.gw-toast'));
+    expect(shown.map((t) => t.querySelector('.gw-toast__body')?.textContent)).toEqual([
+      'Show the refund reason',
+      'Retry refunds',
+    ]);
+    expect(shown.map((t) => t.className)).toEqual([
+      'gw-toast gw-toast--success',
+      'gw-toast gw-toast--warning',
+    ]);
+  });
   it('leaves at once when the person dismisses it', () => {
     toasts.report('First');
     toasts.report('Second');

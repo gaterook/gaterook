@@ -110,6 +110,23 @@ An agent can give parts of its work to subagents. They appear in **Details** bes
 
 Where an app cannot stop one subagent, **Stop** ends the whole turn with all of them.
 
+## Test finished work
+
+In a [test](workspace.md#let-the-agent-test-the-work) the agent has fewer rights than in its other work. GateRook enforces them where the tools run. No approval mode and no message of the agent changes them, and they count for its subagents as well.
+
+| | Test on Dev | Check of Production |
+| --- | --- | --- |
+| Project files | Reads them | Reads them |
+| Commands | Only in **Bypass** | None |
+| Connections in GRAI | Those that are marked `dev` or `stage`, with their usual approvals | All, but only with tools that read |
+| [Allowed sites](#let-an-agent-use-a-site) | Uses them as in other work | Reads them and opens their addresses |
+| Mac windows | Uses them as in other work | None |
+
+- The list of checks is fixed before the agent begins. A report counts only during this test, for a check of its list, and only once the first check has passed. A failed check stays failed.
+- What the agent does not report never counts as passed. If the app fails, an approval expires or GateRook closes, the test ends with the results that it has.
+- The agent that did the work also tests it, even if you have chosen another one for the next message. Its app has to be connected.
+- An older Codex conversation starts a new session for its first test, because it keeps the tools that it began with. The new session reads the conversation so far.
+
 ## Draft a ticket
 
 In **New ticket**, describe what has to change and choose a connected app to write the ticket. The app returns a title, a description and acceptance criteria, and at most one question that you can answer or skip. Nothing is created until you review the result and confirm it.

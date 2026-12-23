@@ -123,7 +123,11 @@ func TestAgentTestsFinishedWork(t *testing.T) {
 		if v := p.Tests[onDev]; v.State != running || v.Agent != "codex" || len(v.Checks) != 3 || v.Checks[1].Title != "Retries stop after three attempts" || v.Checks[0].Result != "" {
 			d.Errorf("%+v", v)
 		}
-		if _, err := d.s.review(d.Context(), "review.diff", []byte(`{"id":"run"}`)); !errors.Is(err, busy) {
+		// The developer can read the work meanwhile, and change nothing about it.
+		if _, err := d.s.review(d.Context(), "review.diff", []byte(`{"id":"run"}`)); err != nil {
+			d.Error(err)
+		}
+		if _, err := d.s.review(d.Context(), "review.commit", []byte(`{"id":"run"}`)); !errors.Is(err, busy) {
 			d.Error(err)
 		}
 		if err := d.give("check.start", map[string]any{"environment": onDev, "digest": "any", "checks": []string{"It works"}}); !errors.Is(err, busy) {
@@ -273,6 +277,18 @@ func TestATestNeedsFinishedWorkThatThePageShowed(t *testing.T) {
 	})
 }
 
+// The agent can find that nothing is left to change, and Dev still shows whether it works.
+func TestWorkWithoutChanges(t *testing.T) {
+	set := reviewSet{rows: []reviewed{{checkout: checkout{ID: "api", Name: "api", Base: "main", Branch: "update/retry"}, Head: "4f2e"}}}
+	r := &run{}
+	if work, committed := r.finishedWork(set, onDev); !committed || !slices.Equal(work, []string{`- "api": branch "update/retry" at commit 4f2e, without changes of this run`}) {
+		t.Error(work, committed)
+	}
+	if work, _ := r.finishedWork(set, onProduction); len(work) != 0 {
+		t.Error("nothing was merged", work)
+	}
+}
+
 // What nobody reported is never a success.
 func TestHowATestEnds(t *testing.T) {
 	good, bad := func(d *desk, req agents.Request, id string) { d.report(req, id, true, "It works.") }, func(d *desk, req agents.Request, id string) { d.report(req, id, false, "It does not.") }
@@ -292,6 +308,14 @@ func TestHowATestEnds(t *testing.T) {
 		"with a late error":      {reports{good, good, good}, func(d *desk) { d.finishWith(errors.New("lost")) }, passed, "The Dev test passed. All checks worked as expected."},
 		"stopped":                {reports{good}, (*desk).stopTest, stopped, "Stopped after 1 of 3 checks."},
 		"stopped at once":        {nil, (*desk).stopTest, stopped, "Stopped after 0 of 3 checks."},
+		"stopped while it waits": {reports{good, func(_ *desk, req agents.Request, _ string) {
+			req.Services.(*grai.Client).Held(asking("ap_one", "orders-dev", 5*time.Minute))
+		}}, func(d *desk) {
+			d.finish()
+			d.quiet()
+			d.expect("Needs you", "Test these changes on Dev.")
+			d.stopTest()
+		}, stopped, "The request for orders-dev still waits in GRAI. If you approve it there, it still runs."},
 		"stopped with a problem": {reports{good, bad}, (*desk).stopTest, failed, "The Dev test found a problem. It does not."},
 		"stopped like a run": {reports{good}, func(d *desk) {
 			if err := d.do("run.stop", command{}); err != nil {

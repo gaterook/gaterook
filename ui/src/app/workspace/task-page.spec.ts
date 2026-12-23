@@ -49,8 +49,7 @@ const changes = {
   head: 'aaa',
   branch: 'update/r1',
   dirty: true,
-  saved: {},
-  outdated: false,
+  tested: [],
 };
 const started = (id: string, over: Partial<Run> = {}): Run => ({
   id,
@@ -1028,7 +1027,7 @@ describe('Task page', () => {
     expect(step(host, 'Merge to…')).toBeUndefined();
     expect(mains(host)).toEqual(['Send message']);
     expect(get('#review-actions [role="status"]').textContent).toContain('Merged · API → main');
-    expect(host.querySelectorAll('#review-actions .studio-test')).toHaveLength(2);
+    expect(get('#check-title').textContent).toBe('Verify on Production');
   });
 
   it('merges the pull request from the conversation, and then offers to finish the ticket', async () => {

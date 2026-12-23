@@ -1,8 +1,9 @@
-<div class="gw-toolbar">
+<div class="gw-toolbar" [hidden]="atWork() && !files().length">
   @if (main(); as main) {
     <button
       type="button"
-      class="gw-btn gw-btn--sm gw-btn--primary"
+      class="gw-btn gw-btn--sm"
+      [class.gw-btn--primary]="test()?.state !== 'failed'"
       [gwBusy]="busy()"
       [attr.aria-disabled]="next().stage === 'reading' ? 'true' : null"
       [attr.aria-haspopup]="main.opens ? 'dialog' : null"
@@ -26,7 +27,7 @@
       <gw-diff-stats [files]="files()" />
     </button>
   }
-  @if (next().stage === 'none') {
+  @if (extra() === 'review') {
     <button
       type="button"
       class="gw-btn gw-btn--sm"
@@ -35,7 +36,7 @@
     >
       <svg class="gw-icon gw-icon--sm" lucideIcon="scan-text"></svg>Code review
     </button>
-  } @else if (next().stage !== 'merged' || next().mergeable) {
+  } @else if (extra()) {
     <div class="gw-menu-host">
       <button
         type="button"
@@ -103,10 +104,10 @@
     </div>
   }
 </div>
-@if (next().note; as note) {
+@if (!atWork() && next().note; as note) {
   <p class="gw-text-small gw-fg-secondary gw-wrap-anywhere" id="next-step-note">{{ note }}</p>
 }
-@if (error(); as error) {
+@if (!atWork() && error(); as error) {
   <p class="gw-field__error gw-wrap-anywhere" role="alert">{{ error.text }}</p>
   <gw-remedy [code]="error.code" (done)="error.again()" />
 }
@@ -115,25 +116,4 @@
     <svg class="gw-icon gw-icon--sm" lucideIcon="git-merge"></svg>Merged · {{ merged() }}
   </p>
 }
-<div class="studio-environments" role="group" aria-label="Test the changes">
-  @for (e of environments; track e.env) {
-    @let done = reviews.done(run(), e.env).length;
-    <button
-      type="button"
-      class="gw-card gw-card--interactive studio-test"
-      aria-haspopup="dialog"
-      (click)="show.emit({ kind: 'check', env: e.env })"
-    >
-      <span class="gw-icon-tile" [class]="'gw-icon-tile--' + (done === total ? 'success' : e.tone)"
-        ><svg class="gw-icon" [lucideIcon]="done === total ? 'check' : e.icon"></svg></span
-      ><span class="gw-card__heading"
-        ><span class="gw-text-h3"
-          >{{ e.label }}
-          @if (done) {
-            <span class="gw-text-caption gw-fg-muted">{{ done }}/{{ total }}</span>
-          }</span
-        ><span class="gw-text-small gw-fg-muted">{{ e.summary }}</span></span
-      ><svg class="gw-icon gw-icon--sm" lucideIcon="chevron-right"></svg>
-    </button>
-  }
-</div>
+<ng-content />

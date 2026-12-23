@@ -15,19 +15,13 @@ import {
 import { Announcer } from '../kit/announcer';
 import { GwIcon } from '../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../kit/menu';
-import { steps, type Run } from './model';
+import type { Run, Thread } from './model';
 import { lag, nextStep, type Stage } from './next-step';
 import { BusyButton, agentName } from './parts';
 import { RemedyButton } from './remedy';
-import {
-  DiffStats,
-  changedPull,
-  environments,
-  problem,
-  type Problem,
-  type ReviewStep,
-} from './run-review';
+import { DiffStats, changedPull, problem, type Problem, type ReviewStep } from './run-review';
 import { RunReviews } from './run-reviews';
+import { testOf, type TestNow } from './test-state';
 
 /** The change that finishes the ticket of a run. The person makes it, and no merge does. */
 export interface Closing {
@@ -50,7 +44,11 @@ const buttons: Readonly<Partial<Record<Stage, readonly [label: string, icon: str
 /** How soon to ask GitHub again: whether it can merge takes seconds, and its checks take minutes. */
 const [SOON, LATER, TRIES] = [4_000, 30_000, 5];
 
-/** What the person can do with a finished run. One main button takes its work to the next stage. */
+/**
+ * What the person can do with a finished run. One main button takes its work to the next stage, and
+ * the test of this work goes inside, below it. While the agent tests or repairs, that is all there is
+ * to do.
+ */
 @Component({
   selector: 'gw-review-actions',
   imports: [BusyButton, DiffStats, GwIcon, GwMenu, GwMenuTrigger, RemedyButton],
@@ -59,6 +57,8 @@ const [SOON, LATER, TRIES] = [4_000, 30_000, 5];
 })
 export class ReviewActions {
   readonly run = input.required<Run>();
+  /** The conversation, which has the results of the tests. */
+  readonly thread = input<Thread>();
   readonly closing = input<Closing>();
   readonly show = output<ReviewStep>();
   /** Draft a request for a code review. */
@@ -76,13 +76,31 @@ export class ReviewActions {
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
   private readonly host: HTMLElement = inject(ElementRef).nativeElement;
-  protected readonly environments = environments;
-  protected readonly total = steps.length;
   protected readonly agent = computed(() => agentName(this.run().agent));
+  /** While something is being read again the test stays as it was, and a new page waits for it. */
+  readonly test = linkedSignal<{ run: string; now?: TestNow }, TestNow | undefined>({
+    source: () => ({
+      run: this.run().id,
+      now: testOf(this.run(), this.thread(), this.reviews),
+    }),
+    computation: ({ run, now }, before) =>
+      now ?? (before?.source.run === run ? before.value : undefined),
+  });
+  protected readonly atWork = computed(() =>
+    ['running', 'fixing'].includes(this.test()?.state ?? ''),
+  );
   private readonly repos = computed(() => this.reviews.repos(this.run()));
   protected readonly files = computed(() => this.repos().flatMap((r) => r.files));
   protected readonly next = computed(() => nextStep(this.run(), this.reviews));
+  /** The code review stands alone when there is nothing else to do with the work. A menu has it otherwise. */
+  protected readonly extra = computed(() => {
+    const { stage, mergeable } = this.next();
+    if (this.atWork()) return undefined;
+    if (stage === 'none') return 'review';
+    return stage !== 'merged' || mergeable ? 'menu' : undefined;
+  });
   protected readonly main = computed(() => {
+    if (this.atWork()) return undefined;
     const { stage, work } = this.next();
     if (stage === 'merged') {
       const label = this.closing()?.label;
@@ -100,7 +118,7 @@ export class ReviewActions {
   });
   /** What the main button could not do. Another stage says itself what is in the way. */
   protected readonly error = linkedSignal<string, Problem | undefined>({
-    source: () => this.run().id + '/' + this.next().stage,
+    source: computed(() => this.run().id + '/' + this.next().stage),
     computation: () => undefined,
   });
   protected readonly mergeable = computed(() => {
@@ -120,7 +138,9 @@ export class ReviewActions {
 
   constructor() {
     // Somebody can have merged the last of the work on GitHub. The core ends the run with that.
-    const over = computed(() => this.next().stage === 'merged' && this.run().status !== 'Merged');
+    const over = computed(
+      () => this.next().stage === 'merged' && this.run().status === 'In review',
+    );
     effect(() => {
       if (over()) untracked(() => this.changed.emit());
     });

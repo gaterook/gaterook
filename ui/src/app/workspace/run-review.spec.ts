@@ -77,7 +77,6 @@ class Reviews {
   readonly local = signal<readonly string[]>([]);
   /** Repositories that left the run and whose worktree cannot be read. */
   readonly lost = signal<readonly string[]>([]);
-  readonly steps = signal<readonly string[]>([]);
   readonly repos = () => this.rows();
   readonly unread = () => this.lost();
   readonly pull = (_run: Run, folder: string) => this.open()[folder];
@@ -87,7 +86,6 @@ class Reviews {
   readonly hosted = (folder: string) => !this.local().includes(folder);
   readonly published = (changed: Run, { id }: RepoChanges) =>
     !!this.pullNumber(changed, id) && this.open()[id]?.state !== 'closed';
-  readonly done = () => this.steps();
   /** What GitHub is asked to do now, by folder. */
   readonly acts = signal<Readonly<Record<string, PullAct>>>({});
   readonly doing = (_run: Run, folder: string) => this.acts()[folder];
@@ -113,7 +111,6 @@ class Reviews {
     ...this.open()[folder],
     ...(act === 'pull.merge' ? { state: 'merged' } : { draft: true }),
   }));
-  readonly check = vi.fn(async (..._args: unknown[]) => undefined);
 }
 
 describe('Finished run', () => {
@@ -604,12 +601,10 @@ describe('Finished run', () => {
       fixture.componentRef.setInput('body', () => 'The last answer');
       const changed = vi.fn();
       const quote = vi.fn();
-      const guide = vi.fn();
       const failed = vi.fn();
       fixture.componentInstance.failed.subscribe(failed);
       fixture.componentInstance.changed.subscribe(changed);
       fixture.componentInstance.quote.subscribe(quote);
-      fixture.componentInstance.guide.subscribe(guide);
       const host: HTMLElement = fixture.nativeElement;
       fixture.detectChanges();
       const dialog = host.querySelector('dialog')!;
@@ -625,7 +620,7 @@ describe('Finished run', () => {
         await vi.waitFor(() => expect(changed).toHaveBeenCalled());
         fixture.detectChanges();
       };
-      return { fixture, dialog, confirm, send, changed, quote, guide, failed };
+      return { fixture, dialog, confirm, send, changed, quote, failed };
     }
     const type = (field: Element, value: string) => {
       (field as HTMLInputElement).value = value;
@@ -1354,33 +1349,6 @@ describe('Finished run', () => {
       expect(windows.deciding()).toBe(true);
       windows.close();
       expect(windows.deciding()).toBe(false);
-    });
-
-    it('saves a checklist step by step and never marks it done by itself', async () => {
-      reviews.rows.set([repo('api')]);
-      const { fixture, dialog, confirm, send, guide } = await show({
-        kind: 'check',
-        env: 'Production',
-      });
-      expect(dialog.querySelector('h2')?.textContent).toBe('Verify on Production');
-      expect(dialog.textContent).toContain('api @ 0f3c9d2b7a6e (update/r1)');
-      expect(confirm().textContent?.trim()).toBe('Save progress');
-      const boxes = Array.from(dialog.querySelectorAll<HTMLInputElement>('#test-steps input'));
-      for (const box of boxes) box.click();
-      fixture.detectChanges();
-      expect(confirm().textContent?.trim()).toBe('Mark verified');
-      boxes[1].click();
-      fixture.detectChanges();
-      await send();
-      expect(reviews.check).toHaveBeenCalledExactlyOnceWith(run, 'Production', [
-        'revision',
-        'regression',
-      ]);
-      expect(toasts()).toEqual(['Checklist saved for this run']);
-      const again = await show({ kind: 'check', env: 'Dev' });
-      named(again.dialog, 'Draft guide').click();
-      expect(again.guide).toHaveBeenCalledExactlyOnceWith('Dev');
-      expect(guide).not.toHaveBeenCalled();
     });
   });
 });

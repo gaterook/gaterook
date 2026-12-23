@@ -312,15 +312,16 @@ func (set reviewSet) answer(r *run) map[string]any {
 }
 
 // reviewable finds a run that no turn or publication holds. The work so far can
-// be read while the agent waits for an answer. Acting on it cannot.
+// be read while the agent waits for an answer or only tests it. Nobody can act on
+// it then.
 func (s *Service) reviewable(id string, reading bool) (*state, int64, *run, error) {
 	st, n, e := s.read()
 	if e != nil {
 		return nil, 0, nil, e
 	}
 	r := st.find(id)
-	waiting := reading && r != nil && r.Status == "Needs you"
-	if s.publishing[id] || s.turns[id] != nil && !waiting {
+	rests := reading && r != nil && (r.Status == "Needs you" || r.testing() != nil)
+	if s.publishing[id] || s.turns[id] != nil && !rests {
 		return nil, 0, nil, busy
 	}
 	if r == nil {

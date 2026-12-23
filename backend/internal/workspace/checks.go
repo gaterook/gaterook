@@ -277,6 +277,12 @@ func (r *run) finishedWork(set reviewSet, environment string) (list []string, co
 			committed = committed && !v.plain() && !v.Dirty
 		}
 	}
+	if len(list) == 0 && environment == onDev {
+		// The agent can find that nothing is left to change.
+		for _, v := range set.rows {
+			list = append(list, v.work(v.Head, v.Dirty, false)+", without changes of this run")
+		}
+	}
 	for _, v := range r.Removed {
 		// Its work is merged, so the review shows it no more.
 		if landed := v.Grant.Landed != ""; !shown[v.Checkout.ID] && (landed || v.Checkout.Merged) {

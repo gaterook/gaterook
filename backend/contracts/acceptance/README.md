@@ -21,8 +21,8 @@ The register cites related current handoff lines. P10–P12 and P19 extend those
 | W07 | Tracker and Git identities, UX-04–UX-06, UX-08 and P19 |
 | W08 | Shell, setup and settings, UX-01–UX-04, UX-09, P01–P04 and P13 |
 | W09 | Scoped tickets, editing and launch, UX-05–UX-06 |
-| W10 | Runs, drafts and checkouts, UX-03–UX-04, UX-07, P01–P04, P10–P13 and P19 |
-| W11 | Review, manual verification, publication, UX-08 and P19 |
+| W10 | Runs, drafts and checkouts, UX-03–UX-04, UX-07, P01–P05, P10–P13 and P19 |
+| W11 | Review, checks by the agent, publication, UX-08, P05 and P19 |
 | W12 | Independent history, compatibility and recovery, M01–M07, P10 and P13 |
 | W13 | Side-by-side qualification and cutover after W01–W12, M08–M09 |
 

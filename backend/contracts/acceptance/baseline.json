@@ -64,7 +64,7 @@
     }
   },
   "contracts": {
-    "acceptance/decisions.csv": "64b5360669b02103414a3dfa1f93b7df53f0a025855d4dcb7b8f65e9668f6fe2",
+    "acceptance/decisions.csv": "e0a219c5a67c93b21f9810f488da5d2f1133ff9c7cc60612971b4569e070366c",
     "acceptance/design-cases.csv": "b0140640b2cbd80520a1468eebc0bd9e29735a64db4fc88fec31cf5041383079",
     "acceptance/scope.csv": "8cc7ace6092aa0332d3b3d53c6023ecb9d8c8513f4b3fdb92e3f8826c2b04d21",
     "acceptance/studio-v3.csv": "6c378047f25112d17157e830b5185d03e56250f849ee799a70f70dc1e2edff34",

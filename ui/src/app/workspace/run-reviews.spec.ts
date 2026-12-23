@@ -18,7 +18,8 @@ const patchOf = (path: string, text: string) =>
 describe('RunReviews', () => {
   let repos: Record<string, Repo>;
   let revision: number;
-  let saved: Record<string, { steps: string[]; verified: boolean; revision: number }>;
+  /** Where the last test was about the present work. */
+  let tested: string[];
   let calls: string[];
   /** The repositories that fit into the answer about another one. */
   let fitting: string[];
@@ -93,7 +94,7 @@ describe('RunReviews', () => {
 
   beforeEach(() => {
     revision = 4;
-    saved = {};
+    tested = [];
     calls = [];
     fitting = [];
     unread = null;
@@ -155,8 +156,7 @@ describe('RunReviews', () => {
             head,
             branch: 'update/r1',
             dirty,
-            saved,
-            outdated: false,
+            tested,
           };
         },
         false,
@@ -208,11 +208,11 @@ describe('RunReviews', () => {
         },
         false,
       ),
-      'checklist.save': on('check', ({ environment, steps, verified, revision: at }) => {
-        calls.push(`check ${environment} ${steps} at ${at}`);
-        saved = { ...saved, [environment]: { steps, verified, revision: at + 1 } };
-        return { saved };
+      'check.start': on('test', ({ environment, folder, checks }) => {
+        calls.push(`test ${folder} on ${environment}: ${checks}`);
+        return null;
       }),
+      'check.stop': on('stop', () => calls.push('stop'), false),
     };
     reviews = TestBed.inject(RunReviews);
   });
@@ -589,11 +589,12 @@ describe('RunReviews', () => {
       for (let n = 0; n < 2; n++) {
         const e = await refused(acts['commit']);
         expect([e.code, e.message]).toEqual(['STALE', text]);
-        // The page has neither the other content nor a digest that would stand for it.
         expect(shown()).toEqual(before);
-        await expect(reviews.check(run(), 'Dev', [])).rejects.toMatchObject({ code: 'STALE' });
       }
+      // The page has no digest either that would stand for the other content.
+      await expect(reviews.test(run(), 'Dev', [])).rejects.toMatchObject({ code: 'STALE' });
       undo();
+      await reviews.load(run(), true);
       await acts['commit']();
       expect(actions().at(-1)).toBe('commit api "Retry refunds"');
     });
@@ -956,18 +957,45 @@ describe('RunReviews', () => {
     expect(stands()).toBe(false);
   });
 
-  it('keeps a checklist for the reviewed content', async () => {
-    await expect(reviews.check(run(), 'Dev', ['revision'])).rejects.toThrow('did not load');
+  it('tests only the work that the person sees', async () => {
+    const test = () => reviews.test(run(), 'Dev', ['It works', 'It is fast']);
+    await expect(test()).rejects.toMatchObject({ code: 'STALE' });
+    // A terminal can change the work, and the run keeps its revision then.
+    repos['api'].head = 'bbb';
+    await expect(test()).rejects.toMatchObject({ code: 'STALE' });
+    revision++;
+    await expect(test()).rejects.toMatchObject({ code: 'STALE' });
+    expect(actions()).toEqual([]);
+    // Each refusal has brought the present work, so that the next request is about it.
+    expect(reviews.repos(run())[0].head).toBe('bbb');
+    await test();
+    expect(actions()).toEqual(['test api on Dev: It works,It is fast']);
+    failing['test api'] = 'BUSY';
+    const read = calls.length;
+    await expect(test()).rejects.toMatchObject({ code: 'BUSY' });
+    expect(calls).toHaveLength(read);
+  });
+
+  it('knows whether the last test was about the present work', async () => {
+    expect(reviews.covers(run(), 'Dev')).toBeUndefined();
+    tested = ['Dev'];
     await reviews.load(run());
-    await reviews.check(run(), 'Dev', ['revision']);
-    expect(reviews.done(run(), 'Dev')).toEqual(['revision']);
-    expect(reviews.done(run(), 'Production')).toEqual([]);
-    await reviews.check(run(), 'Dev', ['revision', 'behavior', 'regression']);
-    expect(actions()).toEqual([
-      'check Dev revision at 0',
-      'check Dev revision,behavior,regression at 1',
-    ]);
-    expect(saved['Dev'].verified).toBe(true);
+    expect(reviews.covers(run(), 'Dev')).toBe(true);
+    expect(reviews.covers(run(), 'Production')).toBe(false);
+    // Nobody can tell until the changes of the next turn are there.
+    revision++;
+    expect(reviews.covers(run(), 'Dev')).toBeUndefined();
+    tested = [];
+    await reviews.load(run());
+    expect(reviews.covers(run(), 'Dev')).toBe(false);
+  });
+
+  it('stops a test, which can have ended by itself', async () => {
+    expect(await reviews.stopTest(run())).toBe(true);
+    failing['stop undefined'] = 'STALE';
+    expect(await reviews.stopTest(run())).toBe(false);
+    failing['stop undefined'] = 'UNAVAILABLE';
+    await expect(reviews.stopTest(run())).rejects.toMatchObject({ code: 'UNAVAILABLE' });
   });
 
   it('keeps the changes of the runs opened last', async () => {
