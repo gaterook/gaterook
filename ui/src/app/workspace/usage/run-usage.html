@@ -45,8 +45,8 @@
       >{{ window.short }} {{ window.left }}%</span
     >
   }
-  @if (r.tokens) {
-    <span class="studio-short-tokens">{{ short(r.tokens) }} tokens</span>
+  @if (used().tokens; as tokens) {
+    <span class="studio-short-tokens">{{ short(tokens) }} tokens</span>
   }
   @if (price()) {
     <span>{{ price() }}</span>

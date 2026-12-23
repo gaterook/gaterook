@@ -96,6 +96,17 @@ export interface Owner {
   readonly limits: Account['limits'];
 }
 const owner = ({ account, agent }: Pick<Share, 'agent' | 'account'>) => account ?? agent;
+/** What the account that answers next has used in a run, which can be nothing yet, and what the others have. */
+export function usedBy(run: Run): { current: Share; others: readonly Share[] } {
+  const { agent, account } = answering(run);
+  const all = sharesOf(run);
+  const own = all.find((share) => owner(share) === owner({ agent, account }));
+  const { model } = run.next ?? run;
+  return {
+    current: own ?? { agent, account, model, tokens: 0, updated: '' },
+    others: all.filter((share) => share !== own && (share.tokens || share.cost)),
+  };
+}
 
 /**
  * The accounts of the runs and of the connected apps. Two accounts of an app can have the same name,
