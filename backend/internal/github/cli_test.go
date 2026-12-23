@@ -33,8 +33,14 @@ func standOf(t *testing.T, version, script string) (dir string) {
 	}
 	places, own := programs.Places, programs.Dir
 	programs.Places, programs.Dir = func() []string { return []string{dir} }, ""
-	t.Cleanup(func() { programs.Places, programs.Dir = places, own })
-	text := "#!/bin/sh\ncd '" + dir + "'\nif [ \"$1\" = --version ]; then echo 'gh version " + version + " (2026-06-17)'; exit; fi\n" +
+	t.Cleanup(func() {
+		programs.Places, programs.Dir = places, own
+		// A read that nobody waits for ends by itself and can still write here.
+		for i := 0; os.RemoveAll(dir) != nil && i < 500; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	text := "#!/bin/sh\ncd '" + dir + "' || exit\nif [ \"$1\" = --version ]; then echo 'gh version " + version + " (2026-06-17)'; exit; fi\n" +
 		"echo \"$@\" >> calls\n/usr/bin/env > env\n" + script
 	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(text), 0700); err != nil {
 		t.Fatal(err)
