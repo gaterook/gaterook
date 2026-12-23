@@ -1252,54 +1252,6 @@ describe('Workspace', () => {
     });
     host.remove();
   });
-  it('lists every task that waits once, and leads to the run that asks', async () => {
-    const issue = { id: 'b.1', source: 'jira', scope: 'PAY', key: 'PAY-311', title: 'Retry the webhooks', status: 'To do',
-      type: 'Task', phase: 'todo', revision: '1' };
-    window.workspace!['integration.status'] = async () => ({
-      value: [{ id: 'b', provider: 'jira', host: 'acme.atlassian.net', account: 'Alex Morgan', scopes: ['PAY'], checked: 'today',
-        pending: false }],
-    });
-    window.workspace!['issue.list'] = async () => ({ value: { issues: [issue], partial: false } });
-    const waiting = { ...blank(), title: 'PAY-311 · An older title', ticket: issue.id, linked: '', project: '', agent: 'codex',
-      status: 'Needs you', revision: 1, branch: '', base: '', repository: '', tokens: 0 } as unknown as Run;
-    snapshot.runs = [
-      { ...waiting, id: 'r1', updated: '2026-01-01T00:00:00Z' },
-      { ...waiting, id: 'r2', updated: '2026-01-03T00:00:00Z' },
-      { ...waiting, id: 'r3', updated: '2026-01-04T00:00:00Z', status: 'In review' },
-      { ...waiting, id: 'r4', updated: '2026-01-02T00:00:00Z', ticket: '', title: 'Webhooks fail at night' },
-      { ...waiting, id: 'r5', updated: '2026-01-05T00:00:00Z', ticket: 'x.2', title: 'OPS-9 · Out of reach' },
-      { ...waiting, id: 'r6', updated: '2025-01-05T00:00:00Z', ticket: 'b.2', title: 'PAY-9 · Not in the lists' },
-    ];
-    window.workspace!['run.items'] = async () => ({ value: { run: snapshot.runs[1], messages: [], questions: [], plan: null } });
-    const fixture = TestBed.createComponent(Workspace);
-    const root = fixture.componentInstance;
-    const host = fixture.nativeElement as HTMLElement;
-    document.body.append(host);
-    const links = () => Array.from(host.querySelectorAll<HTMLAnchorElement>('dialog[open] .studio-form a'));
-    await vi.waitFor(() => {
-      fixture.detectChanges();
-      expect(host.querySelector('.gw-nav__item .gw-counter')?.textContent?.trim()).toBe('2');
-    });
-    const tasks = () => host.querySelector('.gw-nav__item[href="#tasks"]')!.getAttribute('aria-label');
-    expect(tasks()).toBe('Tasks, 2 waiting');
-    host.querySelector<HTMLButtonElement>('[data-action="inbox"]')!.click();
-    fixture.detectChanges();
-    // A chat waits on its own page, and a ticket out of reach has no page.
-    expect(links().map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
-      ['PAY-311 · Retry the webhooks', '#task/b.1/r2'],
-      ['PAY-9 · Not in the lists', '#task/b.2/r6'],
-    ]);
-    links()[0].click();
-    expect(root.dialog).toBe('');
-    await vi.waitFor(() => expect(root.run?.id).toBe('r2'));
-    snapshot.runs = [];
-    await root.poll();
-    host.querySelector<HTMLButtonElement>('[data-action="inbox"]')!.click();
-    fixture.detectChanges();
-    expect(host.querySelector('dialog[open] .studio-form')?.textContent?.trim()).toBe('No tasks need you.');
-    expect(tasks()).toBe('Tasks');
-    host.remove();
-  });
   it('asks before it disconnects an app, and needs no other scan for it', async () => {
     history.replaceState(null, '', '#settings/apps');
     snapshot.connected = { cursor: true, 'claude-desktop': true };

@@ -6,7 +6,7 @@
   @if (change(); as file) {
     @let question = questions()[0];
     <div class="gw-card__heading">
-      <h2 class="gw-card__title" id="agent-question">
+      <h2 class="gw-card__title" id="agent-question" tabindex="-1">
         <svg class="gw-icon gw-icon--sm" lucideIcon="file-code"></svg>{{ file.title }}
       </h2>
     </div>
@@ -43,7 +43,11 @@
     @let several = rows().length > 1;
     @for (q of rows(); track q.id) {
       <div class="gw-card__heading">
-        <h2 class="gw-card__title" [id]="$first ? 'agent-question' : 'agent-question-' + $index">
+        <h2
+          class="gw-card__title"
+          [id]="$first ? 'agent-question' : 'agent-question-' + $index"
+          [attr.tabindex]="$first ? -1 : null"
+        >
           <svg class="gw-icon gw-icon--sm" lucideIcon="message-circle-question"></svg>{{ q.title }}
         </h2>
         @if (q.text) {

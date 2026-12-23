@@ -127,8 +127,16 @@ export interface Run extends Choice, Share {
   repository: string;
   /** When the person started it, or last wrote or answered in it. */
   asked?: string;
+  /** What the run needs from the person before it can go on. */
+  waits?: Waits;
   /** How many messages the person and the agent wrote. */
   messages?: number;
+}
+/** The conversation has the question in full. */
+export interface Waits {
+  readonly since: string;
+  /** The first line of what the agent asks. */
+  readonly question?: string;
 }
 export type TransferSection = 'services' | 'trackers' | 'history';
 export interface TransferCounts {

@@ -67,6 +67,8 @@ import { Chats } from './work/chats';
 import { ProjectForm } from './work/project-form';
 import { ProjectPage } from './work/project-page';
 import { RecentWork } from './work/recent-work';
+import { WaitingRows } from './work/waiting-rows';
+import { waitingOf } from './work/work';
 import {
   blank,
   navigation,
@@ -199,6 +201,7 @@ interface Setup {
     FolderTrustDialog,
     Chats,
     RecentWork,
+    WaitingRows,
     FormsModule,
     NgTemplateOutlet,
     GwSidebarToggle,
@@ -321,6 +324,7 @@ export class Workspace {
   private browserAsked = false;
   /** A project created from a picker is chosen there. */
   private picker: '' | 'workspace' | 'repo' = '';
+  private readonly waitingOnce = remembered<readonly Run[]>();
   private readonly ticketRunsOnce = remembered<Run[]>();
   private readonly linkedChatsOnce = remembered<Run[]>();
   private readonly repositoriesOnce = remembered<readonly RunRepository[]>();
@@ -336,6 +340,8 @@ export class Workspace {
   private readonly origins = new Map<string, string>();
   /** The tab whose message box takes the focus: a new run, or a run that has just started. */
   private arriving = '';
+  /** The run whose question gets the focus as soon as it is on screen. */
+  private toAnswer = '';
   private failedWrites = new Set<string>();
   private dirtyDrafts = new Map<string, number>();
   private drafts = new Map<string, Draft>();
@@ -465,6 +471,7 @@ export class Workspace {
     // An older answer that comes late would bring back what has changed since.
     if (load < this.loaded) return;
     this.loaded = load;
+    this.holdWaiting();
     this.state = state;
     if (includeModels && this.state.cachedModels) {
       const { cachedModels, ...workspace } = this.state;
@@ -1273,18 +1280,13 @@ export class Workspace {
   get list() {
     return [...(this.state?.runs ?? [])].sort((a, b) => b.updated.localeCompare(a.updated));
   }
-  /** The tasks that wait for the person. Each is there once and leads to its latest run that asks. */
+  /** What cannot go on without the person. Home, its place in the menu and the bell show the same list. */
   get waiting() {
-    const runs = new Map<string, Run>();
-    for (const run of this.list) {
-      const { ticket } = run;
-      // A ticket out of reach has no page. One that is only not in the lists yet has.
-      if (ticket && run.status === 'Needs you' && !runs.has(ticket) && this.tickets.allows(ticket)) runs.set(ticket, run);
-    }
-    return Array.from(runs.values(), (run) => {
-      const { key, title } = this.known(run.ticket) ?? splitTitle(run.title);
-      return { path: runPath(run), title: [key, title].filter(Boolean).join(' · ') };
-    });
+    const runs = this.state?.runs;
+    const { tickets } = this;
+    return this.waitingOnce([runs, tickets.ready(), tickets.bindings(), tickets.denied()], () =>
+      waitingOf(runs ?? [], (ticket) => tickets.allows(ticket)),
+    );
   }
   /** Whose workspace this is. Without a connected ticket system nobody has a name yet. */
   get person() {
@@ -1474,6 +1476,8 @@ export class Workspace {
     if (this.page === 'new' || (this.arriving && [this.tab, this.id].includes(this.arriving))) this.focus();
     else if (last.path && (this.page !== last.page || this.id !== before)) this.land(this.page === last.page);
     this.arriving = '';
+    if (this.toAnswer !== this.run?.id) this.toAnswer = '';
+    this.toQuestion();
     document.querySelector('main')?.scrollTo?.(0, 0);
     if (this.page === 'settings') this.showTab();
   }
@@ -1496,6 +1500,9 @@ export class Workspace {
     const thread = document.getElementById('thread');
     if (!thread || !this.run) return;
     thread.scrollTop = thread.scrollHeight;
+    // A question that the person has come to answer shows from its start.
+    const { activeElement } = document;
+    if (activeElement?.id === 'agent-question') activeElement.scrollIntoView?.({ block: 'nearest' });
     this.end = thread.scrollTop;
   }
   /** Whether the person reads the latest messages, also when more has appeared below them since. */
@@ -1629,6 +1636,43 @@ export class Workspace {
     });
     this.change.markForCheck();
   }
+  /** Leads to the question of a run, also when its page is open already. The link opens any other page. */
+  answerTo(run: Run) {
+    this.toAnswer = run.id;
+    if (location.hash === '#' + runPath(run)) this.route();
+  }
+  /** The question gets the focus once its conversation is there, unless the person has gone on to something else. */
+  private toQuestion() {
+    const { run, thread } = this;
+    if (!run || this.toAnswer !== run.id) return;
+    // The conversation kept from the last visit can be from before the question.
+    if (run.waits && thread?.run.waits?.since !== run.waits.since) return;
+    this.toAnswer = '';
+    // On a narrow window the browser covers the conversation.
+    if (!wide()) this.browsing.delete(run.id);
+    afterNextRender(
+      () => {
+        if (document.activeElement?.closest('main *')) return;
+        document.getElementById('agent-question')?.focus({ preventScroll: true });
+        this.showEnd();
+      },
+      { injector: this.injector },
+    );
+    this.change.markForCheck();
+  }
+  /** The row with the focus can move or go away with the next list. The keyboard goes on close by. */
+  private holdWaiting() {
+    const link = document.activeElement?.closest<HTMLElement>('.studio-waiting a');
+    if (!link) return;
+    afterNextRender(
+      () => {
+        if (document.activeElement !== document.body) return;
+        const next = link.isConnected ? link : document.querySelector<HTMLElement>('dialog[open] [autofocus]');
+        (next ?? document.getElementById('prompt'))?.focus({ preventScroll: true });
+      },
+      { injector: this.injector },
+    );
+  }
   /** The tabs scroll sideways in a narrow window. */
   private showTab() {
     const tab = '.studio-settings [aria-selected=true]';
@@ -1681,6 +1725,7 @@ export class Workspace {
             if (end) this.toEnd();
           }
         }
+        this.toQuestion();
         // Each part of an answer raises the revision, so both wait for the end of the turn.
         const over = run.status !== 'Running';
         const review = over && run.checkouts?.length ? this.reviews.load(run) : undefined;

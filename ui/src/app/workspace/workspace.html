@@ -43,13 +43,14 @@
       <span class="gw-divider gw-divider--vertical"></span>
       <button
         class="gw-btn gw-btn--ghost gw-btn--icon"
-        aria-label="Notifications"
+        [attr.aria-label]="waiting.length ? 'Notifications, ' + waiting.length + ' waiting' : 'Notifications'"
         title="Notifications"
         aria-haspopup="dialog"
         data-action="inbox"
-        (click)="open('Notifications')"
+        (click)="open('Waiting for you')"
         ><svg lucideIcon="bell" class="gw-icon"></svg
-      ></button>
+        >@if (waiting.length) {<span class="gw-counter gw-counter--attention" aria-hidden="true">{{ waiting.length }}</span>}</button
+      >
       <button
         class="gw-btn gw-btn--ghost gw-btn--icon"
         data-action="appearance"
@@ -105,7 +106,7 @@
       <div class="gw-nav__group"
         ><ul class="gw-nav__list">
           @for (item of nav; track item[0]) {
-            @let count = item[0] === 'tasks' ? waiting.length : 0;
+            @let count = item[0] === 'home' ? waiting.length : 0;
             <li
               ><a
                 class="gw-nav__item"
@@ -119,7 +120,7 @@
                   <kbd class="gw-btn__kbd">⌥⌘N</kbd>
                 }
                 @if (count) {
-                  <span class="gw-nav__counter gw-counter">{{ count }}</span>
+                  <span class="gw-nav__counter gw-counter gw-counter--attention">{{ count }}</span>
                 }
               </a></li
             >
@@ -424,9 +425,20 @@
             >
             <ng-container *ngTemplateOutlet="composer"></ng-container>
             @if (page === 'home') {
+              @if (waiting.length) {
+                <section class="gw-card studio-waits" id="waiting" aria-labelledby="waiting-title">
+                  <header class="gw-card__header"
+                    ><h2 class="gw-card__title" id="waiting-title"
+                      >Waiting for you <span class="gw-counter gw-counter--attention">{{ waiting.length }}</span></h2
+                    ></header
+                  >
+                  <div class="gw-card__body"><ul gwWaitingRows [runs]="waiting" (answer)="answerTo($event)"></ul></div>
+                </section>
+              }
               <section
                 gwRecentWork
                 [runs]="s.runs"
+                [waiting]="waiting"
                 [opened]="lastRun"
                 [projects]="s.projects"
                 [assignments]="s.assignments"
@@ -1074,11 +1086,11 @@
               @case ('New chat') {
                 This replaces the current unsent chat draft.
               }
-              @case ('Notifications') {
-                @for (task of waiting; track task.path) {
-                  <a class="gw-link" [href]="'#' + task.path" (click)="close()">{{ task.title }}</a>
-                } @empty {
-                  No tasks need you.
+              @case ('Waiting for you') {
+                @if (waiting.length) {
+                  <ul gwWaitingRows [runs]="waiting" (leave)="close()" (answer)="answerTo($event)"></ul>
+                } @else {
+                  Nothing is waiting for you.
                 }
               }
               @case ('Account') {
@@ -1107,7 +1119,7 @@
         @if (
           [
             'Account',
-            'Notifications',
+            'Waiting for you',
             'Repository indexing',
             'Select a task',
             'Link a ticket',

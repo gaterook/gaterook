@@ -1,7 +1,7 @@
 import { relevant, type Project, type Run } from '../model';
-import { agentName } from '../parts';
+import { agentName, type Source } from '../parts';
 import { listedRun, peopleOf } from '../tickets/task-view';
-import type { Issue } from '../tickets/tickets-store';
+import type { Issue, TicketsStore } from '../tickets/tickets-store';
 
 /** Where a ticket belongs: its work project, or the projects whose sources it matches. */
 export interface Place {
@@ -28,6 +28,10 @@ export function placeOfRun(
   const name = projects.find((p) => p.id === id)?.name || 'No project';
   return { text: name, title: name };
 }
+
+/** Where a run comes from. The ticket system of a task may not be connected any more. */
+export const sourceOf = (ticket = '', store: Pick<TicketsStore, 'binding'>): Source =>
+  ticket ? (store.binding(ticket)?.provider ?? 'task') : 'chat';
 
 /** The words by which a search finds a ticket or a chat. */
 export function wordsOf(run?: Run, issue?: Issue, place = '') {
@@ -64,14 +68,32 @@ export interface Work {
 }
 
 const latest = (times: readonly string[]) => Math.max(...times.map((t) => Date.parse(t) || 0));
+const waitsSince = (run: Run) => Date.parse(run.waits?.since ?? '') || 0;
+/**
+ * The runs that cannot go on without the person, one for each ticket and chat. What waits longest
+ * comes first. A ticket out of reach has no page that leads to the question.
+ */
+export function waitingOf(
+  runs: readonly Run[],
+  reachable: (ticket: string) => boolean = () => true,
+) {
+  const listed = new Set<string>();
+  return runs
+    .filter((run) => run.status === 'Needs you' && (!run.ticket || reachable(run.ticket)))
+    .sort((a, b) => waitsSince(a) - waitsSince(b))
+    .filter(({ ticket, id }) => !listed.has(ticket || id) && listed.add(ticket || id));
+}
+
 /**
  * One entry for each ticket with a run and for each chat. What the person started or continued last
- * comes first, so an agent at work does not move the rows.
+ * comes first, so an agent at work does not move the rows. Work that stands in a list of its own
+ * above is left out, unless another run of the ticket is still in work.
  */
 export function workOf(
   runs: readonly Run[],
   opened: ReadonlyMap<string, string> = new Map(),
   status = 'All',
+  above: readonly Run[] = [],
 ) {
   const groups = new Map<string, Run[]>();
   for (const run of runs) {
@@ -82,7 +104,9 @@ export function workOf(
   }
   const list: Work[] = [];
   for (const [id, group] of groups) {
-    const run = listedRun(group, opened.get(id), status);
+    let run = listedRun(group, opened.get(id), status);
+    if (run?.status === 'Needs you' && above.some((r) => (r.ticket || r.id) === id))
+      run = group.find((r) => r.status === 'Running' || r.status === 'In review');
     if (!run) continue;
     const updated = latest(group.map((r) => r.updated));
     list.push({ id, run, updated, asked: latest(group.map((r) => r.asked || r.updated)) });

@@ -102,6 +102,8 @@ type run struct {
 	Messages                                  []message
 	Plan                                      []agents.PlanStep
 	Subagents                                 []agents.Subagent
+	// When the run began to need the developer.
+	Waiting time.Time `json:",omitzero"`
 	// Repositories that the developer took out of the run.
 	Removed   []removed `json:",omitempty"`
 	Questions []agents.Question
@@ -404,6 +406,43 @@ func (r *run) asked() time.Time {
 	return time.Time{}
 }
 
+// wait tells what a run needs from the developer before it can go on.
+type wait struct {
+	Since time.Time `json:"since"`
+	// The first line of what the agent asks, as far as it fits in a list.
+	Question string `json:"question,omitempty"`
+}
+
+// The conversation shows a question in full.
+const maxListedQuestion = 200
+
+// await makes the run wait for the developer for as long as something is open, and go
+// on once nothing is. Only a turn that is under way can wait.
+func (r *run) await(at time.Time) {
+	switch {
+	case len(r.Questions) == 0:
+		r.Status, r.Waiting = "Running", time.Time{}
+	case r.Status != "Needs you":
+		r.Status, r.Waiting = "Needs you", at
+	}
+}
+
+// waits is nil when the run doesn't need the developer.
+func (r *run) waits() *wait {
+	if r.Status != "Needs you" {
+		return nil
+	}
+	w := &wait{Since: r.Waiting}
+	if len(r.Questions) > 0 {
+		title, _, _ := strings.Cut(strings.TrimSpace(r.Questions[0].Title), "\n")
+		if line := []rune(title); len(line) > maxListedQuestion {
+			title = string(line[:maxListedQuestion]) + "…"
+		}
+		w.Question = strings.TrimSpace(title)
+	}
+	return w
+}
+
 // record applies one event of the conversation to the stored run.
 func (r *run) record(ev agents.Event, at time.Time) {
 	switch ev.Kind {
@@ -483,15 +522,19 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 
 		answers := make(chan map[string]string, 1)
-		if !edit(func(entry *run) { entry.Status = "Needs you"; entry.Questions = questions; t.answer = answers }) {
+		if !edit(func(entry *run) {
+			entry.Questions, t.answer = questions, answers
+			entry.await(time.Now().UTC())
+		}) {
 			return nil, stale
 		}
 		select {
 		case reply := <-answers:
 			if !edit(func(entry *run) {
-				entry.Status = "Running"
+				now := time.Now().UTC()
 				entry.Questions = nil
-				entry.Messages = append(entry.Messages, answered(entry.Agent, questions, reply, consent, time.Now().UTC())...)
+				entry.await(now)
+				entry.Messages = append(entry.Messages, answered(entry.Agent, questions, reply, consent, now)...)
 			}) {
 				return nil, stale
 			}
@@ -503,7 +546,10 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		case <-call.Done():
 			// Nobody waits for the answer, for example after a subagent was stopped.
 			if ctx.Err() == nil {
-				edit(func(entry *run) { entry.Status = "Running"; entry.Questions = nil; t.answer = nil })
+				edit(func(entry *run) {
+					entry.Questions, t.answer = nil, nil
+					entry.await(time.Now().UTC())
+				})
 			}
 			return nil, call.Err()
 		}
@@ -578,7 +624,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			result = s.outcome(ctx, r.ID)
 		}
 		edit(func(entry *run) {
-			entry.Questions = nil
+			entry.Questions, entry.Waiting = nil, time.Time{}
 			switch {
 			case ctx.Err() != nil:
 				entry.Status = "Stopped"

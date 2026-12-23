@@ -232,7 +232,7 @@ func TestDraftOwnershipAndRestart(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	st.Runs = []run{{summary: summary{ID: "run-a", Revision: 7, Status: "Needs you"}, Questions: []agents.Question{{ID: "consent-expired"}}, Session: "private resume handle", Directory: "private directory"}}
+	st.Runs = []run{{summary: summary{ID: "run-a", Revision: 7, Status: "Needs you"}, Waiting: time.Now(), Questions: []agents.Question{{ID: "consent-expired"}}, Session: "private resume handle", Directory: "private directory"}}
 	if err := s.DB.Put("state", n, st); err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestDraftOwnershipAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _, e = s.read()
-	if e != nil || st.Runs[0].Status != "Interrupted" || st.Runs[0].Revision != 8 || len(st.Runs[0].Questions) != 0 || st.Drafts["launch"].Text != "first" || st.Drafts["run-a"].Text != "separate" {
+	if e != nil || st.Runs[0].Status != "Interrupted" || st.Runs[0].Revision != 8 || len(st.Runs[0].Questions) != 0 || !st.Runs[0].Waiting.IsZero() || st.Drafts["launch"].Text != "first" || st.Drafts["run-a"].Text != "separate" {
 		t.Fatal("unsafe recovery")
 	}
 	for _, method := range []string{"run.items", "workspace.snapshot"} {

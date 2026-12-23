@@ -260,7 +260,7 @@ const views = {
     query: "",
     ready: ".studio-row",
     click: "[data-action=inbox]",
-    opens: "dialog[open] .gw-link",
+    opens: "dialog[open] .studio-waiting",
   },
   "account-populated": {
     route: "home",
@@ -608,6 +608,9 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       ...(cents ? { cost: { micros: cents * 10000, estimated } } : {}),
       updated: revision(i.ago),
       asked: revision((recent.indexOf(i.key) + 1 || 99) + "m"),
+      ...(i.stateLabel === "Needs you"
+        ? { waits: { since: revision(i.ago), question: asked?.title } }
+        : {}),
     };
   }
   // The core lists the runs in the order they were started. The kit's latest chat comes first.

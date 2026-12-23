@@ -133,7 +133,7 @@ func (s *Service) Recover() error {
 		}
 		if r.Status == "Running" || r.Status == "Needs you" {
 			r.Status = "Interrupted"
-			r.Questions = nil
+			r.Questions, r.Waiting = nil, time.Time{}
 			s.change(r)
 			r.Revision++
 			dirty = true
@@ -188,6 +188,7 @@ type runView struct {
 	Unmeasured         bool      `json:"unmeasured,omitempty"`
 	Messages           int       `json:"messages"`
 	Asked              time.Time `json:"asked,omitzero"`
+	Waits              *wait     `json:"waits,omitempty"`
 	AppAccessRequested bool      `json:"appAccessRequested,omitempty"`
 	AccountMismatch    bool      `json:"accountMismatch,omitempty"`
 }
@@ -195,7 +196,7 @@ type runView struct {
 func (st *state) view(r *run, turns map[string]*turn, accounts map[string]string) runView {
 	t := turns[r.ID]
 	answers, binding := r.next()
-	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(),
+	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(), Waits: r.waits(),
 		AppAccessRequested: t != nil && t.personal.waiting() && t.personal.matches(st, r),
 		AccountMismatch:    st.Connected[answers.Agent] && binding != "" && binding != st.Bindings[answers.Agent],
 		Unmeasured:         r.Next != nil || r.Previous != nil || len(r.Parts) > 0 && r.Tokens == 0 && r.Cost == nil && r.Usage == nil}

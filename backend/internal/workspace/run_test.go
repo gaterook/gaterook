@@ -737,6 +737,70 @@ func TestRunKeepsWhatTheAgentDidAboveItsNextText(t *testing.T) {
 	}
 }
 
+// The lists put what waits longest first. What the agent does in the meantime, such as
+// the work of its subagents, doesn't start the wait again.
+func TestRunKeepsTheStartOfItsWait(t *testing.T) {
+	s := twoApps(t, run{Binding: "codex account", Session: "opaque", Messages: []message{{Role: "You", Text: "Fix it"}},
+		summary: summary{ID: "run", Agent: "codex", Revision: 5, Status: "Running", Mode: "manual"}})
+	ctx, cancel := context.WithCancel(t.Context())
+	job := &turn{cancel: cancel}
+	s.turns["run"] = job
+	s.jobs.Add(1)
+	waits := func() *wait {
+		r := storedRun(t, s)
+		return (&state{}).view(&r, nil, nil).Waits
+	}
+	s.work(ctx, storedRun(t, s), job, "Fix it", func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
+		ask := func(title string) (*wait, chan struct{}) {
+			t.Helper()
+			over := make(chan struct{})
+			go func() {
+				defer close(over)
+				req.Ask(ctx, []agents.Question{{ID: "q", Title: title}})
+			}()
+			for start := time.Now(); time.Since(start) < 10*time.Second; time.Sleep(time.Millisecond) {
+				if w := waits(); w != nil {
+					return w, over
+				}
+			}
+			t.Error("no question")
+			return &wait{}, over
+		}
+		if w := waits(); w != nil {
+			t.Error("waits for nothing", w)
+		}
+		before := time.Now().UTC()
+		first, answered := ask("\nHow many retries?\nThe provider allows ten.")
+		if first.Question != "How many retries?" || first.Since.Before(before) || first.Since.After(time.Now()) {
+			t.Error(first, before)
+		}
+		emit(agents.Event{Kind: "status", Text: "Reading files"})
+		if w := waits(); w == nil || !w.Since.Equal(first.Since) || !storedRun(t, s).Updated.After(first.Since) {
+			t.Error("began again", w, first)
+		}
+		answerNext(t, s, "Five")
+		<-answered
+		if r := storedRun(t, s); waits() != nil || r.Status != "Running" || !r.Waiting.IsZero() {
+			t.Error("still waits", r.Status, r.Waiting)
+		}
+		second, stopped := ask("Which queue?")
+		if !second.Since.After(first.Since) {
+			t.Error("the next question waits since the last one", second, first)
+		}
+		cancel()
+		<-stopped
+		return ctx.Err()
+	})
+	if r := storedRun(t, s); waits() != nil || r.Status != "Stopped" || !r.Waiting.IsZero() {
+		t.Fatal("a stopped run waits", r.Status, r.Waiting)
+	}
+	// A change of a file asks with the whole file.
+	long := &run{summary: summary{Status: "Needs you"}, Questions: []agents.Question{{Title: strings.Repeat("ж", 300) + "\nBefore\nsecret"}}}
+	if got := long.waits().Question; got != strings.Repeat("ж", maxListedQuestion)+"…" {
+		t.Fatal(got)
+	}
+}
+
 func TestRunSettingsNeedTheAccountOfTheRun(t *testing.T) {
 	s := runWorkspace(t)
 	ctx := t.Context()

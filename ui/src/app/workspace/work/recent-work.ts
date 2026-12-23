@@ -18,20 +18,19 @@ const RECENT = 5;
 })
 export class RecentWork {
   readonly runs = input.required<readonly Run[]>();
+  /** The work above the list that waits for the person. The list does not repeat it. */
+  readonly waiting = input<readonly Run[]>([]);
   /** The run opened last for each ticket. */
   readonly opened = input<ReadonlyMap<string, string>>(new Map());
   readonly projects = input<readonly Project[]>([]);
   readonly assignments = input<Readonly<Record<string, string>>>({});
 
   private readonly store = inject(TicketsStore);
-  protected readonly tabs = ['All', 'Needs you', 'Running', 'In review'];
+  protected readonly tabs = ['All', 'Running', 'In review'];
   protected readonly tab = signal('All');
   protected readonly path = runPath;
-  protected readonly waiting = computed(
-    () => workOf(this.runs(), this.opened(), 'Needs you').length,
-  );
   protected readonly rows = computed(() => {
-    const work = workOf(this.runs(), this.opened(), this.tab());
+    const work = workOf(this.runs(), this.opened(), this.tab(), this.waiting());
     return (this.tab() === 'All' ? work.slice(0, RECENT) : work).map(({ id, run }) => {
       const issue = this.store.known(run.ticket);
       return { id, run, issue, place: placeOfRun(run, issue, this.projects(), this.assignments()) };

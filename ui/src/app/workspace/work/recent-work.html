@@ -11,9 +11,6 @@
         (click)="tab.set(name)"
       >
         {{ name === 'All' ? 'Recent work' : name }}
-        @if (name === 'Needs you' && waiting()) {
-          <span id="attention-count" class="gw-counter">{{ waiting() }}</span>
-        }
       </button>
     }
   </div>
