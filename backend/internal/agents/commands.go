@@ -48,13 +48,16 @@ var (
 
 // A command has the rights of the developer, except for what has its own
 // approval: the private data of GateRook and GRAI with their control channels,
-// other applications and the screen. This guards what an agent does by itself.
-// It is no boundary for hostile code, and the native question says so.
+// other applications and the screen. macOS gives a command the permissions of
+// GateRook, so what the use of apps needs is closed here: windows, their elements,
+// pictures of the screen, and the keyboard and the mouse. This guards what an agent
+// does by itself. It is no boundary for hostile code, and the native question says so.
 const commandPolicy = `(version 1)
 (allow default)
 (deny file-read* file-write* (regex #"^/private/(tmp|var/folders/[^/]+/[^/]+/T)/gaterook-"))
 (deny appleevent-send)
-(deny mach-lookup (global-name "com.apple.windowserver.active") (global-name "com.apple.replayd"))
+(deny mach-lookup (global-name "com.apple.windowserver.active") (global-name "com.apple.replayd") (local-name "com.apple.axserver"))
+(deny iokit-open (iokit-user-client-class "IOHIDParamUserClient"))
 `
 
 func commandTool(add func(name, desc string, props fields, required ...string), count int, trusted bool) {

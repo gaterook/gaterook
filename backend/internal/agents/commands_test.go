@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -137,6 +138,44 @@ func TestCommandsStayOutOfPrivateData(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(other, "new")); !os.IsNotExist(err) {
 		t.Fatal("wrote into another run")
+	}
+}
+
+// A command would have the permissions that macOS gave GateRook for the use of apps.
+func TestCommandsReachNoOtherApp(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
+	// It asks an app for the role of its first element and opens the input service, without sending anything.
+	const probe = `import ctypes, subprocess
+c = ctypes
+frameworks = '/System/Library/Frameworks/'
+ax = c.CDLL(frameworks + 'ApplicationServices.framework/ApplicationServices')
+cf = c.CDLL(frameworks + 'CoreFoundation.framework/CoreFoundation')
+io = c.CDLL(frameworks + 'IOKit.framework/IOKit')
+cf.CFStringCreateWithCString.restype = ax.AXUIElementCreateApplication.restype = io.IOServiceMatching.restype = c.c_void_p
+cf.CFStringCreateWithCString.argtypes = [c.c_void_p, c.c_char_p, c.c_uint32]
+ax.AXUIElementCopyAttributeValue.argtypes = [c.c_void_p, c.c_void_p, c.c_void_p]
+io.IOServiceGetMatchingService.argtypes = [c.c_uint32, c.c_void_p]
+finder = int(subprocess.run(['/usr/bin/pgrep', '-x', 'Finder'], capture_output=True).stdout.split()[0])
+value, port = c.c_void_p(), c.c_uint32()
+role = ax.AXUIElementCopyAttributeValue(ax.AXUIElementCreateApplication(finder), cf.CFStringCreateWithCString(None, b'AXRole', 0x08000100), c.byref(value))
+service = io.IOServiceGetMatchingService(0, io.IOServiceMatching(b'IOHIDSystem'))
+opened = io.IOServiceOpen(service, c.CDLL(None).mach_task_self(), 1, c.byref(port))
+print('elements', role, 'input', opened)`
+	dir := temp(t)
+	if err := os.WriteFile(filepath.Join(dir, "probe.py"), []byte(probe), 0600); err != nil {
+		t.Fatal(err)
+	}
+	free, err := exec.Command("/usr/bin/python3", "-I", filepath.Join(dir, "probe.py")).Output()
+	const unreachable = "elements -25204 "
+	if err != nil || strings.HasPrefix(string(free), unreachable) {
+		t.Skip("no desktop to reach here", string(free), err)
+	}
+	req := Request{Directories: []string{dir}, Private: []string{temp(t)}, Commands: func() bool { return true }}
+	text, err := runCommand(t.Context(), req, commandArgs(0, "/usr/bin/python3 -I probe.py"))
+	if err != nil || !strings.Contains(text, unreachable) || strings.Contains(text, "input 0") {
+		t.Error(text, err)
 	}
 }
 

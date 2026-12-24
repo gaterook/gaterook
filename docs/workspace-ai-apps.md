@@ -227,7 +227,7 @@ On macOS 14 or later, the agent of a run can look at an app and use it, for exam
 2. The agent asks for the app in the conversation. Check which apps it names, why it needs them and what it could do there. Choose **Allow for run**, **Always allow** or **Deny**. GateRook asks in every approval mode, also in **Bypass**.
 3. The first time, macOS has to allow GateRook two things: Window control and Screen Recording. Choose **Review permissions** and follow the steps. These permissions alone let no agent use an app. You find them again in **Settings → Browser → Computer access**.
 4. The conversation shows the window live while the agent uses it, with a pointer where it acts. **Show window** brings the window itself to the front. You can also move the picture beside the conversation, or hide it.
-5. **Stop access** ends the access of this run to every app. The agent goes on without them.
+5. **Stop access** ends the access of this run to every app. The agent goes on without them and has to ask again, also for an app that you always allow.
 
 What an agent can do depends on the app:
 
