@@ -13,6 +13,7 @@ import { FormsModule } from '@angular/forms';
 import { GwIcon } from '../../kit/icons';
 import { noPicks, type Metadata, type Picks, type TicketEdit } from './ticket-edit';
 import { TicketFields } from './ticket-fields';
+import { TicketFiles } from './ticket-files';
 import { ticketIcons } from './ticket-icons';
 import { TEXT_LIMIT, TicketText } from './ticket-text';
 import { TicketsStore, type Issue } from './tickets-store';
@@ -21,7 +22,7 @@ import { TicketsStore, type Issue } from './tickets-store';
 @Component({
   selector: 'div[gwTicketForm]',
   exportAs: 'gwTicketForm',
-  imports: [FormsModule, NgTemplateOutlet, GwIcon, TicketFields, TicketText],
+  imports: [FormsModule, NgTemplateOutlet, GwIcon, TicketFields, TicketFiles, TicketText],
   providers: [ticketIcons],
   templateUrl: './ticket-form.html',
   host: { class: 'studio-form' },
@@ -33,7 +34,6 @@ export class TicketForm {
 
   readonly edit = input.required<TicketEdit>();
   readonly disabled = input(false);
-  readonly simulated = input(false);
   readonly ready = output<void>();
 
   protected readonly issue = computed(() => this.edit().original());

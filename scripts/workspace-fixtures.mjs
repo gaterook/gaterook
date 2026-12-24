@@ -312,6 +312,16 @@ const views = {
 };
 export const populatedRoutes = Object.keys(views);
 
+const samplePicture = {
+  type: "image/png",
+  size: 137,
+  data: "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAIAAADYYG7QAAAAUElEQVR42u3XsQkAIAwEQHcVHNzKUjdwhBgQbQ6+/lyXpPQxw9S2wtzqKUBAQEBAQEnQy2EnPUBAQEBAQFmQbQ8EBAQE5C9zfgABAQEBfQVtRAsLLdEqwoIAAAAASUVORK5CYII=",
+};
+const sampleFiles = [
+  { id: "file-1", name: "Screenshot.png", size: samplePicture.size, picture: true },
+  { id: "file-2", name: "trace.zip", size: 120_034, ticketOnly: true },
+];
+
 // Provider reports for the kit's fictional workspace. All values are independent
 // of the machine's account state. Input, output, cache reads and writes, the cost
 // in USD cents, the context left, its size, and whether the cost is an estimate.
@@ -1152,6 +1162,19 @@ function install({
         })
         .sort((a, b) => a.name.localeCompare(b.name)),
     }),
+    // Nothing leaves the page here, so the files are samples.
+    "context.pick": async ({ files, ticket }) => ({
+      value: {
+        files: [
+          ...files.map((id) => sampleFiles.find((f) => f.id === id)),
+          ...sampleFiles.filter((f) => !files.includes(f.id)),
+        ].filter((f) => f && (ticket || !f.ticketOnly)),
+        refused: [],
+      },
+    }),
+    "context.picture": ok(samplePicture),
+    "issue.picture": ok(samplePicture),
+    "issue.attach": ok([]),
     "draft.save": async ({ revision = 0 }) => ({ value: revision + 1 }),
     "issue.workProject.set": async ({ ticket, project }) => {
       if (project) state.assignments[ticket] = project;

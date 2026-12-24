@@ -287,7 +287,6 @@
                 gwTicketForm
                 #form="gwTicketForm"
                 [edit]="edit"
-                [simulated]="simulated()"
                 [disabled]="state.busy"
                 (ready)="settle()"
               ></div>
@@ -304,6 +303,10 @@
                   @if (brief().criteria.length) {
                     <h2 class="gw-text-h2">Acceptance criteria</h2>
                     <ng-container *ngTemplateOutlet="criteria" />
+                  }
+                  @if (files().length) {
+                    <h2 class="gw-text-h2">Attachments</h2>
+                    <gw-files [files]="files()" />
                   }
                 } @else if (loading()) {
                   <gw-loading [lines]="3" /><gw-loading [lines]="2" />
@@ -469,6 +472,12 @@
               <section class="gw-section">
                 <h2 class="gw-text-h2">Acceptance criteria</h2>
                 <ng-container *ngTemplateOutlet="criteria" />
+              </section>
+            }
+            @if (files().length) {
+              <section class="gw-section">
+                <h2 class="gw-text-h2">Attachments</h2>
+                <gw-files [files]="files()" />
               </section>
             }
             <ng-container

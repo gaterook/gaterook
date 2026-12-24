@@ -67,6 +67,7 @@ type jiraFields struct {
 	Components, FixVersions []Option
 	Assignee, Reporter      person
 	Labels                  []string
+	Attachment              []jiraFile
 	Status                  jiraStatus
 	Priority, IssueType     Option
 }
@@ -133,7 +134,7 @@ func (c *client) jira(j jiraIssue, summary bool, sprint string) (Issue, error) {
 	}
 	if !summary {
 		i.Description, i.Rich, i.text = f.Description.plain(), f.Description.rich(), f.Description
-		i.Due = f.DueDate
+		i.Due, i.Files = f.DueDate, files(f.Attachment)
 		for _, version := range f.FixVersions {
 			i.FixVersions = append(i.FixVersions, version.Name)
 		}

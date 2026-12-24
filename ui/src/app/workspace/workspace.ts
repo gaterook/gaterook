@@ -32,7 +32,7 @@ import { Tasks, Ticket, TicketSettings, TicketsStore, systemName, type Issue } f
 import { AccessBanner, WebPeek, WorkspaceBrowser, BrowserSettings } from './browser/browser';
 import { FolderSettings, FolderTrustDialog } from './folder-trust';
 import { AddContext } from './add-context';
-import { MOST_FILES, TOO_MANY, takeFiles } from './attachments';
+import { MOST_FILES, TOO_MANY, forMessage, takeFiles } from './attachments';
 import { fileIcon } from './file-view';
 import { codeOf, request } from './client';
 import { folderIcon } from './folders';
@@ -1588,12 +1588,18 @@ export class Workspace {
   private showEnd() {
     const thread = document.getElementById('thread');
     if (!thread || !this.run) return;
+    const title = document.querySelector('#agent-question, #agent-request');
+    const card = title?.closest<HTMLElement>('.gw-card');
+    const stayed = Math.abs(thread.scrollTop - this.end) < 1;
+    const fresh = card !== this.introduced || stayed || title === document.activeElement;
+    this.introduced = card;
     thread.scrollTop = thread.scrollHeight;
-    // A question that the person has come to answer shows from its start.
-    const { activeElement } = document;
-    if (activeElement?.matches('#agent-question, #agent-request')) activeElement.scrollIntoView?.({ block: 'nearest' });
+    // A question or a request that is longer than the window shows from its start, until the person goes on to its end.
+    if (card && fresh && card.offsetHeight > thread.clientHeight) card.scrollIntoView({ block: 'start' });
     this.end = thread.scrollTop;
   }
+  /** The last question or request that the person has seen from its start. */
+  private introduced?: HTMLElement | null;
   /** Whether the person reads the latest messages, also when more has appeared below them since. */
   private get atEnd() {
     const thread = document.getElementById('thread');
@@ -2340,7 +2346,7 @@ export class Workspace {
     this.creating = {
       purpose,
       text,
-      files: list ? [] : this.files.map((f) => f.name),
+      files: list ? [] : [...this.files],
       apps: this.available.map((a) => ({ id: a.id, label: this.accountLabel(a) })),
       preferred: worker?.id ?? '',
       // The app of the message box gets the words that it would have got anyway.
@@ -2350,8 +2356,10 @@ export class Workspace {
       worker: worker && { agent: worker.id, mode: this.modeName(mode) },
     };
   }
-  created({ issue, another, start }: CreatedTicket) {
+  created({ issue, another, start, files }: CreatedTicket) {
     const purpose = this.creating?.purpose;
+    // Before a run, whose first message takes them along.
+    if (files.length) void this.tickets.attach(issue, files);
     if (this.page === 'project') this.assign(issue.id, this.id, false);
     if (!another) this.creating = undefined;
     // The words of the message, or of a command in a chat, are in the ticket now.
@@ -2359,7 +2367,7 @@ export class Workspace {
       this.draft.text = '';
       this.edited();
     }
-    if (start) void this.startOn(issue.id, start, purpose === 'attach');
+    if (start) void this.startOn(issue.id, { ...start, files }, purpose === 'attach');
     else if (!another && purpose !== 'list') this.selectIssue(issue);
     else {
       const link = { href: '#' + TASK + encodeURIComponent(issue.id), label: 'Open' };
@@ -2370,7 +2378,11 @@ export class Workspace {
    * Starts the work on a new ticket. A message box that has the ticket keeps it, and otherwise the page of the ticket
    * opens, so a failed start never creates another one.
    */
-  private async startOn(ticket: string, { project, rows }: NonNullable<CreatedTicket['start']>, here: boolean) {
+  private async startOn(
+    ticket: string,
+    { project, rows, files }: NonNullable<CreatedTicket['start']> & Pick<CreatedTicket, 'files'>,
+    here: boolean,
+  ) {
     if (here) this.take(ticket, project);
     else {
       this.arriving = 'new';
@@ -2379,6 +2391,10 @@ export class Workspace {
       this.draft.project = project;
     }
     const { draftID: id, path: from } = this;
+    // The agent sees what the ticket got.
+    const known = this.files.map((f) => f.id);
+    const all = forMessage([...this.files, ...files.filter((f) => !known.includes(f.id))]);
+    this.files.splice(0, this.files.length, ...all.slice(0, MOST_FILES));
     this.chosen.add(id);
     this.setups.set(id, { project, rows });
     this.edited();

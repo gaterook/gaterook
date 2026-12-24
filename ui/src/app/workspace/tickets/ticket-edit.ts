@@ -1,5 +1,6 @@
 import { signal } from '@angular/core';
 import { request } from '../client';
+import type { Attachment } from '../model';
 import { CRITERION, briefOf } from '../run-view';
 import { failure, type Issue, type Option, type Provider, type Sprint } from './tickets-store';
 
@@ -112,6 +113,8 @@ export class TicketEdit {
   readonly metadata = signal<Metadata | undefined>(undefined);
   readonly failed = signal('');
   readonly clashes = signal<readonly Key[]>([]);
+  /** What the ticket gets in addition. Files that it has already stay out of the edit. */
+  readonly files = signal<readonly Attachment[]>([]);
   private before: TicketValues;
   private reads = 0;
 

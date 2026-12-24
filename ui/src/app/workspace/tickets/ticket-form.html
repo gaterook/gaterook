@@ -24,7 +24,12 @@
     </div>
   </div>
 }
-<div class="studio-ticket">
+<div
+  class="studio-ticket"
+  (paste)="attachments.paste($event)"
+  (dragover)="attachments.drag($event)"
+  (drop)="attachments.drop($event)"
+>
   <div class="studio-ticket-copy">
     <div class="studio-destination">
       <div class="gw-field">
@@ -60,10 +65,10 @@
         existing
         [kept]="!!issue().rich"
         [source]="issue().source"
-        [simulated]="simulated()"
         [disabled]="disabled()"
         [text]="values.text"
         (textChange)="edit().set({ text: $event })"
+        (attach)="attachments.pick()"
       ></div>
       @if (theirs.text !== undefined) {
         <ng-container
@@ -71,6 +76,12 @@
         />
       }
     </div>
+    <gw-ticket-files
+      #attachments="gwTicketFiles"
+      [source]="issue().source"
+      [disabled]="disabled()"
+      [(files)]="edit().files"
+    />
     <div class="gw-field">
       <label class="gw-field__label" for="ticket-criteria">Acceptance criteria</label>
       <textarea
