@@ -213,8 +213,10 @@ struct ComputerChecks {
         let before = [editor, notes, far, agent, under]
         func passed(_ now: [ServerWindow]) -> [ServerWindow] { Desk.passed(by: 9, before: before, now: now) }
         precondition(passed(before).isEmpty && passed([notes, editor, far, agent, under]).isEmpty)
-        // It is over the notes now, not over the window far away, and the one that was below it stays there.
-        precondition(passed([editor, agent, notes, far, under]) == [notes])
+        // It is over the notes now, not over the window far away, and the one that was below it stays there. The editor lay
+        // over the notes and has to come back after them.
+        precondition(passed([editor, agent, notes, far, under]) == [editor, notes])
+        precondition(passed([agent, far, under]).isEmpty && passed([agent, notes, under]) == [notes])
         // A new window of the app counts too. One that the person has opened meanwhile does not have to come back.
         precondition(passed([dialog, server(5, pid: 5, area), editor, notes, far, agent, under]) == [editor, notes])
     }

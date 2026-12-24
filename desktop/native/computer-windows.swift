@@ -152,17 +152,19 @@ struct Desk {
     /// Whether the person has clicked nowhere since then. A click can bring any window to the front, and that is their decision.
     var untouched: Bool { Person.sinceClick() > ProcessInfo.processInfo.systemUptime - started }
 
-    /// The windows that an app has passed since then, or covers with a new one, from front to back.
+    /// The windows to raise again after an app has passed some of them, or covers them with a new one, from front to back.
+    /// What lay over them comes along, because a raised window goes over everything else.
     static func passed(by pid: pid_t, before: [ServerWindow], now: [ServerWindow]) -> [ServerWindow] {
         func places(_ list: [ServerWindow]) -> [CGWindowID: Int] { Dictionary(list.enumerated().map { ($1.id, $0) }) { first, _ in first } }
         let was = places(before), at = places(now)
         let own = now.filter { $0.pid == pid }
         // A new window belongs beside the first one that the app had.
         let first = before.firstIndex { $0.pid == pid } ?? .max
-        return now.filter { other in
-            guard other.pid != pid, let place = was[other.id] else { return false }
-            return own.contains { at[$0.id]! < at[other.id]! && was[$0.id] ?? first > place && $0.frame.intersects(other.frame) }
+        let last = before.lastIndex { other in
+            guard other.pid != pid, let place = at[other.id] else { return false }
+            return own.contains { at[$0.id]! < place && was[$0.id] ?? first > was[other.id]! && $0.frame.intersects(other.frame) }
         }
+        return last.map { before[...$0].filter { $0.pid != pid && at[$0.id] != nil } } ?? []
     }
 
     /// Puts the windows of the person back over those of an app. Tells whether that app had taken the keyboard.
@@ -171,20 +173,21 @@ struct Desk {
         guard untouched, let front else { return false }
         let took = front != pid && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
         if took { AXUIElementSetAttributeValue(application(front, patience: 0.4), kAXFrontmostAttribute as CFString, kCFBooleanTrue) }
-        // From back to front, so that they end up in the order that they had. In the app of the person this moves the
-        // keyboard, so while they type only the window that they use comes back.
-        let id = own.flatMap(windowId), typing = Person.sinceKey() < 0.5
+        let id = own.flatMap(windowId), now = Self.keyboard(front)
+        let same = own != nil && now != nil && CFEqual(now, own), typing = Person.sinceKey() < 0.5
         var moved = false
-        for other in Self.passed(by: pid, before: order, now: Self.now()).prefix(12).reversed() where other.pid != front || other.id == id || !typing {
+        // From back to front, so that they end up in the order that they had.
+        for other in Self.passed(by: pid, before: order, now: Self.now()).prefix(12).reversed() {
+            // In the app of the person a raised window takes the keyboard. So nothing moves there while they type, or when
+            // they have gone on to another window of it.
+            if other.pid == front, !same || typing && other.id != id { continue }
             let list = elements(application(other.pid, patience: 0.25), kAXWindowsAttribute)
             guard let element = list.first(where: { windowId($0) == other.id }) else { continue }
             AXUIElementPerformAction(element, kAXRaiseAction as CFString)
             if other.pid == front, other.id != id { moved = true }
         }
-        if front == pid, let own, let now = Self.keyboard(pid), !CFEqual(now, own) {
-            // Another window of the same app has the keyboard now. The person can have opened it, but not without a key.
-            moved = windowId(now) == window || Person.sinceKey() > ProcessInfo.processInfo.systemUptime - started
-        }
+        // The agent works in another window of the same app. One that the person has opened meanwhile took a key.
+        if front == pid, !same, let now { moved = windowId(now) == window || Person.sinceKey() > ProcessInfo.processInfo.systemUptime - started }
         if moved, let own { AXUIElementPerformAction(own, kAXRaiseAction as CFString) }
         return took
     }

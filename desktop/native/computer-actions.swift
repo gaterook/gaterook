@@ -747,9 +747,10 @@ struct Hands {
             menu = openMenu(near: element) ?? shownMenu(except: before)?.element
         } while menu == nil && ProcessInfo.processInfo.systemUptime < until
         guard let menu else {
+            guard shownMenu(except: before) != nil else { return nil }
             // One that the app does not describe would stay open and keep the keyboard.
-            if shownMenu(except: before) != nil { close(nil) }
-            return nil
+            close(nil)
+            throw Refusal("unsupported", "A menu opened, but the app does not say what is in it. It is closed again, and nothing was chosen. Look for the command in the menu bar.")
         }
         AXUIElementSetMessagingTimeout(menu, 0.5)
         let items = menuItems(menu)
