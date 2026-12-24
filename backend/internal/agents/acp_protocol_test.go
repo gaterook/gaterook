@@ -222,6 +222,30 @@ func TestACPSafePermissionAndStructuredInput(t *testing.T) {
 			t.Error(tc.kind, tc.title, got)
 		}
 	}
+	const list = `"rawInput":{"ServerName":"gaterook","ToolName":"list_connections","Arguments":{}}`
+	for _, tc := range []struct {
+		app, call string
+		allowed   bool
+	}{
+		{"antigravity", `"name":"call_mcp_tool",` + list, true},
+		{"antigravity", `"name":"call_mcp_tool","rawInput":{"ServerName":"gaterook","ToolName":"run_shell"}`, false},
+		{"antigravity", `"name":"call_mcp_tool","rawInput":{"ServerName":"another","ToolName":"list_connections"}`, false},
+		{"antigravity", `"name":"call_mcp_tool","rawInput":{"servername":"gaterook","toolname":"list_connections"}`, false},
+		{"antigravity", `"name":"call_mcp_tool","rawInput":"list_connections"`, false},
+		{"antigravity", `"name":"call_mcp_tool"`, false},
+		{"antigravity", `"name":"run_command",` + list, false},
+		{"antigravity", `"name":{"text":"call_mcp_tool"},` + list, false},
+		{"antigravity", list, false},
+		{"copilot", `"name":"call_mcp_tool",` + list, false},
+		{"cursor", `"name":"call_mcp_tool",` + list, false},
+	} {
+		s.spec = providers[tc.app]
+		got := ask("session/request_permission", `{"sessionId":"scope","toolCall":{"kind":"execute","toolCallId":"id","title":"MCP Tool list_connections",`+tc.call+`},"options":[{"optionId":"once","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}`)["outcome"].(fields)
+		if tc.allowed && got["optionId"] != "once" || !tc.allowed && got["outcome"] != "cancelled" {
+			t.Error(tc.app, tc.call, got)
+		}
+	}
+	s.spec = providers["cursor"]
 	got := ask("cursor/ask_question", `{"sessionId":"scope","questions":[{"id":"question","prompt":"Select one","options":[{"label":"Yes","id":"opt"}]}]}`)
 	if got["outcome"].(fields)["outcome"] != "answered" {
 		t.Fatal(got)
