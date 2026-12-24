@@ -240,11 +240,38 @@ struct Hands {
         return AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, value) == .success
     }
 
-    /// What has the keyboard within this window.
-    private func focused() -> AXUIElement? {
-        guard let element = elementAttribute(app, kAXFocusedUIElementAttribute) else { return nil }
-        guard let id = windowId(element) else { return element }
-        return id == window.id || !independent.contains(id) ? element : nil
+    /// What has the keyboard of this app, or nil when the app does not say. Keys go to the app and not to a window, so
+    /// they stay away while another of its windows has the keyboard.
+    private func focused() throws -> AXUIElement? {
+        let element = elementAttribute(app, kAXFocusedUIElementAttribute)
+        guard let place = element ?? elementAttribute(app, kAXFocusedWindowAttribute), let id = windowId(place) else { return element }
+        guard id == window.id || !independent.contains(id) else {
+            throw Refusal("invalid", "The keyboard of this app is in another of its windows, so nothing was done. Click into this window first, or give a place.")
+        }
+        return element
+    }
+
+    private func contains(_ outer: AXUIElement, _ inner: AXUIElement) -> Bool {
+        var node: AXUIElement? = inner
+        for _ in 0..<5 {
+            guard let current = node else { return false }
+            if CFEqual(current, outer) { return true }
+            node = elementAttribute(current, kAXParentAttribute)
+        }
+        return false
+    }
+
+    /// Waits until the keyboard is in a field. A text for one field must never reach another.
+    private func settle(on field: AXUIElement) throws {
+        for _ in 0..<25 {
+            guard let now = (try? focused()) ?? (elementAttribute(app, kAXFocusedUIElementAttribute) == nil ? field : nil) else {
+                try job.pause(0.02)
+                continue
+            }
+            if contains(field, now) || contains(now, field) { return }
+            try job.pause(0.02)
+        }
+        throw Refusal("unsupported", "The app did not move the keyboard to this field. Nothing was typed. Click the field, look again, and then type without a place.")
     }
 
     private func secret(_ field: AXUIElement) -> Bool {
@@ -271,9 +298,10 @@ struct Hands {
                 if call.element == nil { caret(field, at: place.point) }
                 else if call.replace != true, let count = attribute(field, kAXNumberOfCharactersAttribute) as? Int { _ = select(field, from: count, count: 0) }
             }
+            if window.shown { try settle(on: field) }
             return (field, place.page)
         }
-        let field = focused()
+        let field = try focused()
         let page = field.flatMap(page(of:))
         try check(page)
         if let field {
@@ -338,10 +366,13 @@ struct Hands {
                 remember(place, "Pressing " + plainLine(words, limit: 20))
                 if let element = place.element { focus(ancestor(element, among: editable) ?? element) }
                 try job.pause(0.03)
-            } else {
-                let field = focused()
-                try check(field.flatMap(page(of:)))
-                if let field, let area = frame(field) { point(CGPoint(x: area.midX, y: min(area.midY, area.minY + 40)), "Pressing " + plainLine(words, limit: 20)) }
+            }
+            let field = try focused()
+            try check(field.flatMap(page(of:)))
+            // Letters would fill in a password one by one, and a shortcut could paste one.
+            if let field, secret(field), chord.text != nil { throw password }
+            if call.x == nil, call.element == nil, let field, let area = frame(field) {
+                point(CGPoint(x: area.midX, y: min(area.midY, area.minY + 40)), "Pressing " + plainLine(words, limit: 20))
             }
             // A dialog of an app in the background does not get these keys, but it says which button they mean.
             if chord.flags.isEmpty, [CGKeyCode(kVK_Return), CGKeyCode(kVK_Escape)].contains(chord.code), let dialog = dialog() {
@@ -582,7 +613,10 @@ func show(_ window: AppWindow, job: Job) throws -> String {
     guard !window.server.shown else { return "This window is on the desktop already." }
     let desk = Desk(around: window.server)
     if window.hidden { NSRunningApplication(processIdentifier: window.server.pid)?.unhide() }
-    if window.minimized, let element = window.element { AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
+    // A window that comes back from the Dock comes to the desktop in front, wherever it was before.
+    if window.away, let element = window.element, settable(element, kAXMinimizedAttribute),
+       AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success { try job.pause(0.6) }
+    if window.minimized || window.away, let element = window.element { AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
     let until = ProcessInfo.processInfo.systemUptime + 3
     while ServerWindow.find(window.server.id)?.shown != true, ProcessInfo.processInfo.systemUptime < until { try job.pause(0.05) }
     desk.restore()

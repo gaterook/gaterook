@@ -108,6 +108,9 @@ final class Server: @unchecked Sendable {
             throw Refusal("gone", call.window == nil ? "This app has no window now." : "This window is closed. List the windows again.")
         }
         guard apps.belongs(window.server.pid, to: grant) else { throw Refusal("gone", "This window belongs to another program now.") }
+        guard apps.allows(window.server.pid, call.needs) else {
+            throw Refusal("level", "An agent can do less in this app than it could before. Ask for it again with request.")
+        }
         var reply: [String: Any] = ["window": Int(window.server.id), "title": window.title]
         switch call.op {
         case "capture":
@@ -324,11 +327,14 @@ final class Server: @unchecked Sendable {
     }
 
     private func release(_ call: Call, _ grant: Grant) {
-        let pids = Set(apps.running(grant).map(\.processIdentifier))
+        let pids = call.last == true ? Set(apps.running(grant).map(\.processIdentifier)) : []
         let gone = locked { () -> Set<pid_t> in
-            for id in Array(seen.keys) where call.window == nil ? ServerWindow.find(id).map({ pids.contains($0.pid) }) ?? true : id == call.window { seen[id] = nil }
-            for id in Array(watched.keys) where call.window == nil ? ServerWindow.find(id).map({ pids.contains($0.pid) }) ?? true : id == call.window { watched[id] = nil }
-            guard call.window == nil else { return [] }
+            for id in call.windows ?? [] {
+                seen[id] = nil
+                watched[id] = nil
+            }
+            // Windows that are closed by now are of no use to anybody.
+            for id in Array(seen.keys) where ServerWindow.find(id) == nil { seen[id] = nil }
             let gone = described.intersection(pids)
             described.subtract(pids)
             return gone

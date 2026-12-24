@@ -344,7 +344,7 @@ func (t *team) tell(m *member) {
 // by returns the request as one tool call or subagent makes it. What it does
 // and asks belongs to that subagent, or to the main agent if there is none.
 func (r Request) by(actor string) Request {
-	main, ask, confirm, members := r.did, r.Ask, r.Confirm, r.team
+	main, ask, confirm, computer, members := r.did, r.Ask, r.Confirm, r.Computer, r.team
 	r.did = func(s Step) {
 		if !members.did(actor, s) && main != nil {
 			main(s)
@@ -363,6 +363,12 @@ func (r Request) by(actor string) Request {
 		r.Confirm = func(ctx context.Context, e Edit) bool {
 			e.By = members.title(actor)
 			return confirm(ctx, e)
+		}
+	}
+	if computer != nil {
+		r.Computer = func(ctx context.Context, a ComputerAction) (BrowserResult, error) {
+			a.By = members.title(actor)
+			return computer(ctx, a)
 		}
 	}
 	return r

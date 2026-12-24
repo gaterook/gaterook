@@ -86,6 +86,7 @@ test('answers find their question, and refusals keep their reason', mac, async (
   await assert.rejects(helper.call('end', { code: 0 }), { code: 'ended' });
   await assert.rejects(lost, { code: 'ended' });
   assert.equal(helper.running, false);
+  assert.equal(events.at(-1)!.event, 'ended');
   await assert.rejects(helper.call('end', { code: 5 }), /macOS 14/);
   assert.equal((await helper.call('echo', { text: 'again' }))['text'], 'again');
   helper.stop();

@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -46,6 +47,8 @@ type ComputerAction struct {
 	Scale   float64          `json:"scale,omitempty"`
 	Look    bool             `json:"look,omitempty"`
 	Steps   []ComputerAction `json:"steps,omitempty"`
+	// By is the title of the subagent that asks. Its words never come from the arguments.
+	By string `json:"-"`
 }
 
 // What a developer allows in an app. A higher level has everything of the lower ones.
@@ -142,6 +145,8 @@ func parseComputer(data []byte, step bool) (ComputerAction, error) {
 	if len(data) > 96<<10 || json.Unmarshal(data, &keys) != nil {
 		return none, badComputer("they are not one JSON object.")
 	}
+	// Some models give null for what they leave out.
+	maps.DeleteFunc(keys, func(_ string, value jsontext.Value) bool { return value.Kind() == 'n' })
 	if err := json.Unmarshal(data, &a, json.RejectUnknownMembers(true)); err != nil {
 		var known []string
 		for name := range keys {

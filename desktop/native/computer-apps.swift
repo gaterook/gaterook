@@ -199,6 +199,11 @@ final class Apps {
         return record(app)?.key == grant.key
     }
 
+    /// Whether an agent may do this in a program now. The lists of this version count, also when the app was allowed before.
+    func allows(_ pid: pid_t, _ level: AccessLevel) -> Bool {
+        NSRunningApplication(processIdentifier: pid).flatMap(record)?.level.allows(level) == true
+    }
+
     /// The names of the apps with a window of their own on this Mac now, without those that no agent may use.
     func names() -> [String] {
         let names = NSWorkspace.shared.runningApplications.filter { app in
@@ -279,8 +284,9 @@ final class Apps {
     /// Starts an allowed app without giving it the keyboard.
     func launch(_ grant: Grant, job: Job) throws {
         guard running(grant).isEmpty else { return }
-        let url = URL(fileURLWithPath: grant.path)
-        guard let now = record(at: url), now.key == grant.key else {
+        // An app with a known signer can have moved since then.
+        let places = [URL(fileURLWithPath: grant.path)] + NSWorkspace.shared.urlsForApplications(withBundleIdentifier: grant.bundleId)
+        guard let url = places.first(where: { record(at: $0)?.key == grant.key }) else {
             throw Refusal("gone", "This app has changed or moved since the developer allowed it. Ask for it again with request.")
         }
         let options = NSWorkspace.OpenConfiguration()

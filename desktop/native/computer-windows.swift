@@ -106,6 +106,8 @@ struct AppWindow {
                 guard let id = windowId(window) else { continue }
                 found[id] = (window, main.map { CFEqual($0, window) } ?? false)
             }
+            // The list leaves out windows on other desktops, but the main one can be there.
+            if let main, let id = windowId(main), found[id] == nil { found[id] = (main, true) }
         }
         let hidden = Dictionary(uniqueKeysWithValues: apps.map { ($0.processIdentifier, $0.isHidden) })
         return all.compactMap { server in
@@ -135,6 +137,7 @@ struct Desk {
     private let front: pid_t?
     private let above: [ServerWindow]
     private let window: ServerWindow
+    private let started = ProcessInfo.processInfo.systemUptime
 
     init(around window: ServerWindow) {
         self.window = window
@@ -146,6 +149,8 @@ struct Desk {
     /// Puts the windows of the person back over the one of the agent. Tells whether the app had taken the keyboard.
     @discardableResult
     func restore() -> Bool {
+        // A click of the person since then can have brought this app to the front. They type on in their own app.
+        guard Person.sinceClick() > ProcessInfo.processInfo.systemUptime - started else { return false }
         let now = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let took = now == window.pid && front != nil && front != window.pid
         if took, let front {

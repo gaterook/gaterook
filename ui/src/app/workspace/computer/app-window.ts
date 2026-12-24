@@ -118,6 +118,7 @@ export class AppWindow {
       this.runId();
       untracked(() => this.read());
     });
+    inject(DestroyRef).onDestroy(() => this.computer.forget(this.runId()));
   }
   protected read() {
     void this.computer.follow(this.runId());

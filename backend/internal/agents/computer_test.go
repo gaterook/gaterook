@@ -150,3 +150,26 @@ func TestWindowPictureReachesTheAllowedApp(t *testing.T) {
 		t.Fatal("a picture for an account that is gone")
 	}
 }
+
+func TestNullMeansLeftOut(t *testing.T) {
+	for _, raw := range []string{
+		`{"action":"key","key":"return","element":null,"x":null,"y":null,"window":null,"app":null}`,
+		`{"action":"click","element":4,"x":null,"y":null,"button":null,"count":null,"look":null}`,
+		`{"action":"batch","steps":[{"action":"click","element":4,"x":null}],"app":null}`,
+	} {
+		if _, err := ParseComputerAction([]byte(raw)); err != nil {
+			t.Error(raw, err)
+		}
+	}
+	for raw, want := range map[string]string{
+		`{"action":"type","text":null}`:                          "type needs text",
+		`{"action":"click","x":4,"y":null}`:                      "x and y belong together",
+		`{"action":"focus","element":null}`:                      "focus needs a place",
+		`{"action":"batch","steps":null}`:                        "batch needs steps",
+		`{"action":"request","apps":null,"reason":"Look at it"}`: "request needs apps",
+	} {
+		if _, err := ParseComputerAction([]byte(raw)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Error(raw, err)
+		}
+	}
+}

@@ -18,6 +18,8 @@ function setup(t: TestContext) {
     using: [] as string[],
     lost: false,
     own: [] as number[],
+    /** Requests of the desktop that get no slot in the core. */
+    busy: 0,
     finished: [] as Input[],
     core: [] as [string, Input][],
     calls: [] as [string, Input][],
@@ -38,6 +40,7 @@ function setup(t: TestContext) {
       const input = payload as Input;
       const name = method.replace('private.computer.', '');
       if (state.lost) throw new Error('UNAVAILABLE');
+      if (name === 'revoke' && state.busy-- > 0) throw new Error('BUSY');
       if (name !== 'next') state.core.push([name, input]);
       if (name === 'page') return { own: state.own.includes(input['port'] as number) };
       if (name === 'finish') {
@@ -128,6 +131,52 @@ test('what ends in the core ends here at once: the action, the window and its pi
   assert.deepEqual(state.news.at(-1), { run: 'run', app: null });
   assert.deepEqual(ops().slice(-3), ['type', 'unwatch', 'release']);
   assert.equal(JSON.stringify(state.news).includes('private words'), false);
+});
+
+test('an action goes to the window that the agent names, also after another one', async (t) => {
+  const { state, act } = setup(t);
+  const windows = () => state.calls.map(([op, fields]) => [op, fields['window']]);
+  await act({ action: 'screenshot', window: 101 });
+  await act({ action: 'screenshot', window: 102 });
+  state.calls.length = 0;
+  await act({ window: 101, element: 4, look: true });
+  await act({ element: 5 });
+  await act({ action: 'batch', window: 102, steps: [{ action: 'click', element: 1 }, { action: 'click', element: 2 }], look: true });
+  assert.deepEqual(windows(), [['click', 101], ['capture', 101], ['click', 101], ['click', 102], ['click', 102], ['capture', 102]]);
+});
+
+test('a run lets go of every window that it has used, and of none of another run', async (t) => {
+  const { state, desk, act, change } = setup(t);
+  const released = () => state.calls.filter(([op]) => op === 'release').map(([, { app: _app, ...rest }]) => rest);
+  await act({ action: 'screenshot', window: 101 });
+  await act({ action: 'screenshot', window: 102 });
+  await act({ action: 'screenshot', window: 103 }, 'second');
+  desk.watch('second');
+  state.using = ['second'];
+  change();
+  await delay(20);
+  assert.deepEqual(released(), [{ windows: [101, 102], last: false }]);
+  assert.equal((await act({ action: 'screenshot', window: 101 }, 'second'))['text'], 'Done.');
+  // Letting go of one window keeps the other one, and letting go of the app frees both.
+  await act({ action: 'release', window: 101 }, 'second');
+  assert.deepEqual(desk.inUse('second'), null);
+  await act({ action: 'screenshot', window: 103 }, 'second');
+  await act({ action: 'release' }, 'second');
+  assert.deepEqual(released().slice(1), [{ windows: [101], last: false }, { windows: [103], last: true }]);
+});
+
+test('the end of the access holds until the core knows it', async (t) => {
+  const { state, desk, act } = setup(t);
+  await act({});
+  state.busy = 1;
+  const stopping = desk.stop('run');
+  // The core still allows the app and hands out an action.
+  assert.match(String((await act({}))['error']), /ended the access/);
+  assert.equal(state.calls.filter(([op]) => op === 'click').length, 1);
+  await stopping;
+  assert.deepEqual(state.core.filter(([name]) => name === 'revoke'), [['revoke', { id: 'run' }]]);
+  // The developer has allowed it once more.
+  assert.equal((await act({}))['text'], 'Done.');
 });
 
 test('two runs never work in one window at the same time', async (t) => {
@@ -231,6 +280,12 @@ test('the page gets the picture and the pointer of its own run only', async (t) 
   assert.equal(state.calls.at(-1)![0], 'unwatch');
   desk.hear(frame);
   assert.equal(state.news.length, 2);
+  // A helper that ended has forgotten the picture. The next action asks the new one for it.
+  desk.watch('run', 640);
+  desk.hear({ event: 'ended', window: 0 });
+  state.calls.length = 0;
+  await act({});
+  assert.deepEqual(state.calls.map(([op]) => op), ['click', 'watch']);
   desk.hear({ event: 'gone', window: 7 });
   assert.deepEqual(state.news.at(-1), { run: 'run', app: null });
 });

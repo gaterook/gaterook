@@ -118,6 +118,12 @@ export class Computer {
       // Only a Mac has windows to show.
     }
   }
+  /** Nothing tells about this run while its page is closed, so nothing of it is kept. */
+  forget(run: string) {
+    if (run !== this.run()) return;
+    this.run.set('');
+    this.use(null);
+  }
   app(run: string) {
     return run === this.run() ? this.now() : null;
   }

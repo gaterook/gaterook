@@ -28,6 +28,9 @@ struct Call: Decodable {
     var window: UInt32?
     /// The windows that other runs use. None of them is chosen for a request without a window.
     var taken: [UInt32]?
+    /// The windows that a run lets go of, and whether nobody uses the app any more.
+    var windows: [UInt32]?
+    var last: Bool?
     // A place in the last picture of the window, one of its elements, or neither for the last place.
     var x: Double?
     var y: Double?

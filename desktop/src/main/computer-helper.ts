@@ -94,7 +94,10 @@ export class ComputerHelper {
     this.child = child;
     this.pending = own;
     const ended = (code?: unknown) => {
-      if (this.child === child) this.child = undefined;
+      if (this.child === child) {
+        this.child = undefined;
+        this.hear({ event: 'ended', window: 0 });
+      }
       child.kill();
       const lost =
         code === OLD_SYSTEM

@@ -131,6 +131,9 @@ type run struct {
 	Past []amount
 	// When the provider was last asked what this session costs.
 	Priced time.Time
+	// The apps of this computer whose access the developer ended here, by their keys. One that is
+	// allowed for good is asked for again too.
+	EndedApps []string `json:",omitempty"`
 	// The sessions of the apps and accounts that worked in the run before.
 	Parts   []part
 	Earlier map[string]int64 `json:"earlier,omitempty"`
@@ -1284,6 +1287,8 @@ func (s *Service) take(job context.Context, own *run, t *turn) string {
 	r.Messages = append(r.Messages, message{Role: "You", Text: text, Time: r.Updated})
 	text += r.tell()
 	r.Revision++
+	// With new words of the developer, the agent can ask again for what they did not allow.
+	clear(t.refused)
 	if s.DB.Put("state", n, st) != nil {
 		return ""
 	}
@@ -1323,6 +1328,7 @@ func (s *Service) advance(ctx context.Context, id string, t *turn) (*run, string
 	r.Updated = time.Now().UTC()
 	prompt := "Go on with the task."
 	if len(r.Queued) > 0 {
+		clear(t.refused)
 		// New words end a test and the work on what it found.
 		r.closeTest(r.Updated, false, false)
 		r.repaired()

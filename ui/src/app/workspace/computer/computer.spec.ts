@@ -170,6 +170,18 @@ describe('Apps that agents use', () => {
       expect(el.querySelector('section')).toBeNull();
     });
 
+    it('keeps nothing of a run whose page was closed', async () => {
+      app = { name: 'TextEdit', title: 'Notes', window: 7 };
+      const { f } = await show(AppWindow);
+      const computer = TestBed.inject(Computer);
+      expect(computer.app('run')).toBeTruthy();
+      f.destroy();
+      expect(computer.app('run')).toBeNull();
+      app = null;
+      const again = await show(AppWindow);
+      expect(again.el.querySelector('section')).toBeNull();
+    });
+
     it('takes no old answer over newer news', async () => {
       let answer!: (value: object) => void;
       call.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));

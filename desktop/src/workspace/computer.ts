@@ -73,7 +73,7 @@ export interface FramePlace {
 }
 
 interface Use {
-  /** The window that each app was used in last, by the key of the app. */
+  /** The window that each app was used in last, by the key of the app. An action without a window means this one. */
   readonly windows: Map<string, number>;
   readonly grants: Map<string, AppGrant>;
   current?: AppInUse & { readonly grant: AppGrant };
@@ -101,8 +101,10 @@ export class ComputerDesk {
   private readonly nameOf: (agent: string) => string;
   private readonly tell: (news: AppNews) => void;
   private readonly uses = new Map<string, Use>();
-  /** Which run uses a window. Two agents in one window would take it from each other. */
-  private readonly holders = new Map<number, string>();
+  /** Which run uses a window, and of which app. Two agents in one window would take it from each other. */
+  private readonly holders = new Map<number, { readonly run: string; readonly key: string }>();
+  /** The runs whose access the person ended while the core does not know it yet. */
+  private readonly ending = new Set<string>();
   private readonly working = new Map<string, { run: string; stop: AbortController }>();
   /** The pages of this computer that an agent may use, for a minute. */
   private readonly ports = new Map<number, number>();
@@ -187,6 +189,7 @@ export class ComputerDesk {
     if (error.code !== 'permission') return bounded(error.message);
     // The next request asks macOS again through a new helper.
     this.helper.stop();
+    this.unwatched();
     return error.message + ' The developer can change that under Settings, Browser, Computer access. Ask them, and wait for their answer.';
   }
 
@@ -198,14 +201,13 @@ export class ComputerDesk {
     }
     if (action === 'apps') return { names: (await this.helper.call('apps', {}, signal))['names'] as string[] };
     if (!grant) throw new HelperRefusal('invalid', 'Nothing was done.');
+    if (this.ending.has(run)) throw new HelperRefusal('cancelled', 'The developer ended the access to this app. Nothing was done.');
     const use = this.uses.get(run) ?? { windows: new Map(), grants: new Map() };
     this.uses.set(run, use);
     use.grants.set(grant.key, grant);
     const app = { key: grant.key, bundleId: grant.bundleId, path: grant.path, level: grant.level };
     if (action === 'release') {
-      const window = command.window;
-      await this.helper.call('release', { app, window }, signal);
-      this.let(run, (key, held) => key === grant.key && (window === undefined || held === window));
+      this.free(run, grant, command.window);
       return { text: `GateRook let go of ${grant.name}. It stays allowed.` };
     }
     if (action === 'open' || action === 'windows') {
@@ -213,7 +215,7 @@ export class ComputerDesk {
       return { text: bounded(String(reply['text'])) };
     }
     const window = command.window ?? use.windows.get(grant.key);
-    const taken = [...this.holders].filter(([, holder]) => holder !== run).map(([held]) => held);
+    const taken = [...this.holders].filter(([, holder]) => holder.run !== run).map(([held]) => held);
     if (window !== undefined && taken.includes(window))
       throw new HelperRefusal('busy', 'Another run of GateRook uses this window now. Nothing was done. Wait, or use another window.');
     const own = { app, window, taken, by: this.nameOf(command.agent) };
@@ -228,7 +230,7 @@ export class ComputerDesk {
     const done: string[] = [];
     for (const [index, step] of steps.entries()) {
       try {
-        const reply = seen(await this.act(step.action, { ...fields(step), ...own, window: use.windows.get(grant.key) ?? window }, signal));
+        const reply = seen(await this.act(step.action, { ...fields(step), ...own, window: window ?? use.windows.get(grant.key) }, signal));
         done.push((steps.length > 1 ? index + 1 + '. ' : '') + String(reply['text']));
       } catch (error) {
         if (steps.length < 2 || !(error instanceof HelperRefusal)) throw error;
@@ -238,7 +240,7 @@ export class ComputerDesk {
     const text = bounded(done.join('\n'));
     if (!command.look) return { text };
     try {
-      const look = this.picture(seen(await this.act('capture', { ...own, window: use.windows.get(grant.key), side: TOP, settle: true }, signal)));
+      const look = this.picture(seen(await this.act('capture', { ...own, window: window ?? use.windows.get(grant.key), side: TOP, settle: true }, signal)));
       return { ...look, text: bounded(text + '\n' + look.text) };
     } catch (error) {
       // The action itself was done, for example one that closed the window.
@@ -274,29 +276,37 @@ export class ComputerDesk {
     const window = reply['window'];
     if (typeof window !== 'number' || !this.uses.has(run)) return reply;
     use.windows.set(grant.key, window);
-    this.holders.set(window, run);
+    this.holders.set(window, { run, key: grant.key });
     const title = String(reply['title'] ?? '');
     if (use.current?.window !== window || use.current.title !== title) {
       use.current = { name: grant.name, title, window, grant };
       this.tell({ run, app: this.inUse(run) });
-      this.follow();
     }
+    this.follow();
     return reply;
   }
 
-  private let(run: string, which: (key: string, window: number) => boolean): void {
+  /** Takes windows away from a run and returns them. */
+  private let(run: string, which: (key: string, window: number) => boolean): number[] {
     const use = this.uses.get(run);
-    if (!use) return;
-    for (const [key, window] of use.windows) {
-      if (!which(key, window)) continue;
-      use.windows.delete(key);
-      if (this.holders.get(window) === run) this.holders.delete(window);
-      if (use.current?.window === window) {
-        use.current = undefined;
-        this.tell({ run, app: null });
-      }
+    const freed = [...this.holders].filter(([window, holder]) => holder.run === run && which(holder.key, window));
+    for (const [window, { key }] of freed) {
+      this.holders.delete(window);
+      if (use?.windows.get(key) === window) use.windows.delete(key);
+      if (use?.current?.window !== window) continue;
+      use.current = undefined;
+      this.tell({ run, app: null });
     }
     this.follow();
+    return freed.map(([window]) => window);
+  }
+
+  /** Lets go of the windows of one app, or of one of them. Another run can go on in its own window of the app. */
+  private free(run: string, grant: AppGrant, only?: number): void {
+    const windows = this.let(run, (key, window) => key === grant.key && (only === undefined || window === only));
+    if (!this.helper.running) return;
+    const last = ![...this.holders.values()].some(({ key }) => key === grant.key);
+    void this.helper.call('release', { app: this.plain(grant), windows, last }).catch(() => undefined);
   }
 
   /** The turn of a run is over or its access ended, so its windows are free again. */
@@ -304,11 +314,8 @@ export class ComputerDesk {
     const use = this.uses.get(run);
     if (!use) return;
     for (const work of this.working.values()) if (work.run === run) work.stop.abort('Access to this app ended.');
-    this.let(run, () => true);
+    for (const grant of use.grants.values()) this.free(run, grant);
     this.uses.delete(run);
-    if (this.helper.running)
-      for (const { key, bundleId, path, level } of use.grants.values())
-        void this.helper.call('release', { app: { key, bundleId, path, level } }).catch(() => undefined);
     this.settle();
   }
 
@@ -320,9 +327,11 @@ export class ComputerDesk {
   // What the person sees
 
   hear(event: HelperEvent): void {
-    const run = this.holders.get(event.window);
+    // A new helper knows nothing of the picture that the page still waits for.
+    if (event.event === 'ended') return this.unwatched();
+    const run = this.holders.get(event.window)?.run;
     if (!run) return;
-    if (event.event === 'gone') return this.let(run, (_key, window) => window === event.window);
+    if (event.event === 'gone') return void this.let(run, (_key, window) => window === event.window);
     if (event.event === 'pointer')
       return this.tell({ run, pointer: { x: Number(event['x']), y: Number(event['y']), words: String(event['words']).slice(0, 40) } });
     if (event.event !== 'frame' || !event.picture || this.watching?.run !== run || this.watching.window !== event.window) return;
@@ -347,6 +356,10 @@ export class ComputerDesk {
     this.unfollow();
     this.watching = run ? { run, side } : undefined;
     this.follow();
+  }
+
+  private unwatched(): void {
+    if (this.watching) this.watching.window = undefined;
   }
 
   private unfollow(): void {
@@ -399,9 +412,18 @@ export class ComputerDesk {
     this.questions.delete(key);
   }
 
-  /** Ends the access of a run to every app, first here and then in the core. */
+  /** Ends the access of a run to every app, at once here and then in the core, which hears of it until it answers. */
   async stop(run: string): Promise<void> {
+    this.ending.add(run);
     this.release(run);
-    await this.core.call('private.computer.revoke', { id: run });
+    for (let wait = 300; !this.closed; wait = Math.min(wait * 2, 10_000)) {
+      try {
+        await this.core.call('private.computer.revoke', { id: run });
+        break;
+      } catch {
+        await pause(wait);
+      }
+    }
+    this.ending.delete(run);
   }
 }
