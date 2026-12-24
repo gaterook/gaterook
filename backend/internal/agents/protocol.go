@@ -67,11 +67,14 @@ func connect(cmd *exec.Cmd, cancel context.CancelFunc, dir string) (*session, er
 	s := &session{cmd: cmd, cancel: cancel, in: in, out: bufio.NewScanner(out)}
 	s.out.Buffer(make([]byte, 8192), maxLine)
 	var result struct{ UserAgent, CodexHome string }
-	if err := s.call("initialize", fields{"clientInfo": fields{"name": "gaterook", "version": appversion.Version}, "capabilities": fields{"experimentalApi": true}}, &result); err != nil || result.CodexHome != dir || !strings.HasPrefix(result.UserAgent, "gaterook/"+codexVersion+" ") {
+	err = s.call("initialize", fields{"clientInfo": fields{"name": "gaterook", "version": appversion.Version}, "capabilities": fields{"experimentalApi": true}}, &result)
+	name, _, _ := strings.Cut(result.UserAgent, " ")
+	version, ok := strings.CutPrefix(name, "gaterook/")
+	if err != nil || result.CodexHome != dir || !ok || !since(version, codexVersion) {
 		s.close()
-		return nil, errors.New("The managed session requires a compatible Codex app-server (" + codexVersion + ").")
+		return nil, errors.New("The managed session requires Codex app-server " + codexVersion + " or later.")
 	}
-	s.version = codexVersion
+	s.version = version
 	if err := s.send(fields{"method": "initialized", "params": fields{}}); err != nil {
 		s.close()
 		return nil, err

@@ -22,7 +22,7 @@ const (
 var (
 	claudeLogin   = errors.New("Sign in to a separate Claude Code profile to use it with Claude Desktop.")
 	claudeEmail   = regexp.MustCompile(`^[^\p{C}\s@]{1,128}@[^\p{C}\s@]{1,128}$`)
-	claudeVersion = regexp.MustCompile(`^2\.[0-9]{1,4}\.[0-9]{1,6}$`)
+	claudeVersion = regexp.MustCompile(`^(?:[2-9]|[1-9][0-9]{1,3})\.[0-9]{1,4}\.[0-9]{1,6}$`) // 2.0.0 or later
 )
 
 func claudePath() string {
