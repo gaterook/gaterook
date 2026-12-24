@@ -230,9 +230,34 @@ func opening(text string, issue *trackers.Issue) (string, string, message) {
 func answered(agent string, questions []agents.Question, reply map[string]string, kept string, at time.Time) []message {
 	list := make([]message, 0, 2*len(questions))
 	for _, q := range questions {
-		list = append(list, message{Role: agent, Text: cmp.Or(kept, q.Title), Time: at}, message{Role: "You", Text: reply[q.ID], Time: at})
+		list = append(list, message{Role: agent, Text: cmp.Or(kept, q.Title), Time: at}, message{Role: "You", Text: agents.Unmarked(reply[q.ID]), Time: at})
 	}
 	return list
+}
+
+// mark is a place in the conversation: before a message, and after so many of its steps.
+type mark struct{ message, steps int }
+
+// mark is where the next text of the agent begins. What it did last belongs to that text.
+func (r *run) mark() mark {
+	n := len(r.Messages)
+	if n > 0 && r.Messages[n-1].Role == r.Agent && r.Messages[n-1].Text == "" {
+		return mark{n - 1, len(r.Messages[n-1].Steps)}
+	}
+	return mark{n, 0}
+}
+
+// insert adds a text of the agent at an earlier place of the conversation.
+func (r *run) insert(at mark, m message) {
+	if at.steps > 0 {
+		later := &r.Messages[at.message]
+		m.Steps, later.Steps = slices.Clone(later.Steps[:at.steps]), slices.Clone(later.Steps[at.steps:])
+		if later.Text == "" && len(later.Steps) == 0 {
+			*later = m
+			return
+		}
+	}
+	r.Messages = slices.Insert(r.Messages, at.message, m)
 }
 
 // consent words what the developer decides about, and what the conversation keeps
@@ -293,7 +318,7 @@ func (s *Service) answer(m string, p command) (again bool, err error) {
 	}
 	for _, q := range r.Questions {
 		a := p.Answers[q.ID]
-		if strings.HasPrefix(q.ID, "consent-") && a != "Approve" && a != "Deny" || strings.TrimSpace(a) == "" || len(a) > 8000 {
+		if strings.HasPrefix(q.ID, "consent-") && a != "Approve" && a != "Deny" || strings.TrimSpace(a) == "" || utf8.RuneCountInString(a) > agents.MaxAnswer {
 			return false, invalid
 		}
 	}
@@ -648,36 +673,63 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 
 		answers := make(chan map[string]string, 1)
+		since := time.Now().UTC()
+		var place mark
 		if !edit(func(entry *run) {
+			place = entry.mark()
 			entry.Questions, t.answer = questions, answers
-			entry.await(time.Now().UTC())
+			entry.await(since)
 		}) {
 			return nil, stale
 		}
+		var reply map[string]string
 		select {
-		case reply := <-answers:
-			if !edit(func(entry *run) {
-				now := time.Now().UTC()
-				entry.Questions = nil
-				entry.await(now)
-				entry.Messages = append(entry.Messages, entry.aside(answered(entry.Agent, questions, reply, kept, now))...)
-			}) {
-				return nil, stale
-			}
-			resolved := make(map[string]string, len(questions))
-			for i, q := range questions {
-				resolved[provided[i].ID] = reply[q.ID]
-			}
-			return resolved, nil
+		case reply = <-answers:
 		case <-call.Done():
-			// Nobody waits for the answer, for example after a subagent was stopped.
+			// Nobody waits for the answer, for example after a subagent was stopped. An agent
+			// that did not wait either takes one that comes at this moment.
 			if ctx.Err() == nil {
 				edit(func(entry *run) {
 					entry.Questions, t.answer = nil, nil
 					entry.await(time.Now().UTC())
+					if text := provided[0].Unanswered; text != "" {
+						select {
+						case reply = <-answers:
+						default:
+							entry.insert(place, entry.aside([]message{{Role: entry.Agent, Text: text, Time: since}})[0])
+						}
+					}
 				})
 			}
-			return nil, call.Err()
+			if reply == nil {
+				return nil, call.Err()
+			}
+		}
+		if !edit(func(entry *run) {
+			now := time.Now().UTC()
+			entry.Questions = nil
+			entry.await(now)
+			entry.Messages = append(entry.Messages, entry.aside(answered(entry.Agent, questions, reply, kept, now))...)
+		}) {
+			return nil, stale
+		}
+		resolved := make(map[string]string, len(questions))
+		for i, q := range questions {
+			resolved[provided[i].ID] = reply[q.ID]
+		}
+		return resolved, nil
+	}
+	// A message that is sent while the agent waits for the developer does not wait for the agent.
+	nextMessage := func(call context.Context) (string, error) {
+		for {
+			if text := s.take(ctx, &r, t); text != "" {
+				return text, nil
+			}
+			select {
+			case <-call.Done():
+				return "", call.Err()
+			case <-t.wake:
+			}
 		}
 	}
 	confirm := func(call context.Context, e agents.Edit) bool {
@@ -712,7 +764,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 		req := agents.Request{Binding: r.Binding, Directories: r.directories(), Profile: agents.ProfileForBinding(s.agentProfile(), r.Binding), Agent: r.Agent, Directory: r.Directory, Session: r.Session, Model: r.Model, Effort: r.Effort, Fast: r.Fast, Ultra: r.Ultra, Prompt: prompt, Ask: func(call context.Context, questions []agents.Question) (map[string]string, error) {
 			return ask(call, questions, "")
-		}, Confirm: confirm, Commands: func() bool { return s.mode(r.ID, t) == "bypass" }, Private: s.private(), Services: services, Pictures: t.pictures}
+		}, Next: nextMessage, Confirm: confirm, Commands: func() bool { return s.mode(r.ID, t) == "bypass" }, Private: s.private(), Services: services, Pictures: t.pictures}
 		t.pictures = nil
 		if r.Agent == "codex" {
 			req.Browser = s.browser(ctx, r.ID, t)
@@ -1205,6 +1257,27 @@ func (s *Service) queue(ctx context.Context, p command) (any, error) {
 // open question, which takes an answer. A request in GRAI waits on beside the conversation.
 func (r *run) listens() bool {
 	return r.Status == "Running" || r.Status == "Needs you" && len(r.Questions) == 0
+}
+
+// take hands the first queued message to a turn that goes on. One for another agent, and
+// new words during a test, wait for the end of the turn as any other.
+func (s *Service) take(job context.Context, own *run, t *turn) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, n, r := s.live(job, own, t)
+	if r == nil || len(r.Queued) == 0 || !r.listens() || r.Next != nil || r.testing() != nil || !st.Connected[r.Agent] || st.Bindings[r.Agent] != r.Binding {
+		return ""
+	}
+	text := r.Queued[0].Text
+	r.Updated = time.Now().UTC()
+	r.Queued = r.Queued[1:]
+	r.Messages = append(r.Messages, message{Role: "You", Text: text, Time: r.Updated})
+	text += r.tell()
+	r.Revision++
+	if s.DB.Put("state", n, st) != nil {
+		return ""
+	}
+	return text
 }
 
 // Move one queued item to the transcript before dispatch. An interrupted

@@ -51,7 +51,7 @@ func TestOneAnswerHasNoTools(t *testing.T) {
 	claude := &claudeStream{input: claudeWrite{&input}}
 	f := claudeFrame{RequestID: "request"}
 	f.Request.Subtype, f.Request.ToolName, f.Request.Input = "can_use_tool", "mcp__gaterook__list_connections", json.RawMessage("{}")
-	if err := claude.permission(Request{Once: true, current: func() bool { return true }}, 0, f); err != nil || !strings.Contains(input.String(), `"behavior":"deny"`) {
+	if err := claude.permission(t.Context(), Request{Once: true, current: func() bool { return true }}, 0, f); err != nil || !strings.Contains(input.String(), `"behavior":"deny"`) {
 		t.Fatal(input.String(), err)
 	}
 

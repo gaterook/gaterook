@@ -144,6 +144,9 @@ func (s *acpSession) version() string { return cmp.Or(s.hello.AgentInfo.Version,
 func (p providerSpec) capabilities() fields {
 	client := fields{"fs": fields{"readTextFile": false, "writeTextFile": false}, "terminal": false}
 	switch p.id {
+	case "antigravity":
+		// Without it Antigravity writes its questions into the conversation and ends the turn.
+		client["elicitation"] = fields{"form": fields{}}
 	case "copilot":
 		client["_meta"] = fields{"github.com/copilot": fields{"interactive": true, "approveReadOnlyShellCommands": false, "events": copilotEvents}}
 		client["elicitation"] = fields{"form": fields{}}

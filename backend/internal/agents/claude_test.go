@@ -633,7 +633,7 @@ func TestClaudeOnlyManagedTools(t *testing.T) {
 		f.Request.ToolName = test.name
 		f.Request.Input = json.RawMessage("{}")
 		test.req.current = func() bool { return test.current }
-		if e := p.permission(test.req, 0, f); e != nil {
+		if e := p.permission(t.Context(), test.req, 0, f); e != nil {
 			t.Fatal(e)
 		}
 		if strings.Contains(input.String(), `"behavior":"allow"`) != test.allow {
