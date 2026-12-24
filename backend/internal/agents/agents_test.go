@@ -43,7 +43,7 @@ func TestSignedAppServer(t *testing.T) {
 		t.Fatalf("isolated profile: %v", e)
 	}
 	var thread struct{ Thread struct{ ID string } }
-	if e := p.call("thread/start", fields{"cwd": p.cmd.Dir, "sandbox": "read-only", "approvalPolicy": "untrusted", "dynamicTools": tools(1, true, true, true, true, true)}, &thread); e != nil || !uuid.MatchString(thread.Thread.ID) {
+	if e := p.call("thread/start", fields{"cwd": p.cmd.Dir, "sandbox": "read-only", "approvalPolicy": "untrusted", "dynamicTools": tools(1, offer{true, true, true, true, true, true})}, &thread); e != nil || !uuid.MatchString(thread.Thread.ID) {
 		t.Error("thread", e)
 	}
 	var once struct {
@@ -249,11 +249,11 @@ func TestPersonalToolsAndAccountChange(t *testing.T) {
 			t.Fatal("invalid method", raw)
 		}
 	}
-	if ParseBrowserAction(name, data).Action != "links" || ParseBrowserAction("workspace_app_window", []byte(`{"action":"press_button","button":"Save"}`)).Action != "press_button" {
-		t.Fatal("valid personal actions rejected")
+	if ParseBrowserAction(name, data).Action != "links" || ParseBrowserAction("workspace_app_window", data).Action != "" {
+		t.Fatal("wrong personal actions")
 	}
 	for _, enabled := range []bool{true, false} {
-		b, _ := json.Marshal(tools(0, enabled, false, true, false, false))
+		b, _ := json.Marshal(tools(0, offer{personal: enabled, commands: true}))
 		if strings.Contains(string(b), name) != enabled || strings.Contains(string(b), "workspace_read") {
 			t.Fatal("invalid capability declaration")
 		}
@@ -303,114 +303,6 @@ func TestRevocationDuringManualFileApproval(t *testing.T) {
 	for _, root := range req.Directories {
 		if _, err := os.Stat(filepath.Join(root, "new")); !os.IsNotExist(err) {
 			t.Fatal("wrote to revoked root")
-		}
-	}
-}
-
-func TestAppWindowImagesStayOnVerifiedCodexChannel(t *testing.T) {
-	const tool = "workspace_app_window"
-	for _, action := range []string{"request_access", "screenshot"} {
-		if ParseBrowserAction(tool, []byte(`{"action":"`+action+`"}`)).Action != action {
-			t.Fatal("missing app action")
-		}
-		for _, name := range []string{"button", "pid", "window", "app", "ref"} {
-			if ParseBrowserAction(tool, []byte(`{"action":"`+action+`","`+name+`":"x"}`)).Action != "" {
-				t.Fatal("caller chose an unauthorized target")
-			}
-		}
-	}
-	const encoded = "private-image"
-	current := true
-	calls := 0
-	req := Request{
-		Agent: "codex", current: func() bool { return current },
-		Browser: func(context.Context, string, []byte) (BrowserResult, error) {
-			calls++
-			return BrowserResult{JPEG: encoded}, nil
-		},
-	}
-	out := new(output)
-	s := session{in: out}
-	frame := frame{ID: json.RawMessage("1"), Method: "item/tool/call"}
-	n := notification{Tool: tool, Arguments: json.RawMessage(`{"action":"screenshot"}`)}
-	if e := s.answer(t.Context(), req, nil, frame, n); e != nil {
-		t.Fatal(e)
-	}
-	var response struct {
-		Result struct {
-			Success      bool
-			ContentItems []map[string]string
-		}
-	}
-	if json.Unmarshal(out.Bytes(), &response) != nil || !response.Result.Success || len(response.Result.ContentItems) != 1 {
-		t.Fatal("missing image response")
-	}
-	item := response.Result.ContentItems[0]
-	if len(item) != 2 || item["type"] != "inputImage" || item["imageUrl"] != "data:image/jpeg;base64,"+encoded {
-		t.Fatal("invalid Codex content item")
-	}
-	if _, err := invokeTool(t.Context(), req, nil, tool, n.Arguments); err == nil || calls != 1 {
-		t.Fatal("generic MCP invocation reached the image channel")
-	}
-	for _, what := range []string{"otherAgent", "wrongAction", "changedAccount"} {
-		out.Reset()
-		priv := req
-		msg := n
-		switch what {
-		case "otherAgent":
-			priv.Agent = "cursor"
-		case "wrongAction":
-			msg.Arguments = json.RawMessage(`{"action":"list_buttons"}`)
-		case "changedAccount":
-			priv.Browser = func(context.Context, string, []byte) (BrowserResult, error) {
-				current = false
-				return BrowserResult{JPEG: encoded}, nil
-			}
-		}
-		e := s.answer(t.Context(), priv, nil, frame, msg)
-		if what == "changedAccount" {
-			if !errors.Is(e, accountChanged) || out.Len() != 0 {
-				t.Fatal("sent a response after account change")
-			}
-		} else if e != nil || !strings.Contains(out.String(), `"success":false`) || strings.Contains(out.String(), encoded) {
-			t.Fatal("image leaked", what)
-		}
-	}
-}
-
-func TestWindowInputArguments(t *testing.T) {
-	const tool = "workspace_app_window"
-	for _, raw := range []string{
-		`{"action":"type_text","text":"\ud83c\udf0d test "}`,
-		`{"action":"type_text","text":"` + strings.Repeat("é", 256) + `"}`,
-		`{"action":"scroll","x":999,"y":0,"delta":-10}`,
-		`{"action":"scroll","x":999,"y":0,"delta":10}`,
-		`{"action":"drag","x":0,"y":0,"endX":0,"endY":1}`,
-	} {
-		if !ParseBrowserAction(tool, []byte(raw)).Input() || ParseBrowserAction("workspace_user_tab", []byte(raw)).Action != "" {
-			t.Fatal("incorrect scope for valid window input")
-		}
-	}
-	for _, raw := range []string{
-		`{"action":"type_text","text":""}`, `{"action":"type_text","text":null}`,
-		`{"action":"type_text","text":"x","submit":true}`, `{"action":"type_text","text":"x","button":""}`,
-		`{"action":"type_text","text":"x","text":"other"}`, `{"action":"type_text","Text":"x"}`,
-		`{"action":"type_text","text":"` + strings.Repeat("é", 256) + `x"}`,
-		`{"action":"type_text","text":"\ud800"}`, `{"action":"type_text","text":"\udc00"}`,
-		`{"action":"type_text","text":"` + string([]byte{0xff}) + `"}`,
-		`{"action":"type_text","text":"x\n"}`, `{"action":"type_text","text":"x\u202e"}`,
-		`{"action":"type_text","text":"x\u2028"}`, `{"action":"type_text","text":"x\u2029"}`,
-		`{"action":"click","x":0}`, `{"action":"click","x":null,"y":0}`, `{"action":"click","x":"0","y":0}`,
-		`{"action":"click","x":0.1,"y":0}`, `{"action":"click","x":0,"y":1e2}`,
-		`{"action":"double_click","x":0,"y":1000}`, `{"action":"mouse_move","x":-1,"y":0}`,
-		`{"action":"mouse_move","x":0,"y":0,"text":null}`, `{"action":"scroll","x":1,"y":1}`,
-		`{"action":"scroll","x":1,"y":1,"delta":-11}`, `{"action":"scroll","x":1,"y":1,"delta":0}`,
-		`{"action":"drag","x":0,"y":0,"endX":0,"endY":0}`, `{"action":"drag","x":0,"y":0,"endX":1}`,
-		`{"action":"drag","x":0,"y":0,"endX":999,"endY":1000}`, `{"action":"click","x":0,"y":0,"input":true}`,
-		`{"action":"focus","x":0,"y":1}`, `{"action":"screenshot","text":"x"}`,
-	} {
-		if ParseBrowserAction(tool, []byte(raw)).Action != "" {
-			t.Fatal("accepted malformed window input", raw)
 		}
 	}
 }

@@ -103,7 +103,7 @@ func (d *desk) report(req agents.Request, id string, good bool, text string) {
 func (d *desk) line() *testLine {
 	d.Helper()
 	r := storedRun(d.T, d.s)
-	return (&state{}).view(&r, nil, nil).Test
+	return (&state{}).view(&r, nil).Test
 }
 
 func TestAgentTestsFinishedWork(t *testing.T) {

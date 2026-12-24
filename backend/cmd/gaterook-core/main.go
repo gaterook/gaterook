@@ -100,9 +100,9 @@ func main() {
 			c.Send(req.ID, nil, "INVALID_INPUT")
 			continue
 		}
-		// Stopping never waits for a slot. The window's request for browser
-		// actions takes none, because it stays open while there is nothing to do.
-		unlimited := req.Method == "run.stop" || req.Method == "check.stop" || req.Method == "private.sites.next"
+		// Stopping never waits for a slot. The window's requests for actions in the browser
+		// and in apps take none, because they stay open while there is nothing to do.
+		unlimited := req.Method == "run.stop" || req.Method == "check.stop" || req.Method == "private.sites.next" || req.Method == "private.computer.next"
 		if !unlimited {
 			select {
 			case slots <- struct{}{}:

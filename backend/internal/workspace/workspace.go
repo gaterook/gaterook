@@ -51,6 +51,7 @@ type Service struct {
 	turns        map[string]*turn
 	files        map[string]attachment
 	sites        siteDesk
+	computer     computerDesk
 	tools        tools
 	serves       func(context.Context, int) (bool, error)
 	// The requests in GRAI that somebody follows. A test follows them itself.
@@ -100,7 +101,11 @@ type state struct {
 	Bindings    map[string]string
 	Drafts      map[string]draft
 	Assignments map[string]string
-	Runs        []run
+	// The apps of this computer that agents may use in every run, and whether the developer
+	// turned off their use.
+	Apps    []savedApp `json:",omitempty"`
+	AppsOff bool       `json:",omitempty"`
+	Runs    []run
 }
 
 func (s *Service) read() (*state, int64, error) {
@@ -116,7 +121,7 @@ func (s *Service) read() (*state, int64, error) {
 func (s *Service) Recover() error {
 	s.turns = make(map[string]*turn)
 	s.files = make(map[string]attachment)
-	s.sites = newSiteDesk()
+	s.sites, s.computer = newSiteDesk(), newComputerDesk()
 	st, n, e := s.read()
 	if e != nil {
 		return e
@@ -181,9 +186,7 @@ func (st *state) granted(id string) (folder, bool) {
 	return f, true
 }
 
-// runView is a run as the window sees it. The flags exist only here. The
-// request handle of a shared app stays on the authenticated desktop channel and
-// never enters the run record.
+// runView is a run as the window sees it. The flags exist only here.
 type runView struct {
 	summary
 	Account     string  `json:"account,omitempty"`
@@ -195,22 +198,19 @@ type runView struct {
 	// Removed has the repositories that left the run and can come back.
 	Removed []checkout `json:"removed,omitempty"`
 	// Unmeasured is true until the choice that goes on has reported its usage.
-	Unmeasured         bool      `json:"unmeasured,omitempty"`
-	Messages           int       `json:"messages"`
-	Asked              time.Time `json:"asked,omitzero"`
-	Waits              *wait     `json:"waits,omitempty"`
-	Test               *testLine `json:"test,omitempty"`
-	AppAccessRequested bool      `json:"appAccessRequested,omitempty"`
-	AccountMismatch    bool      `json:"accountMismatch,omitempty"`
+	Unmeasured      bool      `json:"unmeasured,omitempty"`
+	Messages        int       `json:"messages"`
+	Asked           time.Time `json:"asked,omitzero"`
+	Waits           *wait     `json:"waits,omitempty"`
+	Test            *testLine `json:"test,omitempty"`
+	AccountMismatch bool      `json:"accountMismatch,omitempty"`
 }
 
-func (st *state) view(r *run, turns map[string]*turn, accounts map[string]string) runView {
-	t := turns[r.ID]
+func (st *state) view(r *run, accounts map[string]string) runView {
 	answers, binding := r.next()
 	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(), Waits: r.waits(), Test: r.lastTest(),
-		AppAccessRequested: t != nil && t.personal.waiting() && t.personal.matches(st, r),
-		AccountMismatch:    st.Connected[answers.Agent] && binding != "" && binding != st.Bindings[answers.Agent],
-		Unmeasured:         r.Next != nil || r.Previous != nil || len(r.Parts) > 0 && r.Tokens == 0 && r.Cost == nil && r.Usage == nil}
+		AccountMismatch: st.Connected[answers.Agent] && binding != "" && binding != st.Bindings[answers.Agent],
+		Unmeasured:      r.Next != nil || r.Previous != nil || len(r.Parts) > 0 && r.Tokens == 0 && r.Cost == nil && r.Usage == nil}
 	for _, away := range r.Removed {
 		v.Removed = append(v.Removed, away.Checkout)
 	}
@@ -229,7 +229,7 @@ func (st *state) view(r *run, turns map[string]*turn, accounts map[string]string
 	}
 	return v
 }
-func (st *state) snapshot(legacy string, turns map[string]*turn, accounts map[string]string) map[string]any {
+func (st *state) snapshot(legacy string, accounts map[string]string) map[string]any {
 	folders, plain := map[string]string{}, map[string]bool{}
 	for _, p := range st.Projects {
 		for _, id := range p.Folders {
@@ -241,7 +241,7 @@ func (st *state) snapshot(legacy string, turns map[string]*turn, accounts map[st
 	}
 	list := []runView{}
 	for i := range st.Runs {
-		list = append(list, st.view(&st.Runs[i], turns, accounts))
+		list = append(list, st.view(&st.Runs[i], accounts))
 	}
 	return map[string]any{"appVersion": appversion.Version, "started": st.Started, "projects": st.Projects, "folders": folders, "plain": plain, "drafts": st.Drafts, "assignments": st.Assignments, "connected": st.Connected, "runs": list, "migration": migration.Detect(legacy)}
 }
@@ -405,10 +405,12 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.folders(b)
 	case "repository.trust":
 		return s.trust(ctx, b)
-	case "private.access.inspect", "private.access.arm", "private.access.decline", "private.access.poll", "private.access.finish", "private.access.stop":
+	case "private.access.inspect", "private.access.arm", "private.access.poll", "private.access.finish", "private.access.stop":
 		return s.personal(m, b)
 	case "private.sites.inspect", "private.sites.allow", "private.sites.revoke", "private.sites.next", "private.sites.finish":
 		return s.site(ctx, m, b)
+	case "private.computer.next", "private.computer.finish", "private.computer.answer", "private.computer.revoke", "private.computer.page", "private.computer.settings", "private.computer.save":
+		return s.computerCall(ctx, m, b)
 	case "agent.locate":
 		var req struct{ ID, Path string }
 		if ipc.Decode(b, &req) != nil || req.ID == "" || !filepath.IsAbs(req.Path) {
@@ -584,7 +586,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		accounts, ids := s.accountViews(st)
-		snap := st.snapshot(s.Legacy, s.turns, ids)
+		snap := st.snapshot(s.Legacy, ids)
 		snap["accounts"] = accounts
 		snap["capabilities"] = map[string]bool{"browserAuth": runtime.GOOS == "darwin"}
 		result, err := migration.WithResults(s.DB, migration.Detect(s.Legacy))
@@ -631,6 +633,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if !st.Connected[app] || old != binding {
 			s.drafts.cancel(app)
 			s.sites.forget(app)
+			s.computer.forget(app)
 			for _, r := range st.Runs {
 				if r.Agent == app && s.turns[r.ID] != nil {
 					s.turns[r.ID].cancel()

@@ -30,6 +30,12 @@ async function exercise() {
     browserCalls.push([action, input]);
     return { value: true };
   });
+  const computerCalls = [];
+  ipcMain.handle('workspace:computer', (event, action, input) => {
+    assert.equal(event.senderFrame, wc.mainFrame);
+    computerCalls.push([action, input]);
+    return { value: true };
+  });
   const trackerCalls = [];
   for (const method of ['integration.begin', 'integration.result', 'repository.trust']) {
     ipcMain.handle('workspace:' + method, (event, input) => {
@@ -68,6 +74,7 @@ async function exercise() {
     <dialog><ul id="signin-review"></ul><button data-import-profile="example">Import 2 sites</button></dialog>
     <dialog><button data-allow-site="https://shop.example" data-run-id="run">Allow for run</button></dialog>
     <dialog><p id="trust-place">~/work/orders</p><button data-trust-folder="orders">Trust folder</button></dialog>
+    <section id="app-access"><button data-app-answer="run" data-question-id="apps" data-run-id="run">Allow for run</button></section>
     <script nonce="fixture">
       const button=document.querySelector('button');
       const review=document.querySelector('dialog');
@@ -116,6 +123,13 @@ async function exercise() {
       let answer={id:'orders',trusted:true};
       trust.onclick=()=>{
         const submit=()=>window.workspace['repository.trust'](answer).then(r=>replies.push(r.error??r.value));
+        if(mode==='delayed')setTimeout(submit,0);
+        else { submit();submit(); }
+      };
+      const apps=document.querySelector('[data-app-answer]');
+      let decision={runId:'run',question:'apps',choice:'run'};
+      apps.onclick=()=>{
+        const submit=()=>window.workspaceComputer('answer',decision).then(r=>replies.push(r.error??r.value));
         if(mode==='delayed')setTimeout(submit,0);
         else { submit();submit(); }
       };
@@ -268,6 +282,24 @@ async function exercise() {
   space();
   await waitFor('replies.length===2');
   assert.deepEqual(await evaluate('replies'), ['DENIED', 'DENIED'], 'outside of its question');
+  // An app is allowed only by a real click on the button of its question, for this run and this answer, and only once.
+  await evaluate("apps.focus(); replies=[]; apps.click()");
+  await waitFor('replies.length===2');
+  assert.deepEqual(await evaluate('replies'), ['DENIED', 'DENIED']);
+  for (const [setup, expected] of [
+    ["decision.choice='always'", ['DENIED', 'DENIED']],
+    ["decision.choice='run'; decision.question='other'", ['DENIED', 'DENIED']],
+    ["decision.question='apps'; decision.runId='other'", ['DENIED', 'DENIED']],
+    ["decision.runId='run'; apps.parentElement.id='elsewhere'", ['DENIED', 'DENIED']],
+    ["apps.parentElement.id='app-access'; mode='delayed'", ['DENIED']],
+    ["mode='direct'", ['DENIED', true]],
+  ]) {
+    await evaluate('replies=[];' + setup);
+    space();
+    await waitFor('replies.length===' + expected.length);
+    assert.deepEqual(await evaluate('replies.sort()'), expected, setup);
+  }
+  assert.deepEqual(computerCalls, [['answer', { runId: 'run', question: 'apps', choice: 'run' }]]);
   // Trust in a folder needs a real click on the button under its place, and only once. Ending it needs none.
   trackerCalls.length = 0;
   await evaluate("trust.closest('dialog').showModal(); trust.focus()");

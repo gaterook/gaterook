@@ -1,0 +1,25 @@
+<div gwPaneResize label="Resize the window of the app"></div>
+@let a = app();
+<div class="studio-web-nav">
+  <h2 class="studio-meta gw-text-h3 gw-truncate" [title]="a?.title ?? ''">
+    <svg class="gw-icon gw-icon--sm" lucideIcon="monitor"></svg><span class="gw-truncate">{{ a?.name }}</span>
+  </h2>
+  <span class="studio-web-spacer"></span>
+  <button type="button" class="gw-btn gw-btn--sm" (click)="computer.front(runId())">Show window</button>
+  <button
+    type="button"
+    class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon"
+    aria-label="Move back into the chat"
+    title="Move back into the chat"
+    (click)="dismiss.emit()"
+  >
+    <svg class="gw-icon gw-icon--sm" lucideIcon="panel-right-close"></svg>
+  </button>
+</div>
+<div class="studio-web-notice">
+  <span class="gw-truncate">{{ computer.problem() || agent() + ' works here in the background' }}</span>
+  <button type="button" class="gw-btn gw-btn--sm" (click)="computer.stop(runId())">Stop access</button>
+</div>
+<div class="studio-web-content">
+  <div id="web-page" class="studio-app-view"><gw-app-picture [runId]="runId()" [name]="a?.name ?? ''" /></div>
+</div>

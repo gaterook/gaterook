@@ -64,6 +64,7 @@ A task opens at once with what the task list already knows. The description, com
 - **Details** lists the [subagents](workspace-ai-apps.md#follow-subagents) of a run with their steps and answers. The line under the message field shows its [context, tokens and cost](workspace-ai-apps.md#check-usage-and-limits).
 - **Waiting for you** on **Home** lists every task and chat that cannot go on without you. What GRAI declines first on its own is at the top, then what waits longest. Each row says what the agent asks. **Answer** leads to the question, and **Review** to the [request in GRAI](#decide-what-grai-asks). The bell opens the same list on any page. Its number and the one beside **Home** count this work. Nothing is answered or approved in the list itself.
 - **Browser** opens a separate browser for the selected run beside its conversation. A link that asks for a window of its own opens a new tab there. On macOS, **Import cookies** copies the sign-ins of the sites that you select from a browser profile. An agent has no access to a page there until you [allow its site](workspace-ai-apps.md#let-an-agent-use-a-site).
+- On a Mac, an agent can ask to use [an app](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac), for example the build that it has just made. It works in the background, and the conversation shows its window live.
 
 ### Finish the work of a run
 
@@ -261,7 +262,7 @@ The other tests are off until the code that they cover changes. Run them by hand
 ```sh
 (cd backend && go vet ./internal/agents && go test ./internal/agents)
 npm test -w ui -- --include src/app/workspace/run-view.spec.ts
-(cd desktop && node --test test/run-window.test.ts)
+(cd desktop && node --test test/workspace-computer.test.ts)
 ```
 
 Go repeats the result of a package whose code and inputs are unchanged, so a second run takes seconds. `-count=1` turns that off. Use it only when you doubt a result.
@@ -273,7 +274,7 @@ Some checks belong to one area:
 | Command | After a change to |
 | --- | --- |
 | `npm run test:git` | `backend/internal/git`, `backend/internal/programs`, the code in `backend/internal/workspace` that works with folders, runs, reviews and merges, or the code in `backend/internal/agents` that starts Git and the GitHub CLI |
-| `npm run test:native` | `desktop/native`, `desktop/scripts/build-native-window.mjs` or `desktop/src/main/run-window.ts` |
+| `npm run test:native` | `desktop/native`, `desktop/scripts/build-native-window.mjs` or `desktop/src/main/computer-helper.ts` |
 | `node --test "scripts/*.test.mjs"` | `scripts` |
 | `cd backend && go test -race ./internal/<package>` | Goroutines, locks or channels of that package |
 | `npm run test:all` | The version of Go, Node.js, Angular or Electron. It runs every test of this page except the race check |

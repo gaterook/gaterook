@@ -545,6 +545,9 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 	if req.Sites != nil {
 		guide += SiteGuide
 	}
+	if req.Computer != nil {
+		guide += ComputerGuide
+	}
 	if req.Trusted != nil {
 		guide += TrustedGuide
 	}

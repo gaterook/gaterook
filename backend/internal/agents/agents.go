@@ -81,6 +81,10 @@ type Question struct {
 	Details []string `json:"details,omitempty"`
 	// The title of the subagent that asks. Empty for the agent itself.
 	By string `json:"by,omitempty"`
+	// The agent asks to use these apps of the computer. Only the desktop window takes the
+	// answer to it, from a click of the developer.
+	Apps   []AppRequest `json:"apps,omitempty"`
+	Reason string       `json:"reason,omitempty"`
 	// Set in the first question when the agent asks without waiting for the answers. The
 	// conversation keeps this text of all the questions if the turn ends before one comes.
 	Unanswered string `json:"-"`
@@ -191,9 +195,8 @@ type Services interface {
 	Call(context.Context, string, json.RawMessage) (string, error)
 }
 
-// BrowserResult carries a single approved result. A picture of a personal
-// window reaches only the managed Codex session. A picture of an allowed site
-// reaches the app that the developer allowed. Neither becomes a workspace event.
+// BrowserResult carries a single approved result. A picture of an allowed site or
+// app reaches the AI app that the developer allowed. It becomes no workspace event.
 type BrowserResult struct {
 	Text string
 	JPEG string
@@ -210,9 +213,12 @@ type Picture struct {
 const maxLine = 32 << 20
 
 type Request struct {
-	Binding                                                   string
-	Browser                                                   func(context.Context, string, []byte) (BrowserResult, error)
-	Sites                                                     func(context.Context, SiteAction) (BrowserResult, error)
+	Binding string
+	Browser func(context.Context, string, []byte) (BrowserResult, error)
+	Sites   func(context.Context, SiteAction) (BrowserResult, error)
+	// Computer carries out actions in the apps that the developer allows, on a computer that
+	// can do that.
+	Computer                                                  func(context.Context, ComputerAction) (BrowserResult, error)
 	current                                                   func() bool
 	did                                                       func(Step)
 	team                                                      *team
@@ -260,7 +266,8 @@ func (r Request) offered(folders int) []fields {
 	if r.Once {
 		return []fields{}
 	}
-	return tools(folders, r.Browser != nil, r.Sites != nil, r.commands(folders), r.Trusted != nil, r.Found != nil || r.Agent == "codex")
+	return tools(folders, offer{personal: r.Browser != nil, sites: r.Sites != nil, computer: r.Computer != nil,
+		commands: r.commands(folders), trusted: r.Trusted != nil, reports: r.Found != nil || r.Agent == "codex"})
 }
 
 // commands tells whether the turn has a folder in which a command can run.
@@ -627,7 +634,7 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if req.Model != "" && !validModel(req.Agent, req.Model) {
 		return invalid
 	}
-	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil || req.Trusted != nil || req.Found != nil || len(req.Pictures) != 0) {
+	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil || req.Computer != nil || req.Trusted != nil || req.Found != nil || len(req.Pictures) != 0) {
 		return invalid
 	}
 	if req.Effort != "" && !validEffort(req.Effort) || (req.Fast || req.Ultra) && req.Agent != "codex" && req.Agent != claudeID {

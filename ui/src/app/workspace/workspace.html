@@ -77,8 +77,8 @@
           class="gw-btn gw-btn--ghost gw-btn--icon"
           aria-label="Toggle details"
           title="Toggle details"
-          (click)="showDetails(browser || !panel)"
-          [attr.aria-expanded]="panel && !browser"
+          (click)="showDetails(covers || !panel)"
+          [attr.aria-expanded]="panel && !covers"
           ><svg lucideIcon="panel-right" class="gw-icon"></svg
         ></button>
       }
@@ -497,7 +497,7 @@
             [projects]="s.projects"
             [folders]="s.folders"
             [projectID]="s.assignments[id] || ''"
-            [closed]="!panel && !browser"
+            [closed]="!panel && !covers"
             [banner]="access"
             [setup]="setup"
             [thread]="conversation"
@@ -1202,7 +1202,7 @@
 </ng-template>
 <ng-template #access>
   @if (run && !browser) {
-    <gw-access-banner [runId]="run.id" [requested]="!!run.appAccessRequested" (answered)="poll()" />
+    <gw-access-banner [runId]="run.id" />
   }
 </ng-template>
 <ng-template #conversation>
@@ -1218,6 +1218,7 @@
       @if (!browser) {
         <gw-web-peek [runId]="r.id" [revision]="r.revision" (ready)="follow()" (show)="showBrowser(true)" />
       }
+      <gw-app-window [runId]="r.id" (beside)="showApp(true)" (ready)="follow()" />
       @let working = r.status === 'Running' && r.test?.state !== 'running';
       @if (working || hiddenSubagents) {
         <div class="gw-toolbar">
@@ -1233,7 +1234,15 @@
           }
         </div>
       }
-      @if (questions.length) {
+      @if (questions[0]?.apps) {
+        <gw-app-request
+          [question]="questions[0]"
+          [runId]="r.id"
+          [agent]="agentName(r.agent)"
+          (answered)="poll()"
+          (grown)="follow()"
+        />
+      } @else if (questions.length) {
         <gw-questions [questions]="questions" [busy]="busy" (answer)="answer($event)" (custom)="focus()" />
       } @else if (approval; as q) {
         @defer (on immediate) {
@@ -1374,14 +1383,16 @@
           [agent]="run.agent"
           [connected]="!!worker"
           [account]="worker?.account ?? ''"
-          [requested]="!!run.appAccessRequested"
-          (answered)="poll()"
           (dismiss)="showBrowser(false)"
           (off)="browserOff()"
           (settings)="go('settings/browser')"
           (mention)="append($event + ' ')"
       /></aside>
     }
+  } @else if (run && appBeside) {
+    <aside id="web-pane" tabindex="-1" aria-label="Window of an app"
+      ><gw-app-pane [runId]="run.id" [agent]="agentName(run.agent)" (dismiss)="showApp(false)"
+    /></aside>
   } @else if (panel) {
     <aside
       gwRunDetails

@@ -130,8 +130,8 @@ private struct PermissionRow: View {
                 .frame(width: 38).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(permission.name).font(.system(size: 15, weight: .semibold))
-                Text(permission == .screen ? "Share screenshots of approved app windows."
-                    : "Arrange windows and press buttons in approved apps.")
+                Text(permission == .screen ? "Agents see the windows of the apps that you allow."
+                    : "Agents click and type in the apps that you allow.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
@@ -155,7 +155,6 @@ struct PermissionContent: View {
     let failed: Bool
     let select: (MacPermission?) -> Void
     let finish: () -> Void
-    var task: MacPermission? = nil
 
     var body: some View {
         content.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -199,13 +198,8 @@ struct PermissionContent: View {
                         .frame(width: 64, height: 64).accessibilityHidden(true)
                 }
                 Text("Computer Use on Mac").font(.system(size: 26, weight: .bold))
-                Group {
-                    switch task {
-                    case .control: Text("Your task agent needs permission to work with a window.")
-                    case .screen: Text("Your task agent is asking for a screenshot.")
-                    case nil: Text("Choose what GateRook can do in your tasks.")
-                    }
-                }.font(.system(size: 14))
+                Text("GateRook needs both to use an app in the background. No agent gets an app without your permission.")
+                    .font(.system(size: 14)).multilineTextAlignment(.center).padding(.horizontal, 36)
                 VStack(spacing: 14) {
                     ForEach(MacPermission.allCases, id: \.self) { permission in
                         PermissionRow(permission: permission, granted: grants.allows(permission)) { select(permission) }
@@ -215,16 +209,12 @@ struct PermissionContent: View {
                 HStack {
                     if failed {
                         Text("Open Privacy & Security in System Settings and try again.").foregroundStyle(.red)
-                    } else if task != nil {
-                        Text("Continue turns on Computer Use with your saved app permissions.").foregroundStyle(.secondary)
-                    } else if !grants.screen {
-                        Text("Screen Recording is required for screenshots.").foregroundStyle(.secondary)
-                    } else if !grants.control {
-                        Text("You can continue with screenshots only.").foregroundStyle(.secondary)
+                    } else if grants.screen, !grants.control {
+                        Text("Without " + MacPermission.control.name + ", agents can only look.").foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Continue", action: finish).keyboardShortcut(.defaultAction)
-                        .disabled(!grants.allows(task ?? .screen))
+                    Button(grants.complete ? "Done" : "Not now", action: finish)
+                        .keyboardShortcut(grants.complete ? .defaultAction : .cancelAction)
                 }.padding(.horizontal, 22)
             }.padding(.top, 44).padding(.bottom, 22)
         }
@@ -236,7 +226,6 @@ struct PermissionContent: View {
 @MainActor
 final class PermissionPanel: NSObject, NSWindowDelegate {
     private let bundle: URL
-    private let task: MacPermission?
     private let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView, .nonactivatingPanel],
                                 backing: .buffered, defer: false)
     private var grants: MacGrants
@@ -245,10 +234,9 @@ final class PermissionPanel: NSObject, NSWindowDelegate {
     private var previousSettings: CGRect?
     private var overview = CGRect(x: 0, y: 0, width: 592, height: 472)
 
-    init(bundle: URL, grants: MacGrants, task: MacPermission? = nil) {
+    init(bundle: URL, grants: MacGrants) {
         self.bundle = bundle
         self.grants = grants
-        self.task = task
         super.init()
         panel.title = "GateRook Computer Use"
         panel.titleVisibility = .hidden
@@ -270,11 +258,9 @@ final class PermissionPanel: NSObject, NSWindowDelegate {
     private func render() {
         let view = PermissionContent(bundle: bundle, grants: grants, selection: selected, failed: failed,
             select: { [weak self] in self?.choose($0) }, finish: { [weak self] in
-                guard let self, self.selected == nil else { return }
-                self.refresh()
-                guard self.grants.allows(self.task ?? .screen) else { return }
+                guard self?.selected == nil else { return }
                 NSApp.stopModal(withCode: .OK)
-            }, task: task)
+            })
         if let host = panel.contentView as? NSHostingView<PermissionContent> {
             host.rootView = view
         } else {

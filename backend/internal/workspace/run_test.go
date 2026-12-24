@@ -788,7 +788,7 @@ func TestRunKeepsTheStartOfItsWait(t *testing.T) {
 	s.jobs.Add(1)
 	waits := func() *wait {
 		r := storedRun(t, s)
-		return (&state{}).view(&r, nil, nil).Waits
+		return (&state{}).view(&r, nil).Waits
 	}
 	s.work(ctx, storedRun(t, s), job, "Fix it", func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
 		ask := func(title string) (*wait, chan struct{}) {

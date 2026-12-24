@@ -176,9 +176,9 @@ try {
           sites: [],
           excluded: [],
           profiles: [],
-          computer: { control: false, screen: false },
           unavailable: null,
         });
+        window.workspaceComputer = ok({ on: true, apps: [], permissions: { control: false, screen: false } });
       });
       const page = triggers[route] ? 'home' : route;
       await Promise.all([

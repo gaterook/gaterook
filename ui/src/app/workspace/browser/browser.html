@@ -1,6 +1,4 @@
-<div class="studio-web-resize" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="web-pane"
-  aria-label="Resize browser" aria-valuemin="35" aria-valuemax="65" [attr.aria-valuenow]="split()" title="Drag to resize · Double-click to reset"
-  (pointerdown)="start($event)" (pointermove)="move($event)" (lostpointercapture)="stop()" (keydown)="key($event)" (dblclick)="resize(53)"></div>
+<div gwPaneResize label="Resize browser" (began)="drag(true)" (ended)="drag(false)"></div>
 <div class="studio-web-tabs">
   <div class="studio-web-pages" role="group" aria-label="Browser tabs">
     @for(tab of state()?.tabs;track tab.id){
@@ -34,7 +32,7 @@
   <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" data-web="more" title="Browser options" aria-label="Browser options" aria-haspopup="dialog" (click)="showOptions()"><svg lucideIcon="ellipsis" class="gw-icon gw-icon--sm"></svg></button>
 </div>
 <div class="studio-web-content" [attr.data-phone]="phone()?'':null" [attr.data-inspect]="state()?.selecting?'':null">
-  <gw-access-banner [runId]="runId()" [requested]="requested()" (answered)="answered.emit()"/>
+  <gw-access-banner [runId]="runId()"/>
   @if(error()){<p class="studio-web-notice" role="alert">{{error()}}</p>}
   <gw-browser-settings bare/>
   @if(state()?.selecting){
@@ -74,7 +72,7 @@
   }
   <span class="studio-web-spacer"></span>
   <button type="button" data-web="import" class="gw-btn gw-btn--sm gw-btn--ghost" title="Import cookies" aria-label="Import cookies" (click)="startImport()"><svg lucideIcon="cookie" class="gw-icon gw-icon--sm"></svg><span>Import cookies</span></button>
-  <button type="button" data-web="connect" class="gw-btn gw-btn--sm" title="Connect browser" aria-label="Connect browser" aria-haspopup="dialog" [disabled]="!!banner().share() || requested()" (click)="park();banner().open()"><svg lucideIcon="monitor" class="gw-icon gw-icon--sm"></svg><span>Connect browser</span></button>
+  <button type="button" data-web="connect" class="gw-btn gw-btn--sm" title="Connect browser" aria-label="Connect browser" aria-haspopup="dialog" [disabled]="!!banner().share()" (click)="park();banner().open()"><svg lucideIcon="monitor" class="gw-icon gw-icon--sm"></svg><span>Connect browser</span></button>
 </div>
 <dialog gwDialog gwDialogInShell #options="gwDialog" class="gw-dialog gw-dialog--md" aria-labelledby="browser-options-title" (keydown.escape)="$event.stopPropagation()">
   <header class="gw-dialog__header">

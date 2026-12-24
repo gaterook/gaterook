@@ -1,0 +1,101 @@
+<div class="gw-card__body">
+  <div class="gw-card__heading">
+    <h2 class="gw-card__title" id="agent-question" tabindex="-1">
+      <svg class="gw-icon gw-icon--sm" lucideIcon="monitor"></svg>Allow {{ agent() }} to use {{ names() }}?
+    </h2>
+    @if (question().by; as by) {
+      <p class="gw-text-caption gw-fg-muted">Asked by its subagent · {{ by }}</p>
+    }
+    @if (question().reason; as reason) {
+      <p class="gw-text-small gw-fg-secondary gw-wrap-anywhere">{{ agent() }}: “{{ reason }}”</p>
+    }
+  </div>
+  <ul class="gw-stack gw-stack--sm" role="list" aria-label="Apps">
+    @for (app of question().apps; track $index) {
+      <li class="studio-web-setting">
+        <span class="gw-icon-tile gw-icon-tile--sm" aria-hidden="true"
+          ><svg class="gw-icon" lucideIcon="app-window"></svg
+        ></span>
+        <div class="gw-card__heading">
+          <h3 class="gw-text-h3 gw-wrap-anywhere">{{ app.name }}</h3>
+          <p class="gw-text-small gw-fg-secondary">
+            {{ levels[app.level] }}@if (note(app); as text) {. {{ text }}}
+          </p>
+          @if (app.path) {
+            <p class="gw-text-small gw-fg-warning">
+              No known developer has signed it, so it is allowed for this run only
+            </p>
+            <p class="gw-text-code-sm gw-fg-muted gw-wrap-anywhere">{{ app.path }}</p>
+          }
+        </div>
+      </li>
+    }
+  </ul>
+  @if (missing(); as names) {
+    <div class="gw-alert gw-alert--warning">
+      <svg class="gw-icon gw-alert__icon" lucideIcon="lock"></svg>
+      <div class="gw-alert__content">
+        <p class="gw-alert__title">macOS has to allow this first</p>
+        <p class="gw-alert__body">Turn on {{ names }} for GateRook. That alone lets no agent use an app.</p>
+      </div>
+    </div>
+  } @else {
+    <p class="gw-text-caption gw-fg-muted">
+      It works in the background, and you can end the access at any time. {{ agent() }} and its model provider see these
+      windows.
+    </p>
+  }
+  @if (problem()) {
+    <p class="gw-field__error" role="alert">{{ problem() }}</p>
+  }
+  <div class="studio-question-actions">
+    <button
+      type="button"
+      class="gw-btn gw-btn--sm"
+      data-app-answer="deny"
+      [attr.data-question-id]="question().id"
+      [attr.data-run-id]="runId()"
+      [disabled]="resting()"
+      (click)="answer('deny')"
+    >
+      Deny
+    </button>
+    <div class="gw-toolbar">
+      @if (missing()) {
+        <button
+          type="button"
+          class="gw-btn gw-btn--sm gw-btn--primary"
+          [gwBusy]="reviewing()"
+          (click)="review()"
+        >
+          Review permissions
+        </button>
+      } @else {
+        @if (question().options.includes('Always allow')) {
+          <button
+            type="button"
+            class="gw-btn gw-btn--sm"
+            data-app-answer="always"
+            [attr.data-question-id]="question().id"
+            [attr.data-run-id]="runId()"
+            [disabled]="resting()"
+            (click)="answer('always')"
+          >
+            Always allow
+          </button>
+        }
+        <button
+          type="button"
+          class="gw-btn gw-btn--sm gw-btn--primary"
+          data-app-answer="run"
+          [attr.data-question-id]="question().id"
+          [attr.data-run-id]="runId()"
+          [disabled]="resting()"
+          (click)="answer('run')"
+        >
+          Allow for run
+        </button>
+      }
+    </div>
+  </div>
+</div>

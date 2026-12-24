@@ -85,7 +85,7 @@ func (s *Service) adopt(next *run, kept int) (any, error) {
 		}
 	}
 	_, accounts := s.accountViews(st)
-	return st.view(r, s.turns, accounts), nil
+	return st.view(r, accounts), nil
 }
 
 // holdIdle finds a run that no turn or publication works on, and keeps both

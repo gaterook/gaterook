@@ -18,6 +18,7 @@ import { basename, dirname, join } from 'node:path';
 import { APP_URL, isAppPage, routeAppUrl, serveUi } from '../main/app-protocol.ts';
 import { rendererMethods } from './renderer-methods.ts';
 import { installBrowser } from './browser.ts';
+import { installComputer } from './computer-window.ts';
 import { installGrai } from './grai.ts';
 import { addDropped, addFolders, addPasted, SENT_FILES } from './context.ts';
 import { Core } from './core.ts';
@@ -186,6 +187,7 @@ async function launch() {
   let publication: { preview: string; pull: NewPull } | undefined;
   const controls = installBrowser(win, home, (id) => known.has(id), core);
   installGrai(win, core);
+  installComputer(win, core, (id) => known.has(id));
   wc.setWindowOpenHandler(openLink((address) => shell.openExternal(address)));
   wc.on('will-navigate', (e) => e.preventDefault());
   wc.on('will-attach-webview', (e) => e.preventDefault());

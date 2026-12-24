@@ -147,6 +147,8 @@ type turn struct {
 	wake chan struct{}
 	// What goes with the first message of the turn.
 	pictures []agents.Picture
+	// The apps that the developer did not allow in this turn.
+	refused map[string]bool
 }
 
 func (t *turn) nudge() {
@@ -318,7 +320,8 @@ func (s *Service) answer(m string, p command) (again bool, err error) {
 	}
 	for _, q := range r.Questions {
 		a := p.Answers[q.ID]
-		if strings.HasPrefix(q.ID, "consent-") && a != "Approve" && a != "Deny" || strings.TrimSpace(a) == "" || utf8.RuneCountInString(a) > agents.MaxAnswer {
+		// The desktop window takes the answer about apps itself.
+		if len(q.Apps) > 0 || strings.HasPrefix(q.ID, "consent-") && a != "Approve" && a != "Deny" || strings.TrimSpace(a) == "" || utf8.RuneCountInString(a) > agents.MaxAnswer {
 			return false, invalid
 		}
 	}
@@ -667,7 +670,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		questions := slices.Clone(provided)
 		for i := range questions {
 			questions[i].ID = "ask-" + rand.Text()
-			if kept != "" {
+			if kept != "" && len(questions[i].Apps) == 0 {
 				questions[i].ID = "consent-" + rand.Text()
 			}
 		}
@@ -770,6 +773,9 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			req.Browser = s.browser(ctx, r.ID, t)
 		}
 		req.Sites = s.useSites(ctx, r, t)
+		if usesApps && s.appsOn() {
+			req.Computer = s.useComputer(ctx, r, t, ask)
+		}
 		req.Trusted = s.useTrusted(ctx, r, t)
 		if test != nil {
 			own, id := r, test.ID
@@ -811,6 +817,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		s.mu.Lock()
 		t.personal.bind(nil, "", nil)
 		t.finishing = true
+		s.computer.rest(r.ID)
 		s.mu.Unlock()
 		if err == nil && ctx.Err() == nil {
 			if next, text := s.goOn(ctx, r.ID, t); next != nil {

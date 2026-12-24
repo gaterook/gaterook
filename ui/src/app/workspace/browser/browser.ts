@@ -3,7 +3,6 @@ import {
   Component,
   DestroyRef,
   ElementRef,
-  Injectable,
   Injector,
   type OnChanges,
   type OnInit,
@@ -23,17 +22,18 @@ import {
 import { FormsModule } from '@angular/forms';
 import { NgTemplateOutlet } from '@angular/common';
 import { workspaceIcons } from '../icons';
+import { ComputerSettings } from '../computer/computer-settings';
 import { AgentMark, agentName } from '../parts';
 import { Announcer } from '../../kit/announcer';
 import { GwIcon } from '../../kit/icons';
 import { GwDialog } from '../../kit/dialog';
 import { Toasts } from '../../kit/toast';
+import { PaneLayout, PaneResize } from './pane-resize';
 
 type Bridge = (action: string, payload: object) => Promise<{ error?: string; value?: unknown }>;
 const errors: Record<string, string> = {
   DENIED: 'Check permissions in the current conversation.',
   CANCELLED: 'Cancelled.',
-  WINDOW: 'Choose a visible, unprotected window. Check Mac permissions and try the review again.',
   STALE: 'The selection changed or expired. Review it again.',
   ADDRESS: 'Enter an HTTP or HTTPS address without credentials, query or fragment.',
   FILES: 'Allow GateRook to read browser data under Files & Folders, then retry.',
@@ -55,23 +55,16 @@ async function browser<T>(action: string, data: object = {}): Promise<T> {
 
 interface Review {
   agent: string;
-  mac: boolean;
   tabPairing: boolean;
-  permissions: boolean;
-}
-interface AppChoice {
-  id: string;
-  name: string;
-  bundleId: string;
 }
 interface Share {
-  kind: 'tab' | 'app';
   agent: string;
   label: string;
   expires: number;
   connected: boolean;
 }
 
+/** Shares one tab of the person's own browser for a turn, and says so for as long as it is shared. */
 @Component({
   selector: 'gw-access-banner',
   imports: [GwIcon, GwDialog, FormsModule],
@@ -82,8 +75,6 @@ interface Share {
 })
 export class AccessBanner implements OnChanges {
   readonly runId = input.required<string>();
-  readonly requested = input(false);
-  readonly answered = output<void>();
   readonly share = linkedSignal({ source: this.runId, computation: (): Share | null => null });
   readonly time = signal('');
   readonly failed = signal(false);
@@ -131,55 +122,30 @@ export class AccessBanner implements OnChanges {
 
   readonly connect = viewChild.required<GwDialog>('connect');
   readonly sharing = signal<Review | null>(null);
-  readonly choices = signal<AppChoice[]>([]);
-  readonly method = signal<'tab' | 'app'>('tab');
   readonly working = signal(false);
   readonly reason = signal('');
-  readonly selection = signal('');
-  readonly app = computed(() => this.choices().find((c) => c.id === this.selection()));
   origin = '';
   private scope = 0;
-  readonly denialFailed = signal(false);
 
   ngOnChanges() {
-    // A poll can end a request while a native permission dialog is open.
+    // Another run can come on screen while a native dialog is open.
     if (this.scope > 0) this.connect().close();
     this.scope++;
     this.failed.set(false);
     this.working.set(false);
-    this.denialFailed.set(false);
     this.sharing.set(null);
-    this.choices.set([]);
-  }
-
-  async decline() {
-    if (!this.requested() || this.working()) return;
-    const scope = this.scope;
-    this.working.set(true);
-    this.denialFailed.set(false);
-    try {
-      await browser('decline', { runId: this.runId() });
-      if (this.live && this.scope === scope) this.answered.emit();
-    } catch {
-      if (this.live && this.scope === scope) this.denialFailed.set(true);
-    } finally {
-      if (this.scope === scope) this.working.set(false);
-    }
   }
 
   async open() {
     if (this.working() || this.share()) return;
     this.reason.set('');
     this.sharing.set(null);
-    this.method.set(this.requested() ? 'app' : 'tab');
-    this.selection.set('');
-    this.choices.set([]);
     this.origin = '';
     this.connect().open();
     await this.requestAccess('access');
   }
 
-  async requestAccess(name: 'access' | 'apps' | 'permissions' | 'extension' | 'pair' | 'allow') {
+  async requestAccess(name: 'access' | 'extension' | 'pair') {
     if (this.working() || !this.connect().element.open) return;
     const id = this.runId();
     const scope = this.scope;
@@ -188,58 +154,37 @@ export class AccessBanner implements OnChanges {
     this.working.set(true);
     this.reason.set('');
     try {
-      if (name === 'access' || name === 'permissions') {
-        if (name === 'permissions') {
-          await call(name);
-          if (!current()) return;
-        }
-        const review = await call<Review>('access', this.requested() ? { requested: true } : {});
+      if (name === 'access') {
+        const review = await call<Review>('access');
         if (current()) this.sharing.set(review);
-      } else if (name === 'apps') {
-        this.choices.set([]);
-        this.selection.set('');
-        const choices = await call<AppChoice[]>(name);
-        if (!current()) return;
-        this.choices.set(choices);
-        if (!choices.length) this.reason.set('No eligible applications found. Open an app and try again.');
       } else if (name === 'extension') await call(name);
       else {
         const site = URL.parse(this.origin.trim());
         if (
-          name === 'pair' &&
-          (!site ||
-            site.protocol !== 'https:' ||
-            site.username ||
-            site.password ||
-            site.pathname !== '/' ||
-            site.search ||
-            site.hash)
+          !site ||
+          site.protocol !== 'https:' ||
+          site.username ||
+          site.password ||
+          site.pathname !== '/' ||
+          site.search ||
+          site.hash
         ) {
           this.reason.set('Enter the exact HTTPS origin without a path or credentials.');
           return;
         }
-        await call(name, name === 'pair' ? { origin: site!.origin } : { choice: this.selection() });
+        await call(name, { origin: site.origin });
         if (!current()) return;
         this.connect().close();
-        if (this.requested()) this.answered.emit();
         await this.refresh();
       }
     } catch (e) {
       if (!current()) return;
-      if (name === 'apps' || name === 'allow' || name === 'pair') {
-        this.sharing.set(null);
-        this.choices.set([]);
-        this.selection.set('');
-      }
-      if (name === 'access') {
-        this.reason.set(
-          this.requested()
-            ? 'This request is unavailable. Close the dialog and check the current turn.'
-            : 'Start a turn with a connected, supported AI app to share access.',
-        );
-      } else {
-        this.reason.set((e as Error).message);
-      }
+      if (name === 'pair') this.sharing.set(null);
+      this.reason.set(
+        name === 'access'
+          ? 'Start a turn with a connected, supported AI app to share access.'
+          : (e as Error).message,
+      );
     } finally {
       if (scope === this.scope) this.working.set(false);
     }
@@ -352,16 +297,9 @@ const siteAnswers: Record<SiteQuestion, { title: string; text: string }> = {
   failed: { title: 'Site access unavailable', text: 'Nothing was allowed. Try again.' },
 };
 
-/** The size of the pane and of its page stay as the person left them. */
-@Injectable({ providedIn: 'root' })
-class BrowserLayout {
-  readonly split = signal(53);
-  readonly phones = signal<ReadonlySet<string>>(new Set());
-}
-
 @Component({
   selector: 'gw-workspace-browser',
-  imports: [AgentMark, GwIcon, GwDialog, AccessBanner, forwardRef(() => BrowserSettings)],
+  imports: [AgentMark, GwIcon, GwDialog, AccessBanner, PaneResize, forwardRef(() => BrowserSettings)],
   providers: [workspaceIcons()],
   host: {
     '[style.display]': '"contents"',
@@ -378,8 +316,6 @@ export class WorkspaceBrowser {
   readonly connected = input(false);
   /** The name of that account. Not every app tells it. */
   readonly account = input('');
-  readonly requested = input(false);
-  readonly answered = output<void>();
   readonly dismiss = output<void>();
   /** Task browsers are turned off in Settings. */
   readonly off = output<void>();
@@ -387,10 +323,9 @@ export class WorkspaceBrowser {
   readonly mention = output<string>();
   readonly state = signal<Page | undefined>(undefined);
   readonly error = signal('');
-  private readonly layout = inject(BrowserLayout);
+  private readonly layout = inject(PaneLayout);
   readonly phone = computed(() => this.layout.phones().has(this.runId()));
   readonly full = signal(false);
-  readonly split = this.layout.split;
   readonly address = viewChild.required<ElementRef<HTMLInputElement>>('address');
   readonly options = viewChild.required<GwDialog>('options');
   readonly access = viewChild.required<GwDialog>('access');
@@ -436,7 +371,6 @@ export class WorkspaceBrowser {
         modal.disconnect();
         this.park();
       };
-      this.resize(this.split());
       void this.position();
     });
     inject(DestroyRef).onDestroy(() => {
@@ -605,36 +539,11 @@ export class WorkspaceBrowser {
     event.preventDefault();
     void this.action('select');
   }
-  start(e: PointerEvent) {
-    if (e.button !== 0) return;
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    this.moving = true;
-    this.park();
-  }
-  move(e: PointerEvent) {
-    if (!this.moving) return;
-    const bounds = this.pane.parentElement!.getBoundingClientRect();
-    this.resize(Math.round((100 * (bounds.right - e.clientX)) / bounds.width));
-  }
-  stop() {
-    this.moving = false;
-    void this.position();
-  }
-  key(e: KeyboardEvent) {
-    const next: Record<string, number> = {
-      ArrowLeft: this.split() + 2,
-      ArrowRight: this.split() - 2,
-      Home: 35,
-      End: 65,
-      Enter: 53,
-    };
-    if (!Object.hasOwn(next, e.key)) return;
-    e.preventDefault();
-    this.resize(next[e.key]);
-  }
-  resize(value: number) {
-    this.split.set(Math.max(35, Math.min(65, value)));
-    this.pane.parentElement!.style.setProperty('--web-width', this.split() + '%');
+  /** The page of the browser lies over ours, so it goes away while the edge moves. */
+  drag(moving: boolean) {
+    this.moving = moving;
+    if (moving) this.park();
+    else void this.position();
   }
 }
 
@@ -652,7 +561,6 @@ interface Settings {
   profiles: { id: string; browser: string; profile: string }[];
   excluded: string[];
   unavailable: string | null;
-  computer: { control: boolean; screen: boolean } | null;
 }
 interface ImportResult {
   sites: number;
@@ -666,7 +574,7 @@ interface ImportResult {
   selector: 'gw-browser-settings',
   providers: [workspaceIcons()],
   host: { '[style.display]': '"contents"' },
-  imports: [GwIcon, GwDialog, FormsModule, NgTemplateOutlet],
+  imports: [ComputerSettings, GwIcon, GwDialog, FormsModule, NgTemplateOutlet],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './settings.html',
 })

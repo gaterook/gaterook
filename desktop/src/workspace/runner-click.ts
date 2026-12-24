@@ -23,6 +23,8 @@ export class RunnerClick {
     /** A sign-in in the browser, and the account that gets a new credential. */
     signin?: boolean;
     account?: string;
+    /** What the person decided about apps of this computer. */
+    choice?: string;
   };
   capture(event: MouseEvent) {
     this.pending = undefined;
@@ -32,7 +34,13 @@ export class RunnerClick {
     if (!(button instanceof HTMLButtonElement) || button.disabled || !button.isConnected) return;
     const { agentAction, agentId, trackerAction, trackerProvider, trackerId, excludeSite, allowSite, runId } =
       button.dataset;
-    const { web, importProfile, trustFolder } = button.dataset;
+    const { web, importProfile, trustFolder, appAnswer, questionId } = button.dataset;
+    if (appAnswer) {
+      // The answer counts for the question that names the apps and the reason, and only for the run it belongs to.
+      if (questionId && runId && button.closest('#app-access'))
+        this.pending = { event, method: 'computer.answer', id: questionId, run: runId, choice: appAnswer };
+      return;
+    }
     if (web === 'import') {
       this.pending = { event, method: 'browser.profiles', id: '' };
       return;
@@ -92,6 +100,7 @@ export class RunnerClick {
     if (method === 'browser.import') return args['profile'] === p.id;
     if (method === 'browser.excludeSite') return args['domain'] === p.id && args['profile'] === p.profile;
     if (method === 'browser.siteAllow') return args['origin'] === p.id && args['runId'] === p.run;
+    if (method === 'computer.answer') return args['question'] === p.id && args['runId'] === p.run && args['choice'] === p.choice;
     if (method === 'integration.begin')
       return (
         args['provider'] === p.id &&

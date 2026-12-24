@@ -203,7 +203,7 @@ func TestSnapshotCountsWhatWasSaid(t *testing.T) {
 		{Role: "Status", Text: "The turn failed.", Time: at.Add(3 * time.Minute)},
 		{Role: "codex", Time: at.Add(4 * time.Minute)},
 	}}}}
-	raw := encodeRun(t, st.snapshot(t.TempDir(), nil, nil))
+	raw := encodeRun(t, st.snapshot(t.TempDir(), nil))
 	if !bytes.Contains(raw, []byte(`"messages":3`)) || bytes.Contains(raw, []byte("Fix the export.")) {
 		t.Fatal(string(raw))
 	}
@@ -212,7 +212,7 @@ func TestSnapshotCountsWhatWasSaid(t *testing.T) {
 	}
 	// Messages of earlier versions have no time.
 	st.Runs[0].Messages = []message{{Role: "You", Text: "Fix the export."}}
-	if raw = encodeRun(t, st.snapshot(t.TempDir(), nil, nil)); bytes.Contains(raw, []byte(`"asked"`)) {
+	if raw = encodeRun(t, st.snapshot(t.TempDir(), nil)); bytes.Contains(raw, []byte(`"asked"`)) {
 		t.Fatal(string(raw))
 	}
 }

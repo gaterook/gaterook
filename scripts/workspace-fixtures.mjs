@@ -272,6 +272,22 @@ const views = {
   "question-populated": { task: "PAY-311", query: "", ready: "#questions" },
   "questions-populated": { task: "PAY-318", query: "question=several", ready: "#questions" },
   "question-multiple-populated": { task: "PAY-318", query: "question=multiple", ready: "#questions" },
+  // An agent asks for apps of the Mac, with and without the permissions of macOS, and then works in one.
+  // Its buttons rest for a moment, so that no earlier press answers.
+  "apps-populated": { task: "PAY-318", query: "question=apps&mac=on", ready: "#app-access button:enabled" },
+  "apps-permission-populated": {
+    task: "PAY-318",
+    query: "question=apps",
+    ready: "#app-access:has(.gw-alert) [data-app-answer]:enabled",
+  },
+  "app-window-populated": { task: "PAY-318", query: "mac=on&app=open", ready: "#app-window img" },
+  "app-beside-populated": {
+    task: "PAY-318",
+    query: "mac=on&app=open",
+    ready: "#app-window img",
+    click: '#app-window [aria-label="Show beside the chat"]',
+    opens: "#web-pane img",
+  },
   "request-populated": {
     task: "SUP-1182",
     query: "",
@@ -635,6 +651,14 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
         multiple: part.multiple,
         details: part.choices.map((choice) => part.descriptions?.[choice]),
         by: part.by,
+        ...(part.apps
+          ? {
+              options: ["Deny", "Allow for run", "Always allow"],
+              reason: part.reason,
+              // The app has a word for why the level is lower, and the kit the sentence that follows from it.
+              apps: part.apps.map(({ name, level, note, path }) => ({ name, level, path, kind: note && "commands" })),
+            }
+          : {}),
       }));
     // What GRAI holds. The minutes last until the page is drawn.
     const held = i.request && {
@@ -852,6 +876,8 @@ function install({
   fast,
   ultra,
   pulled,
+  mac,
+  used,
 }) {
   const options = (names) =>
     names.map((name, index) => ({ id: String(index + 1), name }));
@@ -1262,7 +1288,6 @@ function install({
           },
         ]
       : [],
-    computer: { control: false, screen: false },
     unavailable: null,
   };
   // One run has a page open. No run asks for access to this computer.
@@ -1307,12 +1332,7 @@ function install({
       };
     if (action === "access")
       return {
-        value: {
-          agent: "Claude Desktop",
-          mac: true,
-          tabPairing: true,
-          permissions: true,
-        },
+        value: { agent: "Claude Desktop", tabPairing: true },
       };
     if (!input?.runId) return { value: browser };
     if (action === "show" && !pages.has(input.runId))
@@ -1326,6 +1346,35 @@ function install({
       return { value: (open.sites = [...others, input.origin]) };
     if (action === "siteRevoke") return { value: (open.sites = others) };
     return { value: open };
+  };
+  // The desktop sends the picture of a window once the page asks for it.
+  const permissions = { control: !!mac, screen: !!mac };
+  const listeners = [];
+  const tell = (news) => listeners.forEach((listener) => listener(news));
+  window.onWorkspaceComputer = (listener) => listeners.push(listener);
+  window.workspaceComputer = async (action, input) => {
+    if (action === "question" || action === "permissions") return { value: permissions };
+    if (action === "settings") return { value: { on: true, apps: [], permissions } };
+    if (action === "watch" && input.side && used) {
+      const { frame, width, height } = used;
+      const place = { width, height, left: 0, top: 0, across: 1, down: 1 };
+      tell({ run: input.runId, frame, place });
+      tell({ run: input.runId, pointer: { x: 0.42, y: 0.5, words: "Clicking" } });
+    }
+    return { value: { app: used ? used.app : null, permissions } };
+  };
+}
+
+/** The window that the kit shows, with its picture as text. */
+async function windowOf() {
+  const image = document.querySelector(".studio-app-picture img");
+  const bytes = new Uint8Array(await (await fetch(image.src)).arrayBuffer());
+  const title = document.querySelector("#app-window-title");
+  return {
+    app: { name: title.textContent.trim(), title: title.title, window: 1 },
+    frame: btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join("")),
+    width: Number(image.getAttribute("width")),
+    height: Number(image.getAttribute("height")),
   };
 }
 
@@ -1398,6 +1447,8 @@ export async function openPopulated(
     picked: view.folder,
     trusted,
     pulled: view.pull && { run: run.id, state: view.pull },
+    mac: view.query?.includes("mac=on"),
+    used: view.query?.includes("app=") && (await reference.evaluate(windowOf)),
   });
   await app.goto(appURL + "/#" + path(ticket) + (run ? "/" + run.id : ""));
   await app.waitForSelector(view.ready, { timeout: 6000 });

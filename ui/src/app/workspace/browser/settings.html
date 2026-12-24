@@ -70,16 +70,7 @@
             <p class="gw-text-small gw-fg-muted">{{s.capabilities?.tabPairing?'In a chat, open Browser → Connect browser. Use the extension to share one tab for up to two minutes.':'Sharing a personal tab requires a paired extension. Pairing is unavailable in this version.'}}</p>
           </div>
         </div>
-        @if(s.computer;as permissions){
-          <div class="gw-divider"></div>
-          <div class="studio-web-setting">
-            <span class="gw-icon-tile gw-icon-tile--sm"><svg lucideIcon="monitor" class="gw-icon"></svg></span>
-            <div class="gw-card__heading"><h3 class="gw-text-h3">Computer Use on Mac</h3>
-              <p class="gw-text-small gw-fg-muted">Window control {{permissions.control?'on':'off'}} · Screen Recording {{permissions.screen?'on':'off'}}</p>
-            </div>
-            <button type="button" class="gw-btn gw-btn--sm" data-web="permissions" [disabled]="busy()" (click)="act('computer')"><svg lucideIcon="settings-2" class="gw-icon gw-icon--sm"></svg>Review permissions</button>
-          </div>
-        }
+        <gw-computer-settings/>
       </div></div>
     </section>
     <p class="studio-meta gw-text-caption gw-fg-muted"><svg lucideIcon="info" class="gw-icon gw-icon--sm"></svg>{{s.capabilities?.sampleData?'Local preview. Browser profiles, sign-ins and system permissions use sample data.':'Imported sign-ins and system permissions grant no agent access.'}}</p>

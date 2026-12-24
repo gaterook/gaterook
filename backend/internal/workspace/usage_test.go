@@ -272,7 +272,7 @@ func TestEachAccountKeepsWhatItUsed(t *testing.T) {
 	// While another app is picked, nothing on screen counts for its context.
 	change(t, s, func(st *state) {
 		st.Runs[1].Usage = &usage{ContextLeft: 1, ContextSize: 2}
-		quiet := st.view(&st.Runs[1], nil, map[string]string{"private-later": "later"})
+		quiet := st.view(&st.Runs[1], map[string]string{"private-later": "later"})
 		if quiet.NextAccount != "later" || quiet.Usage != nil || !quiet.Unmeasured || st.Runs[1].Usage == nil || quiet.Shares != nil {
 			t.Fatal("the context of the app that goes", quiet)
 		}
@@ -331,7 +331,7 @@ func TestFirstCountsOfLeftAppsStay(t *testing.T) {
 	if !maps.Equal(r.left(), map[string]int64{"claude-desktop": 40}) || len(r.Parts) != 1 || r.Earlier != nil || r.Tokens != 5 {
 		t.Fatal(r.Parts, r.Earlier)
 	}
-	if v := (&state{}).view(r, nil, nil); len(v.Shares) != 2 || v.Shares[1].Agent != "codex" || v.Shares[1].Tokens != 5 || v.Shares[0].Account != "" || v.Tokens != 45 || v.Unmeasured {
+	if v := (&state{}).view(r, nil); len(v.Shares) != 2 || v.Shares[1].Agent != "codex" || v.Shares[1].Tokens != 5 || v.Shares[0].Account != "" || v.Tokens != 45 || v.Unmeasured {
 		t.Fatal(v)
 	}
 	// What was stored for the other apps is how full their context was. A price
@@ -387,7 +387,7 @@ func TestUsageIsKnownByTheDay(t *testing.T) {
 	seen := func(r *run) runView {
 		t.Helper()
 		var v runView
-		if err := json.Unmarshal(encodeRun(t, (&state{}).view(r, nil, nil)), &v); err != nil {
+		if err := json.Unmarshal(encodeRun(t, (&state{}).view(r, nil)), &v); err != nil {
 			t.Fatal(err)
 		}
 		return v

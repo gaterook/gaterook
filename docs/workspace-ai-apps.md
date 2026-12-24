@@ -163,7 +163,7 @@ In a [test](workspace.md#let-the-agent-test-the-work) the agent has fewer rights
 | Commands | `git` and `gh` that only read. In **Bypass** any | None |
 | Connections in GRAI | Those that are marked `dev` or `stage`, with their usual approvals | All, but only with tools that read |
 | [Allowed sites](#let-an-agent-use-a-site) | Uses them as in other work | Reads them and opens their addresses |
-| Mac windows | Uses them as in other work | None |
+| [Apps of the Mac](#let-an-agent-use-an-app-of-your-mac) | Uses them as in other work | None |
 
 - The list of checks is fixed before the agent begins. A report counts only during this test, for a check of its list, and only once the first check has passed. A failed check stays failed.
 - What the agent does not report never counts as passed. If the app fails, an approval expires or GateRook closes, the test ends with the results that it has.
@@ -195,7 +195,7 @@ The app receives only the words of your request and your answer. It gets no proj
 - Cursor works only in a folder that it trusts. GateRook gives it this trust for the new empty folder in which each run starts, never for a project.
 - If GitHub reports that MCP servers are turned off for the account, Copilot does not connect to the tool channel. GateRook then stops the message before sending it.
 - GateRook checks the selected model and effort against the current ACP session before sending the prompt. A missing option or rejected configuration stops the request. A successful protocol handshake alone does not establish an authenticated account. If an identity probe omits the required account details, check the runner's sign-in and scan again.
-- Each managed turn has a separate service channel. GRAI applies its current discovery, authorization and approval rules on the default endpoint. File tools use the folders of the run and those that you [trust](workspace.md#trust-folders), and enforce text and revision limits. The command tool starts `git` and `gh` [under their own rules](#let-an-agent-use-git-and-github) and anything else only in **Bypass**. A chat without a project has no project file tools and reaches only the trusted folders. When a runner asks for permission to call one of these tools, GateRook allows that single call, and the approval rules of GRAI and of project files still apply. Claude Code can also start subagents. GateRook declines every other permission request, such as one for the runner's own commands. The ACP client exposes no general terminal or filesystem callbacks. Personal browser and window controls remain limited to Codex with an explicit live grant.
+- Each managed turn has a separate service channel. GRAI applies its current discovery, authorization and approval rules on the default endpoint. File tools use the folders of the run and those that you [trust](workspace.md#trust-folders), and enforce text and revision limits. The command tool starts `git` and `gh` [under their own rules](#let-an-agent-use-git-and-github) and anything else only in **Bypass**. A chat without a project has no project file tools and reaches only the trusted folders. When a runner asks for permission to call one of these tools, GateRook allows that single call, and the approval rules of GRAI and of project files still apply. Claude Code can also start subagents. GateRook declines every other permission request, such as one for the runner's own commands. The ACP client exposes no general terminal or filesystem callbacks. Sharing a tab of your own browser remains limited to Codex with an explicit live grant.
 - A [request in GRAI](workspace.md#decide-what-grai-asks) belongs to its run. The core asks GRAI how it stands and takes no word of the agent for it. An agent can ask only about the requests of its own run. The window learns the action and how the request ended, but neither its handle nor the result of the action. The agent gets both and can repeat them in its answer. A handle only opens the request and cannot approve it.
 - **Stop** cancels the active turn. Check its transcript and working files before continuing. Confirm any uncertain service outcome in GRAI before issuing another request.
 
@@ -217,18 +217,33 @@ The agent of a run can test a page in the browser of that run, for example your 
 - GateRook records that the agent used the browser and which action it took, also when the action failed. It does not record addresses, page content or pictures. The AI app and its provider keep their own history.
 - Older Codex conversations keep the tool list that they started with. Start a new run to give Codex this tool.
 
-## Share a Mac window with Codex
+## Let an agent use an app of your Mac
 
-Open the app and leave the window visible. In a new Codex chat or task, ask the agent to inspect that window or use a specific button. For example, “Look at my document in Preview and tell me whether the title fits on one line.” Older conversations can retain an earlier tool list.
+On macOS 14 or later, the agent of a run can look at an app and use it, for example to try the application that it builds. It works in the background: your pointer, your keyboard and the window in front of you stay yours. Every AI app can do this.
 
-1. Choose **Review access** in the conversation or **Deny** to refuse. Codex waits up to two minutes for your choice. You can leave the embedded browser closed.
-2. If prompted, review Window control and Screen Recording in macOS. These permissions alone give the agent no access. You can also review them in **Settings → Browser → Computer access**.
-3. Choose **Select an app**, pick a running app and choose **Review window**. Confirm the exact window in the Mac picker. Only eligible signed apps appear. Browsers use the separate tab-sharing flow. Password managers, terminals, system authorization dialogs and GateRook itself are excluded.
-4. Codex can focus, move and resize that window and read visible button labels. Each button press requires your approval. For each screenshot, check the preview and choose **Share screenshot** or **Cancel**. Codex and its model provider can receive labels and approved images. Check for private information before sharing. GateRook does not add the image to its chat history.
-5. For a pointer move, click, double-click, scroll or drag, check the circle on the local preview. An arrow shows where a drag ends. GateRook sends events to the chosen window without moving your system pointer. A local action preview stays on the Mac. Sharing an image with Codex requires its own approval.
-6. To enter text, ask Codex to click a field and type a short phrase. Check the highlighted field and the exact text before choosing **Insert text** or **Replace selection**. Only supported native text fields and text areas qualify. Each insertion accepts up to 512 UTF-8 bytes on a single line. It uses no clipboard, keyboard shortcuts or Return key. Never supply secrets. The runner can retain tool arguments.
+1. Ask for something that needs an app, such as “Open the build in the simulator and check the start screen” or “Look at my document in Preview and tell me whether the title fits on one line.”
+2. The agent asks for the app in the conversation. Check which apps it names, why it needs them and what it could do there. Choose **Allow for run**, **Always allow** or **Deny**. GateRook asks in every approval mode, also in **Bypass**.
+3. The first time, macOS has to allow GateRook two things: Window control and Screen Recording. Choose **Review permissions** and follow the steps. These permissions alone let no agent use an app. You find them again in **Settings → Browser → Computer access**.
+4. The conversation shows the window live while the agent uses it, with a pointer where it acts. **Show window** brings the window itself to the front. You can also move the picture beside the conversation, or hide it.
+5. **Stop access** ends the access of this run to every app. The agent goes on without them.
 
-Use **Stop access** in the conversation to revoke access immediately. Access lasts up to two minutes and ends sooner if you leave the conversation, stop the turn or lock the Mac. A different window requires a new selection. If the target changes during review, the window is covered at the target, or the app cannot confirm an editable field, GateRook stops input. Check what happened before requesting another action. Secure fields, embedded web content and system dialogs cannot receive input through this tool.
+What an agent can do depends on the app:
+
+| Apps | What the agent can do |
+| --- | --- |
+| Most apps | Look, click, type, use menus and shortcuts, drag and scroll |
+| Terminals, editors and other apps that run commands | Look, click and scroll |
+| Browsers, System Settings, remote desktops, virtual machines, wallets and trading apps | Look |
+| Password managers, Keychain Access, the prompts of macOS and this window of GateRook | Nothing. They are never offered |
+
+- **Allow for run** counts until the run ends its access, its app or its account changes, or GateRook restarts. **Always allow** counts for later runs with the same account of the same AI app. **Settings → Browser → Computer access** lists these apps, and **Remove** takes one back at once. **Apps for task agents** turns the use of apps off for every agent.
+- GateRook knows an app by the certificate of its developer, not only by its name, and checks it before each action. An app without such a certificate, for example one that you have just built, is allowed for one run at a time. The question then shows where the app is.
+- You come first. While you work in the same app, the agent waits. A menu takes the keyboard of the whole Mac, so none opens while you type. If an app brings its window to the front, GateRook puts yours back.
+- The agent and its model provider see the pictures and the texts of the windows that it uses. Allow an app only if they may see what is open there. Password fields can't be filled in by an agent and show no text. GateRook records which actions the agent took, but neither pictures nor what it typed. The AI app and its provider keep their own history.
+- The shortcuts that quit, hide or leave an app stay with you. A line break in a text sends no message. The agent has to press Return for that.
+- The page on which you approve requests in GRAI can't be used by an agent in any app.
+- The agent can look at a window on another desktop of the Mac, but not use it. While the screen is locked, it can do neither.
+- Older Codex conversations keep the tool list that they started with. Start a new run to give Codex this tool.
 
 ## Verification
 

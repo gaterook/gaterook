@@ -181,7 +181,7 @@ func (d *desk) expect(status string, last string) page {
 func (d *desk) waits() *wait {
 	d.Helper()
 	r := storedRun(d.T, d.s)
-	return (&state{}).view(&r, nil, nil).Waits
+	return (&state{}).view(&r, nil).Waits
 }
 
 func asking(handle, connection string, left time.Duration) grai.Request {

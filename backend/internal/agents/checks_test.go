@@ -102,6 +102,10 @@ func TestACheckOfProductionOnlyReads(t *testing.T) {
 		personal++
 		return BrowserResult{Text: "Window"}, nil
 	}
+	req.Computer = func(context.Context, ComputerAction) (BrowserResult, error) {
+		personal++
+		return BrowserResult{Text: "Window"}, nil
+	}
 	req.opened = new(openedFolders)
 	defer req.opened.close()
 	req.Trusted = func() []TrustedFolder {
@@ -125,6 +129,7 @@ func TestACheckOfProductionOnlyReads(t *testing.T) {
 			{SiteTool, `{"action":"press","key":"Enter"}`}, {SiteTool, `{"action":"select","ref":"e1","option":"Paid"}`},
 			{"a_later_tool", `{}`}, {"workspace_later", `{"root":0,"path":"notes.md"}`},
 			{"workspace_user_tab", `{"action":"links"}`}, {"workspace_app_window", `{"action":"request_access"}`},
+			{ComputerTool, `{"action":"request","apps":["TextEdit"],"reason":"Look"}`}, {ComputerTool, `{"action":"screenshot"}`},
 		}
 		for _, call := range refused {
 			if _, ok := codexTool(t.Context(), r, files, call[0], json.RawMessage(call[1])); ok {

@@ -76,7 +76,7 @@
       "TestConsentReplyCannotBeReused",
       "TestRevocationDiscardsPendingAccess",
       "TestNativeCommandsBindToOneGrantAndNeverRedeliver",
-      "TestInputRequiresLiveExplicitAppGrant",
+      "TestAppsNeedTheDecisionOfTheDeveloper",
       "TestSiteNeedsApprovalOfTheExactOrigin",
       "TestSiteAccessBelongsToOneRun",
       "TestQueueDispatchAndInterruption",
@@ -104,9 +104,11 @@
       "workspace private transport, process restart and profile isolation"
     ],
     "test/workspace-access.test.ts": [
-      "selection needs fresh native confirmation, both OS permissions and a verified process instance",
-      "only a pinned window and a fresh decision on this command can receive input",
       "the pairing secret never reaches the renderer and only the approved origin can attach once"
+    ],
+    "test/workspace-computer.test.ts": [
+      "what ends in the core ends here at once: the action, the window and its picture",
+      "a decision counts only once the question was on the screen, and ending the access starts here"
     ],
     "test/workspace-programs.test.ts": [
       "a download needs an answer that names its version, size and source"

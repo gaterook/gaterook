@@ -154,18 +154,18 @@ describe('Workspace', () => {
     expect(external).not.toHaveBeenCalled();
     fixture.destroy();
   });
-  it('shows live app requests without a new transcript revision and allows denial without opening Browser', async () => {
-    const run = {
+  it('answers a question about apps on its own card only, and shares one place beside the chat', async () => {
+    const run: Run = {
       id: 'chat1',
-      title: 'Review the reader',
       ticket: '',
       linked: '',
+      title: 'Check the report',
       project: '',
       agent: 'codex',
       model: '',
       effort: '',
       mode: 'manual',
-      status: 'Running',
+      status: 'Needs you',
       revision: 2,
       branch: '',
       base: '',
@@ -173,34 +173,44 @@ describe('Workspace', () => {
       tokens: 0,
       updated: '2026-01-01T00:00:00Z',
     };
+    const apps = [{ name: 'TextEdit', level: 'full' }];
     snapshot.runs = [run];
     history.replaceState(null, '', '#chat/chat1');
-    const items = vi.fn(async () => ({ value: { run, messages: [], questions: null } }));
-    window.workspace!['run.items'] = items;
-    const call = vi.fn(async (name: string, _input: object) => {
-      if (name === 'decline') snapshot.runs = [run];
-      return { value: null };
+    window.workspace!['run.items'] = async () => ({
+      value: { run, messages: [], questions: [{ id: 'apps', title: 'Use TextEdit?', options: ['Deny', 'Allow for run'], apps }] },
     });
-    vi.stubGlobal('workspaceBrowser', call);
+    const reply = vi.fn(async () => ({ value: {} }));
+    window.workspace!['run.answer'] = reply;
+    let tell!: (news: object) => void;
+    vi.stubGlobal('onWorkspaceComputer', (listener: typeof tell) => ((tell = listener), () => undefined));
+    vi.stubGlobal('workspaceComputer', async () => ({ value: { app: null, control: true, screen: true } }));
+    vi.stubGlobal('workspaceBrowser', async () => ({ value: null }));
     const fixture = TestBed.createComponent(Workspace);
     const root = fixture.componentInstance;
     await vi.waitFor(() => expect(root.thread?.run.id).toBe(run.id));
     fixture.detectChanges();
-    const deny = () => fixture.nativeElement.querySelector('[data-web="deny-app"]');
-    expect(deny()).toBeNull();
-    snapshot.runs = [{ ...run, appAccessRequested: true }];
-    await root.poll();
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.querySelector('#app-access')!.textContent).toContain('Allow Codex to use TextEdit?');
+    expect(host.querySelector('#questions')).toBeNull();
+    // Words in the message box are no answer to it.
+    expect(root.question).toBeUndefined();
+    root.draft.text = 'Allow for run';
+    await root.send();
+    expect(reply).not.toHaveBeenCalled();
+    expect(root.draft.text).toBe('Allow for run');
+
+    tell({ run: 'chat1', app: { name: 'TextEdit', title: '', window: 7 } });
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Codex requests access');
-    deny().click();
-    await vi.waitFor(() => {
-      fixture.detectChanges();
-      expect(deny()).toBeNull();
-    });
-    const actions = call.mock.calls.filter(([name]) => !['shareState', 'status'].includes(name));
-    expect(actions).toEqual([['decline', { runId: run.id }]]);
-    expect(items).toHaveBeenCalledTimes(1);
-    expect(root.browser).toBe(false);
+    expect(host.querySelector('#app-window')).toBeTruthy();
+    root.showApp(true);
+    fixture.detectChanges();
+    expect(host.querySelector('#web-pane gw-app-pane')).toBeTruthy();
+    expect(host.querySelector('#app-window')).toBeNull();
+    root.showDetails(true);
+    fixture.detectChanges();
+    expect(host.querySelector('#web-pane')).toBeNull();
+    expect(host.querySelector('#app-window')).toBeTruthy();
+    expect(root.panel).toBe(true);
     fixture.destroy();
   });
   it('shows automatic GRAI discovery and picks up restored access without a connect step', async () => {

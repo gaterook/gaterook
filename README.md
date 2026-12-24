@@ -42,7 +42,7 @@ npm run test:v3                   # Go core
 npm test -w desktop               # Electron type checking and unit tests
 npm test -w ui                    # Angular component and behavior tests
 npm run test:git                  # All tests that start Git
-npm run test:native               # The macOS window helper, compiled from Swift
+npm run test:native               # The macOS helper for apps, compiled from Swift
 npm run test:all                  # All of them, after an upgrade of Go, Node.js, Angular or Electron
 ```
 
@@ -66,7 +66,7 @@ Its source, connector guides and security model are at the [`v2.1.1`](https://gi
 | Resource | What you will find |
 | --- | --- |
 | [Workspace guide](docs/workspace.md) | Running the app, tasks, reviews, GRAI, migration checks and the local macOS package. |
-| [AI apps](docs/workspace-ai-apps.md) | Supported apps and their runners, accounts, models and sharing a Mac window. |
+| [AI apps](docs/workspace-ai-apps.md) | Supported apps and their runners, accounts, models and what agents can use: Git, sites and apps of the Mac. |
 | [Repository layout](docs/repository-layout.md) / [Contributor rules](AGENTS.md) | Where code belongs and how to contribute. |
 | [Governance](GOVERNANCE.md) / [Code of conduct](CODE_OF_CONDUCT.md) | Who makes project decisions, how to participate, and where to raise conduct concerns. |
 | [Research](docs/research/README.md) | Curated technical investigations behind GateRook 2. |

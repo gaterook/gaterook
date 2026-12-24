@@ -67,11 +67,7 @@ contextBridge.exposeInMainWorld(
 const browserActions = new Set([
   'access',
   'pair',
-  'apps',
-  'allow',
-  'decline',
   'revoke',
-  'permissions',
   'extension',
   'shareState',
   'show',
@@ -95,7 +91,6 @@ const browserActions = new Set([
   'excludeSite',
   'include',
   'files',
-  'computer',
   'select',
   'site',
   'siteAllow',
@@ -107,6 +102,21 @@ contextBridge.exposeInMainWorld('workspaceBrowser', (action: string, payload: un
     ? ipcRenderer.invoke('workspace:browser', action, payload)
     : Promise.resolve({ error: 'DENIED' }),
 );
+
+const computerActions = new Set(['state', 'question', 'answer', 'watch', 'front', 'stop', 'permissions', 'settings', 'toggle', 'forget']);
+contextBridge.exposeInMainWorld('workspaceComputer', (action: string, payload: unknown) => {
+  // The decision about an app counts only from a click on its own button.
+  return computerActions.has(action) && (action !== 'answer' || clicks.take('computer.answer', payload))
+    ? ipcRenderer.invoke('workspace:computer', action, payload)
+    : Promise.resolve({ error: 'DENIED' });
+});
+contextBridge.exposeInMainWorld('onWorkspaceComputer', (listener: (news: unknown) => void) => {
+  const receive = (_: Electron.IpcRendererEvent, news: unknown) => listener(news);
+  ipcRenderer.on('workspace:computer:news', receive);
+  return () => {
+    ipcRenderer.off('workspace:computer:news', receive);
+  };
+});
 
 contextBridge.exposeInMainWorld('workspaceGrai', (action: string, bounds?: unknown, target?: unknown) =>
   ['show', 'reload', 'focus', 'hide', 'close'].includes(action)

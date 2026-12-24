@@ -153,7 +153,7 @@ func (s *Service) found(job context.Context, own *run, t *turn, id string, f age
 func (t *test) limit(req *agents.Request) {
 	req.Confirm = nil
 	if t.Environment == onProduction {
-		req.ReadOnly, req.Commands, req.Browser = true, nil, nil
+		req.ReadOnly, req.Commands, req.Browser, req.Computer = true, nil, nil, nil
 	}
 }
 

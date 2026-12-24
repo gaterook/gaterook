@@ -1,0 +1,62 @@
+@if (state(); as s) {
+  <div class="gw-divider"></div>
+  <div class="studio-web-setting">
+    <span class="gw-icon-tile gw-icon-tile--sm"><svg class="gw-icon" lucideIcon="app-window"></svg></span>
+    <div class="gw-card__heading">
+      <h3 class="gw-text-h3">Apps for task agents</h3>
+      <p class="gw-text-small gw-fg-muted">
+        Agents can use the apps of this Mac in the background. They ask before the first use of each app.
+      </p>
+    </div>
+    <label class="gw-switch"
+      ><input
+        id="computer-on"
+        type="checkbox"
+        role="switch"
+        class="gw-switch__input"
+        aria-label="Apps for task agents"
+        [checked]="s.on"
+        [disabled]="busy()"
+        (change)="$any($event.target).checked = s.on; act('toggle', { on: !s.on })" /><span
+        class="gw-switch__control"
+        aria-hidden="true"
+      ></span
+    ></label>
+  </div>
+  <div class="gw-divider"></div>
+  <div class="studio-web-setting">
+    <span class="gw-icon-tile gw-icon-tile--sm"><svg class="gw-icon" lucideIcon="monitor"></svg></span>
+    <div class="gw-card__heading">
+      <h3 class="gw-text-h3">Computer Use on Mac</h3>
+      <p class="gw-text-small gw-fg-muted">
+        Window control {{ s.permissions.control ? 'on' : 'off' }} · Screen Recording
+        {{ s.permissions.screen ? 'on' : 'off' }}
+      </p>
+    </div>
+    <button type="button" class="gw-btn gw-btn--sm" data-web="permissions" [disabled]="busy()" (click)="review()">
+      <svg class="gw-icon gw-icon--sm" lucideIcon="settings-2"></svg>Review permissions
+    </button>
+  </div>
+  @for (app of s.apps; track app.id) {
+    <div class="gw-divider"></div>
+    <div class="studio-web-setting">
+      <gw-agent-mark [agent]="app.agent" />
+      <div class="gw-card__heading">
+        <h3 class="gw-text-h3 gw-wrap-anywhere">{{ app.name }}</h3>
+        <p class="gw-text-small gw-fg-muted">Always allowed for {{ name(app.agent) }}. {{ levels[app.level] }}</p>
+      </div>
+      <button
+        type="button"
+        class="gw-btn gw-btn--sm gw-btn--ghost"
+        [attr.aria-label]="'Remove ' + app.name + ' for ' + name(app.agent)"
+        [disabled]="busy()"
+        (click)="act('forget', { id: app.id })"
+      >
+        Remove
+      </button>
+    </div>
+  }
+}
+@if (problem()) {
+  <p class="gw-field__error" role="alert">{{ problem() }}</p>
+}

@@ -12,14 +12,11 @@ import {
   safeStorage,
   session,
   shell,
-  systemPreferences,
   WebContentsView,
   type IpcMainEvent,
   type Session,
   type Rectangle,
 } from 'electron';
-import { runningApps } from '../main/computer-apps.ts';
-import { captureRunScreen, manageRunWindow, selectRunWindow, sendWindowInput } from '../main/run-window.ts';
 import { ToolError } from '../main/run-browser-cdp.ts';
 import type { Core } from './core.ts';
 import { PersonalAccess, personalActions } from './access.ts';
@@ -37,7 +34,6 @@ import { writeFileAtomic } from '../main/atomic-file.ts';
 import { findSources, normalizeDomain, underDomain } from '../main/browser-cookies.ts';
 import { browserKeys } from '../main/browser-keys.ts';
 import { BrowserSignIns, MAC_FILES_AND_FOLDERS, refusalAnswer } from '../main/browser-sign-ins.ts';
-import { ComputerUse } from '../main/computer-use.ts';
 import { RunBrowserLoad } from '../main/run-browser-load.ts';
 import {
   judge,
@@ -80,7 +76,6 @@ const settings = new Set([
   'excludeSite',
   'include',
   'files',
-  'computer',
 ]);
 const command = new Set([
   'status',
@@ -197,17 +192,9 @@ export function installBrowser(
   let enabled = !existsSync(flag) || readFileSync(flag, 'utf8') === 'yes';
   const runs = new Map<string, Run>();
   const native = join(app.isPackaged ? process.resourcesPath : join(__dirname, '..'), 'native');
-  const helper = join(native, 'gaterook-window');
   const extension = join(app.isPackaged ? process.resourcesPath : __dirname, 'browser-extension');
   const environment = { home: homedir(), env: process.env, platform: process.platform, app: 'GateRook' };
   const mac = process.platform === 'darwin';
-  const computer = mac
-    ? new ComputerUse(
-        join(native, 'gaterook-window'),
-        () => true,
-        () => {},
-      )
-    : undefined;
   let authorizedUntil = 0;
   const vault = new BrowserSignIns({
     dir,
@@ -230,21 +217,16 @@ export function installBrowser(
     runOnPage(workspace.getURL()) === id &&
     hasRun(id);
   const tabPairing = !!core && existsSync(join(extension, 'manifest.json'));
-  const permissions = () =>
-    mac &&
-    systemPreferences.isTrustedAccessibilityClient(false) &&
-    systemPreferences.getMediaAccessStatus('screen') === 'granted';
   const access = new PersonalAccess({
     core,
     tabPairing,
-    mac,
-    allowed: (id, tab) =>
-      (!tab || (enabled && runs.has(id))) &&
+    allowed: (id) =>
+      enabled &&
+      runs.has(id) &&
       owner(id) &&
       win.isVisible() &&
       !win.isMinimized() &&
       ['active', 'idle'].includes(powerMonitor.getSystemIdleState(1)),
-    permissions,
     copy: async (link) => {
       await clipboard.writeText(link);
       return () => {
@@ -256,14 +238,6 @@ export function installBrowser(
           .catch(() => undefined);
       };
     },
-    list: (signal) => runningApps(helper, signal),
-    select: (instance, id, signal, expires) => selectRunWindow(helper, instance, id, signal, expires),
-    capture: ({ app, nativeId, windowToken }, signal, expires) =>
-      captureRunScreen(helper, app.instance, nativeId, signal, expires, undefined, windowToken),
-    input: ({ app, nativeId, windowToken }, command, signal, expires, authorize) =>
-      sendWindowInput(helper, app.instance, nativeId, windowToken, command, signal, expires, authorize),
-    perform: ({ app, nativeId, windowToken }, action, button, signal, expires) =>
-      manageRunWindow(helper, app.instance, nativeId, action, signal, undefined, button, expires, windowToken),
   });
   const revoke = () => access.revoke();
   powerMonitor.on('lock-screen', revoke);
@@ -781,13 +755,6 @@ export function installBrowser(
       writeFileAtomic(flag, enabled ? 'no' : 'yes');
       enabled = !enabled;
       if (!enabled) for (const run of runs.values()) end(run);
-    } else if (action === 'computer') {
-      if (!computer) throw new Error('UNAVAILABLE');
-      await confirm(
-        'Review Computer Use on Mac?',
-        'macOS manages Window control and Screen Recording separately. This grants no agent access.',
-      );
-      await computer.settings('review');
     } else if (action === 'profiles') {
       // Preload binds this to a trusted click on Import cookies. That click opens the profiles for a few minutes.
       required(win.isFocused());
@@ -877,12 +844,6 @@ export function installBrowser(
       profileSites,
       enabled,
       capabilities: { tabPairing, sampleData: false },
-      computer: mac
-        ? {
-            control: systemPreferences.isTrustedAccessibilityClient(false),
-            screen: systemPreferences.getMediaAccessStatus('screen') === 'granted',
-          }
-        : null,
     };
   }
 
@@ -933,19 +894,9 @@ export function installBrowser(
         const value = await siteAccess(id, action, data);
         return valid() && owner(id) ? { value } : { error: 'DENIED' };
       }
-      if (personalActions.has(action) || action === 'permissions' || action === 'extension') {
+      if (personalActions.has(action) || action === 'extension') {
         required(owner(id));
         if (action === 'pair' || action === 'extension') required(enabled && runs.has(id));
-        if (action === 'permissions') {
-          required(!!computer);
-          await confirm(
-            'Review Computer Use on Mac?',
-            'Window control and Screen Recording are separate OS permissions. No app or agent access is granted.',
-          );
-          await computer!.settings('review');
-          required(valid() && owner(id));
-          return { value: permissions() };
-        }
         if (action === 'extension') {
           required(tabPairing);
           await confirm(
@@ -965,9 +916,6 @@ export function installBrowser(
       const value = await act(id, action, data, confirm);
       return valid() && owner(id) ? { value } : { error: 'DENIED' };
     } catch (e) {
-      if (action === 'allow' && e instanceof ToolError) {
-        return { error: ['denied', 'cancelled'].includes(e.code) ? 'CANCELLED' : 'WINDOW' };
-      }
       if (refusalAnswer(e)) return { error: 'FILES' };
       return {
         error:
@@ -998,7 +946,6 @@ export function installBrowser(
     app.off('select-client-certificate', denyClientCertificate);
     for (const run of runs.values()) end(run);
     backstage?.destroy();
-    computer?.cancel();
     void vault.flush().catch(() => undefined);
   });
   return { revoke };

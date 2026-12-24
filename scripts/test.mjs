@@ -23,7 +23,7 @@ const areas = {
   all: () => all,
   git: () => [[['git', ['cd backend && go test ./internal/git ./internal/workspace ./internal/agents'], { env: { GATEROOK_TEST_GIT: '1' } }]]],
   native: () => [[['native',
-    ['cd desktop && node --disable-warning=ExperimentalWarning --test test/computer-use-native.test.mjs test/run-window-caller.test.mjs'],
+    ['cd desktop && node --disable-warning=ExperimentalWarning --test test/computer-native.test.mjs test/computer-caller.test.mjs'],
     { env: { GATEROOK_TEST_NATIVE: '1' } }]]],
 };
 

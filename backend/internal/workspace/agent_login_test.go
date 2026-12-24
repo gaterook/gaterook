@@ -174,7 +174,7 @@ func TestAgentProfileInput(t *testing.T) {
 func TestSnapshotShowsOriginalAccountRequired(t *testing.T) {
 	st := state{Connected: map[string]bool{"cursor": true}, Bindings: map[string]string{"cursor": "extra:second"},
 		Runs: []run{{Binding: "cli:first", summary: summary{ID: "old", Agent: "cursor"}}, {Binding: "extra:second", summary: summary{ID: "new", Agent: "cursor"}}}}
-	raw := encodeRun(t, st.snapshot(t.TempDir(), nil, nil)["runs"])
+	raw := encodeRun(t, st.snapshot(t.TempDir(), nil)["runs"])
 	var rows []struct{ AccountMismatch bool }
 	if json.Unmarshal(raw, &rows) != nil || len(rows) != 2 || !rows[0].AccountMismatch || rows[1].AccountMismatch || bytes.Contains(raw, []byte("cli:first")) {
 		t.Fatal("wrong account compatibility or leaked binding")

@@ -93,7 +93,6 @@ export interface Share extends Used {
   since?: Used[];
 }
 export interface Run extends Choice, Share {
-  appAccessRequested?: boolean;
   /** The app is connected with another account than the run goes on with. */
   accountMismatch?: boolean;
   /** Another app or account gets the next message. The current one finishes its turn first. */
@@ -283,6 +282,22 @@ export interface Question {
   details?: string[];
   /** The title of the subagent that asks. Missing when the agent itself does. */
   by?: string;
+  /** The apps of this computer that the agent wants to use. Only its own card can answer this. */
+  apps?: AppAsked[];
+  /** What the agent says it needs them for. */
+  reason?: string;
+}
+/** An app as the person reads about it. */
+export interface AppAsked {
+  name: string;
+  bundleId?: string;
+  /** What the agent could do there: look, click as well, or everything. */
+  level: 'view' | 'click' | 'full';
+  /** Why the level is lower, or what the person should know. */
+  kind?: string;
+  /** Where the app is, when no known developer has signed it. */
+  path?: string;
+  running?: boolean;
 }
 export interface PlanStep {
   text: string;

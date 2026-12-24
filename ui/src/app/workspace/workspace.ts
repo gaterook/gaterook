@@ -30,6 +30,9 @@ import type { UsualProject } from './tickets/ticket-start';
 import { initials } from './tickets/ticket-icons';
 import { Tasks, Ticket, TicketSettings, TicketsStore, systemName, type Issue } from './tickets/tickets';
 import { AccessBanner, WebPeek, WorkspaceBrowser, BrowserSettings } from './browser/browser';
+import { AppRequest } from './computer/app-request';
+import { AppPane, AppWindow } from './computer/app-window';
+import { Computer } from './computer/computer';
 import { FolderSettings, FolderTrustDialog } from './folder-trust';
 import { AddContext } from './add-context';
 import { MOST_FILES, TOO_MANY, takeFiles } from './attachments';
@@ -190,6 +193,9 @@ interface Setup {
     AccessBanner,
     AddContext,
     AgentMark,
+    AppPane,
+    AppRequest,
+    AppWindow,
     DiffStats,
     Formatted,
     GwMenu,
@@ -249,6 +255,7 @@ export class Workspace {
   readonly desktopTitlebar = window.workspaceTitlebar === true;
   readonly theme = inject(ThemeService);
   readonly tickets = inject(TicketsStore);
+  private readonly computer = inject(Computer);
   readonly change = inject(ChangeDetectorRef);
   readonly sheet = viewChild.required<ElementRef<HTMLDialogElement>>('sheet');
   readonly nav = navigation;
@@ -1754,7 +1761,7 @@ export class Workspace {
     if (run.waits && thread?.run.waits?.since !== run.waits.since) return;
     this.toAnswer = '';
     // On a narrow window the browser covers the conversation.
-    if (!wide()) this.browsing.delete(run.id);
+    if (!wide()) this.uncover(run.id);
     afterNextRender(
       () => {
         if (document.activeElement?.closest('main *')) return;
@@ -1805,7 +1812,7 @@ export class Workspace {
     this.draft.text += (this.draft.text ? '\n' : '') + str;
     // A browser that covers the conversation gives it back.
     const chat = document.querySelector('.studio-chat');
-    if (this.run && chat && getComputedStyle(chat).display === 'none') this.browsing.delete(this.run.id);
+    if (this.run && chat && getComputedStyle(chat).display === 'none') this.uncover(this.run.id);
     this.edited();
     this.focus();
   }
@@ -2505,7 +2512,7 @@ export class Workspace {
     if (this.answering) {
       const question = this.question;
       if (!question || this.files.length) {
-        document.querySelector<HTMLElement>('#questions button, #questions input')?.focus();
+        document.querySelector<HTMLElement>('#questions button, #questions input, #app-access button')?.focus();
         return;
       }
       if (await this.underway(id, () => this.answer({ [question.id]: d.text }))) {
@@ -2695,10 +2702,10 @@ export class Workspace {
   get approval() {
     return (this.run?.status === 'Needs you' && !this.questions.length && this.thread?.request) || undefined;
   }
-  /** The question that the message box can answer. A decision or several questions need their own card. */
+  /** The question that the message box can answer. A decision, apps or several questions need their own card. */
   get question() {
     const [question, ...more] = this.answering ? this.questions : [];
-    return question && !more.length && !question.id.startsWith('consent-') ? question : undefined;
+    return question && !more.length && !question.id.startsWith('consent-') && !question.apps ? question : undefined;
   }
   /**
    * The agent waits for an answer. It has finished when GateRook asks what to do about an expired request, so any
@@ -2726,7 +2733,7 @@ export class Workspace {
   /** The conversation has a main button of its own, so Send is not another one. */
   get leads() {
     const [question, ...more] = this.questions;
-    const decides = more.length > 0 || !!question?.multiple || !!question?.id.startsWith('consent-');
+    const decides = more.length > 0 || !!question?.multiple || !!question?.apps || !!question?.id.startsWith('consent-');
     return !!this.approval || decides || this.goesOn;
   }
   /** The work of the run on screen has a next step here. */
@@ -2846,14 +2853,14 @@ export class Workspace {
   }
   /** How many subagents work out of sight. */
   get hiddenSubagents() {
-    if (!this.run || !active(this.run) || (this.panel && !this.browser)) return 0;
+    if (!this.run || !active(this.run) || (this.panel && !this.covers)) return 0;
     return this.thread?.subagents?.filter((a) => a.state === 'working').length ?? 0;
   }
-  /** Details and the browser share one place beside the conversation. */
+  /** Details, the browser and the window of an app share one place beside the conversation. */
   showDetails(open: boolean) {
     this.panel = open;
     this.panelAsked = true;
-    if (this.run) this.browsing.delete(this.run.id);
+    if (this.run) this.uncover(this.run.id);
     afterNextRender(
       () =>
         document
@@ -2877,12 +2884,32 @@ export class Workspace {
   get browser() {
     return !!this.run && this.browsing.has(this.run.id);
   }
+  /** The window of the app that the agent uses is open beside the conversation. It closes with its last window. */
+  get appBeside() {
+    return !!this.run && !this.browser && this.computer.beside(this.run.id);
+  }
+  /** Something else lies where Details would be. */
+  get covers() {
+    return this.browser || this.appBeside;
+  }
+  private uncover(run: string) {
+    this.browsing.delete(run);
+    this.computer.place(run, false);
+  }
+  showApp(open: boolean) {
+    if (!this.run) return;
+    this.uncover(this.run.id);
+    this.computer.place(this.run.id, open);
+    const next = open ? '#web-pane' : '#app-window [aria-label="Show beside the chat"]';
+    afterNextRender(() => document.querySelector<HTMLElement>(next)?.focus(), { injector: this.injector });
+    this.change.markForCheck();
+  }
   /** Closing the browser brings back what was open before it. */
   showBrowser(open: boolean) {
     if (!this.run) return;
     this.browserAsked = open;
+    this.uncover(this.run.id);
     if (open) this.browsing.add(this.run.id);
-    else this.browsing.delete(this.run.id);
     afterNextRender(() => document.getElementById(open ? 'web-pane' : 'browser-toggle')?.focus(), {
       injector: this.injector,
     });

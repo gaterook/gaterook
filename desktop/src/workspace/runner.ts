@@ -8,6 +8,9 @@ const apps = {
   copilot: ['GitHub Copilot', 'GitHub Copilot CLI'],
 } as const;
 
+/** What the person calls an AI app. */
+export const nameOf = (id: string): string => (Object.hasOwn(apps, id) ? apps[id as keyof typeof apps][0] : 'Agent');
+
 export function selectedApp(input: Record<string, unknown>) {
   const id = input['id'];
   if (

@@ -207,6 +207,9 @@ func claudeCommand(ctx context.Context, exe, dir, work, endpoint string, port in
 	if req.Sites != nil {
 		instructions += SiteGuide
 	}
+	if req.Computer != nil {
+		instructions += ComputerGuide
+	}
 	if req.Trusted != nil {
 		instructions += TrustedGuide
 	}

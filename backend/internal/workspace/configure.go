@@ -119,7 +119,7 @@ func (s *Service) configure(ctx context.Context, raw []byte, inspect func(contex
 		return nil, err
 	}
 	_, accounts := s.accountViews(st)
-	return st.view(r, s.turns, accounts), nil
+	return st.view(r, accounts), nil
 }
 
 // next names the app and account that get the next message.

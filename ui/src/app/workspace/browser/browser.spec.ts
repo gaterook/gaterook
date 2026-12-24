@@ -4,6 +4,7 @@ import { Announcer } from '../../kit/announcer';
 import { Toasts } from '../../kit/toast';
 import { workspaceIcons } from '../icons';
 import { AccessBanner, BrowserSettings, WebPeek, WorkspaceBrowser } from './browser';
+import { PaneLayout } from './pane-resize';
 
 const state = {
   enabled: true,
@@ -11,7 +12,6 @@ const state = {
   profiles: [{ id: 'example', browser: 'Example', profile: 'Test' }],
   sites: [],
   excluded: ['hidden.example'],
-  computer: null,
 };
 const sites = ['first.example', 'second.example', 'hidden.example'].map((site, i) => ({
   site,
@@ -180,7 +180,6 @@ describe('Workspace browser', () => {
       value:
         name === 'shareState' && payload.runId === 'one'
           ? {
-              kind: 'tab',
               agent: 'Example',
               label: 'https://preview.example',
               connected: true,
@@ -217,108 +216,6 @@ describe('Workspace browser', () => {
     expect(escape()).toBe(false);
   });
 
-  it('requires a deliberate app choice, then shows Stop access in the chat', async () => {
-    let permissions = false;
-    let shared = false;
-    const call = vi.fn(async (name: string, _payload: object) => {
-      if (name === 'permissions') permissions = true;
-      if (name === 'access') return { value: { agent: 'Codex', mac: true, permissions } };
-      if (name === 'apps') return { value: [{ id: 'opaque', name: 'Reader', bundleId: 'example.reader' }] };
-      if (name === 'allow') shared = true;
-      if (name === 'revoke') shared = false;
-      if (name === 'shareState' && shared)
-        return {
-          value: {
-            kind: 'app',
-            agent: 'Codex',
-            label: 'Reader',
-            expires: Date.now() + 90000,
-            connected: true,
-          },
-        };
-      return { value: null };
-    });
-    vi.stubGlobal('workspaceBrowser', call);
-    const f = TestBed.createComponent(AccessBanner);
-    f.componentRef.setInput('runId', 'chat');
-    f.componentRef.setInput('requested', true);
-    f.detectChanges();
-    const el = f.nativeElement as HTMLElement;
-    const primary = () => el.querySelector<HTMLButtonElement>('dialog .gw-btn--primary')!;
-    const step = async (button: HTMLButtonElement) => {
-      button.click();
-      await vi.waitFor(() => expect(f.componentInstance.working()).toBe(false));
-      f.detectChanges();
-    };
-    expect(call.mock.calls.every(([name]) => name === 'shareState')).toBe(true);
-    await step(el.querySelector<HTMLButtonElement>('[data-web="review-app"]')!);
-    expect(call).toHaveBeenCalledWith('access', { runId: 'chat', requested: true });
-    expect(el.querySelector('[name="web-method"]')).toBeNull();
-    const consent = el.querySelector('dialog[open]')?.textContent?.replace(/\s+/g, ' ');
-    expect(consent).toContain('You approve each pointer move, click, double-click, scroll, drag and button press');
-    expect(consent).toContain('Typing plain text into the focused editable field also requires approval each time');
-    expect(consent).toContain('You review each screenshot before sharing it');
-    expect(consent).toContain('Codex and its model provider receive button labels and approved screenshots');
-    expect(primary().textContent).toContain('Review permissions');
-    expect(permissions).toBe(false);
-    await step(primary());
-    expect(call.mock.calls.filter(([name]) => name === 'access')).toEqual([
-      ['access', { runId: 'chat', requested: true }],
-      ['access', { runId: 'chat', requested: true }],
-    ]);
-    await step(primary());
-    expect(primary().disabled).toBe(true);
-    const select = el.querySelector('select')!;
-    select.value = 'opaque';
-    select.dispatchEvent(new Event('change'));
-    f.detectChanges();
-    expect(primary().disabled).toBe(false);
-    await step(primary());
-    expect(call).toHaveBeenCalledWith('allow', { runId: 'chat', choice: 'opaque' });
-    expect(el.querySelector('dialog[open]')).toBeNull();
-    expect(el.querySelector('[data-web="stop-share"]')?.textContent).toContain('Stop access');
-    await f.componentInstance.stop();
-    expect(shared).toBe(false);
-  });
-
-  it('drops a stale native app list when the request expires and never reuses a cancelled review', async () => {
-    let finish!: (result: { value: object[] }) => void;
-    const list = new Promise<{ value: object[] }>((resolve) => {
-      finish = resolve;
-    });
-    const call = vi.fn(async (name: string) => {
-      if (name === 'access') return { value: { agent: 'Codex', mac: true, permissions: true } };
-      if (name === 'apps') return list;
-      if (name === 'allow') return { error: 'WINDOW' };
-      return { value: null };
-    });
-    vi.stubGlobal('workspaceBrowser', call);
-    const f = TestBed.createComponent(AccessBanner);
-    f.componentRef.setInput('runId', 'chat');
-    f.componentRef.setInput('requested', true);
-    f.detectChanges();
-    const banner = f.componentInstance;
-    await banner.open();
-    const loading = banner.requestAccess('apps');
-    f.componentRef.setInput('requested', false);
-    f.detectChanges();
-    finish({ value: [{ id: 'opaque', name: 'Reader', bundleId: 'example.reader' }] });
-    await loading;
-    expect(banner.connect().element.open).toBe(false);
-    expect(banner.choices()).toEqual([]);
-    f.componentRef.setInput('requested', true);
-    f.detectChanges();
-    await banner.open();
-    await banner.requestAccess('apps');
-    banner.selection.set('opaque');
-    await banner.requestAccess('allow');
-    expect(banner.sharing()).toBeNull();
-    expect(banner.choices()).toEqual([]);
-    expect(banner.reason()).toContain('visible, unprotected window');
-    await banner.requestAccess('access');
-    expect(banner.sharing()?.agent).toEqual('Codex');
-  });
-
   it('binds every call to the run and adjusts the pane using the keyboard', async () => {
     vi.stubGlobal(
       'ResizeObserver',
@@ -341,12 +238,12 @@ describe('Workspace browser', () => {
     const pane = f.componentInstance;
     await pane.banner().open();
     expect(call).toHaveBeenCalledWith('access', { runId: 'r1' });
-    expect(pane.banner().method()).toBe('tab');
     pane.banner().connect().close();
     await pane.action('new');
     expect(call).toHaveBeenCalledWith('new', { runId: 'r1' });
     f.detectChanges();
     expect(f.nativeElement.querySelector('[aria-current="page"]').textContent).toContain('Welcome');
+    const edge = f.nativeElement.querySelector('[role="separator"]');
     for (const [key, width] of [
       ['End', 65],
       ['ArrowLeft', 65],
@@ -354,8 +251,9 @@ describe('Workspace browser', () => {
       ['ArrowLeft', 37],
       ['Enter', 53],
     ] as const) {
-      pane.key(new KeyboardEvent('keydown', { key }));
-      expect(pane.split()).toBe(width);
+      edge.dispatchEvent(new KeyboardEvent('keydown', { key }));
+      f.detectChanges();
+      expect(edge.getAttribute('aria-valuenow')).toBe(String(width));
     }
     f.destroy();
     expect(call).toHaveBeenLastCalledWith('hide', { runId: 'r1' });
@@ -444,16 +342,17 @@ describe('Workspace browser', () => {
 
     it('comes back as wide as it was, with the page size of each run', () => {
       const first = show();
-      first.componentInstance.resize(60);
+      const split = TestBed.inject(PaneLayout).split;
+      split.set(60);
       first.nativeElement.querySelector('[data-web="size"]').click();
       expect(first.componentInstance.phone()).toBe(true);
       first.destroy();
       const again = show();
-      expect(again.componentInstance.split()).toBe(60);
+      expect(split()).toBe(60);
       expect(again.componentInstance.phone()).toBe(true);
       again.destroy();
       const other = show('r2');
-      expect(other.componentInstance.split()).toBe(60);
+      expect(split()).toBe(60);
       expect(other.componentInstance.phone()).toBe(false);
       other.destroy();
     });

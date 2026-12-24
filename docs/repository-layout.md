@@ -10,7 +10,7 @@ GateRook lives in a single application source tree: a Go core, an Electron app a
 | `backend/internal/` | Agents and their protocols, Git checkouts, the programs that they need, GitHub through its command line tool, the GRAI client, trackers, the encrypted store, the private desktop transport, migration, and the workspace that orchestrates them |
 | `backend/contracts/` | Acceptance inputs and the migration contracts, checked by tests |
 | `desktop/src/workspace/` | Electron main and preload: windows, reviews, the run browser, sign-in and the core's process |
-| `desktop/src/main/`, `desktop/src/preload/`, `desktop/src/shared/` | Modules that they use: the app protocol, browser profiles and cookies, run windows and computer use |
+| `desktop/src/main/`, `desktop/src/preload/`, `desktop/src/shared/` | Modules that they use: the app protocol, browser profiles and cookies, and the helper for apps of the Mac |
 | `desktop/native/`, `desktop/browser-extension/` | macOS helpers and the extension that shares a browser tab |
 | `desktop/scripts/`, `desktop/build/`, `desktop/electron-builder.yml` | Development runner and local macOS packaging |
 | `ui/src/app/workspace/` | The Angular interface |
