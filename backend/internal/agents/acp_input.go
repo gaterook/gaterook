@@ -8,13 +8,34 @@ import (
 	"strings"
 )
 
+// acpCall is a tool call for which an app asks permission.
+type acpCall struct {
+	Kind, Title, ToolCallID string
+	// Only Antigravity names the tool here. Another app can write anything.
+	Name, RawInput json.RawMessage
+}
+
+// uses tells whether the call goes to this tool of GateRook, in the words of the app.
+func (c acpCall) uses(app, tool string) bool {
+	if app == "antigravity" && string(c.Name) == `"call_mcp_tool"` {
+		// From 1.6 on, Antigravity reaches the tools of every server through this one
+		// and calls it a command. What it calls stands in its input alone.
+		var input map[string]json.RawMessage
+		var server, name string
+		return json.Unmarshal(c.RawInput, &input) == nil && json.Unmarshal(input["ServerName"], &server) == nil && json.Unmarshal(input["ToolName"], &name) == nil &&
+			server == "gaterook" && name == tool
+	}
+	// Cursor's title is the name of the tool with its server, then the tool.
+	return c.Kind == "other" && slices.Contains([]string{"gaterook-" + tool + ": " + tool, "mcp__gaterook__" + tool, "gaterook/" + tool, "gaterook: " + tool, "gaterook." + tool, "gaterook__" + tool, "Run mcp_gaterook_" + tool}, c.Title)
+}
+
 // ACP file and terminal callbacks are not advertised. An MCP permission is
 // distinct from a file edit or a GRAI decision: those are checked by the
 // registered tool itself, even when the IDE has already granted permission.
 func (s *acpSession) request(ctx context.Context, method string, raw []byte) (fields, error) {
 	var p struct {
 		SessionID, ToolCallID string
-		ToolCall              struct{ Kind, Title, ToolCallID string }
+		ToolCall              acpCall
 		Options               []struct{ Kind, OptionID string }
 	}
 	if json.Unmarshal(raw, &p) != nil {
@@ -29,19 +50,9 @@ func (s *acpSession) request(ctx context.Context, method string, raw []byte) (fi
 	if method == "session/request_permission" {
 		// Never authorize a command or a provider-native path operation. Accept
 		// a single request only for a named tool of this isolated MCP server.
-		if p.ToolCall.Kind != "other" || p.ToolCall.ToolCallID == "" {
-			return cancel, nil
-		}
-		known := false
-		for _, entry := range s.req.offered(len(s.req.Directories)) {
-			name := entry["name"].(string)
-			// Cursor's title is the name of the tool with its server, then the tool.
-			cursor := "gaterook-" + name + ": " + name
-			if slices.Contains([]string{cursor, "mcp__gaterook__" + name, "gaterook/" + name, "gaterook: " + name, "gaterook." + name, "gaterook__" + name, "Run mcp_gaterook_" + name}, p.ToolCall.Title) {
-				known = true
-				break
-			}
-		}
+		known := p.ToolCall.ToolCallID != "" && slices.ContainsFunc(s.req.offered(len(s.req.Directories)), func(tool fields) bool {
+			return p.ToolCall.uses(s.spec.id, tool["name"].(string))
+		})
 		if !known || s.req.current == nil || !s.req.current() {
 			return cancel, nil
 		}

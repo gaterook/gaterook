@@ -176,10 +176,17 @@ func permitted(t *testing.T, req Request, app, tool string, args json.RawMessage
 	}
 	s, _ := acpTranscript(app)
 	s.id, s.req = "scope", req
+	var calls []fields
 	for _, title := range []string{"gaterook-" + tool + ": " + tool, "gaterook/" + tool, "mcp__gaterook__" + tool, "Run mcp_gaterook_" + tool} {
-		raw, _ := json.Marshal(fields{"sessionId": "scope", "toolCall": fields{"kind": "other", "toolCallId": "id", "title": title}, "options": []fields{{"optionId": "once", "kind": "allow_once"}}})
+		calls = append(calls, fields{"kind": "other", "toolCallId": "id", "title": title})
+	}
+	if app == "antigravity" {
+		calls = append(calls, fields{"kind": "execute", "toolCallId": "id", "title": "MCP Tool " + tool, "name": "call_mcp_tool", "rawInput": fields{"ServerName": "gaterook", "ToolName": tool, "Arguments": args}})
+	}
+	for _, call := range calls {
+		raw, _ := json.Marshal(fields{"sessionId": "scope", "toolCall": call, "options": []fields{{"optionId": "once", "kind": "allow_once"}}})
 		if got, err := s.request(t.Context(), "session/request_permission", raw); err != nil || got["outcome"].(fields)["optionId"] != "once" {
-			t.Fatal(title, got, err)
+			t.Fatal(call, got, err)
 		}
 	}
 }
