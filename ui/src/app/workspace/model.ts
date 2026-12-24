@@ -277,6 +277,8 @@ export interface Question {
   id: string;
   title: string;
   options: string[];
+  /** The person can choose several options. The answer has one on each line. */
+  multiple?: boolean;
   /** What the agent says about each option, in the same order. */
   details?: string[];
   /** The title of the subagent that asks. Missing when the agent itself does. */

@@ -117,6 +117,26 @@ In **Bypass** an agent can run shell commands, for example to build and test the
 
 Codex conversations keep the tools that they started with. Start a new run if an older one says that it cannot use Git, run commands or reach your trusted folders.
 
+## Answer an agent's questions
+
+An agent that needs a decision asks in a card at the end of the conversation. The run then says **Needs you** and appears under **Waiting for you** on **Home**.
+
+- Select a suggested answer to send it. To answer in your own words, choose **Write my own answer** and use the message box.
+- Several questions share a card. Choose an answer to each one or write your own, then select **Send answers**.
+- **Choose all that apply** marks a question that takes several answers. What you write yourself is added to them.
+
+| App | How it asks |
+| --- | --- |
+| Claude Desktop, Cursor and Antigravity | With suggested answers, one or several of them |
+| Codex | With suggested answers. Newer models can go on with other work or wait in the middle of their turn. Your answer still reaches that turn |
+| GitHub Copilot | With a form. Its lists take only the suggested answers |
+
+If Codex ends its turn before you answer, the question stays in the conversation as text. Your next message can still answer it.
+
+An agent can also ask in the text of its reply. Answer with your next message then. Some models of Codex do this during a turn and wait. A message that you send at that time reaches Codex at once and does not wait for the end of the turn.
+
+A card holds up to 12 questions with up to 16 answers each. GateRook tells the agent when a question does not fit, so that it can ask in its reply.
+
 ## Follow subagents
 
 An agent can give parts of its work to subagents. They appear in **Details** beside the conversation, with those at work first. Open a subagent to read its latest steps and its answer. Details opens by itself in a wide window. In a narrow one, or after you close it, the conversation says how many subagents are at work. A subagent has the same folders, tools and approvals as its agent. A question or a file change that waits for you names the subagent behind it, unless the app doesn't say who asks. When several of them ask at once, you answer one after the other.
@@ -213,7 +233,7 @@ cd backend
 go test -race ./internal/agents ./internal/workspace
 ```
 
-For the optional checks below, use a Mac with the applications and compatible runners in the table. Supply a trusted Copilot CLI executable and its original npm archive. The checks use disposable profiles, verify the archive and probe the runner protocols without contacting a model provider or launching a sign-in. The checks of Codex and Claude Code run their turns against a stand-in for the model on the same computer.
+For the optional checks below, use a Mac with the applications and compatible runners in the table. Supply a trusted Copilot CLI executable and its original npm archive. The checks use disposable profiles, verify the archive and probe the runner protocols without contacting a model provider or launching a sign-in. The checks of Codex, Claude Code and Antigravity run their turns against a stand-in for the model on the same computer.
 
 ```sh
 GATEROOK_TEST_CODEX=1 \

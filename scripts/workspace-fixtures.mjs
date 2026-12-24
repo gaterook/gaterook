@@ -270,6 +270,8 @@ const views = {
     opens: "dialog[open] .gw-kv",
   },
   "question-populated": { task: "PAY-311", query: "", ready: "#questions" },
+  "questions-populated": { task: "PAY-318", query: "question=several", ready: "#questions" },
+  "question-multiple-populated": { task: "PAY-318", query: "question=multiple", ready: "#questions" },
   "request-populated": {
     task: "SUP-1182",
     query: "",
@@ -622,15 +624,18 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
     const agent = agentIDs[i.agent];
     const repos = i.repos?.length ? i.repos : [];
     const asked = i.question && { ...answers[i.key], ...i.question };
-    const question = asked && {
-      id: "ask-" + n,
-      title: asked.title + "\n" + asked.text,
-      options: asked.choices.map((choice) =>
-        choice === asked.recommended ? choice + " (Recommended)" : choice,
-      ),
-      details: asked.choices.map((choice) => asked.descriptions?.[choice]),
-      by: asked.by,
-    };
+    const questions =
+      asked &&
+      [asked, ...(asked.more ?? [])].map((part, at) => ({
+        id: "ask-" + n + "-" + at,
+        title: [part.title, part.text].filter(Boolean).join("\n"),
+        options: part.choices.map((choice) =>
+          choice === part.recommended ? choice + " (Recommended)" : choice,
+        ),
+        multiple: part.multiple,
+        details: part.choices.map((choice) => part.descriptions?.[choice]),
+        by: part.by,
+      }));
     // What GRAI holds. The minutes last until the page is drawn.
     const held = i.request && {
       id: i.request.id,
@@ -654,7 +659,7 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
           : { steps: steps(m, i.files ?? []) }),
       })),
       ...(own ? { tests: { [own.environment]: own }, outdated: shown === "outdated" } : {}),
-      questions: question ? [question] : null,
+      questions: questions ?? null,
       ...(held
         ? {
             request: {

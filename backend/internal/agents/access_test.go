@@ -169,7 +169,7 @@ func permitted(t *testing.T, req Request, app, tool string, args json.RawMessage
 		var input bytes.Buffer
 		f := claudeFrame{RequestID: "request"}
 		f.Request.Subtype, f.Request.ToolName, f.Request.Input = "can_use_tool", "mcp__gaterook__"+tool, args
-		if err := (&claudeStream{input: claudeWrite{&input}}).permission(req, len(req.Directories), f); err != nil || !strings.Contains(input.String(), `"behavior":"allow"`) {
+		if err := (&claudeStream{input: claudeWrite{&input}}).permission(t.Context(), req, len(req.Directories), f); err != nil || !strings.Contains(input.String(), `"behavior":"allow"`) {
 			t.Fatal(tool, input.String(), err)
 		}
 		return

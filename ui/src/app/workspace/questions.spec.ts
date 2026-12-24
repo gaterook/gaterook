@@ -118,6 +118,111 @@ describe('Questions', () => {
     expect(button('Send answers').disabled).toBe(true);
   });
 
+  it('takes several answers to a question, together with own words', () => {
+    const sizes: Question = {
+      id: 'ask-1',
+      title: 'Which sizes?',
+      options: ['(Recommended) Small', 'Medium', 'Large'],
+      multiple: true,
+    };
+    const { fixture, host, answer, button } = show([sizes]);
+    const pressed = () =>
+      Array.from(
+        host.querySelectorAll('[aria-pressed="true"] > span:first-child'),
+        (label) => label.textContent,
+      );
+    const own = () => host.querySelector('input')!;
+    const write = (text: string) => {
+      own().value = text;
+      own().dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+    };
+    expect(host.textContent).toContain('Choose all that apply.');
+    expect(host.textContent).not.toContain('Write my own answer');
+    expect(button('Send answer').disabled).toBe(true);
+    for (const name of ['Large', 'Small', 'Medium', 'Medium']) {
+      button(name).click();
+      fixture.detectChanges();
+    }
+    expect(pressed()).toEqual(['Choose answer Small', 'Choose answer Large']);
+    expect(host.querySelectorAll('.gw-card--selected')).toHaveLength(2);
+    expect(answer).not.toHaveBeenCalled();
+    // Own words join the choices. They come last, whatever was first.
+    write(' and a tiny one ');
+    expect(pressed()).toHaveLength(2);
+    own().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(answer).toHaveBeenCalledExactlyOnceWith({
+      'ask-1': '(Recommended) Small\nLarge\nand a tiny one',
+    });
+    // Own words alone are an answer too, and nothing is none.
+    for (const name of ['Large', 'Small']) button(name).click();
+    fixture.detectChanges();
+    expect(button('Send answer').disabled).toBe(false);
+    write('  ');
+    expect(button('Send answer').disabled).toBe(true);
+    own().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(answer).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a choice of one apart from own words while they are typed', () => {
+    const { fixture, host, answer, button } = show([
+      { id: 'ask-1', title: 'Which one?', options: ['Red', 'Blue'] },
+      { id: 'ask-2', title: 'Why?', options: [] },
+    ]);
+    const [own, why] = Array.from(host.querySelectorAll('input'));
+    const write = (input: HTMLInputElement, text: string) => {
+      input.value = text;
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      return input.value;
+    };
+    // The words can pass through the text of an option on their way.
+    expect(['Red', 'Red wine'].map((text) => write(own, text))).toEqual(['Red', 'Red wine']);
+    write(why, 'It is darker');
+    button('Blue').click();
+    fixture.detectChanges();
+    expect(own.value).toBe('');
+    button('Send answers').click();
+    expect(answer).toHaveBeenCalledExactlyOnceWith({ 'ask-1': 'Blue', 'ask-2': 'It is darker' });
+    const groups = Array.from(host.querySelectorAll('[role=group]'), (group) =>
+      host.querySelector('#' + group.getAttribute('aria-labelledby'))!.textContent!.trim(),
+    );
+    expect(groups).toEqual(['Which one?', 'Why?']);
+  });
+
+  it('shows an explanation that the agent wrote into the answer', () => {
+    const color = {
+      id: 'ask-1',
+      title: 'Which color?',
+      options: ['(Recommended) Red: warm, and seen from afar', 'Blue', 'See https://example.com'],
+    };
+    const { fixture, host, answer, button } = show([color]);
+    const shown = () =>
+      Array.from(host.querySelectorAll('li'), (li) => [
+        li.querySelector('button > span')!.textContent!.replace('Send answer ', ''),
+        li.querySelector('.gw-badge')?.textContent ?? '',
+        li.querySelector('.gw-card__description')?.textContent ?? '',
+      ]);
+    expect(shown()).toEqual([
+      ['Red', 'Recommended', 'warm, and seen from afar'],
+      ['Blue', '', ''],
+      ['See https://example.com', '', ''],
+    ]);
+    button('Red').click();
+    expect(answer).toHaveBeenCalledExactlyOnceWith({
+      'ask-1': '(Recommended) Red: warm, and seen from afar',
+    });
+    // An app with explanations of its own writes whole answers.
+    fixture.componentRef.setInput('questions', [
+      { ...color, options: ['Use port: 8080', 'Another'], details: ['', 'Ask again later.'] },
+    ]);
+    fixture.detectChanges();
+    expect(shown()).toEqual([
+      ['Use port: 8080', '', ''],
+      ['Another', '', 'Ask again later.'],
+    ]);
+  });
+
   it('asks for a decision about a file and offers no other answer', () => {
     const { host, answer, button } = show([
       {

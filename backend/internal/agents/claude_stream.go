@@ -212,7 +212,11 @@ func claudeCommand(ctx context.Context, exe, dir, work, endpoint string, port in
 	}
 	builtin := "Agent"
 	if req.Ultra {
-		builtin = "Agent,Workflow"
+		builtin += ",Workflow"
+	}
+	if req.Ask != nil {
+		builtin += "," + claudeAsk
+		instructions += " To ask the developer a question, use " + claudeAsk + "."
 	}
 	if req.Once {
 		instructions, builtin = "Answer in text. There are no tools, project files or services.", ""
@@ -543,7 +547,7 @@ func (p *claudeStream) bridge(ctx context.Context, endpoint string) error {
 	}
 	return unavailable
 }
-func (p *claudeStream) permission(req Request, count int, f claudeFrame) error {
+func (p *claudeStream) permission(ctx context.Context, req Request, count int, f claudeFrame) error {
 	if f.RequestID == "" || f.Request.Subtype != "can_use_tool" {
 		return protocolError
 	}
@@ -557,6 +561,11 @@ func (p *claudeStream) permission(req Request, count int, f claudeFrame) error {
 	helper := !req.Once && (tool == "Agent" || tool == "Task" || tool == "Workflow" && req.Ultra)
 	if (managed || helper) && len(f.Request.Input) > 0 && f.Request.Input[0] == '{' && req.current != nil && req.current() {
 		reply = fields{"behavior": "allow", "updatedInput": f.Request.Input}
+	} else if tool == claudeAsk && req.Ask != nil && req.current != nil {
+		if reply = req.askClaude(ctx, f.Request.ToolUse, f.Request.Input); ctx.Err() != nil {
+			// Nobody waits for the answer any more.
+			return ctx.Err()
+		}
 	}
 	return p.write(fields{"type": "control_response", "response": fields{"subtype": "success", "request_id": f.RequestID, "response": reply}})
 }
@@ -595,9 +604,13 @@ func (p *claudeStream) turn(ctx context.Context, req Request, count int, emit fu
 			emit(Event{Kind: "limits", Limits: l})
 		}
 	}
-	// Subagents ask at the same time, and each answer takes a check.
+	// Subagents ask at the same time, and each answer takes a check. One question can
+	// wait for the developer, until the turn ends or Claude takes it back.
 	var answers sync.WaitGroup
 	defer answers.Wait()
+	own, end := context.WithCancel(ctx)
+	defer end()
+	open := map[string]context.CancelFunc{}
 	seen, workflows := map[string]bool{}, map[string]bool{}
 	type message struct {
 		ID, Model string
@@ -639,7 +652,13 @@ func (p *claudeStream) turn(ctx context.Context, req Request, count int, emit fu
 			}
 			seen[f.RequestID] = true
 			req.team.acts(f.Request.ToolUse, f.Request.Agent)
-			answers.Go(func() { p.permission(req, count, f) })
+			ask, withdraw := context.WithCancel(own)
+			open[f.RequestID] = withdraw
+			answers.Go(func() { p.permission(ask, req, count, f) })
+		case "control_cancel_request":
+			if withdraw := open[f.RequestID]; withdraw != nil {
+				withdraw()
+			}
 		case "system":
 			var work claudeWork
 			if json.Unmarshal(p.lines.Bytes(), &work) != nil {

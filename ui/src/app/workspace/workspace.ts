@@ -2702,7 +2702,8 @@ export class Workspace {
   /** The conversation has a main button of its own, so Send is not another one. */
   get leads() {
     const [question, ...more] = this.questions;
-    return !!this.approval || more.length > 0 || !!question?.id.startsWith('consent-') || this.goesOn;
+    const decides = more.length > 0 || !!question?.multiple || !!question?.id.startsWith('consent-');
+    return !!this.approval || decides || this.goesOn;
   }
   /** The work of the run on screen has a next step here. */
   private get goesOn() {

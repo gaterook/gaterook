@@ -75,10 +75,15 @@ type Question struct {
 	ID      string   `json:"id"`
 	Title   string   `json:"title"`
 	Options []string `json:"options"`
+	// The developer can choose several options. The answer has one on each line.
+	Multiple bool `json:"multiple,omitempty"`
 	// What the agent says about each option, in the same order.
 	Details []string `json:"details,omitempty"`
 	// The title of the subagent that asks. Empty for the agent itself.
 	By string `json:"by,omitempty"`
+	// Set in the first question when the agent asks without waiting for the answers. The
+	// conversation keeps this text of all the questions if the turn ends before one comes.
+	Unanswered string `json:"-"`
 }
 
 // Edit is a change to a text file, or a command, that waits for consent. By is the
@@ -215,6 +220,9 @@ type Request struct {
 	Agent, Model, Effort, Directory, Session, Prompt, Profile string
 	Directories                                               []string
 	Ask                                                       func(context.Context, []Question) (map[string]string, error)
+	// Next waits for a message that the developer sends during the turn. An agent calls it
+	// while it waits for the developer, so that the message does not wait for the agent.
+	Next func(context.Context) (string, error)
 	// Confirm admits every text edit before it is made, and every command of git or
 	// gh that does more than read. Without it there are none.
 	Confirm func(context.Context, Edit) bool

@@ -123,6 +123,10 @@ func (s *session) call(method string, params fields, result any) error {
 			}
 			continue
 		}
+		if len(msg.ID) > 0 && msg.ID[0] == '"' {
+			// The answer to an interrupted subagent.
+			continue
+		}
 		var id int
 		if json.Unmarshal(msg.ID, &id) != nil || id != s.seq || msg.Error != nil || json.Unmarshal(msg.Result, result) != nil {
 			return protocolError
@@ -285,7 +289,16 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	params = fields{"threadId": id, "input": codexInput(req)}
+	turn, err := s.begin(req, id, codexInput(req))
+	if err != nil {
+		return err
+	}
+	return s.stream(ctx, req, files, id, turn, emit)
+}
+
+// begin starts a turn of a thread and returns its ID.
+func (s *session) begin(req Request, thread string, input []fields) (string, error) {
+	params := fields{"threadId": thread, "input": input}
 	if req.Ultra {
 		params["effort"] = ultraEffort
 	} else if req.Effort != "" {
@@ -299,12 +312,12 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 	}
 	var started struct{ Turn struct{ ID string } }
 	if err := s.call("turn/start", params, &started); err != nil {
-		return err
+		return "", err
 	}
 	if started.Turn.ID == "" {
-		return protocolError
+		return "", protocolError
 	}
-	return s.stream(ctx, req, files, id, started.Turn.ID, emit)
+	return started.Turn.ID, nil
 }
 
 type codexTokens struct {
@@ -323,7 +336,14 @@ type notification struct {
 		// A subagent's turn names the main agent's turn that it serves.
 		ID, Status, RootTurnID string
 	}
-	Item      struct{ Type, ID, Text string }
+	Item struct {
+		Type, ID, Text string
+		// Codex asks these without waiting for the answers.
+		Questions []struct {
+			Title   string
+			Options []string
+		}
+	}
 	Questions []struct {
 		ID, Question string
 		IsSecret     bool
@@ -397,6 +417,8 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 			}
 		})
 	}
+	said := newReplies(own, s, id, turn)
+	defer func() { said.close() }()
 	branches, names, working, done := map[string]*branch{}, map[string]string{}, 0, false
 	var spent, helped Tokens
 	var held, window int64
@@ -406,6 +428,18 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 		}
 	}
 	for ctx.Err() == nil {
+		if done && working == 0 && said.settle() {
+			late := said.close()
+			if late == "" {
+				return nil
+			}
+			// What the developer said too late for the turn starts another one.
+			var err error
+			if turn, err = s.begin(req, id, []fields{{"type": "text", "text": late}}); err != nil {
+				return err
+			}
+			said, done = newReplies(own, s, id, turn), false
+		}
 		var f frame
 		if len(s.pending) > 0 {
 			f = s.pending[0]
@@ -421,7 +455,8 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 			}
 		}
 		if f.Method == "" {
-			// The answer to an interrupted subagent. Its turn reports the end.
+			// The answer to an interrupted subagent says nothing. Its turn reports the end.
+			said.confirmed(f)
 			continue
 		}
 		if f.Method == "account/updated" {
@@ -494,9 +529,6 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 				state := map[string]string{"completed": "finished", "failed": "failed"}[n.Turn.Status]
 				req.team.end(n.ThreadID, cmp.Or(state, "stopped"), b.answer)
 				usage()
-				if done && working == 0 {
-					return nil
-				}
 			case f.Method == "item/completed" && n.TurnID == b.turn && n.Item.Type == "agentMessage":
 				b.answer = n.Item.Text
 			case f.Method == "thread/tokenUsage/updated" && n.TokenUsage.Total.TotalTokens != b.tokens:
@@ -508,9 +540,6 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 		if f.Method == "turn/completed" {
 			if n.Turn.ID != turn || n.Turn.Status != "completed" {
 				return protocolError
-			}
-			if working == 0 {
-				return nil
 			}
 			flush()
 			done = true
@@ -537,12 +566,22 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 			if time.Now().After(next) {
 				flush()
 			}
+		case "item/started":
+			if n.Item.Type == "sleep" {
+				said.wait(n.Item.ID, req)
+			}
 		case "item/completed":
+			if n.Item.Type == "sleep" {
+				said.wake(n.Item.ID)
+			}
 			if n.Item.Type != "agentMessage" || seen[n.Item.ID] {
 				continue
 			}
 			flush()
 			seen[n.Item.ID] = true
+			if said.ask(req, n.Item.Text, n.asked()) {
+				continue
+			}
 			if b := partial[n.Item.ID]; b != nil {
 				tail, ok := strings.CutPrefix(n.Item.Text, b.String())
 				if !ok {
@@ -579,42 +618,29 @@ func (s *session) answer(ctx context.Context, req Request, files roots, f frame,
 	response := fields{"id": f.ID}
 	switch f.Method {
 	case "item/tool/requestUserInput":
-		if req.Ask == nil || len(n.Questions) == 0 || len(n.Questions) > 12 {
+		if req.Ask == nil {
 			return protocolError
 		}
-		list := []Question{}
-		used := map[string]bool{}
-		for _, q := range n.Questions {
-			if q.IsSecret || q.ID == "" || used[q.ID] || len(q.ID) > 128 || len(q.Question) > 4000 || len(q.Options) > 16 {
+		list := make([]Question, len(n.Questions))
+		for i, q := range n.Questions {
+			if q.IsSecret {
 				return protocolError
 			}
-			used[q.ID] = true
-			item := Question{ID: q.ID, Title: q.Question, Options: []string{}}
-			details := make([]string, len(q.Options))
-			for i, o := range q.Options {
-				if len(o.Label) > 800 {
-					return protocolError
-				}
-				item.Options = append(item.Options, o.Label)
-				// The person answers with the label, so a long explanation is left out instead of refused.
-				if o.Description != "" && len(o.Description) <= 800 {
-					details[i] = o.Description
-					item.Details = details
-				}
+			list[i] = Question{ID: q.ID, Title: q.Question, Options: []string{}}
+			for _, o := range q.Options {
+				list[i].offer(o.Label, o.Description)
 			}
-			list = append(list, item)
 		}
-		choices, err := req.Ask(ctx, list)
-		if err != nil {
-			return err
+		var choices map[string]string
+		if showable(list) {
+			var err error
+			if choices, err = req.Ask(ctx, list); err != nil {
+				return err
+			}
 		}
 		answers := fields{}
 		for _, q := range list {
-			a := choices[q.ID]
-			if strings.TrimSpace(a) == "" || len(a) > 8000 {
-				return invalid
-			}
-			answers[q.ID] = fields{"answers": []string{a}}
+			answers[q.ID] = fields{"answers": []string{cmp.Or(choices[q.ID], unseen)}}
 		}
 		response["result"] = fields{"answers": answers}
 	case "item/tool/call":
