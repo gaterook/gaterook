@@ -1708,7 +1708,7 @@ describe('Workspace', () => {
       root.files = [{ id: 'f1', name: 'trace.txt', size: 1 }];
       root.newTicket();
       expect(root.creating).toMatchObject({
-        purpose: 'attach', text: 'Private words', files: ['trace.txt'], preferred: 'codex', drafted: true,
+        purpose: 'attach', text: 'Private words', files: root.files, preferred: 'codex', drafted: true,
         apps: [{ id: 'codex', label: 'Codex' }], worker: { agent: 'codex', mode: 'Manual' },
       });
       for (const [path, sources] of [
@@ -1822,7 +1822,7 @@ describe('Workspace', () => {
       await vi.waitFor(() => expect(root.thread?.messages).toHaveLength(3));
       root.newTicket();
       expect(root.creating).toMatchObject({ purpose: 'link', text: 'Webhooks fail at night', sources: ['jira:PAY'] });
-      root.created({ issue: reply as Issue, another: false });
+      root.created({ issue: reply as Issue, files: [], another: false });
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith({ id: 'r1', revision: 7, ticket: issue.id }));
       expect(root.draft.text).toBe('Later');
       // The words of a command do not stay behind in the message box, also not after a restart.
@@ -1833,7 +1833,7 @@ describe('Workspace', () => {
       await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
       await root.send();
       expect(root.creating).toMatchObject({ purpose: 'link', text: 'retry the webhooks' });
-      root.created({ issue: reply as Issue, another: false });
+      root.created({ issue: reply as Issue, files: [], another: false });
       expect(root.draft.text).toBe('');
       await vi.waitFor(() =>
         expect(saved).toHaveBeenLastCalledWith(
@@ -1845,7 +1845,7 @@ describe('Workspace', () => {
     it('takes the words of the message into the ticket and waits with it', async () => {
       const root = await ready('Look at this first');
       root.newTicket();
-      root.created({ issue: reply as Issue, another: false });
+      root.created({ issue: reply as Issue, files: [], another: false });
       expect(root.creating).toBeUndefined();
       expect(root.draft).toMatchObject({ ticket: issue.id, text: '', project: 'api' });
       expect(send).not.toHaveBeenCalled();
@@ -1856,13 +1856,33 @@ describe('Workspace', () => {
       expect(root.creating).toMatchObject({ purpose: 'attach', text: 'Retry the webhooks' });
       const { rows } = await repositoriesOf(snapshot.projects[1], snapshot.folders, []);
       root.created({
-        issue: reply as Issue, another: false,
+        issue: reply as Issue, files: [],
+        another: false,
         start: { project: 'web', rows: [{ ...rows[0], direct: true }] },
       });
       await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
       expect(send.mock.calls[0][0]).toMatchObject({
         ticket: issue.id, text: '', project: 'web', branch: '', checkouts: [{ id: 'web', base: 'main', direct: true }],
       });
+    });
+    it('gives the files of a new ticket to its agent as well, as far as that can read them', async () => {
+      const attach = vi.fn(async (_input: object) => ({ value: [] }));
+      window.workspace!['issue.attach'] = attach;
+      const root = await ready();
+      root.files = [];
+      root.quickTicket();
+      const { rows } = await repositoriesOf(snapshot.projects[0], snapshot.folders, []);
+      const files = [
+        { id: 'p1', name: 'Screenshot.png', size: 9, picture: true },
+        { id: 'a1', name: 'logs.zip', size: 90, ticketOnly: true },
+        { id: 'l1', name: 'long.log', size: 97 << 10 },
+        { id: 'n1', name: 'notes.md', size: 5 },
+      ];
+      root.created({ issue: reply as Issue, files, another: false, start: { project: 'api', rows } });
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      expect(attach.mock.calls).toEqual([[{ id: issue.id, files: ['p1', 'a1', 'l1', 'n1'] }]]);
+      expect(send.mock.calls[0][0]).toMatchObject({ ticket: issue.id, files: ['p1', 'n1'] });
+      expect(attach.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[0]);
     });
     it('names the branch after the new ticket and never creates it again when the start fails', async () => {
       const create = vi.fn();
@@ -1873,7 +1893,7 @@ describe('Workspace', () => {
       await root.send();
       expect(root.creating).toMatchObject({ purpose: 'attach', text: 'retry the webhooks' });
       const { rows } = await repositoriesOf(snapshot.projects[0], snapshot.folders, []);
-      root.created({ issue: reply as Issue, another: false, start: { project: 'api', rows } });
+      root.created({ issue: reply as Issue, files: [], another: false, start: { project: 'api', rows } });
       const started = { ticket: issue.id, text: '', project: 'api', branch: 'update/pay-400-retry-failed-webhooks' };
       await vi.waitFor(() => expect(root.error).not.toBe(''));
       expect(call.mock.calls.map(([input]) => input)).toMatchObject([started]);
@@ -1898,11 +1918,11 @@ describe('Workspace', () => {
       const root = await ready();
       const { all } = TestBed.inject(Toasts);
       root.newTicket();
-      root.created({ issue: reply as Issue, another: true });
+      root.created({ issue: reply as Issue, files: [], another: true });
       expect(root.creating).toBeDefined();
       expect(call).toHaveBeenCalledWith({ ticket: issue.id, project: 'web' });
       expect(all().at(-1)).toMatchObject({ title: 'Created PAY-400', link: undefined });
-      root.created({ issue: reply as Issue, another: false });
+      root.created({ issue: reply as Issue, files: [], another: false });
       expect(root.creating).toBeUndefined();
       expect(location.hash).toBe('#project/web');
       expect(all().at(-1)).toMatchObject({ body: issue.title, link: { href: '#task/b.10004', label: 'Open' } });
@@ -1922,7 +1942,7 @@ describe('Workspace', () => {
       expect(key.defaultPrevented).toBe(true);
       expect(root.creating).toMatchObject({ purpose: 'list', text: '', worker: { agent: 'codex', mode: 'Bypass' } });
       const { rows } = await repositoriesOf(snapshot.projects[0], snapshot.folders, []);
-      root.created({ issue: reply as Issue, another: false, start: { project: 'api', rows } });
+      root.created({ issue: reply as Issue, files: [], another: false, start: { project: 'api', rows } });
       expect(root.creating).toBeUndefined();
       expect([root.page, root.id, root.tab]).toEqual(['task', issue.id, 'new']);
       await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());

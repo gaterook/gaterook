@@ -127,7 +127,7 @@
               <li
                 ><button
                   type="button"
-                  class="gw-nav__item"
+                  class="gw-nav__item gw-btn gw-btn--primary"
                   id="quick-task"
                   aria-haspopup="dialog"
                   aria-keyshortcuts="Meta+Alt+T Control+Alt+T"
@@ -286,7 +286,6 @@
           [projects]="state?.projects ?? []"
           [folders]="state?.folders ?? {}"
           [usual]="usualProject"
-          [simulated]="!!state?.capabilities?.simulated"
           (dismiss)="creating = undefined"
           (settings)="creating = undefined; go('settings')"
           (created)="created($event)"

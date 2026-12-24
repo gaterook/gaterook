@@ -606,6 +606,29 @@ describe('A started chat', () => {
       expect(send).not.toHaveBeenCalled();
     });
 
+    it('shows a long question from its start, until the person goes on to its end', async () => {
+      const [run] = snapshot.runs;
+      snapshot.runs = [{ ...run, waits: { ...run.waits!, question: 'Which cart?' } }];
+      thread = { ...thread, questions: [{ id: 'ask-1', title: 'Which cart?', options: ['All', 'Old ones'] }] };
+      const { root, host, settled, get } = await open();
+      await settled(() => expect(host.querySelector('#agent-question')).not.toBeNull());
+      const chat = get('#thread');
+      const card = get('#agent-question').closest<HTMLElement>('.gw-card')!;
+      Object.defineProperties(chat, { scrollHeight: { value: 900 }, clientHeight: { value: 300 } });
+      Object.defineProperty(card, 'offsetHeight', { value: 500 });
+      card.scrollIntoView = () => (chat.scrollTop = 380);
+      const follow = async (top: number) => {
+        root.toEnd();
+        root.change.markForCheck();
+        await settled(() => expect(chat.scrollTop).toBe(top));
+      };
+      await follow(380);
+      // The message box grows, and the question stays.
+      await follow(380);
+      chat.scrollTop = 600;
+      await follow(900);
+    });
+
     it('asks what to do about a request that expired, and takes any other message', async () => {
       const [run] = snapshot.runs;
       snapshot.runs = [{ ...run, waits: { since: run.waits!.since, question: again.title.split('\n')[0] } }];

@@ -50,9 +50,11 @@ type Service struct {
 	mu           sync.Mutex
 	turns        map[string]*turn
 	files        map[string]attachment
-	sites        siteDesk
-	tools        tools
-	serves       func(context.Context, int) (bool, error)
+	// download reads a picture of a ticket. Without it the ticket system itself does.
+	download func(ctx context.Context, bindings []trackers.Binding, ticket, file string, limit int64) ([]byte, error)
+	sites    siteDesk
+	tools    tools
+	serves   func(context.Context, int) (bool, error)
 	// The requests in GRAI that somebody follows. A test follows them itself.
 	watched map[string]bool
 	follow  func(context.Context, string, grai.Request, func(string))
@@ -492,6 +494,10 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.runPicture(b)
 	case "private.context.paste":
 		return s.paste(b)
+	case "issue.attach":
+		return s.fillTicket(ctx, b, trackers.Attach)
+	case "issue.picture":
+		return s.showTicketPicture(ctx, b)
 	case "issue.draft":
 		return s.draftIssue(ctx, b, agents.Run)
 	case "issue.draft.prepare":

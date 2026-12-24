@@ -6,6 +6,7 @@ import {
   inject,
   input,
   model,
+  output,
   signal,
   viewChild,
 } from '@angular/core';
@@ -31,13 +32,18 @@ export class TicketText {
   readonly source = input.required<Provider>();
   readonly text = model.required<string>();
   readonly disabled = input(false);
-  readonly simulated = input(false);
   readonly existing = input(false, { transform: booleanAttribute });
   /** The Jira description has formatting that this editor does not show. */
   readonly kept = input(false);
 
+  /** The person wants to pick files for the ticket. */
+  readonly attach = output<void>();
+
   readonly limit = TEXT_LIMIT;
-  readonly formats = formats;
+  /** Jira gets plain text in which only lists have a form of their own. */
+  readonly formats = computed(() =>
+    formats.filter(([, kind]) => this.source() === 'github' || kind.startsWith('list')),
+  );
   readonly error = signal('');
   readonly link = signal(false);
   url = '';
@@ -45,22 +51,15 @@ export class TicketText {
   readonly hint = computed(() => {
     if (this.source() === 'github')
       return this.existing()
-        ? 'Add screenshots on GitHub.'
-        : 'Add screenshots on GitHub after creating the ticket.';
-    if (this.simulated()) return 'Paste or drop screenshots into the description.';
+        ? 'Add files on GitHub.'
+        : 'Add files on GitHub after creating the ticket.';
     return this.kept()
       ? 'Paragraphs that you change lose their formatting. The others keep it.'
-      : 'Enter plain text. Only lists keep their formatting in Jira.';
+      : '';
   });
 
-  /** Jira gets plain text in which only lists have a form of their own. */
-  offers(kind: Format) {
-    return (
-      this.source() === 'github' || this.simulated() || kind === 'list' || kind === 'list-ordered'
-    );
-  }
   format(kind: Format) {
-    if (this.disabled() || !this.offers(kind)) return;
+    if (this.disabled()) return;
     if (kind === 'link' && !this.link()) {
       this.link.set(true);
       setTimeout(() => this.host.querySelector<HTMLInputElement>('input[type=url]')?.focus());
@@ -91,29 +90,6 @@ export class TicketText {
     this.link.set(false);
     this.url = '';
     this.error.set('');
-  }
-
-  // The isolated visual preview can count screenshot placeholders. It never loads,
-  // stores or transfers image contents, local paths or clipboard text.
-  readonly screenshots = signal(0);
-  readonly pictures = computed(() => this.simulated() && this.source() === 'jira');
-  previewImage(event?: DragEvent | ClipboardEvent) {
-    if (!this.pictures() || this.disabled()) return;
-    let n = 1;
-    if (event) {
-      const transfer = 'clipboardData' in event ? event.clipboardData : event.dataTransfer;
-      if (!transfer?.types.includes('Files')) return;
-      event.preventDefault();
-      n = Array.from(transfer.items).filter((f) =>
-        /^image\/(png|jpeg|gif|webp)$/.test(f.type),
-      ).length;
-    }
-    if (n < 1) {
-      this.error.set('Choose a PNG, JPEG, GIF or WebP image.');
-      return;
-    }
-    this.error.set('');
-    this.screenshots.update((current) => current + n);
   }
 
   /** An unfinished link has to be applied or cancelled before the text can be sent. */

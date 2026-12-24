@@ -20,9 +20,11 @@ import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { Toasts } from '../../kit/toast';
 import { request } from '../client';
+import { Files } from '../files';
 import { Formatted } from '../formatted';
 import type { Project } from '../model';
 import { AgentMark, BusyButton, Loading, RunState, SourceMark, agentName } from '../parts';
+import { Pictures } from '../pictures';
 import { ProjectPicker } from '../project-picker';
 import type { Closing } from '../review-actions';
 import { briefOf, splitTitle } from '../run-view';
@@ -65,6 +67,7 @@ const known = {
     GwIcon,
     AgentMark,
     BusyButton,
+    Files,
     Formatted,
     Loading,
     ProjectPicker,
@@ -167,6 +170,17 @@ export class Ticket {
       'Loading ' + (this.key() || 'the task') + (this.tracker() ? ' from ' + this.tracker() : ''),
   );
   readonly brief = computed(() => briefOf(this.issue()?.description ?? ''));
+  /** The core reads only pictures of this kind and size. */
+  protected readonly files = computed(() =>
+    (this.issue()?.files ?? []).map(({ id, name, size, type = '' }) => ({
+      id,
+      name,
+      picture:
+        /^image\/(png|jpeg|gif|webp)$/.test(type) && size <= 5 << 20
+          ? this.pictures.ofTicket(this.ticketId(), id)
+          : undefined,
+    })),
+  );
   readonly names = computed(() => known[this.source() ?? 'jira']);
   readonly canEdit = computed(() => this.fresh() && !this.change().busy && !this.change().unknown);
 
@@ -187,6 +201,7 @@ export class Ticket {
     };
   });
 
+  private readonly pictures = inject(Pictures);
   private current = '';
   private wanted = '';
   /** Only the last read may answer. */
@@ -428,6 +443,7 @@ export class Ticket {
       if (!(await this.write(id, 'fields', () => this.saveEdit(edit)))) return;
       this.toasts.report('Updated ' + edit.original().key);
     }
+    if (edit.files().length) void this.store.attach(edit.original(), edit.files());
     if (draft.issue === edit) delete draft.issue;
     this.focus('#edit-issue', visit);
   }

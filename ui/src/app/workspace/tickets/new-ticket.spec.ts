@@ -59,6 +59,7 @@ const text = [
   '- Stop after three retries.',
   '- Log the refund ID.',
 ].join('\n');
+const trace = { id: 'f1', name: 'trace.txt', size: 5 };
 const people = [
   { id: 'jo', name: 'Jo' },
   { id: 'me', name: 'Alex' },
@@ -532,7 +533,7 @@ describe('New ticket', () => {
   });
 
   it('says what stays in the workspace when a chat becomes a ticket', async () => {
-    const t = await open({ ...message, purpose: 'link', files: ['trace.txt'] });
+    const t = await open({ ...message, purpose: 'link', files: [trace] });
     expect(t.host.textContent).toContain('Only the ticket is linked.');
     expect(t.host.textContent).toContain('These files stay in the workspace.');
     expect(t.find('.gw-tag__label').textContent).toBe('trace.txt');
@@ -542,6 +543,141 @@ describe('New ticket', () => {
     expect(create).not.toHaveBeenCalled();
     await t.press('#ticket-create');
     expect(JSON.stringify([...draft.mock.calls, ...create.mock.calls])).not.toContain('trace');
+    expect(t.created[0].files).toEqual([]);
+  });
+
+  describe('with files', () => {
+    const shot = { id: 'p1', name: 'Screenshot.png', size: 9, picture: true };
+    const archive = { id: 'a1', name: 'logs.zip', size: 90, ticketOnly: true };
+    let taken: Record<'pick' | 'drop' | 'paste', ReturnType<typeof vi.fn<Call>>>;
+    beforeEach(() => {
+      const added = (...files: object[]) =>
+        vi.fn<Call>(async (input) => {
+          const known = (input as { files: string[] }).files.map((id) => ({
+            id,
+            name: id,
+            size: 1,
+          }));
+          return { value: { files: [...known, ...files], refused: [] } };
+        });
+      taken = { pick: added(archive), drop: added(trace), paste: added(shot) };
+      for (const [how, call] of Object.entries(taken)) window.workspace!['context.' + how] = call;
+      window.workspace!['context.picture'] = async () => ({ error: 'FILE_CHANGED' });
+    });
+    /** The desktop keeps the files of an event out of the page and says so with this. */
+    const event = (type: string, files: object = {}) => {
+      const e = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(e, { clipboardData: { getData: () => '' }, ...files });
+      return e;
+    };
+    async function give(t: Awaited<ReturnType<typeof open>>, selector: string, e: Event) {
+      if (e.type === 'paste')
+        t.host.addEventListener('paste', (now) => now.preventDefault(), {
+          capture: true,
+          once: true,
+        });
+      t.find(selector).dispatchEvent(e);
+      await t.settle();
+    }
+    const names = (t: Awaited<ReturnType<typeof open>>) =>
+      Array.from(t.host.querySelectorAll('gw-files li'), (li) => li.textContent.trim());
+
+    it('takes what the person pastes, drops and picks, and hands it over with the ticket', async () => {
+      const t = await open();
+      expect(t.find('gw-ticket-files').hidden).toBe(true);
+      await give(t, '#summary', event('paste'));
+      const dropped = event('drop', { dataTransfer: { files: [trace], types: ['Files'] } });
+      await give(t, '#description', dropped);
+      expect(dropped.defaultPrevented).toBe(true);
+      await t.press('[aria-label="Attach files"]');
+      await t.settle();
+      expect(taken.paste).toHaveBeenCalledWith({ files: [], ticket: true });
+      expect(taken.pick).toHaveBeenCalledWith({ files: ['p1', 'f1'], ticket: true });
+      expect(names(t)).toHaveLength(3);
+      await t.press('gw-files [aria-label="Remove f1"], gw-files [aria-label="Remove trace.txt"]');
+      expect(names(t)).toHaveLength(2);
+      await t.type('#summary', 'Export stops');
+      await t.press('#ticket-create');
+      expect(create.mock.calls[0][0]).not.toHaveProperty('files');
+      expect(t.created[0].files.map((f) => f.id)).toEqual(['p1', 'a1']);
+    });
+    it('leaves plain text to the field, and says why a file stays away', async () => {
+      const t = await open();
+      t.find('#description').dispatchEvent(event('paste'));
+      await t.settle();
+      expect(taken.paste).not.toHaveBeenCalled();
+      const refused = [{ name: 'video.mov', problem: 'huge' }];
+      window.workspace!['context.paste'] = async () => ({ value: { files: [], refused } });
+      await give(t, '#description', event('paste'));
+      expect(t.find('gw-ticket-files [role="alert"]').textContent).toContain(
+        '100 MB. Skipped video.mov',
+      );
+    });
+    it('gives GitHub none, and says so', async () => {
+      const t = await open({ sources: ['github:example/api'] });
+      expect(t.find('[aria-label="Attach files"]')).toBeNull();
+      await give(t, '#description', event('paste'));
+      expect(taken.paste).not.toHaveBeenCalled();
+      expect(t.find('gw-ticket-files').textContent).toContain(
+        'GitHub takes files only on its own page.',
+      );
+      t.window.files.set([trace]);
+      await t.type('#summary', 'Export stops');
+      await t.press('#ticket-create');
+      expect(t.created[0].files).toEqual([]);
+    });
+    it('attaches the files of a message once the person says so', async () => {
+      const t = await open({ ...message, drafted: false, files: [trace, shot] });
+      await t.press('#ticket-share');
+      expect(t.host.textContent).not.toContain('These files stay in the workspace.');
+      expect(names(t)).toHaveLength(2);
+      await t.press('#ticket-create');
+      expect(t.created[0].files).toEqual([trace, shot]);
+    });
+    it('begins the next ticket without the files of the last one', async () => {
+      const t = await open();
+      t.window.files.set([trace]);
+      t.window.another = true;
+      await t.type('#summary', 'Export stops');
+      await t.press('#ticket-create');
+      expect(t.created[0]).toMatchObject({ another: true, files: [trace] });
+      expect(t.window.files()).toEqual([]);
+    });
+  });
+
+  it('opens with the fields that it knows, and keeps the choice when newer ones arrive', async () => {
+    const first = await open();
+    expect(first.window.fields()).toMatchObject({ type: 'type-Task', assignees: ['me'] });
+    first.fixture.destroy();
+    let finish!: (reply: Reply) => void;
+    const ask = vi.fn<Call>(() => new Promise((resolve) => (finish = resolve)));
+    window.workspace!['issue.fields'] = ask;
+    // A recent answer is still good.
+    const second = await open();
+    expect(ask).not.toHaveBeenCalled();
+    expect(second.host.textContent).not.toContain('Checking available fields');
+    second.fixture.destroy();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 6 * 60_000);
+    try {
+      const t = await open();
+      expect(ask).toHaveBeenCalledOnce();
+      expect(t.window.loading()).toBe(false);
+      t.window.fields.update((picks) => ({ ...picks, type: 'type-Bug', assignees: ['jo'] }));
+      finish({
+        value: { types: [{ id: 'type-Bug', name: 'Bug' }], assignees: [people[1]], me: 'me' },
+      });
+      await t.settle();
+      expect(t.window.metadata()?.types).toHaveLength(1);
+      expect(t.window.fields()).toMatchObject({ type: 'type-Bug', assignees: [] });
+      // The tracker takes nothing that it no longer offers, so the window asks once more.
+      create.mockResolvedValueOnce({ error: 'INVALID_INPUT' });
+      await t.type('#summary', 'Export stops');
+      await t.press('#ticket-create');
+      expect(ask).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   describe('that starts at once', () => {
