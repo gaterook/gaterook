@@ -3,15 +3,17 @@
   gwDialog
   gwDialogStatic
   gwDialogInShell
-  [attr.aria-label]="project() ? 'Edit project' : 'New project'"
+  [attr.aria-label]="heading()"
   (closed)="finish()"
 >
   <header class="gw-dialog__header">
     <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
       ><svg class="gw-icon" [lucideIcon]="project() ? 'folders' : 'folder-plus'"></svg
     ></span>
-    <h2 class="gw-dialog__title">{{ project() ? 'Edit project' : 'New project' }}</h2>
-    <p class="gw-dialog__description">New runs use all project folders by default.</p>
+    <h2 class="gw-dialog__title">{{ heading() }}</h2>
+    @if (!leaving()) {
+      <p class="gw-dialog__description">New runs use all project folders by default.</p>
+    }
     <button
       type="button"
       class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close"
@@ -25,8 +27,8 @@
     <div class="gw-dialog__body">
       <div class="studio-form">
         <p>
-          Delete {{ project()?.name }}? Its tasks and chats stay here, and so do the folders with
-          their files.
+          The tasks and chats of {{ project()?.name }} stay here, and so do its folders with their
+          files.
         </p>
         @if (error()) {
           <p role="alert" class="gw-field__error">{{ error() }}</p>

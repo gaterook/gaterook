@@ -65,6 +65,10 @@ export class ProjectForm implements OnInit {
   protected readonly saving = signal(false);
   /** The person has pressed Delete project, and the window asks about it. */
   protected readonly leaving = signal(false);
+  protected readonly heading = computed(() => {
+    if (!this.project()) return 'New project';
+    return this.leaving() ? 'Delete project?' : 'Edit project';
+  });
   protected readonly nameError = signal('');
   protected readonly folderError = signal('');
   protected readonly error = signal('');
