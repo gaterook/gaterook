@@ -145,7 +145,13 @@ export class NewTicket {
 
   readonly draft = new TicketDraft();
   private readonly picked = signal('');
-  readonly app = computed(() => {
+  /** What Create and start does, for its tooltip. */
+  protected readonly starts = computed(() => {
+    const { worker } = this.origin();
+    if (!worker) return 'Connect a coding app to start with it';
+    return `Starts ${agentName(worker.agent)} · ${worker.mode} (⇧⌘↵)`;
+  });
+  readonly app = computed<TicketOrigin['apps'][number] | undefined>(() => {
     const { apps, preferred } = this.origin();
     const find = (id: string) => apps.find((app) => app.id === id);
     return find(this.picked()) ?? find(preferred) ?? apps[0];

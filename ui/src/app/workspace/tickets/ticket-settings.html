@@ -278,7 +278,7 @@
         <select
           class="gw-select"
           id="default-system"
-          [ngModel]="store.usual()?.binding?.id"
+          [ngModel]="store.usual()?.binding.id"
           (ngModelChange)="store.prefer($event)"
         >
           @for (account of store.bindings(); track account.id) {

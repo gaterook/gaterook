@@ -55,11 +55,13 @@
                 [simulated]="simulated()"
                 [disabled]="busy"
                 [(text)]="body"
-              ></div>
+              >
+                @if (app(); as writing) {
+                  <ng-container *ngTemplateOutlet="drafting; context: { $implicit: writing }" />
+                }
+              </div>
             </div>
-            @if (app(); as writing) {
-              <ng-container *ngTemplateOutlet="drafting; context: { $implicit: writing }" />
-            }
+            <ng-container *ngTemplateOutlet="outcome" />
             @if (from.files.length) {
               <ul class="gw-tag-list" aria-label="Local attachments">
                 @for (name of from.files; track $index) {
@@ -100,7 +102,6 @@
             [folders]="folders()"
             [setup]="from.setup"
             [usual]="usual()"
-            [worker]="from.worker"
             [disabled]="busy"
           ></div>
         }
@@ -144,7 +145,7 @@
         type="button"
         id="ticket-start"
         aria-keyshortcuts="Meta+Shift+Enter Control+Shift+Enter"
-        [title]="from.worker ? 'Create and start (⇧⌘↵)' : 'Connect a coding app to start with it'"
+        [title]="starts()"
         [gwBusy]="saving() === 'start'"
         [disabled]="!from.worker || saving() === 'create' || (!busy && !ready())"
         (click)="create('start')"
@@ -209,74 +210,27 @@
   }
 </ng-template>
 <ng-template #drafting let-writing>
-  <div class="gw-toolbar" id="ticket-ai">
+  <div class="gw-toolbar__end" id="ticket-ai">
     @if (draft.busy()) {
-      <p id="ticket-drafting" class="gw-status gw-status--checking" role="status">
-        <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
-        {{ writer() }} is writing the ticket…
-      </p>
+      <span
+        id="ticket-drafting"
+        class="studio-meta gw-text-small gw-fg-secondary"
+        role="status"
+        [title]="writer() + ' is writing the ticket'"
+        ><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Writing…</span
+      >
       <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" (click)="draft.cancel()">
         Stop
       </button>
     } @else {
-      <button
-        type="button"
-        id="ticket-write"
-        class="gw-btn gw-btn--sm"
-        [title]="
-          tooLong()
-            ? 'This text is too long for a draft'
-            : 'Writes a title, a description and acceptance criteria from your words'
-        "
-        [disabled]="busy || tooLong() || (!summary().trim() && !body().trim())"
-        (click)="write()"
-      >
-        <svg lucideIcon="sparkles" class="gw-icon gw-icon--sm"></svg>Write with AI
-      </button>
-      <div class="gw-menu-host">
+      @if (waits()) {
         <button
           type="button"
-          class="gw-btn gw-btn--sm gw-btn--ghost"
-          aria-haspopup="listbox"
-          [attr.aria-label]="'Drafting agent: ' + writing.label"
-          [title]="writing.label"
-          [disabled]="busy"
-          [gwMenuTrigger]="agents"
+          class="gw-btn gw-btn--sm"
+          id="ticket-use"
+          title="The draft is ready. Your text stays until you use it."
+          (click)="apply()"
         >
-          <gw-agent-mark [agent]="writing.id" />
-          <span class="gw-truncate" id="draft-agent-value">{{ writer() }}</span
-          ><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
-        </button>
-        <div
-          class="gw-menu gw-menu--wide"
-          id="draft-agent"
-          role="listbox"
-          aria-label="Drafting agent"
-          gwMenu
-          #agents="gwMenu"
-          hidden
-          (picked)="pickApp($event.value)"
-        >
-          @for (a of origin().apps; track a.id) {
-            <button
-              type="button"
-              class="gw-menu__item"
-              tabindex="-1"
-              role="option"
-              [attr.data-value]="a.id"
-              [attr.aria-selected]="a.id === writing.id"
-            >
-              <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg
-              ><gw-agent-mark [agent]="a.id" /><span class="gw-menu__label" [title]="a.label">{{
-                a.label
-              }}</span>
-            </button>
-          }
-        </div>
-      </div>
-      @if (waits()) {
-        <span class="gw-text-small gw-fg-secondary" role="status">The draft is ready.</span>
-        <button type="button" class="gw-btn gw-btn--sm" id="ticket-use" (click)="apply()">
           Use draft
         </button>
       } @else if (undoable()) {
@@ -284,19 +238,74 @@
           type="button"
           class="gw-btn gw-btn--sm gw-btn--ghost"
           id="ticket-undo"
+          title="Back to my text"
           (click)="undo()"
         >
-          <svg lucideIcon="rotate-ccw" class="gw-icon gw-icon--sm"></svg>Back to my text
+          <svg lucideIcon="rotate-ccw" class="gw-icon gw-icon--sm"></svg>Undo
         </button>
+      }
+      <button
+        type="button"
+        id="ticket-write"
+        class="gw-btn gw-btn--sm gw-btn--ghost"
+        [title]="tooLong() ? 'This text is too long for a draft' : 'Write with ' + writing.label"
+        [disabled]="!!saving() || tooLong() || (!summary().trim() && !body().trim())"
+        (click)="write()"
+      >
+        <svg lucideIcon="sparkles" class="gw-icon gw-icon--sm"></svg>Write with AI
+      </button>
+      @if (origin().apps.length > 1) {
+        <div class="gw-menu-host">
+          <button
+            type="button"
+            class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon"
+            aria-haspopup="listbox"
+            [attr.aria-label]="'Drafting agent: ' + writing.label"
+            [title]="'Drafting agent: ' + writing.label"
+            [disabled]="!!saving()"
+            [gwMenuTrigger]="agents"
+          >
+            <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg>
+          </button>
+          <div
+            class="gw-menu gw-menu--wide"
+            id="draft-agent"
+            role="listbox"
+            aria-label="Drafting agent"
+            gwMenu
+            #agents="gwMenu"
+            hidden
+            (picked)="pickApp($event.value)"
+          >
+            @for (a of origin().apps; track a.id) {
+              <button
+                type="button"
+                class="gw-menu__item"
+                tabindex="-1"
+                role="option"
+                [attr.data-value]="a.id"
+                [attr.aria-selected]="a.id === writing.id"
+              >
+                <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg
+                ><gw-agent-mark [agent]="a.id" /><span class="gw-menu__label" [title]="a.label">{{
+                  a.label
+                }}</span>
+              </button>
+            }
+          </div>
+        </div>
       }
     }
   </div>
+</ng-template>
+<ng-template #outcome>
+  <p class="gw-sr-only" role="status">{{ waits() ? 'The draft is ready.' : '' }}</p>
   @if (draft.failed(); as failed) {
     <p class="gw-field__error" role="alert">
       @if (failed === 'disconnected') {
-        {{ writing.label }} is no longer connected. Connect it again in Settings.
+        {{ app()?.label }} is no longer connected. Connect it again in Settings.
       } @else {
-        {{ writing.label }} did not draft this ticket. Your text is unchanged.
+        {{ app()?.label }} did not draft this ticket. Your text is unchanged.
       }
     </p>
   }
@@ -309,7 +318,7 @@
             <button
               type="button"
               class="gw-btn gw-btn--sm"
-              [disabled]="busy"
+              [disabled]="!!saving()"
               (click)="reply(option)"
             >
               <svg lucideIcon="corner-down-right" class="gw-icon gw-icon--sm"></svg>{{ option }}
@@ -323,7 +332,7 @@
         maxlength="4000"
         autocomplete="off"
         placeholder="Your own answer. Enter updates the draft."
-        [disabled]="busy"
+        [disabled]="!!saving()"
         [(ngModel)]="answer"
         (keydown.enter)="key($event, reply.bind(this, undefined))"
       />

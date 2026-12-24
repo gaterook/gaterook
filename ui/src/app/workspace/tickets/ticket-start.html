@@ -1,22 +1,14 @@
-<label class="gw-field"
-  ><span class="gw-field__label">Work project</span>
-  <select
-    class="gw-select"
-    id="run-project"
-    #field
-    [ngModel]="project()"
-    (ngModelChange)="field.setCustomValidity(''); picked.set($event)"
-    [disabled]="disabled()"
-  >
-    @if (project() === undecided) {
-      <option [value]="undecided" disabled>Choose project</option>
-    }
-    @for (p of projects(); track p.id) {
-      <option [value]="p.id">{{ p.name }}</option>
-    }
-    <option value="">No Project</option>
-  </select>
-</label>
+<gw-project-picker
+  field="repo"
+  [ticket]="true"
+  fixed
+  [issue]="issue()"
+  [projects]="projects()"
+  [folders]="folders()"
+  [value]="project()"
+  [disabled]="disabled()"
+  (picked)="picked.set($event)"
+/>
 @if (reading()) {
   <gw-loading width="calc(3 * var(--gw-space-12))" />
 } @else if (failed()) {
@@ -28,42 +20,12 @@
       Check repositories
     </button>
   }
-} @else {
-  <span class="gw-text-small gw-fg-muted gw-wrap-anywhere" id="run-sources">
-    @if (chosen()) {
-      @for (line of sources(); track line) {
-        <span>{{ line }}</span>
-      }
-    } @else if (project() === undecided) {
-      Choose where to work on this ticket.
-    } @else {
-      Ticket only · No local folders
-    }
-  </span>
-  @if (chosen(); as project) {
-    <button
-      type="button"
-      id="review-repos"
-      class="gw-btn gw-btn--sm gw-btn--ghost"
-      aria-haspopup="dialog"
-      #opener
-      [disabled]="disabled()"
-      (click)="repos.open(opener)"
-    >
-      <svg class="gw-icon gw-icon--sm" lucideIcon="folder-plus"></svg>Manage repos
-    </button>
-    <gw-run-repos
-      bare
-      #repos
-      [project]="project.name"
-      [rows]="rows()"
-      [folders]="folders()"
-      (applied)="rows.set($event)"
-    />
-  }
-}
-@if (worker(); as who) {
-  <span class="gw-toolbar__end studio-meta gw-text-small gw-fg-muted" id="run-worker"
-    ><gw-agent-mark [agent]="who.agent" />{{ agentName(who.agent) }} · {{ who.mode }}</span
-  >
+} @else if (chosen()) {
+  <gw-run-repos
+    [project]="chosen()!.name"
+    [rows]="rows()"
+    [folders]="folders()"
+    [disabled]="disabled()"
+    (applied)="rows.set($event)"
+  />
 }
