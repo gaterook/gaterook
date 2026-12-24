@@ -44,7 +44,10 @@ export async function takeFiles(
   ticket = false,
 ): Promise<{ readonly files: readonly Attachment[]; readonly error: string }> {
   try {
-    const choice = await request<Choice>(method, { files: known.map((file) => file.id), ticket });
+    const choice = await request<Choice>(method, {
+      files: known.map((file) => file.id),
+      ...(ticket ? { ticket } : {}),
+    });
     const named = new Map(choice.files.map((file) => [file.id, file]));
     const kept = known.map((file) => named.get(file.id) ?? file);
     const fresh = choice.files.filter((file) => !known.some(({ id }) => id === file.id));
