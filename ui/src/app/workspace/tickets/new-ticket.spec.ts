@@ -338,7 +338,7 @@ describe('New ticket', () => {
         text: 'Retry the webhooks\nThey fail at night.',
       });
       expect(t.form()).toEqual(['Retry the webhooks', 'Retry the webhooks\nThey fail at night.']);
-      expect(t.find('#ticket-drafting').textContent).toContain('Claude Desktop is writing');
+      expect(t.find('#ticket-drafting').title).toBe('Claude Desktop is writing the ticket');
       expect(t.find<HTMLButtonElement>('#ticket-create').disabled).toBe(false);
       answer({ value: proposal });
       await t.settle();
@@ -428,13 +428,14 @@ describe('New ticket', () => {
       t.find('[aria-controls="draft-agent"]').click();
       t.find('#draft-agent [data-value="codex"]').click();
       await t.settle();
-      expect(t.find('#draft-agent-value').textContent).toBe('Codex');
+      expect(t.find('#ticket-write').title).toBe('Write with Codex · Personal');
       await t.press('#ticket-write');
       expect(draft).toHaveBeenCalledExactlyOnceWith({ agent: 'codex', text: 'Retry the webhooks' });
       const long = await open({ ...message, text: 'x'.repeat(10001) });
       expect(long.window.body()).toHaveLength(10001);
       expect(long.find<HTMLButtonElement>('#ticket-write').disabled).toBe(true);
       expect((await open({ apps: [] })).find('#ticket-ai')).toBeNull();
+      expect((await open({ apps: [apps[0]] })).find('#draft-agent')).toBeNull();
       expect(draft).toHaveBeenCalledOnce();
     });
 
@@ -560,21 +561,29 @@ describe('New ticket', () => {
       project('site', ['jira:WEB'], ['web']),
     ];
     const start: Partial<TicketOrigin> = { text: 'Retry the webhooks' };
-    const sources = (t: Awaited<ReturnType<typeof open>>) =>
+    type Window = Awaited<ReturnType<typeof open>>;
+    const place = (t: Window) => t.find('gw-project-picker > button').textContent.trim();
+    const pick = async (t: Window, id: string) => {
+      const list = t.find('#pick-repo');
+      if (list.hidden) t.find('gw-project-picker > button').click();
+      list.querySelector<HTMLElement>(`[data-value="${id}"]`)!.click();
+      await t.settle();
+    };
+    const sources = (t: Window) =>
       vi.waitFor(async () => {
         await t.settle();
-        const lines = [...t.host.querySelectorAll('#run-sources span')].map((s) => s.textContent);
-        expect(lines.length).toBeGreaterThan(0);
-        return lines;
+        const repos = t.find('.studio-run-picker');
+        expect(repos).not.toBeNull();
+        return repos.title.split('\n');
       });
 
     it('proposes the project of the destination and shows its repositories', async () => {
       const t = await open(start, projects);
-      expect(t.find<HTMLSelectElement>('#run-project').value).toBe('payments');
+      expect(place(t)).toBe('PAYMENTS');
       expect(await sources(t)).toEqual(['api · main · Worktree', 'web · main · Worktree']);
       void t.window.destination('WEB');
       await t.settle();
-      expect(t.find<HTMLSelectElement>('#run-project').value).toBe('site');
+      expect(place(t)).toBe('SITE');
       expect(await sources(t)).toEqual(['web · main · Worktree']);
       await vi.waitFor(async () => {
         await t.settle();
@@ -588,25 +597,23 @@ describe('New ticket', () => {
     });
 
     it('waits for a choice when no project or several match', async () => {
-      const t = await open(start, []);
-      const field = t.find<HTMLSelectElement>('#run-project');
-      expect(field.selectedOptions[0].textContent).toBe('Choose project');
-      expect(t.find('#run-sources').textContent).toContain('Choose where to work on this ticket.');
+      const t = await open(start, projects.slice(1));
+      expect(place(t)).toBe('Choose project');
       await t.press('#ticket-start');
       expect(create).not.toHaveBeenCalled();
-      expect(field.validationMessage).toBe('Choose a work project or No Project.');
-      field.value = '';
-      field.dispatchEvent(new Event('change'));
-      await t.settle();
-      expect(t.find('#run-sources').textContent).toContain('Ticket only · No local folders');
-      expect(t.find('#review-repos')).toBeNull();
+      // The choice opens by itself. A window for a new project has no room here.
+      expect(t.find('#pick-repo').hidden).toBe(false);
+      expect(t.find('#pick-repo').textContent).not.toContain('New project');
+      await pick(t, '');
+      expect(place(t)).toBe('No Project');
+      expect(t.find('.studio-run-picker')).toBeNull();
       await t.press('#ticket-start');
       expect(t.created[0].start).toEqual({ project: '', rows: [] });
     });
 
     it('says who starts to work and needs a connected app for it', async () => {
       const t = await open(start, projects);
-      expect(t.find('#run-worker').textContent).toContain('Codex · Bypass');
+      expect(t.find('#ticket-start').title).toContain('Starts Codex · Bypass');
       await t.key('#description', { ctrlKey: true, shiftKey: true });
       expect(t.created[0].start?.project).toBe('payments');
       const nobody = await open({ ...start, worker: undefined }, projects);
@@ -617,11 +624,11 @@ describe('New ticket', () => {
 
     it('creates without a work project, and proposes the one of earlier work', async () => {
       const undecided = await open(start, [projects[1]]);
-      expect(undecided.find<HTMLSelectElement>('#run-project').value).toBe('?');
+      expect(place(undecided)).toBe('Choose project');
       await undecided.press('#ticket-create');
       expect(undecided.created).toHaveLength(1);
       const t = await open(start, [projects[1]], 'site');
-      expect(t.find<HTMLSelectElement>('#run-project').value).toBe('site');
+      expect(place(t)).toBe('SITE');
     });
 
     it('keeps the setup of the message', async () => {
@@ -636,7 +643,7 @@ describe('New ticket', () => {
         { id: 'web', name: 'web', repo, base: 'release', direct: false, included: true },
       ];
       const t = await open({ ...start, setup: { project: 'site', picked: true, rows } }, projects);
-      expect(t.find<HTMLSelectElement>('#run-project').value).toBe('site');
+      expect(place(t)).toBe('SITE');
       expect(await sources(t)).toEqual(['web · release · Worktree']);
     });
 
