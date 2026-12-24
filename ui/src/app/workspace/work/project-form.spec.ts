@@ -108,9 +108,38 @@ describe('Project form', () => {
     dismiss.mockClear();
   });
 
+  it('deletes a project once the person has confirmed it', async () => {
+    const remove = vi.fn(async (_input: object): Promise<Reply> => ({ error: 'STALE' }));
+    window.workspace!['project.delete'] = remove;
+    const deleted = vi.fn();
+    await show({ project, projects: [project] });
+    fixture.componentInstance.deleted.subscribe(deleted);
+    const click = async (selector: string, check: () => void) => {
+      get(selector).click();
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        check();
+      });
+    };
+    await click('#project-delete', () => expect(document.activeElement).toBe(get('#project-keep')));
+    expect(host.textContent).toContain('Delete Payments? Its tasks and chats stay here');
+    await click('#project-keep', () => expect(document.activeElement).toBe(get('#project-delete')));
+    expect(name().value).toBe('Payments');
+    await click('#project-delete', () => expect(get('#project-gone')).not.toBeNull());
+    await click('#project-gone', () =>
+      expect(host.textContent).toContain('has just changed. Try again.'),
+    );
+    expect(deleted).not.toHaveBeenCalled();
+    remove.mockResolvedValueOnce({ value: true });
+    await click('#project-gone', () => expect(deleted).toHaveBeenCalledExactlyOnceWith(project));
+    expect(remove).toHaveBeenLastCalledWith({ id: 'pay', revision: 3 });
+    expect(get<HTMLDialogElement>('dialog').open).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+  });
   it('creates a project from its folders and suggests their GitHub issues', async () => {
     await show({ projects: [project] });
     expect(get<HTMLDialogElement>('dialog').getAttribute('aria-label')).toBe('New project');
+    expect(get('#project-delete')).toBeNull();
     expect(confirm().disabled).toBe(true);
     await press(get('#repo-suggestions button[title="payments"]'));
     // Another project has the name of this folder.
