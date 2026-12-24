@@ -14229,6 +14229,15 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
 .gw-shell.gw-studio .studio-question .gw-card__title .gw-icon {
   color: var(--gw-color-brand-fg);
 }
+.gw-shell.gw-studio .studio-question .studio-question-list {
+  display: grid;
+  gap: var(--gw-space-6);
+}
+.gw-shell.gw-studio .studio-question .studio-question-list > * {
+  display: grid;
+  gap: var(--gw-space-3);
+  min-width: 0;
+}
 .gw-shell.gw-studio .studio-question .studio-options-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -14249,6 +14258,9 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
 }
 .gw-shell.gw-studio .studio-question .gw-card--interactive:is(:hover, :focus-within) .gw-icon {
   color: var(--gw-color-brand-fg);
+}
+.gw-shell.gw-studio .studio-question .gw-card--interactive > [aria-hidden] {
+  flex: none;
 }
 .gw-shell.gw-studio .studio-question .gw-card__link, .gw-shell.gw-studio .studio-question .studio-question-actions {
   display: flex;
