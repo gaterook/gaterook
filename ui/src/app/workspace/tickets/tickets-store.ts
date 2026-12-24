@@ -368,6 +368,12 @@ export class TicketsStore {
     // The window of the next ticket still shows the choice when it was not saved.
     request('preferences.save', { id: 'newTicket', value: place }).catch(() => undefined);
   }
+  /** Until the person has chosen a place, a new ticket starts next to this one. */
+  suggest(ticket: string) {
+    const account = this.binding(ticket)?.id;
+    const scope = this.known(ticket)?.scope;
+    if (account && scope && !this.place().account) this.place.set({ account, scope });
+  }
   private recalled?: Promise<void>;
   private async recall() {
     try {

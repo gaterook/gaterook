@@ -2335,6 +2335,8 @@ export class Workspace {
     const list = purpose === 'list';
     const { agent, mode = 'manual' } = list ? this.settingsOf(this.state?.runs.at(-1)) : this.draft;
     const worker = this.available.find((a) => a.id === agent) ?? this.app ?? this.available.at(0);
+    const recent = this.state?.runs.filter((r) => this.known(r.ticket)).at(-1);
+    if (recent) this.tickets.suggest(recent.ticket);
     this.creating = {
       purpose,
       text,

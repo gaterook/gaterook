@@ -284,6 +284,13 @@ func (s *acpSession) askForm(ctx context.Context, actor string, raw []byte) (fie
 	return fields{"action": "accept", "content": content}, nil
 }
 
+// askGuide sends an agent to its question tool. A question in the text of an answer has no
+// card, and the run looks finished.
+func askGuide(tool string) string {
+	return " When you need an answer from the developer, ask with " + tool + " and offer options where you can. " +
+		"The developer answers there, and you go on. A question in the text of your answer ends your turn instead."
+}
+
 // claudeAsk is the tool with which Claude Code asks the developer. It waits for a
 // permission, and the answers come back with that.
 const claudeAsk = "AskUserQuestion"
