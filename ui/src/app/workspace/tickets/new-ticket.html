@@ -1,31 +1,25 @@
-@let shown = head();
-@let current = step();
+@let from = origin();
+@let busy = !!saving();
 <dialog
-  (cancel)="saving() ? $event.preventDefault() : undefined"
+  (cancel)="busy ? $event.preventDefault() : undefined"
+  (keydown)="shortcut($event)"
   gwDialog
   gwDialogStatic
-  [gwDialogGuard]="saving()"
-  class="gw-dialog"
-  [class.gw-dialog--md]="current && current !== 'form'"
-  [class.gw-dialog--lg]="!current || current === 'form'"
+  [gwDialogGuard]="busy"
+  class="gw-dialog gw-dialog--lg"
   aria-labelledby="new-ticket-title"
   (closed)="$event === 'created' || dismiss.emit()"
 >
   <header class="gw-dialog__header">
-    @if (shown.icon) {
-      <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
-        ><svg [lucideIcon]="shown.icon" class="gw-icon"></svg
-      ></span>
-    } @else if (app(); as app) {
-      <gw-agent-mark [agent]="app.id" />
-    }
-    <h2 class="gw-dialog__title" id="new-ticket-title">{{ shown.title }}</h2>
-    <p class="gw-dialog__description">{{ shown.text }}</p>
+    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
+      ><svg lucideIcon="ticket-plus" class="gw-icon"></svg
+    ></span>
+    <h2 class="gw-dialog__title" id="new-ticket-title">New ticket</h2>
     <button
       type="button"
       class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close"
       aria-label="Close"
-      [disabled]="saving()"
+      [disabled]="busy"
       (click)="dialog().close()"
     >
       <svg lucideIcon="x" class="gw-icon"></svg>
@@ -33,193 +27,92 @@
   </header>
   <div class="gw-dialog__body">
     <div class="studio-form">
-      @switch (current) {
-        @case ('compose') {
-          <ng-container *ngTemplateOutlet="destinations" />
-          <div class="gw-field">
-            <label class="gw-field__label" for="ticket-request">What needs to change?</label>
-            <textarea
-              class="gw-textarea"
-              id="ticket-request"
-              rows="4"
-              [maxLength]="requestLimit"
-              placeholder="Describe the problem and the outcome you want…"
-              autofocus
-              required
-              [(ngModel)]="request"
-              (keydown.enter)="key($event, compose)"
-            ></textarea>
-          </div>
-          <ng-container *ngTemplateOutlet="attachments" />
-          <div class="gw-field studio-draft-agent">
-            <span class="gw-field__label" id="draft-agent-label">Drafting agent</span>
-            <div class="gw-menu-host">
-              <button
-                type="button"
-                class="gw-btn"
-                aria-haspopup="listbox"
-                aria-labelledby="draft-agent-label draft-agent-value"
-                [gwMenuTrigger]="agents"
-              >
-                <gw-agent-mark [agent]="app()!.id" />
-                <span class="gw-truncate" id="draft-agent-value">{{ app()!.label }}</span
-                ><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
-              </button>
+      @if (binding()) {
+        <div class="studio-ticket">
+          <div class="studio-ticket-copy">
+            <ng-container *ngTemplateOutlet="destinations" />
+            <div class="gw-field">
+              <label class="gw-field__label" for="summary">Title</label>
+              <input
+                class="gw-input"
+                id="summary"
+                [(ngModel)]="summary"
+                [maxLength]="longest()"
+                required
+                autofocus
+                autocomplete="off"
+                placeholder="Give the task a concise title"
+                [disabled]="busy"
+                (keydown.enter)="key($event, create.bind(this, 'create'))"
+                (paste)="paste($event)"
+              />
+            </div>
+            <div class="gw-field">
+              <label class="gw-field__label" for="description">Description</label>
               <div
-                class="gw-menu gw-menu--wide"
-                id="draft-agent"
-                role="listbox"
-                aria-labelledby="draft-agent-label"
-                gwMenu
-                #agents="gwMenu"
-                hidden
-                (picked)="pickApp($event.value)"
-              >
-                @for (a of origin().apps; track a.id) {
-                  <button
-                    type="button"
-                    class="gw-menu__item"
-                    tabindex="-1"
-                    role="option"
-                    [attr.data-value]="a.id"
-                    [attr.aria-selected]="a.id === app()!.id"
-                  >
-                    <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg
-                    ><gw-agent-mark [agent]="a.id" /><span
-                      class="gw-menu__label"
-                      [title]="a.label"
-                      >{{ a.label }}</span
-                    >
-                  </button>
-                }
-              </div>
-            </div>
-          </div>
-        }
-        @case ('prepare') {
-          <ng-container *ngTemplateOutlet="words" />
-          @if (draft.failed(); as failed) {
-            <p class="gw-field__error" role="alert">
-              @if (failed === 'disconnected') {
-                {{ app()!.label }} is no longer connected. Connect it again in Settings, or write
-                the ticket yourself.
-              } @else {
-                {{ app()!.label }} did not draft this ticket. Try again, or write the ticket
-                yourself.
-              }
-            </p>
-          } @else {
-            <p id="ticket-drafting" class="gw-status gw-status--checking" role="status">
-              <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
-              {{
-                proposal()
-                  ? 'Updating the draft with your answer…'
-                  : 'Drafting a title, description and acceptance criteria…'
-              }}
-            </p>
-          }
-        }
-        @case ('ask') {
-          <ng-container *ngTemplateOutlet="words" />
-          <div class="gw-field">
-            <label class="gw-field__label" for="ticket-answer">{{ proposal()?.question }}</label>
-            <textarea
-              class="gw-textarea"
-              id="ticket-answer"
-              rows="3"
-              maxlength="4000"
-              placeholder="Write an answer or choose a suggestion…"
-              required
-              autofocus
-              [(ngModel)]="answer"
-              (keydown.shift.enter)="key($event, reply)"
-            ></textarea>
-          </div>
-          @if (proposal()?.options?.length) {
-            <div class="gw-stack gw-stack--sm" id="ticket-suggestions">
-              @for (option of proposal()?.options; track $index) {
-                <button type="button" class="gw-btn gw-btn--sm" (click)="suggest(option)">
-                  <svg lucideIcon="corner-down-right" class="gw-icon gw-icon--sm"></svg>{{ option }}
-                </button>
-              }
-            </div>
-          }
-        }
-        @default {
-          @if (binding()) {
-            <div class="studio-ticket">
-              <div class="studio-ticket-copy">
-                <ng-container *ngTemplateOutlet="destinations" />
-                <div class="gw-field">
-                  <label class="gw-field__label" for="summary">Title</label>
-                  <input
-                    class="gw-input"
-                    id="summary"
-                    [(ngModel)]="summary"
-                    [maxLength]="selected() === 'jira' ? 255 : 256"
-                    required
-                    autofocus
-                    autocomplete="off"
-                    placeholder="Give the task a concise title"
-                    [disabled]="saving()"
-                  />
-                </div>
-                <div class="gw-field">
-                  <label class="gw-field__label" for="description">Description</label>
-                  <div
-                    gwTicketText
-                    [source]="selected()"
-                    [simulated]="simulated()"
-                    [disabled]="saving()"
-                    [(text)]="body"
-                  ></div>
-                </div>
-                @if (origin().files.length) {
-                  <ng-container *ngTemplateOutlet="attachments" />
-                  <p class="gw-field__hint">These files stay in the workspace.</p>
-                }
-              </div>
-              <section
-                gwTicketFields
-                creating
+                gwTicketText
                 [source]="selected()"
-                [metadata]="metadata()"
-                [values]="fields()"
-                [disabled]="saving()"
-                (changed)="pick($event)"
-              >
-                @if (loading()) {
-                  <p role="status">Checking available fields…</p>
-                } @else if (!metadata()) {
-                  <button type="button" class="gw-btn" (click)="destination(scope())">Retry</button>
-                }
-              </section>
-            </div>
-            @if (origin().purpose === 'start') {
-              <div
-                gwTicketStart
-                [issue]="subject()"
-                [projects]="projects()"
-                [folders]="folders()"
-                [setup]="origin().setup"
-                [disabled]="saving()"
+                [simulated]="simulated()"
+                [disabled]="busy"
+                [(text)]="body"
               ></div>
-            } @else if (origin().purpose === 'link') {
-              <p class="gw-field__hint">
-                Only the reviewed ticket is linked. The conversation stays in the workspace.
-              </p>
+            </div>
+            @if (app(); as writing) {
+              <ng-container *ngTemplateOutlet="drafting; context: { $implicit: writing }" />
             }
-          } @else if (!store.ready()) {
-            <p role="status">Loading destinations…</p>
-          } @else {
-            <p>Connect a Jira project or GitHub repository to create a ticket.</p>
-            <button type="button" class="gw-btn" (click)="dialog().close(); settings.emit()">
-              Ticket systems
-            </button>
-          }
+            @if (from.files.length) {
+              <ul class="gw-tag-list" aria-label="Local attachments">
+                @for (name of from.files; track $index) {
+                  <li class="gw-tag">
+                    <svg lucideIcon="paperclip" class="gw-icon gw-icon--sm"></svg
+                    ><span class="gw-tag__label" [title]="name">{{ name }}</span>
+                  </li>
+                }
+              </ul>
+              <p class="gw-field__hint">These files stay in the workspace.</p>
+            }
+          </div>
+          <section
+            gwTicketFields
+            creating
+            [source]="selected()"
+            [metadata]="metadata()"
+            [values]="fields()"
+            [disabled]="busy"
+            (changed)="choose($event)"
+          >
+            @if (loading()) {
+              <p role="status">Checking available fields…</p>
+            } @else if (!metadata()) {
+              <button type="button" class="gw-btn" (click)="destination(scope())">Retry</button>
+            }
+          </section>
+        </div>
+        @if (from.purpose === 'link') {
+          <p class="gw-field__hint">
+            Only the ticket is linked. The conversation stays in the workspace.
+          </p>
+        } @else {
+          <div
+            gwTicketStart
+            [issue]="subject()"
+            [projects]="projects()"
+            [folders]="folders()"
+            [setup]="from.setup"
+            [usual]="usual()"
+            [worker]="from.worker"
+            [disabled]="busy"
+          ></div>
         }
+      } @else if (!store.ready()) {
+        <p role="status">Loading destinations…</p>
+      } @else {
+        <p>Connect a Jira project or GitHub repository to create a ticket.</p>
+        <button type="button" class="gw-btn" (click)="dialog().close(); settings.emit()">
+          Ticket systems
+        </button>
       }
-      @if (error() && current !== 'prepare' && current !== 'ask') {
+      @if (error()) {
         <p role="alert" class="gw-field__error">{{ error() }}</p>
       }
       @if (notice()) {
@@ -228,90 +121,49 @@
     </div>
   </div>
   <footer class="gw-dialog__footer">
-    @switch (current) {
-      @case ('compose') {
-        <div class="studio-ticket-extra">
-          <button
-            type="button"
-            id="ticket-manual"
-            class="gw-btn gw-btn--sm gw-btn--ghost"
-            (click)="review()"
-          >
-            <svg lucideIcon="pencil" class="gw-icon gw-icon--sm"></svg>Fill in manually
-          </button>
-        </div>
-        <button type="button" class="gw-btn" (click)="dialog().close()">Cancel</button>
-        <button type="button" class="gw-btn gw-btn--primary" (click)="compose()">
-          Draft ticket
-        </button>
-      }
-      @case ('prepare') {
-        <div class="studio-ticket-extra">
-          <button
-            type="button"
-            id="ticket-manual"
-            class="gw-btn gw-btn--sm gw-btn--ghost"
-            (click)="review()"
-          >
-            Edit manually
-          </button>
-        </div>
-        <button type="button" class="gw-btn" autofocus (click)="dialog().close()">Close</button>
-        @if (draft.failed()) {
-          <button type="button" class="gw-btn gw-btn--primary" (click)="prepare()">
-            Try again
-          </button>
-        }
-      }
-      @case ('ask') {
-        <div class="studio-ticket-extra">
-          <button
-            type="button"
-            id="ticket-skip"
-            class="gw-btn gw-btn--sm gw-btn--ghost"
-            (click)="review(proposal())"
-          >
-            Skip question
-          </button>
-        </div>
-        <button type="button" class="gw-btn" (click)="dialog().close()">Cancel</button>
-        <button type="button" class="gw-btn gw-btn--primary" (click)="reply()">Send answer</button>
-      }
-      @default {
-        @if (origin().purpose === 'repeat' && !proposal()) {
-          <div class="studio-ticket-extra">
-            <label class="gw-checkbox"
-              ><input
-                type="checkbox"
-                class="gw-checkbox__input"
-                [(ngModel)]="another"
-                [disabled]="saving()"
-              />
-              <span class="gw-checkbox__control"></span
-              ><span class="gw-checkbox__label">Create another</span>
-            </label>
-          </div>
-        }
-        <button class="gw-btn" type="button" [disabled]="saving()" (click)="dialog().close()">
-          Cancel
-        </button>
-        <button
-          class="gw-btn gw-btn--primary"
-          type="button"
-          (click)="create()"
-          [gwBusy]="saving()"
-          [disabled]="
-            !saving() &&
-            (!binding() ||
-              !metadata() ||
-              uncertain() ||
-              summary.length > (selected() === 'jira' ? 255 : 256))
-          "
-        >
-          {{ origin().purpose === 'start' ? 'Create and start' : 'Create ticket' }}
-        </button>
-      }
+    @if (from.purpose === 'list') {
+      <div class="studio-ticket-extra">
+        <label class="gw-checkbox"
+          ><input
+            type="checkbox"
+            class="gw-checkbox__input"
+            [(ngModel)]="another"
+            [disabled]="busy"
+          />
+          <span class="gw-checkbox__control"></span
+          ><span class="gw-checkbox__label">Create another</span>
+        </label>
+      </div>
     }
+    <button class="gw-btn" type="button" [disabled]="busy" (click)="dialog().close()">
+      Cancel
+    </button>
+    @if (from.purpose !== 'link') {
+      <button
+        class="gw-btn"
+        type="button"
+        id="ticket-start"
+        aria-keyshortcuts="Meta+Shift+Enter Control+Shift+Enter"
+        [title]="from.worker ? 'Create and start (⇧⌘↵)' : 'Connect a coding app to start with it'"
+        [gwBusy]="saving() === 'start'"
+        [disabled]="!from.worker || saving() === 'create' || (!busy && !ready())"
+        (click)="create('start')"
+      >
+        Create and start
+      </button>
+    }
+    <button
+      class="gw-btn gw-btn--primary"
+      type="button"
+      id="ticket-create"
+      aria-keyshortcuts="Meta+Enter Control+Enter"
+      title="Create (⌘↵)"
+      [gwBusy]="saving() === 'create'"
+      [disabled]="saving() === 'start' || (!busy && !ready())"
+      (click)="create()"
+    >
+      Create
+    </button>
   </footer>
 </dialog>
 
@@ -326,7 +178,7 @@
             class="gw-select"
             [ngModel]="account"
             (ngModelChange)="switchProvider($event)"
-            [disabled]="saving()"
+            [disabled]="busy"
           >
             @for (b of store.bindings(); track b.id) {
               <option [ngValue]="b">{{ store.sourceName(b) }}</option>
@@ -344,7 +196,7 @@
           class="gw-select"
           [ngModel]="scope()"
           (ngModelChange)="destination($event)"
-          [disabled]="saving()"
+          [disabled]="busy"
         >
           @for (s of account.scopes; track s) {
             <option [value]="s">
@@ -356,26 +208,125 @@
     </div>
   }
 </ng-template>
-<ng-template #attachments>
-  @if (origin().files.length) {
-    <ul class="gw-tag-list" aria-label="Local attachments">
-      @for (name of origin().files; track $index) {
-        <li class="gw-tag">
-          <svg lucideIcon="paperclip" class="gw-icon gw-icon--sm"></svg
-          ><span class="gw-tag__label" [title]="name">{{ name }}</span>
-        </li>
+<ng-template #drafting let-writing>
+  <div class="gw-toolbar" id="ticket-ai">
+    @if (draft.busy()) {
+      <p id="ticket-drafting" class="gw-status gw-status--checking" role="status">
+        <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
+        {{ writer() }} is writing the ticket…
+      </p>
+      <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" (click)="draft.cancel()">
+        Stop
+      </button>
+    } @else {
+      <button
+        type="button"
+        id="ticket-write"
+        class="gw-btn gw-btn--sm"
+        [title]="
+          tooLong()
+            ? 'This text is too long for a draft'
+            : 'Writes a title, a description and acceptance criteria from your words'
+        "
+        [disabled]="busy || tooLong() || (!summary().trim() && !body().trim())"
+        (click)="write()"
+      >
+        <svg lucideIcon="sparkles" class="gw-icon gw-icon--sm"></svg>Write with AI
+      </button>
+      <div class="gw-menu-host">
+        <button
+          type="button"
+          class="gw-btn gw-btn--sm gw-btn--ghost"
+          aria-haspopup="listbox"
+          [attr.aria-label]="'Drafting agent: ' + writing.label"
+          [title]="writing.label"
+          [disabled]="busy"
+          [gwMenuTrigger]="agents"
+        >
+          <gw-agent-mark [agent]="writing.id" />
+          <span class="gw-truncate" id="draft-agent-value">{{ writer() }}</span
+          ><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
+        </button>
+        <div
+          class="gw-menu gw-menu--wide"
+          id="draft-agent"
+          role="listbox"
+          aria-label="Drafting agent"
+          gwMenu
+          #agents="gwMenu"
+          hidden
+          (picked)="pickApp($event.value)"
+        >
+          @for (a of origin().apps; track a.id) {
+            <button
+              type="button"
+              class="gw-menu__item"
+              tabindex="-1"
+              role="option"
+              [attr.data-value]="a.id"
+              [attr.aria-selected]="a.id === writing.id"
+            >
+              <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg
+              ><gw-agent-mark [agent]="a.id" /><span class="gw-menu__label" [title]="a.label">{{
+                a.label
+              }}</span>
+            </button>
+          }
+        </div>
+      </div>
+      @if (waits()) {
+        <span class="gw-text-small gw-fg-secondary" role="status">The draft is ready.</span>
+        <button type="button" class="gw-btn gw-btn--sm" id="ticket-use" (click)="apply()">
+          Use draft
+        </button>
+      } @else if (undoable()) {
+        <button
+          type="button"
+          class="gw-btn gw-btn--sm gw-btn--ghost"
+          id="ticket-undo"
+          (click)="undo()"
+        >
+          <svg lucideIcon="rotate-ccw" class="gw-icon gw-icon--sm"></svg>Back to my text
+        </button>
       }
-    </ul>
-  }
-</ng-template>
-<ng-template #words>
-  <section class="gw-stack gw-stack--sm">
-    <h3 class="gw-text-h3">Your request</h3>
-    <p class="studio-request" [textContent]="request().trim()"></p>
-    <ng-container *ngTemplateOutlet="attachments" />
-    @if (current === 'prepare' && proposal()) {
-      <h3 class="gw-text-h3">Your clarification</h3>
-      <p class="studio-request" [textContent]="answer().trim()"></p>
     }
-  </section>
+  </div>
+  @if (draft.failed(); as failed) {
+    <p class="gw-field__error" role="alert">
+      @if (failed === 'disconnected') {
+        {{ writing.label }} is no longer connected. Connect it again in Settings.
+      } @else {
+        {{ writing.label }} did not draft this ticket. Your text is unchanged.
+      }
+    </p>
+  }
+  @if (question(); as asked) {
+    <div class="gw-field" id="ticket-question">
+      <label class="gw-field__label" for="ticket-answer">{{ asked }}</label>
+      @if (proposal()?.options?.length) {
+        <div class="gw-stack gw-stack--sm" id="ticket-suggestions">
+          @for (option of proposal()?.options; track $index) {
+            <button
+              type="button"
+              class="gw-btn gw-btn--sm"
+              [disabled]="busy"
+              (click)="reply(option)"
+            >
+              <svg lucideIcon="corner-down-right" class="gw-icon gw-icon--sm"></svg>{{ option }}
+            </button>
+          }
+        </div>
+      }
+      <input
+        class="gw-input"
+        id="ticket-answer"
+        maxlength="4000"
+        autocomplete="off"
+        placeholder="Your own answer. Enter updates the draft."
+        [disabled]="busy"
+        [(ngModel)]="answer"
+        (keydown.enter)="key($event, reply.bind(this, undefined))"
+      />
+    </div>
+  }
 </ng-template>

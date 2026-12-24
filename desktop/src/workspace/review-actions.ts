@@ -110,33 +110,45 @@ export function selections(value: unknown): Selection[] {
   });
 }
 
-/** Asks before an agent edits original folders, or edits text or runs commands without asking. */
+/**
+ * Whether the person has let an agent work in this mode before. No run gets the mode without the native question,
+ * and the core names the runs, so the page has no say in this.
+ */
+function allowedBefore(mode: unknown, known: ReadonlyMap<string, KnownRun>) {
+  return [...known.values()].some((run) => run.mode === mode || run.mode === 'bypass');
+}
+
+/**
+ * Asks before an agent edits original folders. Whether it may edit text or run commands without asking is a question
+ * of the first time only. Later runs start in the mode that the person has chosen for them.
+ */
 export async function confirmEdits(
   confirm: Confirm,
   direct: Selection[],
   mode: unknown,
   path: (id: string) => Promise<unknown>,
+  known: ReadonlyMap<string, KnownRun>,
 ) {
-  const bypass = mode === 'bypass';
-  const automatic = mode === 'auto';
-  if (!direct.length && !automatic && !bypass) return;
+  const first = mode !== 'manual' && !allowedBefore(mode, known);
+  if (!direct.length && !first) return;
   const folders = await Promise.all(direct.map(async (c) => directFolder(await path(c.id), c.base)));
+  if (first && mode === 'bypass') {
+    const originals = folders.map((folder) => 'Original folder: ' + folder);
+    return ask(confirm, allowCommands, [...originals, ...bypassDetail, askedOnce], 'Allow commands');
+  }
   await ask(
     confirm,
-    bypass
-      ? 'Allow commands without approval for this run?'
-      : direct.length
-        ? 'Allow direct edits in the original folders?'
-        : 'Allow automatic text edits in isolated worktrees?',
-    bypass
-      ? [...folders.map((folder) => 'Original folder: ' + folder), ...bypassDetail]
-      : [
-          ...folders,
-          automatic
-            ? 'The agent can edit text without asking again during this run.'
-            : 'Each edit requires your approval.',
-        ],
-    bypass ? 'Allow commands' : 'Allow edits',
+    direct.length ? 'Allow direct edits in the original folders?' : 'Allow automatic text edits?',
+    [
+      ...folders,
+      mode === 'manual'
+        ? 'Each edit requires your approval.'
+        : mode === 'bypass'
+          ? 'The agent can edit text and run commands there without asking again.'
+          : 'The agent can edit text without asking again during this run.',
+      ...(first ? [askedOnce] : []),
+    ],
+    'Allow edits',
   );
 }
 
@@ -144,6 +156,9 @@ const repositories = ['id', 'revision', 'checkouts'];
 
 /** What an agent may do without a review: nothing, edit text, or also run commands. */
 export const modes: readonly unknown[] = ['manual', 'auto', 'bypass'];
+
+const allowCommands = 'Allow commands without approval?';
+const askedOnce = 'GateRook asks this once. Later runs in this mode start without this question.';
 
 /** What Bypass opens, for the native question. */
 export const bypassDetail = [
@@ -170,13 +185,16 @@ export async function confirmRepositories(
   const run = described(input, known, repositories);
   const checkouts = selections(input['checkouts']);
   const added = checkouts.filter((c) => c.direct && !run.checkouts?.some((own) => own.id === c.id));
-  if (added.length) await confirmEdits(confirm, added, run.mode, path);
+  if (added.length) await confirmEdits(confirm, added, run.mode, path, known);
   return { ...input, checkouts, confirmed: added.map((c) => c.id) };
 }
 
 const settings = ['id', 'revision', 'agent', 'model', 'effort', 'fast', 'ultra', 'mode'];
 
-/** Checks a change of a run's settings. Automatic edits and commands need the same consent as at the start of a run. */
+/**
+ * Checks a change of a run's settings. Automatic edits and commands need the same consent as at the start of a run.
+ * An original folder has no worktree around it, so a run with one asks each time.
+ */
 export async function confirmSettings(
   confirm: Confirm,
   input: Record<string, unknown>,
@@ -187,15 +205,17 @@ export async function confirmSettings(
   if (mode !== undefined && !modes.includes(mode)) throw new Error('INVALID_INPUT');
   if (mode === undefined || mode === 'manual') return;
   const bypass = mode === 'bypass';
+  const originals = (run.checkouts ?? []).filter((c) => c.direct);
+  const first = !allowedBefore(mode, known);
+  if (!originals.length && !first) return;
   await ask(
     confirm,
-    bypass ? 'Allow commands without approval for this run?' : 'Allow automatic text edits for this run?',
+    bypass ? allowCommands : 'Allow automatic text edits?',
     [
       run.title,
-      ...(run.checkouts ?? [])
-        .filter((c) => c.direct)
-        .map((c) => 'Original folder: ' + directFolder(c.name, c.base)),
+      ...originals.map((c) => 'Original folder: ' + directFolder(c.name, c.base)),
       ...(bypass ? bypassDetail : ['From now on the agent can edit text in this run without asking again.']),
+      ...(first ? [askedOnce] : []),
     ],
     bypass ? 'Allow commands' : 'Allow edits',
   );

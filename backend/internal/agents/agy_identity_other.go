@@ -7,10 +7,12 @@ import "os"
 // Without a state a check of files is never remembered.
 func fileState(os.FileInfo) string { return "" }
 
-func agyGeneration(dir string) (string, error) {
-	return "", identityUnavailable
-}
+type agyLogin struct{}
 
-func agyIdentity(dir, generation string, raw []byte) (string, error) {
+func (agyLogin) account() string { return "" }
+
+func readAgyLogin(string) (agyLogin, error) { return agyLogin{}, identityUnavailable }
+
+func agyIdentity(string, agyLogin, []byte) (string, error) {
 	return "", identityUnavailable
 }

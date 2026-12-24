@@ -376,20 +376,10 @@ async function launch() {
             throw new Error('INVALID_INPUT');
           const checkouts = selections(input['checkouts'] ?? []);
           const direct = checkouts.filter((c) => c.direct);
-          await confirmEdits(confirm, direct, input['mode'], path);
+          await confirmEdits(confirm, direct, input['mode'], path, known);
           data = { ...input, checkouts, directConfirmed: direct.length > 0 };
         }
         if (method === 'run.checkouts.set') data = await confirmRepositories(confirm, input, known, path);
-        if (method === 'run.stop') {
-          const choice = await dialog.showMessageBox(win, {
-            message: 'Stop this run?',
-            detail: 'Changes already made will be kept.',
-            buttons: ['Cancel', 'Stop'],
-            defaultId: 0,
-            cancelId: 0,
-          });
-          if (choice.response !== 1) throw new Error('CANCELLED');
-        }
         if (method === 'run.configure') await confirmSettings(confirm, input, known);
         if (method === 'review.execute') await confirmMerge(confirm, input, known);
         if (method === 'pull.create') {

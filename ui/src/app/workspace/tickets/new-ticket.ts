@@ -19,12 +19,12 @@ import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { request } from '../client';
 import type { Project, Selection } from '../model';
-import { AgentMark, BusyButton } from '../parts';
+import { AgentMark, BusyButton, agentName } from '../parts';
 import { REQUEST_LIMIT, TicketDraft, type Proposal } from './ticket-draft';
 import { described, noPicks, type Metadata, type Picks } from './ticket-edit';
 import { TicketFields } from './ticket-fields';
 import { ticketIcons } from './ticket-icons';
-import { TicketStart, type StartSetup } from './ticket-start';
+import { TicketStart, type StartSetup, type UsualProject } from './ticket-start';
 import { TicketText } from './ticket-text';
 import {
   Binding,
@@ -39,10 +39,10 @@ import {
 /** What the window for a new ticket starts from. */
 export interface TicketOrigin {
   /**
-   * What happens with the ticket once it exists: it opens, it can be the first of several, it goes to the
-   * message that is being written, work on it starts at once, or it is linked to the chat on screen.
+   * Where the ticket goes once it exists: into the lists alone, into the message that is being written, or to the chat
+   * on screen, which gets a link to it.
    */
-  readonly purpose: 'open' | 'repeat' | 'attach' | 'start' | 'link';
+  readonly purpose: 'list' | 'attach' | 'link';
   /** What the person already wrote about it. */
   readonly text: string;
   /** The names of the files of that message. They never go to a tracker or into a draft. */
@@ -54,6 +54,8 @@ export interface TicketOrigin {
   /** Where the project in front takes its tickets from, as `tracker:scope`. */
   readonly sources: readonly string[];
   readonly setup?: StartSetup;
+  /** Who starts to work on the ticket, and how. Without a connected app nobody can. */
+  readonly worker?: { readonly agent: string; readonly mode: string };
 }
 export interface CreatedTicket {
   readonly issue: Issue;
@@ -62,11 +64,40 @@ export interface CreatedTicket {
   /** Where the work starts. */
   readonly start?: { readonly project: string; readonly rows: readonly Selection[] };
 }
-type Step = 'compose' | 'prepare' | 'ask' | 'form';
+/** The part of the form that an AI app writes. */
+interface Words {
+  readonly title: string;
+  readonly body: string;
+}
+/** What the person can do with the form. */
+type Creation = 'create' | 'start';
+
+/** The longest title that a tracker takes, and the length that a title taken from a longer text has at most. */
+const TITLES = { jira: 255, github: 256 };
+const HEADLINE = 120;
+
+/** A title from the start of a text: its first line, as far as whole sentences or words of it fit. */
+export function headline(text: string) {
+  const line = text.trim().split('\n', 1)[0].trim();
+  if (line.length <= HEADLINE) return line;
+  const start = line.slice(0, HEADLINE - 1);
+  const sentence = Math.max(...['. ', '! ', '? ', '; '].map((end) => start.lastIndexOf(end)));
+  if (sentence > HEADLINE / 3) return start.slice(0, sentence + 1);
+  const word = start.lastIndexOf(' ');
+  return start.slice(0, word > 0 ? word : undefined) + '…';
+}
+/** A text as the form holds it. The description repeats nothing that the title says alone. */
+const wordsOf = (text: string): Words => {
+  const all = text.trim();
+  const title = headline(all);
+  return { title, body: all === title ? '' : all };
+};
+const sameWords = (a: Words, b?: Words) => a.title === b?.title && a.body === b.body;
 
 /**
- * Creates a ticket. A connected AI app can write it from a few words, with one question at most. The person reads
- * and edits the result in the same form as a ticket written by hand, and only that form creates it.
+ * Creates a ticket. The form is ready at once, and a title is enough. A connected AI app can write the ticket from the
+ * words in it meanwhile, with one question at most. It fills in the same form and never holds it up, and only the
+ * buttons of the form create something.
  */
 @Component({
   selector: 'gw-new-ticket',
@@ -93,6 +124,8 @@ export class NewTicket {
   readonly origin = input.required<TicketOrigin>();
   readonly projects = input<readonly Project[]>([]);
   readonly folders = input<Readonly<Record<string, string>>>({});
+  /** The project that the last work on a ticket of the same tracker project went to. */
+  readonly usual = input<UsualProject>(() => '');
   readonly simulated = input(false);
   readonly created = output<CreatedTicket>();
   readonly settings = output<void>();
@@ -102,65 +135,55 @@ export class NewTicket {
   readonly editor = viewChild(TicketText);
   private readonly start = viewChild(TicketStart);
 
-  readonly step = signal<Step | undefined>(undefined);
-  protected readonly requestLimit = REQUEST_LIMIT;
-  readonly request = signal('');
-  readonly answer = signal('');
+  readonly summary = signal('');
+  readonly body = signal('');
+  private readonly words = computed<Words>(() => ({ title: this.summary(), body: this.body() }));
+
   readonly draft = new TicketDraft();
-  /** The draft on screen, or the one that its question belongs to. */
-  readonly proposal = signal<Proposal | undefined>(undefined);
   private readonly picked = signal('');
   readonly app = computed(() => {
     const { apps, preferred } = this.origin();
     const find = (id: string) => apps.find((app) => app.id === id);
     return find(this.picked()) ?? find(preferred) ?? apps[0];
   });
-  protected readonly head = computed(() => {
-    const app = this.app()?.label;
-    switch (this.step()) {
-      case 'compose':
-        return {
-          icon: 'sparkles',
-          title: 'New ticket',
-          text: 'Prepare a draft with AI or fill in the ticket yourself.',
-        };
-      case 'prepare':
-      case 'ask':
-        return {
-          title:
-            this.step() === 'ask'
-              ? 'One question before review'
-              : this.draft.failed()
-                ? 'Ticket not drafted'
-                : 'Preparing ticket',
-          text: [app, this.tracker(), this.place()].join(' · '),
-        };
-    }
-    return this.proposal()
-      ? { title: 'Review ticket', text: 'Drafted by ' + app }
-      : {
-          icon: 'ticket-plus',
-          title: 'New ticket',
-          text: 'Fill in the details before creating the ticket.',
-        };
-  });
+  protected readonly writer = computed(() => agentName(this.app()?.id ?? ''));
+  /** What the app wrote last. */
+  readonly proposal = signal<Proposal | undefined>(undefined);
+  /** The person's words before the first draft took their place, and the form as the last draft has filled it in. */
+  private readonly own = signal<Words | undefined>(undefined);
+  private readonly filled = signal<Words | undefined>(undefined);
+  /** The person has gone on writing meanwhile, so the draft waits until they want it. */
+  readonly waits = signal(false);
+  /** A draft in the form can be taken back until the person changes it. */
+  protected readonly undoable = computed(
+    () => !!this.own() && !this.waits() && sameWords(this.words(), this.filled()),
+  );
+  /** What the app would like to know. The draft is complete without an answer. */
+  protected readonly question = computed(() =>
+    this.draft.busy() || this.waits() ? undefined : this.proposal()?.question,
+  );
+  readonly answer = signal('');
+  /** The words that the last draft was written from. An answer goes with them. */
+  private request = '';
 
   readonly selected = signal<Provider>('jira');
   /** The account that the ticket goes to. */
   private readonly account = signal('');
   readonly binding = computed(() => this.store.bindings().find((b) => b.id === this.account()));
   protected readonly tracker = computed(() => systemName(this.selected()));
+  protected readonly longest = computed(() => TITLES[this.selected()]);
   readonly scope = signal('');
-  protected readonly place = computed(
-    () => this.binding()?.scopeNames?.[this.scope()] ?? this.scope(),
-  );
   readonly error = signal('');
   readonly notice = signal('');
   readonly loading = signal(false);
-  readonly saving = signal(false);
+  private reading = Promise.resolve();
+  /** The button whose work is under way. */
+  readonly saving = signal<Creation | undefined>(undefined);
   readonly uncertain = signal(false);
   readonly metadata = signal<Metadata | undefined>(undefined);
   readonly fields = signal(noPicks());
+  /** The person has picked the type. A draft leaves it alone from then on. */
+  private typed = false;
   /** What the choice of a work project depends on. Typing a title does not change it. */
   protected readonly subject = signal<Pick<Issue, 'source' | 'scope' | 'key' | 'title'>>({
     source: 'jira',
@@ -169,21 +192,28 @@ export class NewTicket {
     title: '',
   });
   private revision = 0;
-  summary = '';
-  body = '';
-  /** The description as it was filled in. A person's own text stays as it is when the tracker changes. */
-  private filled = '';
   another = false;
 
+  /** The fields of the project can still be on their way, because a press waits for them. */
+  protected readonly ready = computed(
+    () =>
+      !!this.binding() &&
+      (!!this.metadata() || this.loading()) &&
+      !this.uncertain() &&
+      this.summary().length <= this.longest(),
+  );
+
   constructor() {
+    let begun = false;
     effect(() => {
       const bindings = this.store.bindings();
       untracked(() => {
-        if (this.step() && this.binding()?.scopes.includes(this.scope())) return;
+        if (begun && this.binding()?.scopes.includes(this.scope())) return;
         const { binding, scope } = this.first(bindings) ?? {};
         if (!binding) return;
         this.switchProvider(binding, scope);
-        if (!this.step()) this.begin();
+        if (!begun) this.begin();
+        begun = true;
       });
     });
     afterNextRender(() => {
@@ -196,30 +226,28 @@ export class NewTicket {
   /** Words that already exist go straight to the app of the message box, and to no other one. */
   private begin() {
     const { text, apps, preferred } = this.origin();
-    this.request.set(text.trim());
-    const chosen = apps.some((app) => app.id === preferred);
-    if (!apps.length || (this.request() && !chosen) || this.request().length > REQUEST_LIMIT)
-      this.review();
-    else if (this.request()) this.prepare();
-    else this.show('compose');
+    this.fill(wordsOf(text));
+    this.aim();
+    if (text.trim() && apps.some((app) => app.id === preferred)) this.write();
+    this.focus('#summary');
   }
-  private show(step: Step) {
-    this.step.set(step);
+  private focus(selector: string) {
     afterNextRender(
       () => {
         const { element } = this.dialog();
-        if (!element.open) return;
-        element.querySelector<HTMLElement>('[autofocus]')?.focus({ preventScroll: true });
-        const body = element.querySelector('.gw-dialog__body');
-        if (body) body.scrollTop = 0;
+        if (element.open) element.querySelector<HTMLElement>(selector)?.focus();
       },
       { injector: this.injector },
     );
   }
-  /** Points at a field that has nothing to read in it. */
-  private filledIn(id: string, value: string) {
-    if (value.trim()) return true;
-    const field = this.dialog().element.querySelector<HTMLInputElement | HTMLTextAreaElement>(id);
+  private fill({ title, body }: Words) {
+    this.summary.set(title);
+    this.body.set(body);
+  }
+  /** Points at the title when it has nothing to read in it. */
+  private titled() {
+    if (this.summary().trim()) return true;
+    const field = this.dialog().element.querySelector<HTMLInputElement>('#summary');
     if (field) {
       field.value = '';
       field.focus();
@@ -228,53 +256,88 @@ export class NewTicket {
     return false;
   }
 
-  protected pickApp(id: string) {
-    this.picked.set(id);
-  }
-  protected suggest(option: string) {
-    this.answer.set(option);
-    this.dialog().element.querySelector<HTMLElement>('#ticket-answer')?.focus();
-  }
   /** The keys that send a text. A held key and an unfinished word do not. */
   protected key(e: Event, send: () => void) {
     if (!(e instanceof KeyboardEvent) || e.isComposing) return;
     e.preventDefault();
     if (!e.repeat) send();
   }
-  readonly compose = () => {
-    if (this.filledIn('#ticket-request', this.request())) this.prepare();
-  };
-  readonly reply = () => {
-    if (this.filledIn('#ticket-answer', this.answer())) this.prepare();
-  };
-  /** Lets the app write the ticket, or write it again with the answer to its question. */
-  prepare() {
+  /** Works from every field. The description keeps Enter for its lines. */
+  protected shortcut(e: KeyboardEvent) {
+    if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || e.altKey) return;
+    const { purpose, worker } = this.origin();
+    if (e.shiftKey && (purpose === 'link' || !worker)) return;
+    this.key(e, () => void this.create(e.shiftKey ? 'start' : 'create'));
+  }
+  /** A field of one line would run the lines of a longer text together and cut it off. */
+  protected paste(e: ClipboardEvent) {
+    const text = e.clipboardData?.getData('text/plain').trim() ?? '';
+    if (!text.includes('\n') && text.length <= HEADLINE) return;
+    e.preventDefault();
+    const { title } = wordsOf(text);
+    if (!this.summary().trim()) this.summary.set(title);
+    this.body.update((before) => [before.trim(), text].filter(Boolean).join('\n\n'));
+  }
+
+  protected pickApp(id: string) {
+    this.picked.set(id);
+  }
+  /** What the person has written, without the title where the description starts with it. */
+  private get wording() {
+    const title = this.summary().trim();
+    const body = this.body().trim();
+    return body.startsWith(title.replace(/…$/, ''))
+      ? body || title
+      : [title, body].filter(Boolean).join('\n\n');
+  }
+  protected readonly tooLong = computed(
+    () => this.summary().length + this.body().length > REQUEST_LIMIT,
+  );
+  /** Lets the app write the ticket from the words in the form, or write it again with the answer to its question. */
+  write(answer = '') {
     const app = this.app();
-    if (!app) return;
-    this.show('prepare');
-    const question = this.proposal()?.question;
-    const answer = question ? this.answer().trim() : '';
-    void this.draft.write(app.id, this.request().trim(), question, answer).then((proposal) => {
+    const question = answer ? this.proposal()?.question : undefined;
+    if (!question) this.request = this.wording;
+    if (!app || !this.request || this.request.length > REQUEST_LIMIT) return;
+    const before = this.words();
+    this.waits.set(false);
+    void this.draft.write(app.id, this.request, question, answer).then((proposal) => {
       if (!proposal) return;
       this.proposal.set(proposal);
-      if (proposal.question) {
-        this.answer.set('');
-        this.show('ask');
-      } else this.review(proposal);
+      this.answer.set('');
+      if (sameWords(this.words(), before)) this.apply();
+      else this.waits.set(true);
     });
   }
-  /** The form with a draft, or with the person's own words. */
-  review(proposal?: Proposal) {
-    this.draft.cancel();
-    this.proposal.set(proposal);
-    const request = this.request().trim();
-    this.summary = proposal?.title ?? request.split('\n')[0].trim().slice(0, 255);
-    this.filled = this.body = proposal
-      ? this.proposed(proposal)
-      : [request, this.answer().trim()].filter(Boolean).join('\n\n');
-    this.pick({ type: this.kind(this.metadata()) });
+  reply(answer = this.answer().trim()) {
+    if (answer) this.write(answer);
+  }
+  /** Puts the draft into the form. */
+  apply() {
+    const proposal = this.proposal();
+    if (!proposal) return;
+    if (!sameWords(this.words(), this.filled())) this.own.set(this.words());
+    this.waits.set(false);
+    const words = { title: proposal.title, body: this.proposed(proposal) };
+    this.fill(words);
+    this.filled.set(words);
+    if (!this.typed) this.pick({ type: this.kind(this.metadata()) });
     this.aim();
-    this.show('form');
+  }
+  /** Brings back what the person wrote. */
+  protected undo() {
+    const own = this.own();
+    this.forget();
+    if (own) this.fill(own);
+    if (!this.typed) this.pick({ type: this.kind(this.metadata()) });
+    this.focus('#summary');
+  }
+  private forget() {
+    this.proposal.set(undefined);
+    this.own.set(undefined);
+    this.filled.set(undefined);
+    this.waits.set(false);
+    this.answer.set('');
   }
   /** Each tracker shows a list of criteria in its own way. */
   private proposed({ description, criteria }: Proposal) {
@@ -287,20 +350,22 @@ export class NewTicket {
   }
   private aim() {
     const scope = this.scope();
-    this.subject.set({ source: this.selected(), scope, key: scope, title: this.summary });
+    this.subject.set({ source: this.selected(), scope, key: scope, title: this.summary() });
   }
 
-  /** The project in front decides first, then the account for new tickets. */
+  /** The project in front decides first, then the place of the last new ticket. */
   private first(bindings: Binding[]) {
     const usual = this.store.usual();
-    const options = usual ? [usual, ...bindings.filter((b) => b !== usual)] : bindings;
+    const options = usual
+      ? [usual.binding, ...bindings.filter((b) => b !== usual.binding)]
+      : bindings;
     for (const binding of options) {
       const scope = binding.scopes.find((s) =>
         this.origin().sources.includes(binding.provider + ':' + s),
       );
       if (scope) return { binding, scope };
     }
-    return options.length ? { binding: options[0], scope: options[0].scopes[0] } : undefined;
+    return usual;
   }
   switchProvider(binding: Binding, scope = binding.scopes[0]) {
     this.selected.set(binding.provider);
@@ -308,27 +373,39 @@ export class NewTicket {
     this.editor()?.screenshots.set(0);
     this.editor()?.unlink();
     const proposal = this.proposal();
-    if (proposal && this.step() === 'form' && this.body === this.filled)
-      this.filled = this.body = this.proposed(proposal);
-    void this.destination(scope);
+    if (proposal && this.body() === this.filled()?.body) {
+      this.body.set(this.proposed(proposal));
+      this.filled.set(this.words());
+    }
+    this.destination(scope);
   }
-  pick(change: Partial<Picks>) {
+  private pick(change: Partial<Picks>) {
     this.fields.update((fields) => ({ ...fields, ...change }));
   }
-  async destination(scope: string) {
+  protected choose(change: Partial<Picks>) {
+    this.typed ||= change.type !== undefined;
+    this.pick(change);
+  }
+  destination(scope: string) {
     this.scope.set(scope);
+    this.typed = false;
     this.aim();
-    const rev = ++this.revision;
     this.loading.set(true);
     this.error.set('');
     this.metadata.set(undefined);
     this.fields.set(noPicks());
+    this.reading = this.read(scope, ++this.revision);
+  }
+  private async read(scope: string, rev: number) {
     try {
       const meta = await request<Metadata>('issue.fields', { id: this.binding()?.id, scope });
       if (rev !== this.revision) return;
+      const mine = meta.assignees?.some((a) => a.id === meta.me) ? [meta.me!] : [];
       this.pick({
         type: this.kind(meta),
         priority: meta.priorities?.find((t) => t.name === 'Medium')?.id ?? '',
+        // The task list starts with the person's own tasks, and the next one belongs there as well.
+        assignees: mine,
       });
       this.metadata.set(meta);
     } catch (e) {
@@ -337,43 +414,33 @@ export class NewTicket {
       if (rev === this.revision) this.loading.set(false);
     }
   }
-  async create() {
+  async create(how: Creation = 'create') {
     const editor = this.editor();
-    if (!editor || !this.metadata() || this.saving() || this.uncertain()) return;
-    if (!this.filledIn('#summary', this.summary)) {
-      this.summary = '';
-      return;
-    }
-    const start = this.start();
+    if (!editor || !this.ready() || this.saving() || !this.titled()) return;
+    const start = how === 'start' ? this.start() : undefined;
     if (!editor.validate() || (start && !start.validate())) return;
-    this.saving.set(true);
+    // The ticket gets the words that are in the form now.
+    this.draft.cancel();
+    this.saving.set(how);
     this.error.set('');
     this.notice.set('');
     try {
+      await this.reading;
+      const id = this.binding()?.id;
+      if (!id || !this.metadata()) return;
       const issue = await request<Issue>('issue.create', {
-        id: this.binding()?.id,
+        id,
         scope: this.scope(),
-        title: this.summary.trim(),
-        description: this.body,
+        title: this.summary().trim(),
+        description: this.body(),
         ...this.fields(),
         ...(editor.pictures() ? { preview: { screenshots: editor.screenshots() } } : {}),
       });
       this.store.saved(issue);
-      const another = this.another;
-      if (another) {
-        this.notice.set('Created ' + issue.key);
-        this.summary = '';
-        this.filled = this.body = '';
-        editor.screenshots.set(0);
-        // The form enables its fields again just after it was drawn.
-        afterNextRender(
-          () =>
-            queueMicrotask(() =>
-              this.dialog().element.querySelector<HTMLInputElement>('#summary')?.focus(),
-            ),
-          { injector: this.injector },
-        );
-      } else this.dialog().close('created');
+      this.store.prefer(id, this.scope());
+      const another = this.another && !start;
+      if (another) this.again(issue, editor);
+      else this.dialog().close('created');
       this.created.emit({
         issue,
         another,
@@ -383,7 +450,21 @@ export class NewTicket {
       this.error.set(failure(e));
       if (hasError(e, 'OUTCOME_UNKNOWN')) this.uncertain.set(true);
     } finally {
-      this.saving.set(false);
+      this.saving.set(undefined);
     }
+  }
+  private again(issue: Issue, editor: TicketText) {
+    this.notice.set('Created ' + issue.key);
+    this.forget();
+    this.fill({ title: '', body: '' });
+    editor.screenshots.set(0);
+    // The form enables its fields again just after it was drawn.
+    afterNextRender(
+      () =>
+        queueMicrotask(() =>
+          this.dialog().element.querySelector<HTMLInputElement>('#summary')?.focus(),
+        ),
+      { injector: this.injector },
+    );
   }
 }
