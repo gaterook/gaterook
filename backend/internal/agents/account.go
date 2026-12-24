@@ -3,6 +3,7 @@ package agents
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,7 +35,7 @@ func (p providerSpec) prepare(exe, dir string, args []string) ([]string, []strin
 	switch p.id {
 	case "cursor":
 		args = append([]string{"--disable-sigusr1", filepath.Join(filepath.Dir(exe), "index.js")}, args...)
-		env := []string{"CURSOR_INVOKED_AS=cursor-agent", "CURSOR_CONFIG_DIR=" + dir + "/.cursor",
+		env := []string{"CURSOR_INVOKED_AS=cursor-agent", "CURSOR_CONFIG_DIR=" + cmp.Or(p.settings, dir+"/.cursor"),
 			"CURSOR_DATA_DIR=" + dir + "/.cursor", "CURSOR_PROJECT_DIR=" + dir + "/.cursor/projects",
 			"CURSOR_AGENT_DISABLE_DEBUG_LOG=1", "NODE_USE_ENV_PROXY=1"}
 		if !usesCLIAccount(dir) {

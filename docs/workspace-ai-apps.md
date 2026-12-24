@@ -155,6 +155,10 @@ In a [test](workspace.md#let-the-agent-test-the-work) the agent has fewer rights
 
 In **New ticket**, describe what has to change and choose a connected app to write the ticket. The app returns a title, a description and acceptance criteria, and at most one question that you can answer or skip. Nothing is created until you review the result and confirm it.
 
+A small model of the app writes the draft with little thinking, so it takes a few seconds: Haiku in Claude Desktop, Luna in Codex, Cursor and GitHub Copilot, and Helium in Antigravity. GateRook chooses the latest release that the account offers, and another small model where that one is missing. If the app has none, the account cannot use it or its text is not a ticket, the default model of the app writes the draft instead and takes longer. Your chats keep the model and the effort that you chose for them.
+
+The app starts while you still write, because some need several seconds for that. It learns nothing about the ticket before you choose **Draft ticket**. If you do not use it, it ends when you close the window, or after 5 minutes.
+
 The app receives only the words of your request and your answer. It gets no project folders, files, tools, GRAI services or tracker access, and its desktop application does not open. GateRook reduces the reply to plain text of a limited size. One draft runs at a time. A newer request, **Cancel** or disconnecting the app stops it. Codex and Claude Code keep no conversation for a draft. Cursor, Antigravity and GitHub Copilot can keep the request in the private profile that GateRook gives them.
 
 ## Local accounts on macOS

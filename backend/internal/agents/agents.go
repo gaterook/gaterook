@@ -239,6 +239,12 @@ type Request struct {
 	// Once asks for a single answer. The runner gets no tools, folders or
 	// services, and keeps no conversation where it can be told not to.
 	Once bool
+	// Quick gives that answer with a small model and little thinking. An app that has
+	// no small model uses its default, or returns ErrNoSmallModel.
+	Quick bool
+	// Words gives the text of a single answer in place of Prompt, once the runner is
+	// ready to take it. The person can still be writing until then.
+	Words func(context.Context) (string, error)
 }
 
 // offered lists the tools that the turn may call.
@@ -596,11 +602,18 @@ func signIn(ctx context.Context, id string, selected ...string) error {
 	return runBrowserLogin(ctx, cmd)
 }
 
+func validPrompt(text string) bool {
+	return len(text) <= 1<<20 && utf8.ValidString(text) && strings.TrimSpace(text) != ""
+}
+
 func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if _, ok := providers[req.Agent]; !ok && req.Agent != "claude-desktop" && req.Agent != "codex" || req.Agent != "codex" && req.Binding == "" {
 		return unavailable
 	}
-	if len(req.Prompt) > 1<<20 || !utf8.ValidString(req.Prompt) || strings.TrimSpace(req.Prompt) == "" || emit == nil {
+	if req.Words == nil && !validPrompt(req.Prompt) || req.Words != nil && (!req.Once || req.Prompt != "") || emit == nil {
+		return invalid
+	}
+	if req.Quick && (!req.Once || req.Model != "" || req.Effort != "" || req.Fast || req.Ultra) {
 		return invalid
 	}
 	if req.Model != "" && !validModel(req.Agent, req.Model) {

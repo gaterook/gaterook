@@ -494,6 +494,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.paste(b)
 	case "issue.draft":
 		return s.draftIssue(ctx, b, agents.Run)
+	case "issue.draft.prepare":
+		return s.prepareDraft(b, agents.Run)
 	case "issue.draft.cancel":
 		if ipc.Decode(b, &struct{}{}) != nil {
 			return nil, invalid

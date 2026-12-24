@@ -22,6 +22,8 @@ type providerSpec struct {
 	later              bool
 	apps               []desktopSpec
 	hosts, args, login []string
+	// Where Cursor keeps the settings of this session, unless that is the profile.
+	settings string
 }
 
 var antigravityACP = []string{"acp", "--process-per-session", "--disable-telemetry", "--include-default-customizations=false"}

@@ -68,6 +68,7 @@ func TestOneAnswerHasNoTools(t *testing.T) {
 }
 
 func TestOneAnswerRefusesAccess(t *testing.T) {
+	words := func(context.Context) (string, error) { return "Hi", nil }
 	for name, change := range map[string]func(*Request){
 		"folder":       func(r *Request) { r.Directory = "/tmp" },
 		"folders":      func(r *Request) { r.Directories = []string{"/tmp"} },
@@ -76,6 +77,10 @@ func TestOneAnswerRefusesAccess(t *testing.T) {
 		"browser": func(r *Request) {
 			r.Browser = func(context.Context, string, []byte) (BrowserResult, error) { return BrowserResult{}, nil }
 		},
+		"a chosen model":     func(r *Request) { r.Quick, r.Model = true, "gpt-6-luna" },
+		"words and a prompt": func(r *Request) { r.Words = words },
+		"words for a chat":   func(r *Request) { r.Words, r.Prompt, r.Once = words, "", false },
+		"a quick chat":       func(r *Request) { r.Quick, r.Once = true, false },
 	} {
 		req := Request{Agent: "codex", Binding: "account", Prompt: "Hi", Once: true}
 		change(&req)
