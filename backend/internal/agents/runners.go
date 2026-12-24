@@ -18,7 +18,8 @@ import (
 type desktopSpec struct{ name, identifier string }
 type providerSpec struct {
 	id, name, runner, version, binary string
-	// A later version than this one counts as well. Its signature still has to be right.
+	// A later version than this one counts as well. Its signature still has to be right,
+	// so there is no such leeway for Cursor, whose scripts have none.
 	later              bool
 	apps               []desktopSpec
 	hosts, args, login []string
@@ -39,14 +40,13 @@ var providers = map[string]providerSpec{
 		args: []string{"--disable-auto-update", "--trust", "acp"}, login: []string{"--disable-auto-update", "login"},
 	},
 	"antigravity": {
-		// The CLI updates itself whenever the developer starts it.
 		id: "antigravity", name: "Antigravity", runner: "Antigravity CLI", version: "1.5.25", later: true, binary: "agy",
 		apps:  []desktopSpec{{"Antigravity.app", "com.google.antigravity"}, {"Antigravity IDE.app", "com.google.antigravity-ide"}},
 		hosts: []string{"daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "oauth2.googleapis.com", "accounts.google.com", "www.googleapis.com", "antigravity-pa.googleapis.com"},
 		args:  antigravityACP, login: antigravityACP,
 	},
 	"copilot": {
-		id: "copilot", name: "GitHub Copilot", runner: "GitHub Copilot CLI", version: "1.0.129", binary: "copilot",
+		id: "copilot", name: "GitHub Copilot", runner: "GitHub Copilot CLI", version: "1.0.129", later: true, binary: "copilot",
 		apps:  []desktopSpec{{"GitHub Copilot.app", "com.github.githubapp"}},
 		hosts: []string{"github.com", "api.github.com", "api.githubcopilot.com", "api.individual.githubcopilot.com", "api.business.githubcopilot.com", "api.enterprise.githubcopilot.com", "copilot-proxy.githubusercontent.com"},
 		args:  []string{"--acp", "--disable-builtin-mcps", "--disable-client-telemetry", "--no-auto-update", "--disallow-temp-dir", "--allow-tool=gaterook", "--deny-tool=shell", "--deny-tool=read", "--deny-tool=write"},
