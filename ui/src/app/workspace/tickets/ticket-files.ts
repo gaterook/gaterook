@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, model, signal } from '@angular/core';
+import { Component, computed, inject, input, linkedSignal, model } from '@angular/core';
 import { takeFiles } from '../attachments';
 import { Files } from '../files';
 import type { Attachment } from '../model';
@@ -29,7 +29,8 @@ export class TicketFiles {
   readonly files = model.required<readonly Attachment[]>();
   readonly source = input.required<Provider>();
   readonly disabled = input(false);
-  readonly error = signal('');
+  /** Why a file stays away. Another ticket system can take it. */
+  readonly error = linkedSignal({ source: () => this.source(), computation: () => '' });
   protected readonly shown = computed(() =>
     this.files().map(({ id, name, picture }) => ({
       id,

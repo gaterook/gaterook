@@ -260,7 +260,11 @@ func (r Request) offered(folders int) []fields {
 	if r.Once {
 		return []fields{}
 	}
-	return tools(folders, r.Browser != nil, r.Sites != nil, r.commands(folders), r.Trusted != nil, r.Found != nil || r.Agent == "codex")
+	list := tools(folders, r.Browser != nil, r.Sites != nil, r.commands(folders), r.Trusted != nil, r.Found != nil || r.Agent == "codex")
+	if r.asks() {
+		list = append(list, askTool())
+	}
+	return list
 }
 
 // commands tells whether the turn has a folder in which a command can run.

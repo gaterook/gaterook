@@ -243,7 +243,11 @@
         [title]="writer() + ' is writing the ticket'"
         ><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Writing…</span
       >
-      <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" (click)="draft.cancel()">
+      <button
+        type="button"
+        class="gw-btn gw-btn--sm gw-btn--ghost"
+        (click)="draft.cancel(); goOn()"
+      >
         Stop
       </button>
     } @else {
@@ -253,7 +257,7 @@
           class="gw-btn gw-btn--sm"
           id="ticket-use"
           title="The draft is ready. Your text stays until you use it."
-          (click)="apply()"
+          (click)="apply(); goOn()"
         >
           Use draft
         </button>
@@ -274,7 +278,7 @@
         class="gw-btn gw-btn--sm gw-btn--ghost"
         [title]="tooLong() ? 'This text is too long for a draft' : 'Write with ' + writing.label"
         [disabled]="!!saving() || tooLong() || (!summary().trim() && !body().trim())"
-        (click)="write()"
+        (click)="write(); goOn()"
       >
         <svg lucideIcon="sparkles" class="gw-icon gw-icon--sm"></svg>Write with AI
       </button>
@@ -343,7 +347,7 @@
               type="button"
               class="gw-btn gw-btn--sm"
               [disabled]="!!saving()"
-              (click)="reply(option)"
+              (click)="reply(option); goOn()"
             >
               <svg lucideIcon="corner-down-right" class="gw-icon gw-icon--sm"></svg>{{ option }}
             </button>

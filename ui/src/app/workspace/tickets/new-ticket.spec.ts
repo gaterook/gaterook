@@ -525,6 +525,22 @@ describe('New ticket', () => {
     expect(ops.window.binding()?.id).toBe('second');
   });
 
+  it('says why a title is too long for another tracker', async () => {
+    const t = await open({ sources: ['github:example/api'] });
+    await t.type('#summary', 'x'.repeat(256));
+    t.window.switchProvider(jira);
+    await vi.waitFor(() => expect(t.window.loading()).toBe(false));
+    await t.settle();
+    const said = vi.spyOn(HTMLInputElement.prototype, 'setCustomValidity');
+    await t.press('#ticket-create');
+    expect(said.mock.calls).toEqual([['Use at most 255 characters.'], ['']]);
+    expect(create).not.toHaveBeenCalled();
+    said.mockRestore();
+    await t.type('#summary', 'x'.repeat(255));
+    await t.press('#ticket-create');
+    expect(create).toHaveBeenCalledOnce();
+  });
+
   it('puts a ticket where the project in front has its own', async () => {
     const t = await open({ sources: ['github:example/api'] });
     expect(t.window.selected()).toBe('github');
@@ -621,6 +637,10 @@ describe('New ticket', () => {
       expect(t.find('gw-ticket-files').textContent).toContain(
         'GitHub takes files only on its own page.',
       );
+      t.window.switchProvider(jira);
+      await t.settle();
+      expect(t.find('gw-ticket-files').hidden).toBe(true);
+      t.window.switchProvider(github);
       t.window.files.set([trace]);
       await t.type('#summary', 'Export stops');
       await t.press('#ticket-create');

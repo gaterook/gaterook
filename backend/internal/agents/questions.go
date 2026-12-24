@@ -5,11 +5,14 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
 // What one card with questions holds, in characters. MaxAnswer is enough for all options.
@@ -289,6 +292,64 @@ func (s *acpSession) askForm(ctx context.Context, actor string, raw []byte) (fie
 func askGuide(tool string) string {
 	return " When you need an answer from the developer, ask with " + tool + " and offer options where you can. " +
 		"The developer answers there, and you go on. A question in the text of your answer ends your turn instead."
+}
+
+// AskTool lets an app ask the developer that has no such tool of its own. Cursor knows one,
+// but offers it to no model in a session like this.
+const AskTool = "workspace_ask"
+
+// asks tells whether the turn gets the tool of GateRook for its questions.
+func (r Request) asks() bool { return r.Ask != nil && r.Agent == "cursor" }
+
+func askTool() fields {
+	text := fields{"type": "string"}
+	question := fields{"type": "object", "additionalProperties": false, "required": []string{"question"}, "properties": fields{
+		"question": text, "options": fields{"type": "array", "items": text, "maxItems": maxOptions}, "multiple": fields{"type": "boolean"},
+	}}
+	return fields{"type": "function", "name": AskTool, "description": "Ask the developer and wait for the answers. Put all questions into one call. " +
+		"options are short answers to choose from, and multiple allows several of them. The developer can always answer in their own words.",
+		"inputSchema": fields{"type": "object", "additionalProperties": false, "required": []string{"questions"}, "properties": fields{
+			"questions": fields{"type": "array", "items": question, "minItems": 1, "maxItems": maxQuestions},
+		}}}
+}
+
+// askDeveloper carries out one call of the tool.
+func askDeveloper(ctx context.Context, req Request, args json.RawMessage) (string, error) {
+	var p struct {
+		Questions []struct {
+			Question string
+			Options  []string
+			Multiple bool
+		}
+	}
+	if !req.asks() || req.current == nil {
+		return "", unavailable
+	}
+	if ipc.Decode(args, &p) != nil {
+		return "", errors.New(unseen)
+	}
+	questions := make([]Question, len(p.Questions))
+	for i, q := range p.Questions {
+		questions[i] = Question{ID: strconv.Itoa(i + 1), Title: q.Question, Options: []string{}, Multiple: q.Multiple}
+		for _, option := range q.Options {
+			questions[i].Options = append(questions[i].Options, oneLine(option))
+		}
+	}
+	if !showable(questions) {
+		return "", errors.New(unseen)
+	}
+	answers, err := req.Ask(ctx, questions)
+	if err == nil && (ctx.Err() != nil || !req.current()) {
+		err = accountChanged
+	}
+	if err != nil {
+		return "", err
+	}
+	said := "Developer response:"
+	for _, q := range questions {
+		said += "\n" + q.Title + "\n" + answers[q.ID]
+	}
+	return said, nil
 }
 
 // claudeAsk is the tool with which Claude Code asks the developer. It waits for a

@@ -1029,17 +1029,25 @@ export class Workspace {
     }
     if (this.draft.agent === id) return;
     this.draft.agent = id;
+    this.inherited.delete(this.draftID);
     this.prefetchModels();
     if (previousApp !== id) Object.assign(this.draft, { model: '', effort: '', fast: false, ultra: false });
     this.edited();
   }
-  /** Another app or account for the run on screen. It reads the conversation, so the person confirms it first. */
+  /**
+   * Another app or account for the run on screen. It reads the conversation only with the next message, and until then
+   * the person can go back. One that is not connected yet asks before it connects.
+   */
   successor?: Agent;
   private offer(app: Agent) {
+    if (this.linked(app)) {
+      this.handOver(app.id);
+      return;
+    }
     // The focus returns to the button of the menu after the dialog.
     this.menus.close(true);
     this.successor = app;
-    this.open(this.linked(app) ? 'Switch agent?' : 'Connect and switch agent?');
+    this.open('Connect and switch agent?');
   }
   /** The conversation names the files that came with earlier messages. Their contents are not kept. */
   get attachedBefore() {
@@ -1137,6 +1145,7 @@ export class Workspace {
       return;
     }
     this.draft.mode = mode;
+    this.inherited.delete(this.draftID);
     this.edited();
   }
   get modeLabel() {
@@ -2647,12 +2656,15 @@ export class Workspace {
       this.attachments.delete(id);
       this.chosen.delete(id);
       this.setups.delete(id);
+      this.declined = '';
       // The next chat begins with the settings of this one, wherever the person is by now.
+      const { project, mode, effort, fast, ultra } = d;
+      const settings = { agent: app, mode, model, effort, fast, ultra };
+      const chat = this.drafts.get('launch');
       if (id === 'launch') {
-        const { project, mode, effort, fast, ultra } = d;
-        this.drafts.set(id, { ...blank(), project, agent: app, mode, model, effort, fast, ultra });
+        this.drafts.set(id, { ...blank(), project, ...settings });
         this.inherited.add(id);
-      }
+      } else if (!r && chat && !chat.text && this.inherited.has('launch')) Object.assign(chat, settings);
       await this.reload();
       if (id !== this.draftID) return;
       if (r) {
@@ -2790,10 +2802,17 @@ export class Workspace {
     if (this.starting) return 'Enter starts the agent with this task. Additional instructions are optional.';
     return 'Enter sends. Shift+Enter adds a new line.';
   }
+  /** The app that gets the next message has not seen the conversation yet. */
+  private get joins() {
+    const agents = this.thread?.messages.filter(({ role }) => role !== 'You' && role !== 'Status') ?? [];
+    return !!agents.length && agents.at(-1)!.role !== this.draft.agent;
+  }
   get placeholder() {
     // An answer goes to the agent that asked, any other message to the one that is next.
     if (this.run) {
       const name = agentName(this.question ? this.run.agent : this.draft.agent);
+      if (!this.question && this.joins)
+        return `Message ${name}. It reads this conversation first${this.attachedBefore ? ', without its files' : ''}…`;
       return `Message ${name}${this.continues ? ' or press Enter to continue' : ''}…`;
     }
     if (this.draft.ticket) return 'Add instructions (optional) or start with the task as written…';

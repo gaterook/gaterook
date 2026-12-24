@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -410,5 +411,61 @@ func TestSignedAntigravityAsksTheDeveloper(t *testing.T) {
 	said, heard = ask(t, d, strings.Repeat("ж", maxOption+1))
 	if len(d.asked)+len(heard) != 0 || len(said) != 1 || !strings.Contains(said[0], "Which color?") || !strings.Contains(said[0], "[3] Large") {
 		t.Fatalf("%d %d %q", len(d.asked), len(heard), said)
+	}
+}
+
+// The model of Cursor gets no question tool in a session like this, so GateRook lends it one.
+func TestCursorAsksWithTheToolOfGateRook(t *testing.T) {
+	var asked []Question
+	current := true
+	req := Request{Agent: "cursor", current: func() bool { return current }, Ask: func(_ context.Context, questions []Question) (map[string]string, error) {
+		asked = questions
+		return map[string]string{"1": "Medium", "2": "Red\nand a border"}, nil
+	}}
+	offers := func(r Request) bool {
+		return slices.ContainsFunc(r.offered(0), func(tool fields) bool { return tool["name"] == AskTool })
+	}
+	if !offers(req) {
+		t.Fatal("Cursor cannot ask")
+	}
+	for _, app := range []string{"codex", claudeID, "copilot", "antigravity"} {
+		if offers(Request{Agent: app, Ask: req.Ask}) {
+			t.Error(app, "has two tools for the same thing")
+		}
+	}
+	if offers(Request{Agent: "cursor"}) || offers(Request{Agent: "cursor", Ask: req.Ask, Once: true}) {
+		t.Error("asks where nobody answers")
+	}
+
+	call := func(args string) (string, error) {
+		result, err := invokeTool(t.Context(), req, nil, AskTool, json.RawMessage(args))
+		return result.Text, err
+	}
+	const questions = `{"questions":[{"question":"Which size?","options":["Small","Medium"]},{"question":"Which colors?","options":["Red","Blue"],"multiple":true}]}`
+	text, err := call(questions)
+	if want := "Developer response:\nWhich size?\nMedium\nWhich colors?\nRed\nand a border"; err != nil || text != want {
+		t.Fatal(text, err)
+	}
+	if want := []Question{{ID: "1", Title: "Which size?", Options: []string{"Small", "Medium"}}, {ID: "2", Title: "Which colors?", Options: []string{"Red", "Blue"}, Multiple: true}}; !reflect.DeepEqual(asked, want) {
+		t.Fatalf("%+v", asked)
+	}
+	// A question is no change, so a turn that only reads asks as well.
+	req.ReadOnly = true
+	if _, err := call(questions); err != nil {
+		t.Error(err)
+	}
+	asked = nil
+	for _, args := range []string{`{}`, `{"questions":[]}`, `{"questions":[{"question":" "}]}`, `{"questions":[{"question":"A?","secret":true}]}`, `[]`} {
+		if text, err := call(args); err == nil || text != unseen || asked != nil {
+			t.Error(args, text, err)
+		}
+	}
+	current = false
+	if _, err := call(questions); !errors.Is(err, accountChanged) {
+		t.Error("an answer went to a turn that is over", err)
+	}
+	req.Agent = "codex"
+	if _, err := call(questions); err == nil {
+		t.Error("another app used it")
 	}
 }
