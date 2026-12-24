@@ -788,6 +788,31 @@ describe('A started chat', () => {
       window.workspace!['run.send'] = send;
     });
 
+    it('sends a message that still waits once the agent has stopped', async () => {
+      const queued = [{ id: 'q1', text: 'And the tests' }];
+      snapshot.runs = [started({ status: 'Running', queued })];
+      const { root, host, settled } = await open();
+      const buttons = () =>
+        Array.from(host.querySelectorAll('.gw-toolbar__end button'), (b) => b.textContent.trim());
+      await settled(() => expect(buttons()).toContain('Remove'));
+      expect(buttons()).not.toContain('Send');
+      snapshot = { ...snapshot, runs: [{ ...snapshot.runs[0], status: 'Stopped', revision: 9 }] };
+      await root.poll();
+      await settled(() => expect(buttons()).toContain('Send'));
+      const button = Array.from(host.querySelectorAll('button')).find(
+        (b) => b.textContent.trim() === 'Send',
+      );
+      button!.click();
+      await settled(() => expect(root.run?.status).toBe('Running'));
+      expect(send).toHaveBeenCalledExactlyOnceWith({
+        id: 'r1',
+        revision: 9,
+        action: 'send',
+        queuedID: 'q1',
+        text: '',
+      });
+    });
+
     it('tells the agent that took over to continue', async () => {
       const { root, settled, get, click, pick } = await open();
       pick('Claude Desktop');

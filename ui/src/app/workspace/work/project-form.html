@@ -3,15 +3,17 @@
   gwDialog
   gwDialogStatic
   gwDialogInShell
-  [attr.aria-label]="project() ? 'Edit project' : 'New project'"
+  [attr.aria-label]="heading()"
   (closed)="finish()"
 >
   <header class="gw-dialog__header">
     <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
       ><svg class="gw-icon" [lucideIcon]="project() ? 'folders' : 'folder-plus'"></svg
     ></span>
-    <h2 class="gw-dialog__title">{{ project() ? 'Edit project' : 'New project' }}</h2>
-    <p class="gw-dialog__description">New runs use all project folders by default.</p>
+    <h2 class="gw-dialog__title">{{ heading() }}</h2>
+    @if (!leaving()) {
+      <p class="gw-dialog__description">New runs use all project folders by default.</p>
+    }
     <button
       type="button"
       class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close"
@@ -21,163 +23,202 @@
       <svg class="gw-icon" lucideIcon="x"></svg>
     </button>
   </header>
-  <div class="gw-dialog__body">
-    <div class="studio-form">
-      <div class="gw-field" id="project-title">
-        <label for="project-name" class="gw-field__label">Project name</label
-        ><input
-          #title
-          id="project-name"
-          class="gw-input"
-          autocomplete="off"
-          required
-          aria-describedby="project-error"
-          [attr.maxlength]="longest"
-          [attr.placeholder]="project() ? null : 'Defaults to the folder name'"
-          [attr.autofocus]="project() ? null : ''"
-          [attr.aria-invalid]="nameError() ? true : null"
-          [value]="name()"
-          (input)="rename(title.value)"
-        />
-        <p class="gw-field__error" role="alert" id="project-error" [hidden]="!nameError()">
-          {{ nameError() }}
+  @if (leaving()) {
+    <div class="gw-dialog__body">
+      <div class="studio-form">
+        <p>
+          The tasks and chats of {{ project()?.name }} stay here, and so do its folders with their
+          files.
         </p>
-      </div>
-      <div
-        class="gw-stack gw-stack--sm"
-        id="repo-sources"
-        (dragover)="drag($event)"
-        (drop)="drop($event)"
-      >
-        <div class="gw-stack gw-stack--sm">
-          <div class="gw-toolbar">
-            <div class="studio-meta">
-              <span class="gw-text-h3" id="repo-heading">Source folders</span
-              ><span class="gw-counter" role="status" id="repo-count">{{ rows().length }}</span>
-            </div>
-          </div>
-          <ul
-            id="repo-list"
-            aria-labelledby="repo-heading"
-            class="gw-stack gw-stack--sm"
-            [hidden]="!rows().length"
-          >
-            @for (folder of rows(); track folder.id) {
-              <li class="gw-toolbar studio-repo-row">
-                <div class="gw-toolbar__start">
-                  <svg class="gw-icon gw-icon--sm" [lucideIcon]="folderIcon(!folder.plain)"></svg
-                  ><span class="gw-text-small gw-wrap-anywhere">{{ folder.name }}</span>
-                </div>
-                <div class="gw-toolbar__end">
-                  @if ($first) {
-                    <span class="gw-tag gw-tag--brand">Primary</span>
-                  } @else {
-                    <button
-                      type="button"
-                      class="gw-btn gw-btn--ghost gw-btn--sm"
-                      [attr.aria-label]="'Make ' + folder.name + ' primary'"
-                      (click)="first(folder.id)"
-                    >
-                      Make primary
-                    </button>
-                  }
-                  <button
-                    type="button"
-                    class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon"
-                    [attr.aria-label]="'Remove ' + folder.name"
-                    (click)="remove(folder.id)"
-                  >
-                    <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg>
-                  </button>
-                </div>
-              </li>
-            }
-          </ul>
-        </div>
-        <button
-          type="button"
-          class="gw-card gw-card--dashed"
-          id="repo-choose"
-          aria-label="Choose folder"
-          aria-describedby="repo-drop-hint repo-note repo-error"
-          [attr.autofocus]="project() ? '' : null"
-          [gwBusy]="adding()"
-          [attr.aria-disabled]="adding() ? true : null"
-          [attr.aria-invalid]="folderError() ? true : null"
-          (click)="choose()"
-        >
-          <span class="studio-meta gw-text-h3"
-            ><svg class="gw-icon gw-icon--sm" lucideIcon="folder-open"></svg> Choose folder</span
-          ><span class="gw-text-small gw-fg-muted" id="repo-drop-hint">or drop folders here</span>
-        </button>
-        <p class="gw-field__error" id="repo-error" role="alert" [hidden]="!folderError()">
-          {{ folderError() }}
-        </p>
-        @if (known().length) {
-          <div class="gw-toolbar" id="repo-known">
-            <span class="gw-text-small gw-fg-muted">Quick add</span>
-            <div
-              class="gw-toolbar"
-              id="repo-suggestions"
-              role="group"
-              aria-label="Available folders"
-            >
-              @for (folder of known(); track folder.id) {
-                <button
-                  type="button"
-                  class="gw-btn gw-btn--sm"
-                  [title]="folder.name"
-                  (click)="add(folder)"
-                >
-                  <svg class="gw-icon gw-icon--sm" lucideIcon="plus"></svg
-                  ><span class="gw-truncate">{{ folder.name }}</span>
-                </button>
-              }
-            </div>
-          </div>
+        @if (error()) {
+          <p role="alert" class="gw-field__error">{{ error() }}</p>
         }
       </div>
-      <p class="studio-meta gw-text-caption gw-fg-muted" id="repo-note">
-        <svg class="gw-icon gw-icon--sm" lucideIcon="monitor"></svg>
-        {{
-          simulated()
-            ? 'Only the folder name is used. No files are uploaded.'
-            : 'Any folder works. Git adds branches and a review. No files are uploaded.'
-        }}
-      </p>
-      <!-- Only projects from before have such a text. It still goes out with every message, so it stays in sight. -->
-      @if (project()?.memory) {
-        <div class="gw-field">
-          <label for="project-memory" class="gw-field__label">Project instructions</label
-          ><textarea
-            #text
-            id="project-memory"
-            class="gw-textarea"
-            rows="3"
-            maxlength="4000"
-            aria-describedby="project-memory-hint"
-            [value]="memory()"
-            (input)="memory.set(text.value)"
-          ></textarea>
-          <p class="gw-field__hint" id="project-memory-hint">
-            Included with each message to the selected agent. Clear the text to stop that.
+    </div>
+    <footer class="gw-dialog__footer">
+      <button type="button" class="gw-btn" id="project-keep" (click)="ask(false)">Cancel</button
+      ><button
+        type="button"
+        class="gw-btn gw-btn--danger"
+        id="project-gone"
+        [gwBusy]="saving()"
+        (click)="delete()"
+      >
+        Delete project
+      </button>
+    </footer>
+  } @else {
+    <div class="gw-dialog__body">
+      <div class="studio-form">
+        <div class="gw-field" id="project-title">
+          <label for="project-name" class="gw-field__label">Project name</label
+          ><input
+            #title
+            id="project-name"
+            class="gw-input"
+            autocomplete="off"
+            required
+            aria-describedby="project-error"
+            [attr.maxlength]="longest"
+            [attr.placeholder]="project() ? null : 'Defaults to the folder name'"
+            [attr.autofocus]="project() ? null : ''"
+            [attr.aria-invalid]="nameError() ? true : null"
+            [value]="name()"
+            (input)="rename(title.value)"
+          />
+          <p class="gw-field__error" role="alert" id="project-error" [hidden]="!nameError()">
+            {{ nameError() }}
           </p>
         </div>
-      }
-      @if (error()) {
-        <p class="gw-field__error" role="alert">{{ error() }}</p>
-      }
+        <div
+          class="gw-stack gw-stack--sm"
+          id="repo-sources"
+          (dragover)="drag($event)"
+          (drop)="drop($event)"
+        >
+          <div class="gw-stack gw-stack--sm">
+            <div class="gw-toolbar">
+              <div class="studio-meta">
+                <span class="gw-text-h3" id="repo-heading">Source folders</span
+                ><span class="gw-counter" role="status" id="repo-count">{{ rows().length }}</span>
+              </div>
+            </div>
+            <ul
+              id="repo-list"
+              aria-labelledby="repo-heading"
+              class="gw-stack gw-stack--sm"
+              [hidden]="!rows().length"
+            >
+              @for (folder of rows(); track folder.id) {
+                <li class="gw-toolbar studio-repo-row">
+                  <div class="gw-toolbar__start">
+                    <svg class="gw-icon gw-icon--sm" [lucideIcon]="folderIcon(!folder.plain)"></svg
+                    ><span class="gw-text-small gw-wrap-anywhere">{{ folder.name }}</span>
+                  </div>
+                  <div class="gw-toolbar__end">
+                    @if ($first) {
+                      <span class="gw-tag gw-tag--brand">Primary</span>
+                    } @else {
+                      <button
+                        type="button"
+                        class="gw-btn gw-btn--ghost gw-btn--sm"
+                        [attr.aria-label]="'Make ' + folder.name + ' primary'"
+                        (click)="first(folder.id)"
+                      >
+                        Make primary
+                      </button>
+                    }
+                    <button
+                      type="button"
+                      class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon"
+                      [attr.aria-label]="'Remove ' + folder.name"
+                      (click)="remove(folder.id)"
+                    >
+                      <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg>
+                    </button>
+                  </div>
+                </li>
+              }
+            </ul>
+          </div>
+          <button
+            type="button"
+            class="gw-card gw-card--dashed"
+            id="repo-choose"
+            aria-label="Choose folder"
+            aria-describedby="repo-drop-hint repo-note repo-error"
+            [attr.autofocus]="project() ? '' : null"
+            [gwBusy]="adding()"
+            [attr.aria-disabled]="adding() ? true : null"
+            [attr.aria-invalid]="folderError() ? true : null"
+            (click)="choose()"
+          >
+            <span class="studio-meta gw-text-h3"
+              ><svg class="gw-icon gw-icon--sm" lucideIcon="folder-open"></svg> Choose folder</span
+            ><span class="gw-text-small gw-fg-muted" id="repo-drop-hint">or drop folders here</span>
+          </button>
+          <p class="gw-field__error" id="repo-error" role="alert" [hidden]="!folderError()">
+            {{ folderError() }}
+          </p>
+          @if (known().length) {
+            <div class="gw-toolbar" id="repo-known">
+              <span class="gw-text-small gw-fg-muted">Quick add</span>
+              <div
+                class="gw-toolbar"
+                id="repo-suggestions"
+                role="group"
+                aria-label="Available folders"
+              >
+                @for (folder of known(); track folder.id) {
+                  <button
+                    type="button"
+                    class="gw-btn gw-btn--sm"
+                    [title]="folder.name"
+                    (click)="add(folder)"
+                  >
+                    <svg class="gw-icon gw-icon--sm" lucideIcon="plus"></svg
+                    ><span class="gw-truncate">{{ folder.name }}</span>
+                  </button>
+                }
+              </div>
+            </div>
+          }
+        </div>
+        <p class="studio-meta gw-text-caption gw-fg-muted" id="repo-note">
+          <svg class="gw-icon gw-icon--sm" lucideIcon="monitor"></svg>
+          {{
+            simulated()
+              ? 'Only the folder name is used. No files are uploaded.'
+              : 'Any folder works. Git adds branches and a review. No files are uploaded.'
+          }}
+        </p>
+        <!-- Only projects from before have such a text. It still goes out with every message, so it stays in sight. -->
+        @if (project()?.memory) {
+          <div class="gw-field">
+            <label for="project-memory" class="gw-field__label">Project instructions</label
+            ><textarea
+              #text
+              id="project-memory"
+              class="gw-textarea"
+              rows="3"
+              maxlength="4000"
+              aria-describedby="project-memory-hint"
+              [value]="memory()"
+              (input)="memory.set(text.value)"
+            ></textarea>
+            <p class="gw-field__hint" id="project-memory-hint">
+              Included with each message to the selected agent. Clear the text to stop that.
+            </p>
+          </div>
+        }
+        @if (error()) {
+          <p class="gw-field__error" role="alert">{{ error() }}</p>
+        }
+      </div>
     </div>
-  </div>
-  <footer class="gw-dialog__footer">
-    <button type="button" class="gw-btn" (click)="close()">Cancel</button
-    ><button
-      type="button"
-      class="gw-btn gw-btn--primary"
-      [disabled]="saving() || !rows().length"
-      (click)="save()"
-    >
-      {{ project() ? 'Save changes' : 'Create project' }}
-    </button>
-  </footer>
+    <footer class="gw-dialog__footer">
+      @if (project()) {
+        <div class="studio-ticket-extra">
+          <button
+            type="button"
+            class="gw-btn gw-btn--danger-ghost"
+            id="project-delete"
+            [disabled]="saving()"
+            (click)="ask(true)"
+          >
+            Delete project
+          </button>
+        </div>
+      }
+      <button type="button" class="gw-btn" (click)="close()">Cancel</button
+      ><button
+        type="button"
+        class="gw-btn gw-btn--primary"
+        [disabled]="saving() || !rows().length"
+        (click)="save()"
+      >
+        {{ project() ? 'Save changes' : 'Create project' }}
+      </button>
+    </footer>
+  }
 </dialog>

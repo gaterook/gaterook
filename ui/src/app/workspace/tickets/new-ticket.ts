@@ -354,6 +354,10 @@ export class NewTicket {
   reply(answer = this.answer().trim()) {
     if (answer) this.write(answer);
   }
+  protected readonly answered = () => {
+    this.reply();
+    this.goOn();
+  };
   /** Puts the draft into the form. */
   apply() {
     const proposal = this.proposal();

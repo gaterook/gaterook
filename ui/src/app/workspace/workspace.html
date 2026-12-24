@@ -301,6 +301,7 @@
           [branchless]="state?.plain ?? {}"
           [simulated]="!!state?.capabilities?.simulated"
           (saved)="projectSaved($event)"
+          (deleted)="projectDeleted($event)"
           (dismiss)="editing = undefined"
         />
       }
@@ -1464,6 +1465,9 @@
         <div class="gw-toolbar__end">
           @if (!$first) {
             <button class="gw-btn gw-btn--sm" (click)="queue('first', item.id)">Move first</button>
+          }
+          @if (rests) {
+            <button class="gw-btn gw-btn--sm" (click)="queue('send', item.id)">Send</button>
           }
           <button
             class="gw-btn gw-btn--sm"

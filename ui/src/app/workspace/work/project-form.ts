@@ -49,6 +49,7 @@ export class ProjectForm implements OnInit {
   readonly branchless = input<Readonly<Record<string, boolean>>>({});
   readonly simulated = input(false, { transform: booleanAttribute });
   readonly saved = output<Project>();
+  readonly deleted = output<Project>();
   readonly dismiss = output<void>();
 
   private readonly store = inject(TicketsStore);
@@ -62,6 +63,12 @@ export class ProjectForm implements OnInit {
   protected readonly memory = signal('');
   protected readonly adding = signal(false);
   protected readonly saving = signal(false);
+  /** The person has pressed Delete project, and the window asks about it. */
+  protected readonly leaving = signal(false);
+  protected readonly heading = computed(() => {
+    if (!this.project()) return 'New project';
+    return this.leaving() ? 'Delete project?' : 'Edit project';
+  });
   protected readonly nameError = signal('');
   protected readonly folderError = signal('');
   protected readonly error = signal('');
@@ -226,6 +233,29 @@ export class ProjectForm implements OnInit {
       .filter((scope) => !kept.includes(scope))
       .map((scope) => 'github:' + scope);
     return project.sources.filter((source) => !lost.includes(source));
+  }
+  protected ask(leaving: boolean) {
+    this.error.set('');
+    this.leaving.set(leaving);
+    this.focus(leaving ? '#project-keep' : '#project-delete');
+  }
+  /** Only the project goes. Its tasks and chats stay, and nothing changes on the disk. */
+  protected async delete() {
+    const project = this.project();
+    if (!project || this.saving()) return;
+    this.error.set('');
+    this.saving.set(true);
+    try {
+      await request('project.delete', { id: project.id, revision: project.revision });
+      this.deleted.emit(project);
+      this.close();
+    } catch (e) {
+      this.error.set(
+        hasError(e, 'STALE') ? 'This project has just changed. Try again.' : failure(e),
+      );
+    } finally {
+      this.saving.set(false);
+    }
   }
   protected close() {
     this.dialog().close();

@@ -79,6 +79,10 @@ type folder struct {
 	// Plain is what the last look at the folder said. Lists show it.
 	Plain bool
 }
+
+// undecided stands in an unsent message for a project that the person still has to choose.
+const undecided = "?"
+
 type draft struct {
 	Text     string `json:"text"`
 	Project  string `json:"project"`
@@ -732,6 +736,26 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			*old = p
 		}
 		result = p
+	case "project.delete":
+		// Its runs have the folders and the permissions that they started with, so they go on.
+		var p struct {
+			ID       string
+			Revision int64
+		}
+		if ipc.Decode(b, &p) != nil {
+			return nil, invalid
+		}
+		if old := st.project(p.ID); old == nil || old.Revision != p.Revision {
+			return nil, stale
+		}
+		st.Projects = slices.DeleteFunc(st.Projects, func(v Project) bool { return v.ID == p.ID })
+		maps.DeleteFunc(st.Assignments, func(_, project string) bool { return project == p.ID })
+		for id, d := range st.Drafts {
+			if d.Project == p.ID {
+				d.Project = undecided
+				st.Drafts[id] = d
+			}
+		}
 	default:
 		return nil, invalid
 	}
