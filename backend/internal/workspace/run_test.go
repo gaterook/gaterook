@@ -1146,6 +1146,45 @@ func TestAMessageForATurnThatIsOver(t *testing.T) {
 	}
 }
 
+// A message can still wait when the developer stops the agent. They decide then when it goes out.
+func TestAWaitingMessageStartsTheNextTurn(t *testing.T) {
+	atDesk(t, func(d *desk) {
+		d.send("Cancel the order", false)
+		d.turn()
+		for _, text := range []string{"And then the refund", "Write a summary"} {
+			if err := d.write(storedRun(d.T, d.s).Revision, text, d.play); err != nil {
+				d.Fatal(err)
+			}
+		}
+		// While the agent works, the message goes out by itself.
+		waiting := storedRun(d.T, d.s).Queued
+		send := func(id string) error {
+			_, err := d.s.direct(d.Context(), "run.send", encodeRun(d.T, command{ID: "run", Revision: storedRun(d.T, d.s).Revision, Action: "send", QueuedID: id}), oneModel("codex account"), d.play)
+			return err
+		}
+		if err := send(waiting[1].ID); !errors.Is(err, busy) {
+			d.Fatal("two turns at once", err)
+		}
+		if err := d.do("run.stop", command{}); err != nil {
+			d.Fatal(err)
+		}
+		d.quiet()
+		if err := send("unknown"); !errors.Is(err, stale) {
+			d.Error("sent something else", err)
+		}
+		if err := send(waiting[1].ID); err != nil {
+			d.Fatal(err)
+		}
+		if prompt, _ := d.turn(); !strings.HasPrefix(prompt, "Write a summary") {
+			d.Error(prompt)
+		}
+		d.expect("Running", "Write a summary")
+		if left := storedRun(d.T, d.s).Queued; len(left) != 1 || left[0] != waiting[0] {
+			d.Error("the other message is gone", left)
+		}
+	})
+}
+
 // An app needs a moment to end. Until then nobody can say whether the turn goes on.
 func TestAMessageWaitsForTheEndOfATurn(t *testing.T) {
 	// slowly is a turn whose app takes this long to end after a stop.

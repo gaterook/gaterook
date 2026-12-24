@@ -372,6 +372,20 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 			return r.repeat(), answered(r.Agent, []agents.Question{*q}, answers, "", now), nil
 		}
 	}
+	if m == "run.send" && !p.Queue && p.Action == "send" {
+		// The turn is over, and a message that waited for its end starts the next one.
+		waiting := p.QueuedID
+		p = command{ID: p.ID, Revision: p.Revision}
+		own = func(r *run, now time.Time) (string, []message, error) {
+			i := slices.IndexFunc(r.Queued, func(q queued) bool { return q.ID == waiting })
+			if i < 0 {
+				return "", nil, stale
+			}
+			text := r.Queued[i].Text
+			r.Queued = slices.Delete(r.Queued, i, i+1)
+			return text, []message{{Role: "You", Text: text, Time: now}}, nil
+		}
+	}
 	if m == "run.send" && (p.Queue || p.Action != "") {
 		// The page learns a moment late that the agent has finished. A message that it
 		// sends until then starts the next turn.

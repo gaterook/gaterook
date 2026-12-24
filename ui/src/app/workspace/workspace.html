@@ -1454,6 +1454,9 @@
           @if (!$first) {
             <button class="gw-btn gw-btn--sm" (click)="queue('first', item.id)">Move first</button>
           }
+          @if (rests) {
+            <button class="gw-btn gw-btn--sm" (click)="queue('send', item.id)">Send</button>
+          }
           <button
             class="gw-btn gw-btn--sm"
             (click)="queueID = item.id; queueText = item.text; open('Edit queued message')"
