@@ -301,6 +301,7 @@
           [branchless]="state?.plain ?? {}"
           [simulated]="!!state?.capabilities?.simulated"
           (saved)="projectSaved($event)"
+          (deleted)="projectDeleted($event)"
           (dismiss)="editing = undefined"
         />
       }

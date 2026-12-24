@@ -2110,6 +2110,23 @@ export class Workspace {
       else this.go('project/' + saved.id);
     });
   }
+  /** Its tasks and chats stay. An unsent message in it needs another project. */
+  projectDeleted({ id, name }: Project) {
+    void this.attempt(async () => {
+      for (const [key, draft] of this.drafts) {
+        if (draft.project !== id) continue;
+        draft.project = UNDECIDED;
+        this.chosen.delete(key);
+        this.setups.delete(key);
+      }
+      await this.reload();
+      const chat = this.drafts.get('launch');
+      if (chat?.project === UNDECIDED) chat.project = this.state?.projects[0]?.id ?? '';
+      this.toasts.report('Deleted ' + name);
+      if (this.page === 'project' && this.id === id) this.go('home');
+      else if (this.messaging) await this.loadBranches();
+    });
+  }
   /** A message on a ticket may have a project now that suggests it. */
   sourcesSaved() {
     void this.attempt(async () => {

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -391,5 +392,46 @@ func TestModelRefreshRequiresTheSameConnectedAccount(t *testing.T) {
 	})
 	if err != stale || len(app.Models) > 0 {
 		t.Fatal("released choices after an account switch")
+	}
+}
+
+// Deleting a project removes only the project. Its runs, folders and texts belong to the developer.
+func TestDeletedProjectLeavesItsWork(t *testing.T) {
+	s := runWorkspace(t)
+	st, n, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Roots["api"] = folder{Path: "/work/api", Name: "api"}
+	st.Projects = []Project{{ID: "one", Name: "One", Folders: []string{"api"}, Revision: 3}, {ID: "two", Name: "Two", Folders: []string{"api"}, Revision: 1}}
+	st.Assignments = map[string]string{"j.1.2.2": "one", "j.1.3.3": "two"}
+	st.Drafts = map[string]draft{"launch": {Text: "Keep me", Project: "one", Revision: 1}, "task/j.1.3.3": {Project: "two", Revision: 1}}
+	st.Runs = []run{{summary: summary{ID: "run", Project: "one", Status: "In review", Revision: 1}}}
+	if err := s.DB.Put("state", n, st); err != nil {
+		t.Fatal(err)
+	}
+	remove := func(input string) error {
+		_, err := s.Handle(t.Context(), "project.delete", []byte(input))
+		return err
+	}
+	for _, input := range []string{`{}`, `{"id":"one"}`, `{"id":"one","revision":2}`, `{"id":"none","revision":3}`, `{"id":"one","revision":3,"files":true}`} {
+		if remove(input) == nil {
+			t.Error("deleted for", input)
+		}
+	}
+	if err := remove(`{"id":"one","revision":3}`); err != nil {
+		t.Fatal(err)
+	}
+	if st, _, err = s.read(); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Projects) != 1 || st.Projects[0].ID != "two" || !reflect.DeepEqual(st.Assignments, map[string]string{"j.1.3.3": "two"}) {
+		t.Error(st.Projects, st.Assignments)
+	}
+	if d := st.Drafts["launch"]; d.Text != "Keep me" || d.Project != undecided || st.Drafts["task/j.1.3.3"].Project != "two" {
+		t.Error(st.Drafts)
+	}
+	if len(st.Runs) != 1 || st.Roots["api"].Path != "/work/api" {
+		t.Error("its work is gone")
 	}
 }

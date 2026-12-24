@@ -207,6 +207,24 @@ describe('Projects of the workspace', () => {
     await vi.waitFor(() => expect(location.hash).toBe('#project/web'));
     expect(root.draft.project).toBe('api');
   });
+  it('leave their messages and work behind when the person deletes one', async () => {
+    snapshot.projects = [project('api', []), project('web', [])];
+    snapshot.drafts = {
+      launch: { ...blank(), text: 'Fix the export', project: 'web', revision: 1 },
+    };
+    await show();
+    expect(root.draft.project).toBe('web');
+    visit('#project/web');
+    const [api, web] = snapshot.projects;
+    root.edit(web);
+    snapshot.projects = [api];
+    root.projectDeleted(web);
+    await vi.waitFor(() => expect(location.hash).toBe('#home'));
+    await vi.waitFor(() =>
+      expect(root.draft).toMatchObject({ text: 'Fix the export', project: 'api' }),
+    );
+    expect(root.state?.projects).toHaveLength(1);
+  });
   it('go to the picker that asked for a new one', async () => {
     await show('#task/' + issue.id + '/issue');
     root.addProject('workspace');

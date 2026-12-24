@@ -75,6 +75,7 @@
   "private.sites.next": "read",
   "private.sites.revoke": "write",
   "program.install": "write",
+  "project.delete": "write",
   "project.save": "write",
   "pull.create": "write",
   "pull.draft": "write",
