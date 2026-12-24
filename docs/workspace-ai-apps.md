@@ -12,19 +12,19 @@ GateRook opens the selected desktop app at the start of a new conversation for C
 
 | Workspace selection | Managed runner | Checks before use |
 | --- | --- | --- |
-| Codex | Codex app-server 0.173.0 | Signed executable with its signed tool host, private profile, provider account and model list |
+| Codex | Codex app-server 0.173.0 or later | Signed executable with its signed tool host, private profile, provider account and model list |
 | Claude Desktop | Explicitly selected Claude Code CLI | Claude Desktop app, signed CLI, first-party account and matching stream identity |
 | Cursor | Cursor Agent CLI 2026.12.15-99da7c2 on Apple Silicon | Cursor app, signed Node interpreter and pinned contents of the official CLI package |
 | Antigravity | Antigravity CLI 1.5.25 or later | Antigravity or Antigravity IDE app, Google-signed CLI, account identity and isolated session worker |
-| GitHub Copilot | GitHub Copilot CLI 1.0.129 | GitHub Copilot app, signed CLI, signed-in GitHub.com account reported by the runner |
+| GitHub Copilot | GitHub Copilot CLI 1.0.129 or later | GitHub Copilot app, signed CLI, signed-in GitHub.com account reported by the runner |
 
 **CLI not found** means the desktop application is present but its command line runner could not be located. **Check CLI** means the runner or its protocol could not be verified. **Sign in** indicates that the runner needs an account. **Check account** means that the runner did not confirm its account, for example without a network. The app stays connected to that account. Choose **Scan again** to repeat the check. **Connected** requires a matching verified account.
 
 Use **Locate** to select an installed application or compatible runner. A matching filename alone is not enough: an application needs the right bundle identifier, a runner the signature of its provider. For Cursor, select the original `cursor-agent` entry in the supported version's package. GateRook uses its verified interpreter and package directly. A command alias that points to a different product is ineligible.
 
-The Antigravity CLI updates itself when you use it in a terminal. GateRook works with version 1.5.25 and every later one, and turns updates off for what it starts itself.
+You can update Claude Code, Codex, Antigravity and GitHub Copilot at any time, and most of them also update themselves when you use them in a terminal. GateRook accepts every later version that has the signature of its provider. A CLI that GateRook starts does not update itself. Cursor is different: the scripts of its CLI have no signature, so GateRook works only with the package that was checked for it.
 
-Codex calls its tools through a second program, `codex-code-mode-host`, which has to be in the folder of the runner. If it is missing, install Codex 0.173.0 again and choose **Scan again**.
+Codex calls its tools through a second program, `codex-code-mode-host`, which has to be in the folder of the runner. If it is missing, install Codex again and choose **Scan again**.
 
 GateRook checks the signature of a runner before its first use and again when its file changes. This includes the runner inside the Codex application and the tool host. The signature of a desktop application itself is not checked. GateRook only asks macOS to open it, so that check is left to macOS and to you.
 

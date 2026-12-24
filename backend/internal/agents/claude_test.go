@@ -322,6 +322,14 @@ func claudeSignedOut(t *testing.T, profile string) {
 	}
 }
 
+func TestClaudeVersion(t *testing.T) {
+	for version, want := range map[string]bool{"2.0.0": true, "2.1.332": true, "3.0.0": true, "10.2.1": true, "1.9.9": false, "0.2.9": false, "2.1": false, "02.1.0": false, "2.1.332 beta": false, "": false} {
+		if claudeVersion.MatchString(version) != want {
+			t.Error(version)
+		}
+	}
+}
+
 func TestClaudeAccountState(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("only macOS tells the state of a file")

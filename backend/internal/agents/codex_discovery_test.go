@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -151,6 +152,38 @@ func TestCodexNamesTheModelOfASavedThread(t *testing.T) {
 				t.Fatal(got, err)
 			}
 		})
+	}
+}
+
+func TestCodexVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell")
+	}
+	dir := temp(t)
+	for name, tc := range map[string]struct {
+		agent, home, version string
+	}{
+		"the lowest":        {"gaterook/0.173.0 (Mac OS 27.2.0; arm64)", dir, "0.173.0"},
+		"a later one":       {"gaterook/0.174.2 (Mac OS 27.2.0; arm64)", dir, "0.174.2"},
+		"a preview":         {"gaterook/0.175.0-alpha.3 (Mac OS 27.2.0; arm64)", dir, "0.175.0-alpha.3"},
+		"another major":     {"gaterook/1.0.0 (Mac OS 27.2.0; arm64)", dir, "1.0.0"},
+		"an earlier one":    {"gaterook/0.172.9 (Mac OS 27.2.0; arm64)", dir, ""},
+		"its own preview":   {"gaterook/0.173.0-alpha.9 (Mac OS 27.2.0; arm64)", dir, ""},
+		"no version":        {"gaterook", dir, ""},
+		"another client":    {"codex_cli_rs/0.174.2 (Mac OS 27.2.0; arm64)", dir, ""},
+		"a foreign profile": {"gaterook/0.174.2 (Mac OS 27.2.0; arm64)", "/elsewhere", ""},
+	} {
+		reply, _ := json.Marshal(fields{"id": 1, "result": fields{"userAgent": tc.agent, "codexHome": tc.home}})
+		ctx, cancel := context.WithCancel(t.Context())
+		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `read -r line; printf '%s\n' "$REPLY_LINE"; exec cat >/dev/null`)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "REPLY_LINE=" + string(reply)}
+		s, err := connect(cmd, cancel, dir)
+		if (err == nil) != (tc.version != "") || err == nil && s.version != tc.version || err != nil && !strings.Contains(err.Error(), "0.173.0 or later") {
+			t.Fatal(name, err)
+		}
+		if err == nil {
+			s.close()
+		}
 	}
 }
 

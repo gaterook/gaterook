@@ -168,20 +168,24 @@ func (p providerSpec) probe(ctx context.Context, exe, dir string, inspect func(*
 func (p providerSpec) versionOK(out string) bool {
 	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
 	if p.id == "copilot" {
-		return line == "GitHub Copilot CLI "+p.version+"."
+		version, ok := strings.CutPrefix(line, p.runner+" ")
+		return ok && p.accepts(strings.TrimSuffix(version, "."))
 	}
 	return p.accepts(line)
 }
 
 var release = regexp.MustCompile(`^(\d{1,6}\.\d{1,6}\.\d{1,6})(?:[-+][0-9A-Za-z.+-]{1,64})?$`)
 
+// since tells whether a version is the lowest that GateRook works with or a later one.
+// The developer updates the CLIs, and most of them also update themselves.
+func since(version, lowest string) bool {
+	found := release.FindStringSubmatch(version)
+	return version == lowest || found != nil && slices.Compare(numbers(found[1]), numbers(lowest)) > 0
+}
+
 // accepts tells whether GateRook works with this version of the runner.
 func (p providerSpec) accepts(version string) bool {
-	if version == p.version || !p.later {
-		return version == p.version
-	}
-	found := release.FindStringSubmatch(version)
-	return found != nil && slices.Compare(numbers(found[1]), numbers(p.version)) > 0
+	return version == p.version || p.later && since(version, p.version)
 }
 
 // needs names the runner with the versions that GateRook works with.

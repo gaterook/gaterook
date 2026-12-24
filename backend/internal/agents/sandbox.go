@@ -38,7 +38,7 @@ const toolHost = `(allow process-fork)
 (allow file-read* file-map-executable (literal (param "HOST")))
 `
 
-var noToolHost = errors.New("This Codex installation has no signed codex-code-mode-host beside codex, so its models cannot use any tool. Install Codex " + codexVersion + " again, then choose Scan again.")
+var noToolHost = errors.New("This Codex installation has no signed codex-code-mode-host beside codex, so its models cannot use any tool. Install Codex again, then choose Scan again.")
 
 // codexHost returns the program that runs the scripts. Codex looks for it only in
 // its own folder.

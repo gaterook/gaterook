@@ -314,7 +314,7 @@ func Locate(ctx context.Context, id, path string) error {
 	return nil
 }
 
-// The supported Codex and the team that signs its programs.
+// The lowest Codex that GateRook works with and the team that signs its programs.
 const (
 	codexVersion = "0.173.0"
 	codexTeam    = "2DC432GLL2"

@@ -49,7 +49,7 @@ func TestACPVersionAndCapabilities(t *testing.T) {
 	if providers["copilot"].supports(h) {
 		t.Fatal("session without scoped channel")
 	}
-	// Antigravity's CLI updates itself, so every later version counts too.
+	// These CLIs update themselves, so every later version counts too.
 	for version, want := range map[string]bool{
 		"1.5.25": true, "1.5.26": true, "1.6.4": true, "1.10.0": true, "2.0.0": true, "1.6.0-rc.1": true,
 		"1.5.24": false, "1.4.99": false, "0.9.9": false, "1.5.25-rc.1": false, "1.6": false, "v1.6.4": false, "1.6.4 beta": false, "": false,
@@ -61,8 +61,17 @@ func TestACPVersionAndCapabilities(t *testing.T) {
 			t.Fatal("wrong answer about version", version)
 		}
 	}
-	if providers["copilot"].versionOK("GitHub Copilot CLI 1.0.130.") {
-		t.Fatal("a version that GateRook does not install")
+	for out, want := range map[string]bool{
+		"GitHub Copilot CLI 1.0.129.": true, "GitHub Copilot CLI 1.0.130.\nA new version is available.": true, "GitHub Copilot CLI 1.1.0": true,
+		"GitHub Copilot CLI 1.0.128.": false, "GitHub Copilot CLI .": false, "1.0.130": false,
+	} {
+		if providers["copilot"].versionOK(out) != want {
+			t.Fatal("wrong answer about version", out)
+		}
+	}
+	// The scripts of Cursor have no signature, so only the package that was checked counts.
+	if providers["cursor"].versionOK("2026.12.16-0000000") || providers["cursor"].versionOK("2027.1.1") {
+		t.Fatal("a package that nobody checked")
 	}
 }
 
