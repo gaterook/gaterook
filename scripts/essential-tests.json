@@ -155,7 +155,7 @@
       "prepares another run on the task itself, with its own draft and settings"
     ],
     "src/app/workspace/tickets/new-ticket.spec.ts": [
-      "drafts a request in the chosen app and creates what the person has reviewed"
+      "creates a ticket from a title and Enter, in one window and without an AI app"
     ],
     "src/app/workspace/tickets/ticket-changes.spec.ts": [
       "saves an edit into its own ticket although another one is open by then",
@@ -173,7 +173,7 @@
     "src/app/workspace/workspace.spec.ts": [
       "requires a verified desktop and a current runner account before a conversation",
       "keeps earlier chats on their original account after a switch",
-      "waits for a deliberate tracking choice and sends once even when the hub is offline",
+      "sends a message at once and only once, with a ticket system and without the hub",
       "keeps a single unsent draft across Home and New chat",
       "starts the work with the ticket alone, in the chosen project",
       "blocks stale saves and preserves the user input",
