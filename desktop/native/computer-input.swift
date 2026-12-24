@@ -32,6 +32,8 @@ struct Chord: Equatable {
     private static let shifted = Dictionary(uniqueKeysWithValues: zip("1234567890-=[];',./\\`", "!@#$%^&*()_+{}:\"<>?|~"))
     // These belong to the whole Mac or end the app. A person decides about them.
     private static let kept: Set<String> = ["q", "h", "m", "tab", "space", "`"]
+    /// It gives a window the whole screen, and takes the person there.
+    static let fullScreen = Chord(code: CGKeyCode(kVK_ANSI_F), flags: [.maskCommand, .maskControl], text: "f")
 
     static func parse(_ words: String) throws -> Chord {
         var parts = words.lowercased().replacingOccurrences(of: " ", with: "").split(separator: "+", omittingEmptySubsequences: false).map(String.init)
@@ -59,9 +61,48 @@ struct Chord: Equatable {
         }
         guard name.count == 1, let key = name.first else { throw unknown }
         let shown = flags.contains(.maskShift) ? shifted[key].map(String.init) ?? name.uppercased() : name
-        return Chord(code: CGKeyCode(written[key] ?? 0), flags: flags, text: shown)
+        let chord = Chord(code: CGKeyCode(written[key] ?? 0), flags: flags, text: shown)
+        if chord == fullScreen { throw Refusal("denied", "This shortcut gives the window the whole screen, so it stays with the developer.") }
+        return chord
     }
     private static let unknown = Refusal("invalid", "Unknown key. Use names such as return, tab, escape, down or cmd+s.")
+
+    /// Whether two shortcuts mean the same. cmd+shift+[ writes the same as cmd+{.
+    func same(as other: Chord) -> Bool {
+        guard let text, text.lowercased() == text.uppercased() else { return self == other }
+        return text == other.text && flags.subtracting(.maskShift) == other.flags.subtracting(.maskShift)
+    }
+
+    /// The same shortcut as the keyboard layout of the person writes it. AppKit takes no shortcut that brings a text of its
+    /// own, and looks at the key instead. That key is another one on many layouts, where cmd+a could then quit the app.
+    func pressed() throws -> Chord {
+        guard let text, !flags.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate]) else { return self }
+        let letter = text.lowercased() != text.uppercased()
+        for shift in letter ? [false] : [false, true] {
+            guard let code = Self.keys(shift: shift).firstIndex(of: letter ? text.lowercased() : text) else { continue }
+            let rest = letter ? flags : shift ? flags.union(.maskShift) : flags.subtracting(.maskShift)
+            return Chord(code: CGKeyCode(code), flags: rest, text: nil)
+        }
+        throw Refusal("unsupported", "The keyboard layout of this Mac has no key for this shortcut. Nothing was done. Use menu instead.")
+    }
+
+    /// What every key writes while cmd is down, or shift. With cmd, layouts for other scripts have Latin letters.
+    private static func keys(shift: Bool) -> [String] {
+        onMain {
+            guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(), let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
+            else { return [] }
+            let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+            return data.withUnsafeBytes { bytes in
+                guard let layout = bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return [] }
+                return (UInt16(0)..<128).map { code in
+                    var dead: UInt32 = 0, length = 0, units = [UniChar](repeating: 0, count: 4)
+                    let status = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), UInt32((shift ? shiftKey : cmdKey) >> 8), UInt32(LMGetKbdType()),
+                                                OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, units.count, &length, &units)
+                    return status == noErr ? String(utf16CodeUnits: units, count: length) : ""
+                }
+            }
+        }
+    }
 }
 
 /// The pointer and the keyboard for one app. Its events go to that app alone, so the real pointer stays where it is
@@ -88,6 +129,15 @@ enum Input {
         event.postToPid(pid)
     }
 
+    /// Tells an app that a person begins or stops to use it. Nothing changes for the app that they really use.
+    static func tell(_ news: NSEvent.EventSubtype, _ pid: pid_t) {
+        let event = onMain {
+            NSEvent.otherEvent(with: .appKitDefined, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
+                               context: nil, subtype: news.rawValue, data1: 0, data2: 0)?.cgEvent
+        }
+        if let event { post(event, pid) }
+    }
+
     static func click(_ point: CGPoint, in window: ServerWindow, right: Bool = false, count: Int = 1, job: Job) throws {
         let down: NSEvent.EventType = right ? .rightMouseDown : .leftMouseDown, up: NSEvent.EventType = right ? .rightMouseUp : .leftMouseUp
         post(try event(.mouseMoved, at: point, in: window, clicks: 0), window.pid)
@@ -110,9 +160,17 @@ enum Input {
         // Whatever happens on the way, the button comes up again.
         defer { post(up, window.pid) }
         usleep(40_000)
+        // An object on its way to another app follows the real pointer of the person, and would land there.
+        func carried() throws {
+            guard ServerWindow.onScreen().contains(where: { $0.pid == window.pid && $0.layer == Int(CGWindowLevelForKey(.draggingWindow)) }) else { return }
+            try press(Chord.parse("escape"), pid: window.pid)
+            throw Refusal("unsupported", "This drag picks up an object, and in the background it would land at the pointer of the developer. It was cancelled. Use a menu, a shortcut or cut and paste.")
+        }
         for (from, to) in zip(points, points.dropFirst()) {
             let steps = max(4, min(24, Int(hypot(to.x - from.x, to.y - from.y) / 12)))
             for step in 1...steps {
+                try job.check()
+                if step % 4 == 0 { try carried() }
                 let part = CGFloat(step) / CGFloat(steps)
                 post(try event(.leftMouseDragged, at: CGPoint(x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part),
                                in: window, clicks: 1), window.pid)
@@ -120,6 +178,21 @@ enum Input {
             }
         }
         usleep(40_000)
+        try carried()
+    }
+
+    /// Sets how far a wheel event scrolls, in points. The lines come first, because macOS works out the points from them.
+    static func turn(_ wheel: CGEvent, dx: Double, dy: Double) {
+        wheel.type = .scrollWheel
+        wheel.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        for (points, lines, fixed, part) in [
+            (CGEventField.scrollWheelEventPointDeltaAxis1, CGEventField.scrollWheelEventDeltaAxis1, CGEventField.scrollWheelEventFixedPtDeltaAxis1, -dy),
+            (CGEventField.scrollWheelEventPointDeltaAxis2, CGEventField.scrollWheelEventDeltaAxis2, CGEventField.scrollWheelEventFixedPtDeltaAxis2, -dx),
+        ] {
+            wheel.setIntegerValueField(lines, value: Int64((part / 10).rounded()))
+            wheel.setDoubleValueField(fixed, value: part / 10)
+            wheel.setIntegerValueField(points, value: Int64(part.rounded()))
+        }
     }
 
     /// Scrolls by points. A positive number leads toward the end.
@@ -128,17 +201,7 @@ enum Input {
         for _ in 0..<steps {
             try job.check()
             let wheel = try event(.mouseMoved, at: point, in: window, clicks: 0)
-            wheel.type = .scrollWheel
-            wheel.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-            for (points, lines, fixed, amount) in [
-                (CGEventField.scrollWheelEventPointDeltaAxis1, CGEventField.scrollWheelEventDeltaAxis1, CGEventField.scrollWheelEventFixedPtDeltaAxis1, -dy),
-                (CGEventField.scrollWheelEventPointDeltaAxis2, CGEventField.scrollWheelEventDeltaAxis2, CGEventField.scrollWheelEventFixedPtDeltaAxis2, -dx),
-            ] {
-                let part = amount / Double(steps)
-                wheel.setIntegerValueField(points, value: Int64(part.rounded()))
-                wheel.setIntegerValueField(lines, value: Int64((part / 10).rounded()))
-                wheel.setDoubleValueField(fixed, value: part / 10)
-            }
+            turn(wheel, dx: dx / Double(steps), dy: dy / Double(steps))
             post(wheel, window.pid)
             usleep(8_000)
         }
@@ -159,16 +222,20 @@ enum Input {
 
     /// Writes a text at the caret. Chromium takes one UTF-16 unit at a time, and other apps a whole character. A line break
     /// is the one of a text, because the Return key alone sends a message or closes a form in many apps.
-    static func type(_ text: String, web: Bool, pid: pid_t, job: Job) throws {
+    /// `check` looks where the keyboard is now, because a tab and some pages move it on. It hears whether a tab came before.
+    static func type(_ text: String, web: Bool, pid: pid_t, job: Job, check: (Bool) throws -> Void) throws {
         let line = Chord(code: CGKeyCode(kVK_Return), flags: web ? .maskShift : .maskAlternate, text: nil)
-        for character in text {
+        for (at, character) in text.enumerated() {
             try job.check()
+            if at > 0, at % 24 == 0 { try check(false) }
             if character.isNewline {
                 try press(line, pid: pid)
                 continue
             }
             if character == "\t" {
                 try press(Chord(code: CGKeyCode(kVK_Tab), flags: [], text: nil), pid: pid)
+                try job.pause(0.06)
+                try check(true)
                 continue
             }
             let units = Array(String(character).utf16)

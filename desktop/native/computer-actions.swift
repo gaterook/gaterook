@@ -2,16 +2,38 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 
+/// What the actions in a window leave behind for the next one.
+final class Trail {
+    /// The place of the last action, from the top left of the window.
+    var last: CGVector?
+    /// What happened after the answer to it. The next picture tells it.
+    var later: String?
+}
+
 /// What an agent has seen of a window. The numbers and coordinates of its next actions mean this picture.
 final class Seen {
     let shot: Shot
     let tree: Tree
-    /// The place of the last action, from the top left of the window.
-    var last: CGVector?
+    let trail: Trail
+    /// What find has named since the picture. Its numbers go on after those of the picture.
+    private var more: [Node] = []
 
-    init(shot: Shot, tree: Tree) {
+    init(shot: Shot, tree: Tree, trail: Trail) {
         self.shot = shot
         self.tree = tree
+        self.trail = trail
+    }
+
+    func node(_ number: Int) -> Node? {
+        let first = tree.nodes.count
+        return tree.nodes.indices.contains(number) ? tree.nodes[number] : more.indices.contains(number - first) ? more[number - first] : nil
+    }
+
+    /// The number of an element that was found later. A number never comes to mean another element.
+    func number(_ node: Node) -> Int {
+        if let known = (tree.nodes + more).firstIndex(where: { CFEqual($0.ref, node.ref) }) { return known }
+        more.append(node)
+        return tree.nodes.count + more.count - 1
     }
 }
 
@@ -41,6 +63,12 @@ struct Place {
 private let editable: Set<String> = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, "AXSearchField"]
 private let pressable: Set<String> = [kAXButtonRole, kAXCheckBoxRole, kAXRadioButtonRole, kAXDisclosureTriangleRole, "AXLink", kAXMenuItemRole]
 private let openers: Set<String> = [kAXPopUpButtonRole, kAXMenuButtonRole]
+/// The standard commands that quit or hide apps, hand something to another app, or take the whole screen. Only the person
+/// gives these. They keep these names in every language.
+private let keptCommands: Set<String> = [
+    "terminate:", "NSAlternateQuitMenuItem", "hide:", "hideOtherApplications:", "unhideAllApplications:", "_processRequest:", "_configureServicesMenu:",
+    "toggleFullScreen:",
+]
 
 /// The actions of an agent in one window. The accessibility interface of the app comes first, because it neither moves
 /// a window nor needs the keyboard. Events are for what it can't do.
@@ -53,6 +81,8 @@ struct Hands {
     /// The ports of this computer whose pages an agent may use.
     let ports: Set<Int>
     let job: Job
+    /// Does something later, but never during another action in this app.
+    let later: (Double, @escaping () -> Void) -> Void
     let point: (CGPoint, String) -> Void
 
     private var app: AXUIElement { application(window.pid) }
@@ -80,15 +110,20 @@ struct Hands {
 
     private func aim(_ call: Call) throws -> Place? {
         if let index = call.element {
-            guard let nodes = seen?.tree.nodes, nodes.indices.contains(index) else {
+            guard let node = seen?.node(index) else {
                 throw Refusal("stale", "The last screenshot of this window has no element [\(index)]. Take a new one.")
             }
-            let node = nodes[index]
             guard attribute(node.ref, kAXRoleAttribute) as? String == node.role, let now = frame(node.ref) else {
                 throw Refusal("stale", "This element is gone. Take a new screenshot.")
             }
-            let part = now.intersection(window.frame)
-            let area = part.isNull || part.isEmpty ? now : part
+            var area = now.intersection(window.frame)
+            if area.width < 1 || area.height < 1 {
+                // A popover can lie beside the window.
+                guard let id = windowId(node.ref), id != window.id, !independent.contains(id) else {
+                    throw Refusal("stale", "This element is out of sight now. Scroll to it, then take a new screenshot.")
+                }
+                area = now
+            }
             return Place(node.ref, at: CGPoint(x: area.midX, y: area.midY))
         }
         guard let x = call.x, let y = call.y else { return nil }
@@ -104,13 +139,13 @@ struct Hands {
     }
 
     private func previous() -> Place? {
-        guard let last = seen?.last else { return nil }
+        guard let last = seen?.trail.last else { return nil }
         let point = CGPoint(x: window.frame.minX + last.dx, y: window.frame.minY + last.dy)
         return Place(hit(point), at: point)
     }
 
     private func remember(_ place: Place, _ action: String) {
-        seen?.last = CGVector(dx: place.point.x - window.frame.minX, dy: place.point.y - window.frame.minY)
+        seen?.trail.last = CGVector(dx: place.point.x - window.frame.minX, dy: place.point.y - window.frame.minY)
         point(place.point, action)
     }
 
@@ -127,17 +162,81 @@ struct Hands {
         throw Refusal("hidden", "This window is minimized, hidden or on another desktop, so it takes no pointer or keys. Use show first.")
     }
 
-    /// Lets the person go first, and leaves their windows as they were.
-    private func act(_ work: () throws -> String) throws -> String {
-        try Person.yield(window.pid, job: job)
-        let desk = Desk(around: window)
+    /// Carries out an action and leaves the windows and the keyboard of the person as they were. `menu` is true for one
+    /// that opens a menu itself and closes it again.
+    private func act(menu: Bool = false, _ work: () throws -> String) throws -> String {
+        let desk = Desk()
+        let open = Set(menuWindows().map(\.id))
+        try job.check()
         defer {
-            // Some apps bring their window to the front a moment later.
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.45) { desk.restore() }
+            // Some apps bring their window to the front, or open a menu, a moment later.
+            for delay in [0.45, 1.3] {
+                DispatchQueue.global().asyncAfter(deadline: .now() + delay) { desk.restore(over: window.pid, window: window.id) }
+                later(delay) {
+                    guard desk.untouched, let late = shownMenu(except: open) else { return }
+                    seen?.trail.later = "After the last action a menu opened. " + told(late.element)
+                }
+            }
         }
-        let text = try work()
+        var text = try work()
         usleep(70_000)
-        return text + (desk.restore() ? " The app came to the front, so the app of the developer was put back." : "")
+        if !menu, let shown = shownMenu(except: open) { text += " It opened a menu. " + told(shown.element) }
+        return text + (desk.restore(over: window.pid, window: window.id) ? " The app came to the front, so the app of the developer was put back." : "")
+    }
+
+    /// Reads a menu that nobody asked for, and closes it.
+    private func told(_ menu: AXUIElement?) -> String {
+        if let menu { AXUIElementSetMessagingTimeout(menu, 0.5) }
+        let items = menu.map(menuItems) ?? []
+        close(menu)
+        guard !items.isEmpty else { return "It is closed again, and the app does not say what was in it." }
+        return "It is closed again. Options:\n" + listed(items) + "\nChoose one with select at the same place."
+    }
+
+    /// Commands such as Save and Undo look for the window that is in use, and an app in the background has none. During
+    /// `work` this app takes the window of the agent for it. The app of the person stays in front and keeps the keyboard.
+    private func awake<T>(_ work: () throws -> T) throws -> T {
+        func used() -> Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid }
+        try takeKeyboard()
+        guard window.shown, !used() else { return try work() }
+        Input.tell(.applicationActivated, window.pid)
+        defer {
+            // The person can have come to this app meanwhile.
+            if !used() { Input.tell(.applicationDeactivated, window.pid) }
+        }
+        let until = ProcessInfo.processInfo.systemUptime + 0.3
+        while attribute(app, kAXFrontmostAttribute) as? Bool != true, ProcessInfo.processInfo.systemUptime < until { usleep(4_000) }
+        try takeKeyboard()
+        let result = try work()
+        // An app answers before it carries out a command.
+        try job.pause(0.05)
+        _ = attribute(app, kAXFrontmostAttribute)
+        return result
+    }
+
+    // An open menu has the keyboard of the whole Mac until it closes.
+    private func menuWindows() -> [ServerWindow] {
+        ServerWindow.onScreen().filter { $0.pid == window.pid && $0.layer == Int(CGWindowLevelForKey(.popUpMenuWindow)) }
+    }
+    /// A menu that has opened since then. Its element is nil when the app does not describe it.
+    private func shownMenu(except open: Set<CGWindowID>) -> (window: CGWindowID, element: AXUIElement?)? {
+        for shown in menuWindows() where !open.contains(shown.id) {
+            var node: AXUIElement?
+            AXUIElementCopyElementAtPosition(app, Float(shown.frame.midX), Float(shown.frame.minY + min(14, shown.frame.height / 2)), &node)
+            // A list of suggestions looks the same to the window server, but it is no menu and takes no keys.
+            let suggestions = node.flatMap(windowId) == shown.id
+            for _ in 0..<4 {
+                guard let current = node else { break }
+                if attribute(current, kAXRoleAttribute) as? String == kAXMenuRole { return (shown.id, current) }
+                node = elementAttribute(current, kAXParentAttribute)
+            }
+            if !suggestions { return (shown.id, nil) }
+        }
+        return nil
+    }
+    private func close(_ menu: AXUIElement?) {
+        if let menu, AXUIElementPerformAction(menu, kAXCancelAction as CFString) == .success { return }
+        if let escape = try? Chord.parse("escape") { try? Input.press(escape, pid: window.pid) }
     }
 
     // MARK: Click
@@ -166,10 +265,10 @@ struct Hands {
         let count = min(3, max(1, call.count ?? 1))
         try check(place.page)
         remember(place, "Clicking")
-        if call.right == true { return try act { try context(place, option: nil) } }
+        if call.right == true { return try act(menu: true) { try context(place, option: nil) } }
         if let opener = ancestor(place.element, among: openers, within: 3) {
             try enabled(opener, place)
-            if place.page == nil { return try act { try popUp(opener, place, option: nil) } }
+            if place.page == nil { return try act(menu: true) { try popUp(opener, place, option: nil) } }
             if webList(opener) {
                 throw Refusal("list", "This is a list of a web page\(Place(opener, at: place.point).shown). It shows \"\(plainLine(attribute(opener, kAXValueAttribute) as? String ?? "", limit: 60))\". Use select with the text of an option.")
             }
@@ -177,13 +276,11 @@ struct Hands {
         if place.page == nil, count == 1 {
             if let button = ancestor(place.element, among: pressable) {
                 try enabled(button, place)
-                let name = Place(button, at: place.point).shown
-                return try act {
-                    let result = AXUIElementPerformAction(button, kAXPressAction as CFString)
-                    // An app that shows a dialog at once answers only after it.
-                    guard result == .success || result == .cannotComplete else { return try pointed(place, count: 1) }
-                    return "Pressed\(name)."
+                guard attribute(button, kAXSubroleAttribute) as? String != kAXFullScreenButtonSubrole else {
+                    throw Refusal("denied", "This gives the window the whole screen, so it stays with the developer.")
                 }
+                let name = Place(button, at: place.point).shown
+                return try act { try press(button) ? "Pressed\(name)." : pointed(place, count: 1) }
             }
             // The first click in a table selects a row, also on a field in it.
             if let row = ancestor(place.element, among: [kAXRowRole]), attribute(row, kAXSelectedAttribute) as? Bool == false, settable(row, kAXSelectedAttribute) {
@@ -201,10 +298,29 @@ struct Hands {
                 }
             }
         }
-        if !window.shown, count == 1, let element = place.element,
-           AXUIElementPerformAction(element, kAXPressAction as CFString) == .success { return "Pressed\(place.shown)." }
-        return try act { try pointed(place, count: count) }
+        return try act {
+            // Something can lie over an element of a page, such as a bar that stays in place.
+            var covered = false
+            if window.shown, call.element != nil, let element = place.element, let top = hit(place.point) {
+                covered = !contains(element, top, 20) && !contains(top, element, 40)
+            }
+            if covered || !window.shown, count == 1, let element = place.element, try press(element) { return "Pressed\(place.shown)." }
+            guard !covered else {
+                throw Refusal("unsupported", "Something else lies over this element. Scroll, or close what covers it, and take a new screenshot.")
+            }
+            return try pointed(place, count: count)
+        }
     }
+
+    /// Presses an element without the pointer. False when the app has no such action there.
+    private func press(_ element: AXUIElement) throws -> Bool {
+        // An app that shows a dialog or a menu at once answers only after it.
+        AXUIElementSetMessagingTimeout(element, 0.4)
+        let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
+        guard result != .invalidUIElement else { throw gone }
+        return result == .success || result == .cannotComplete
+    }
+    private var gone: Refusal { Refusal("stale", "This element is gone. Take a new screenshot.") }
 
     /// The window that takes an event. A dialog has a number that the window server does not list.
     private func receiver(_ place: Place) -> ServerWindow {
@@ -214,6 +330,8 @@ struct Hands {
 
     private func pointed(_ place: Place, count: Int) throws -> String {
         try present()
+        var role: CFTypeRef?
+        if let element = place.element, AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .invalidUIElement { throw gone }
         try Input.click(place.point, in: receiver(place), count: count, job: job)
         return (count == 1 ? "Clicked" : count == 2 ? "Double-clicked" : "Triple-clicked") + place.shown + "."
     }
@@ -263,9 +381,9 @@ struct Hands {
         return element
     }
 
-    private func contains(_ outer: AXUIElement, _ inner: AXUIElement) -> Bool {
+    private func contains(_ outer: AXUIElement, _ inner: AXUIElement, _ depth: Int = 5) -> Bool {
         var node: AXUIElement? = inner
-        for _ in 0..<5 {
+        for _ in 0..<depth {
             guard let current = node else { return false }
             if CFEqual(current, outer) { return true }
             node = elementAttribute(current, kAXParentAttribute)
@@ -280,10 +398,11 @@ struct Hands {
                 try job.pause(0.02)
                 continue
             }
-            if contains(field, now) || contains(now, field) { return }
+            // The page around a field has the keyboard before the field gets it.
+            if contains(field, now) || editable.contains(attribute(now, kAXRoleAttribute) as? String ?? "") && contains(now, field) { return }
             try job.pause(0.02)
         }
-        throw Refusal("unsupported", "The app did not move the keyboard to this field. Nothing was typed. Click the field, look again, and then type without a place.")
+        throw Refusal("unsupported", "The app did not move the keyboard there. Nothing was typed. Click there, look again, and then type without a place.")
     }
 
     private func secret(_ field: AXUIElement) -> Bool {
@@ -332,7 +451,19 @@ struct Hands {
             try present()
             let web = page != nil || electron(window.pid)
             if call.replace == true { try clear(field, web: web) }
-            try Input.type(text, web: web, pid: window.pid, job: job)
+            var last = field
+            try Input.type(text, web: web, pid: window.pid, job: job) { tab in
+                var now = try reached()
+                // A page needs a moment to say where a tab has led.
+                for _ in 0..<10 where tab && web && now != nil && last != nil && CFEqual(now, last) {
+                    try job.pause(0.03)
+                    now = try reached()
+                }
+                last = now
+                if let now, secret(now) {
+                    throw Refusal("secret", "The keyboard has moved to a field for a password, so the text ends there. Ask the developer to fill that field in.")
+                }
+            }
             try job.pause(0.12)
             guard let field, let value = attribute(field, kAXValueAttribute) as? String else {
                 return "Typed the text. The app does not say what the field has now, so check it with a screenshot."
@@ -341,8 +472,18 @@ struct Hands {
         }
     }
 
+    /// Where the keyboard is while a longer text goes in.
+    private func reached() throws -> AXUIElement? {
+        do { return try focused() } catch {
+            throw Refusal("unsupported", "Another window of this app has its keyboard now, so the text ends there. Take a screenshot to see how much of it was typed.")
+        }
+    }
+
     private func clear(_ field: AXUIElement?, web: Bool) throws {
-        if let field, let count = attribute(field, kAXNumberOfCharactersAttribute) as? Int ?? (attribute(field, kAXValueAttribute) as? String)?.utf16.count {
+        guard let field, editable.contains(attribute(field, kAXRoleAttribute) as? String ?? "") else {
+            throw Refusal("unsupported", "The app does not say which text would be replaced. Nothing was done. Select the text yourself, then type without replace.")
+        }
+        if let count = attribute(field, kAXNumberOfCharactersAttribute) as? Int ?? (attribute(field, kAXValueAttribute) as? String)?.utf16.count {
             if count == 0 { return }
             if select(field, from: 0, count: count), let range = attribute(field, kAXSelectedTextRangeAttribute), CFGetTypeID(range) == AXValueGetTypeID() {
                 var now = CFRange()
@@ -353,6 +494,7 @@ struct Hands {
                 }
             }
         }
+        guard web else { throw Refusal("unsupported", "The app did not select the text of this field. Nothing was done. Select it yourself, then type without replace.") }
         try Input.press(Chord.parse("cmd+a"), pid: window.pid)
         try job.pause(0.05)
         try Input.press(Chord.parse("delete"), pid: window.pid)
@@ -397,11 +539,37 @@ struct Hands {
                 }
             }
             try present()
-            for _ in 0..<min(50, max(1, call.count ?? 1)) {
-                try job.check()
-                try Input.press(chord, pid: window.pid)
+            let web = electron(window.pid), times = min(50, max(1, call.count ?? 1)), said = plainLine(words, limit: 40)
+            func press() throws {
+                for _ in 0..<times {
+                    try job.check()
+                    try Input.press(web ? chord : chord.pressed(), pid: window.pid)
+                }
             }
-            return "Sent \(plainLine(words, limit: 40))."
+            guard chord.flags.contains(.maskCommand) else {
+                try press()
+                return "Sent \(said)."
+            }
+            // The item of the menu bar does the same on every keyboard layout, and it says what that is.
+            let done: String? = try awake {
+                let item = menuItem(for: chord)
+                guard let item, item.enabled else {
+                    // A page gets its own shortcuts without all this.
+                    guard !web else { return nil }
+                    try press()
+                    return "Sent \(said)." + (item.map { " \"\($0.title)\" is disabled in the menu bar now," } ?? " It is not in the menu bar,") + " so check with a screenshot what it did."
+                }
+                guard !keptCommands.contains(item.command) else { throw kept(item) }
+                for _ in 0..<times {
+                    try job.check()
+                    AXUIElementPerformAction(item.element, kAXPressAction as CFString)
+                    usleep(20_000)
+                }
+                return "Sent \(said), which is \"\(item.title)\"."
+            }
+            if let done { return done }
+            try press()
+            return "Sent \(said)."
         }
     }
 
@@ -466,18 +634,27 @@ struct Hands {
         guard let place = try aim(call) ?? previous() else { throw Refusal("invalid", "Say which list: x and y in the last screenshot, or an element.") }
         try check(place.page)
         remember(place, "Choosing")
-        if call.right == true { return try act { try context(place, option: option) } }
-        guard let opener = ancestor(place.element, among: openers, within: 3) else {
-            throw Refusal("invalid", "There is no list at this place. Use click, or select with button right for a context menu.")
+        if call.right == true { return try act(menu: true) { try context(place, option: option) } }
+        let opener = ancestor(place.element, among: openers, within: 3)
+        if let opener { try enabled(opener, place) }
+        guard let opener, place.page == nil || webList(opener) else {
+            // A button of a page or of the app can open a menu of the system too.
+            return try act(menu: true) {
+                let button = place.page == nil ? ancestor(place.element, among: pressable) : nil
+                guard let said = try menu(near: place.element, option: option, open: { if try button.map(press) != true { _ = try pointed(place, count: 1) } }) else {
+                    throw Refusal("unsupported", "It was clicked, but no menu of the system opened. Take a screenshot. If the window shows a list of its own, click the option there.")
+                }
+                return said
+            }
         }
-        try enabled(opener, place)
-        guard place.page != nil else { return try act { try popUp(opener, place, option: option) } }
+        guard place.page != nil else { return try act(menu: true) { try popUp(opener, place, option: option) } }
         return try act {
             try present()
-            guard webList(opener), focus(opener) else { throw Refusal("unsupported", "This is a menu of the web page itself. Click it, then click the option.") }
-            try job.pause(0.05)
+            try takeKeyboard()
+            guard focus(opener) else { throw Refusal("unsupported", "The page did not move the keyboard to this list. Click it, look again, and click the option.") }
+            try settle(on: opener)
             // A closed list goes to the option whose text is typed.
-            try Input.type(option, web: true, pid: window.pid, job: job)
+            try Input.type(option, web: true, pid: window.pid, job: job) { _ in try settle(on: opener) }
             try job.pause(0.25)
             let now = plainLine(attribute(opener, kAXValueAttribute) as? String ?? "", limit: 200)
             guard now.compare(option, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame else {
@@ -487,13 +664,42 @@ struct Hands {
         }
     }
 
-    private func menuItems(_ menu: AXUIElement) -> [(element: AXUIElement, title: String, enabled: Bool, marked: Bool, more: Bool)] {
-        elements(menu, kAXChildrenAttribute).compactMap {
-            let title = plainLine(attribute($0, kAXTitleAttribute) as? String ?? "", limit: 100)
+    private struct MenuItem {
+        let element: AXUIElement
+        let title: String
+        let enabled, marked, more: Bool
+        /// The name of the command within the app. The standard ones are the same in every app.
+        let command: String
+        /// Its shortcut, such as cmd+shift+s.
+        let shortcut: String?
+
+        private static let keys = [kAXTitleAttribute, kAXEnabledAttribute, kAXMenuItemMarkCharAttribute, kAXChildrenAttribute, kAXIdentifierAttribute,
+                                   kAXMenuItemCmdCharAttribute, kAXMenuItemCmdModifiersAttribute] as CFArray
+
+        init?(_ element: AXUIElement) {
+            var raw: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(element, Self.keys, [], &raw) == .success, let list = raw as? [AnyObject], list.count == 7 else { return nil }
+            title = plainLine(list[0] as? String ?? "", limit: 100)
             guard !title.isEmpty else { return nil }
-            return ($0, title, attribute($0, kAXEnabledAttribute) as? Bool ?? true, !(attribute($0, kAXMenuItemMarkCharAttribute) as? String ?? "").isEmpty,
-                    !elements($0, kAXChildrenAttribute).isEmpty)
+            self.element = element
+            enabled = list[1] as? Bool ?? true
+            marked = !(list[2] as? String ?? "").isEmpty
+            more = (list[3] as? [AnyObject])?.isEmpty == false
+            command = list[4] as? String ?? ""
+            shortcut = Self.shortcut(list[5] as? String ?? "", list[6] as? Int ?? 0)
         }
+
+        /// The numbers are those of Carbon: shift, option, control, and no command.
+        static func shortcut(_ key: String, _ flags: Int) -> String? {
+            guard key.count == 1 else { return nil }
+            let parts = (flags & 8 == 0 ? ["cmd"] : []) + (flags & 1 != 0 ? ["shift"] : []) + (flags & 2 != 0 ? ["option"] : []) + (flags & 4 != 0 ? ["control"] : [])
+            return (parts + [key.lowercased()]).joined(separator: "+")
+        }
+    }
+    private func menuItems(_ menu: AXUIElement) -> [MenuItem] { elements(menu, kAXChildrenAttribute).compactMap(MenuItem.init) }
+
+    private func listed(_ items: [MenuItem], mark: String = "chosen") -> String {
+        items.map { "- " + $0.title + ($0.more ? " ▸" : "") + ($0.marked ? " (\(mark))" : "") + ($0.enabled ? "" : " (disabled)") }.joined(separator: "\n")
     }
 
     /// Menus are compared without the dots at their end, because agents leave them out.
@@ -529,14 +735,22 @@ struct Hands {
     /// Opens a menu just long enough to read it or to choose from it. Until it closes, it has the keyboard of the whole Mac.
     private func menu(near element: AXUIElement?, option: String?, open: () throws -> Void) throws -> String? {
         try Person.quiet(job)
+        guard try !Person.yield(window.pid, job: job) else {
+            throw Refusal("stale", "The developer has just used this app, so the window can have changed. Nothing was done. Take a new screenshot.")
+        }
+        let before = Set(menuWindows().map(\.id))
         try open()
         let until = ProcessInfo.processInfo.systemUptime + 0.7
         var menu: AXUIElement?
         repeat {
             usleep(12_000)
-            menu = openMenu(near: element)
+            menu = openMenu(near: element) ?? shownMenu(except: before)?.element
         } while menu == nil && ProcessInfo.processInfo.systemUptime < until
-        guard let menu else { return nil }
+        guard let menu else {
+            // One that the app does not describe would stay open and keep the keyboard.
+            if shownMenu(except: before) != nil { close(nil) }
+            return nil
+        }
         AXUIElementSetMessagingTimeout(menu, 0.5)
         let items = menuItems(menu)
         let chosen = option.flatMap { wanted in items.first { same($0.title, wanted) } }
@@ -544,8 +758,8 @@ struct Hands {
             AXUIElementPerformAction(chosen.element, kAXPressAction as CFString)
             return "Chose \"\(chosen.title)\"."
         }
-        if AXUIElementPerformAction(menu, kAXCancelAction as CFString) != .success { try Input.press(Chord.parse("escape"), pid: window.pid) }
-        let list = items.map { "- " + $0.title + ($0.marked ? " (chosen)" : "") + ($0.enabled ? "" : " (disabled)") }.joined(separator: "\n")
+        close(menu)
+        let list = listed(items)
         guard let option else { return "Options:\n" + list + "\nThe menu is closed again. Choose one with select." }
         throw Refusal("invalid", (chosen == nil ? "There is no option \"\(plainLine(option, limit: 60))\"." : "This option can't be chosen now.") + " Nothing was chosen. Options:\n" + list)
     }
@@ -574,52 +788,58 @@ struct Hands {
         return said ?? "Clicked with the right button\(place.shown). The app opened no menu of the system. Take a screenshot to see what it did."
     }
 
-    /// The menu bar of the app. It works without opening a menu on the screen.
-    func menuBar(_ call: Call) throws -> String {
-        guard let bar = elementAttribute(app, kAXMenuBarAttribute) else { throw Refusal("unsupported", "This app has no menu bar.") }
-        func inside(_ item: AXUIElement) -> [(element: AXUIElement, title: String, enabled: Bool, marked: Bool, more: Bool)] {
-            let list = elements(item, kAXChildrenAttribute)
-            if list.count == 1, attribute(list[0], kAXRoleAttribute) as? String == kAXMenuRole { return menuItems(list[0]) }
-            return menuItems(item)
-        }
-        func listed(_ items: [(element: AXUIElement, title: String, enabled: Bool, marked: Bool, more: Bool)]) -> String {
-            items.map { "- " + $0.title + ($0.more ? " ▸" : "") + ($0.marked ? " (on)" : "") + ($0.enabled ? "" : " (disabled)") }.joined(separator: "\n")
-        }
-        let path = call.menu ?? []
-        guard path.count <= 8 else { throw Refusal.arguments }
-        var items = inside(bar)
-        var chosen: (element: AXUIElement, title: String, enabled: Bool, marked: Bool, more: Bool)?
-        for name in path {
-            guard let next = items.first(where: { same($0.title, name) }) else {
-                throw Refusal("invalid", "There is no \"\(plainLine(name, limit: 60))\"\(chosen.map { " in \"" + $0.title + "\"" } ?? ""). There are:\n" + listed(items))
-            }
-            chosen = next
-            items = inside(next.element)
-        }
-        guard let chosen, items.isEmpty else { return (chosen.map { "\"" + $0.title + "\":\n" } ?? "Menus:\n") + listed(items) }
-        point(CGPoint(x: window.frame.midX, y: window.frame.minY + 14), chosen.title)
-        return try act {
-            // An app validates a nested menu only when it opens. Its shortcut does the same without that.
-            if !chosen.enabled {
-                guard path.count > 2, let shortcut = shortcut(chosen.element) else {
-                    throw Refusal("disabled", "\"\(chosen.title)\" is disabled now. Nothing was done.")
-                }
-                try present()
-                try Input.press(shortcut, pid: window.pid)
-                return "Sent the shortcut of \"\(chosen.title)\". Check with a screenshot what it did."
-            }
-            let result = AXUIElementPerformAction(chosen.element, kAXPressAction as CFString)
-            guard result == .success || result == .cannotComplete else { throw Refusal("unsupported", "The app did not carry out \"\(chosen.title)\".") }
-            return "Chose \"\(chosen.title)\" in the menu bar."
-        }
+    /// The menus of the app. The first one of the bar belongs to macOS, and only the person uses that.
+    private func menus() -> [MenuItem] {
+        elementAttribute(app, kAXMenuBarAttribute).map { Array(elements($0, kAXChildrenAttribute).dropFirst()).compactMap(MenuItem.init) } ?? []
+    }
+    private func inside(_ item: AXUIElement) -> [MenuItem] {
+        let list = elements(item, kAXChildrenAttribute)
+        return list.count == 1 && attribute(list[0], kAXRoleAttribute) as? String == kAXMenuRole ? menuItems(list[0]) : menuItems(item)
     }
 
-    private func shortcut(_ item: AXUIElement) -> Chord? {
-        guard let key = attribute(item, kAXMenuItemCmdCharAttribute) as? String, key.count == 1, let flags = attribute(item, kAXMenuItemCmdModifiersAttribute) as? Int
-        else { return nil }
-        // The numbers are those of Carbon: shift, option, control, and no command.
-        let words = (flags & 8 == 0 ? ["cmd"] : []) + (flags & 1 != 0 ? ["shift"] : []) + (flags & 2 != 0 ? ["option"] : []) + (flags & 4 != 0 ? ["control"] : [])
-        return try? Chord.parse((words + [key.lowercased()]).joined(separator: "+"))
+    /// What a shortcut does, looked up in the menus and one level below them.
+    private func menuItem(for chord: Chord) -> MenuItem? {
+        func does(_ item: MenuItem) -> Bool { item.shortcut.flatMap { try? Chord.parse($0) }?.same(as: chord) == true }
+        for menu in menus() {
+            for item in inside(menu.element) {
+                if does(item) { return item }
+                if item.more, let found = inside(item.element).first(where: does) { return found }
+            }
+        }
+        return nil
+    }
+    private func kept(_ item: MenuItem) -> Refusal {
+        Refusal("denied", "\"\(item.title)\" quits or hides apps, hands something to another app or takes the whole screen, so it stays with the developer.")
+    }
+
+    /// The menu bar of the app. It works without opening a menu on the screen.
+    func menuBar(_ call: Call) throws -> String {
+        let path = call.menu ?? []
+        guard path.count <= 8 else { throw Refusal.arguments }
+        return try act {
+            try awake {
+                var items = menus(), chosen: MenuItem?
+                guard let own = items.first else { throw Refusal("unsupported", "This app has no menu bar.") }
+                for name in path {
+                    guard let next = items.first(where: { same($0.title, name) }) else {
+                        throw Refusal("invalid", "There is no \"\(plainLine(name, limit: 60))\"\(chosen.map { " in \"" + $0.title + "\"" } ?? ""). There are:\n" + listed(items, mark: "on"))
+                    }
+                    chosen = next
+                    items = inside(next.element)
+                }
+                guard let chosen, items.isEmpty else { return (chosen.map { "\"" + $0.title + "\":\n" } ?? "Menus:\n") + listed(items, mark: "on") }
+                // An app can do the same with a command of its own, but it keeps the usual shortcut.
+                let usual = same(path[0], own.title) && ["cmd+q", "cmd+option+q", "cmd+h", "cmd+option+h"].contains(chosen.shortcut)
+                guard !usual, chosen.shortcut != "cmd+control+f", !keptCommands.contains(chosen.command) else { throw kept(chosen) }
+                guard chosen.enabled else {
+                    throw Refusal("disabled", "\"\(chosen.title)\" is disabled now. Nothing was done." + (window.shown ? "" : " The window is minimized, hidden or on another desktop, so use show first."))
+                }
+                point(CGPoint(x: window.frame.midX, y: window.frame.minY + 14), chosen.title)
+                let result = AXUIElementPerformAction(chosen.element, kAXPressAction as CFString)
+                guard result == .success || result == .cannotComplete else { throw Refusal("unsupported", "The app did not carry out \"\(chosen.title)\".") }
+                return "Chose \"\(chosen.title)\" in the menu bar."
+            }
+        }
     }
 }
 
@@ -633,19 +853,19 @@ func electron(_ pid: pid_t) -> Bool {
 /// Brings a window back that is minimized or hidden, behind the windows of the person.
 func show(_ window: AppWindow, job: Job) throws -> String {
     guard !window.server.shown else { return "This window is on the desktop already." }
-    let desk = Desk(around: window.server)
+    let desk = Desk(), pid = window.server.pid
     if window.hidden { NSRunningApplication(processIdentifier: window.server.pid)?.unhide() }
     if window.minimized, let element = window.element { AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
     let until = ProcessInfo.processInfo.systemUptime + 3
     while ServerWindow.find(window.server.id)?.shown != true, ProcessInfo.processInfo.systemUptime < until { try job.pause(0.05) }
-    desk.restore()
+    desk.restore(over: pid)
     // It grows out of the Dock, and only at the end its place is the one that counts.
     var last = CGRect.null
     while let now = ServerWindow.find(window.server.id)?.frame, now != last, ProcessInfo.processInfo.systemUptime < until {
         last = now
         try job.pause(0.12)
     }
-    DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { desk.restore() }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { desk.restore(over: pid) }
     guard ServerWindow.find(window.server.id)?.shown == true else {
         throw Refusal("hidden", "This window is on another desktop of the Mac. You can look at it. To use it, ask the developer to open it on this desktop.")
     }

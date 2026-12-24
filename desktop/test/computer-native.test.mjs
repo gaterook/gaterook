@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,10 +35,10 @@ test('the helper keeps to the levels of apps and speaks the format of the deskto
     assert.deepEqual([none.app, none.closed, unknown.app, unknown.closed], [null, false, null, false]);
     assert((await helper.call('apps')).names.every(name => typeof name === 'string' && name));
 
-    // An app that has another signer than the allowed one is not running as far as the helper is concerned.
+    // An app that has another signer than the allowed one is not running as far as the helper is concerned. While the
+    // screen is locked, it says that first.
     const app = { ...editor.app, key: '0'.repeat(64) };
-    await assert.rejects(helper.call('windows', { app }), { code: 'gone' });
-    await assert.rejects(helper.call('launch', { app }), { code: 'gone' });
+    for (const op of ['windows', 'launch']) await assert.rejects(helper.call(op, { app }), error => ['gone', 'locked'].includes(error.code), op);
     for (const [op, level, rest] of [['click', 'view'], ['type', 'click', { text: 'a' }], ['click', 'click', { right: true }], ['menu', 'click'], ['drag', 'click']])
       await assert.rejects(helper.call(op, { app: { ...app, level }, ...rest }), { code: 'level' }, op);
     await assert.rejects(helper.call('click'), { code: 'level' });
@@ -47,4 +48,14 @@ test('the helper keeps to the levels of apps and speaks the format of the deskto
     abort.abort('The developer stopped it.');
     await assert.rejects(waiting, { code: 'cancelled', message: 'The developer stopped it.' });
     assert.equal((await helper.call('permissions')).control, permissions.control);
+
+    // It ends by itself with its input and when it is asked to, so that it can put back what it has set in other apps.
+    for (const end of [child => child.stdin.end(), child => child.kill()]) {
+      const child = spawn(binary, ['--serve'], { stdio: ['pipe', 'pipe', 'ignore'] });
+      child.stdin.write('{"id":1,"op":"permissions"}\n');
+      await once(child.stdout, 'data');
+      const ended = once(child, 'exit');
+      end(child);
+      assert.deepEqual(await ended, [0, null]);
+    }
   });

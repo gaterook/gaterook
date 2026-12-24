@@ -12,10 +12,12 @@ final class Server: @unchecked Sendable {
     private let lock = NSLock()
     private var jobs: [Int: Job] = [:]
     private var seen: [CGWindowID: Seen] = [:]
-    private var queues: [pid_t: DispatchQueue] = [:]
-    private var watched: [CGWindowID: UUID] = [:]
+    private var queues: [String: DispatchQueue] = [:]
+    /// The request that watches a window.
+    private var watched: [CGWindowID: Int] = [:]
     /// The apps that were asked to describe their pages.
     private var described: Set<pid_t> = []
+    private var ending = false
     @MainActor private lazy var sign = PointerSign()
 
     init(parent: pid_t) {
@@ -33,7 +35,7 @@ final class Server: @unchecked Sendable {
         var rest = Data()
         while true {
             let chunk = FileHandle.standardInput.availableData
-            guard !chunk.isEmpty, getppid() == parent else { exit(0) }
+            guard !chunk.isEmpty, getppid() == parent else { return finish() }
             rest.append(chunk)
             while let end = rest.firstIndex(of: 0x0a) {
                 let line = rest[rest.startIndex..<end]
@@ -45,16 +47,34 @@ final class Server: @unchecked Sendable {
         }
     }
 
+    /// Ends what is under way, so that no button stays down, and puts back what was set in other apps.
+    func finish() {
+        guard let left = locked({ () -> Set<pid_t>? in
+            guard !ending else { return nil }
+            ending = true
+            for job in jobs.values { job.cancel() }
+            return described
+        }) else { return }
+        for pid in left { AXUIElementSetAttributeValue(application(pid, patience: 0.2), "AXManualAccessibility" as CFString, kCFBooleanFalse) }
+        for _ in 0..<40 where !locked({ jobs.isEmpty }) { usleep(20_000) }
+        exit(0)
+    }
+
     private func accept(_ call: Call) {
         if call.op == "cancel" {
             locked { call.target.flatMap { jobs[$0] } }?.cancel()
             return channel.send(["id": call.id])
         }
         let job = Job()
-        locked { jobs[call.id] = job }
+        locked {
+            jobs[call.id] = job
+            // A page can look away before its request had its turn.
+            if let window = call.window, ["watch", "unwatch"].contains(call.op) { watched[window] = call.op == "watch" ? call.id : nil }
+        }
         let work = { [self] in
             defer { locked { jobs[call.id] = nil } }
             do {
+                try job.check()
                 let (fields, picture) = try carry(call, job)
                 channel.send(fields.merging(["id": call.id]) { _, id in id }, picture: picture)
             } catch let refusal as Refusal {
@@ -63,15 +83,18 @@ final class Server: @unchecked Sendable {
                 channel.send(["id": call.id, "error": "unsupported", "words": "macOS could not do this. Take a new screenshot before you try again."])
             }
         }
-        // One window after the other within an app. Another app does not wait for it.
-        let pid = call.window.flatMap { ServerWindow.find($0)?.pid } ?? call.app.flatMap { apps.running($0).first?.processIdentifier } ?? 0
-        let queue = locked { () -> DispatchQueue in
-            if let queue = queues[pid] { return queue }
-            let queue = DispatchQueue(label: "app-\(pid)", qos: .userInitiated)
-            queues[pid] = queue
+        guard let app = call.app else { return DispatchQueue.global(qos: .userInitiated).async(execute: work) }
+        queue(app).async(execute: work)
+    }
+
+    /// One request after the other within an app. Another app does not wait for it.
+    private func queue(_ app: Grant) -> DispatchQueue {
+        locked {
+            if let queue = queues[app.key] { return queue }
+            let queue = DispatchQueue(label: "app", qos: .userInitiated)
+            queues[app.key] = queue
             return queue
         }
-        queue.async(execute: work)
     }
 
     private func carry(_ call: Call, _ job: Job) throws -> ([String: Any], Data?) {
@@ -83,9 +106,7 @@ final class Server: @unchecked Sendable {
                 let (app, closed, similar) = apps.resolve(name)
                 return ["app": try app.map(record) ?? NSNull(), "closed": closed, "similar": similar]
             }], nil)
-        case "unwatch":
-            if let window = call.window { locked { watched[window] = nil } }
-            return ([:], nil)
+        case "unwatch": return ([:], nil)
         default: break
         }
         guard let grant = call.app, grant.level.allows(call.needs) else {
@@ -127,19 +148,22 @@ final class Server: @unchecked Sendable {
             // The window can have changed since the picture, so its elements are read again. Coordinates stay those of the picture.
             guard let element = window.element else { throw Refusal("unsupported", "The app describes no elements here. Use coordinates.") }
             let tree = try Tree(window: element, frame: window.server.frame, job: job)
-            let next = Seen(shot: last.shot, tree: tree)
-            next.last = last.last
-            locked { seen[window.server.id] = next }
-            reply["text"] = tree.find(call.text ?? "", role: call.role ?? "") {
+            reply["text"] = tree.find(call.text ?? "", role: call.role ?? "", number: last.number) {
                 last.shot.pixels($0.offsetBy(dx: last.shot.window.minX - window.server.frame.minX, dy: last.shot.window.minY - window.server.frame.minY))
             }
             return (reply, nil)
         case "show": reply["text"] = try show(window, job: job)
         case "front": bringToFront(window)
-        case "watch": watch(window.server.id, grant, fps: min(8, max(0.5, call.fps ?? 3)), side: min(1600, max(200, call.side ?? 900)))
+        case "watch": watch(window.server.id, grant, call.id, fps: min(8, max(0.5, call.fps ?? 3)), side: min(1600, max(200, call.side ?? 900)))
         default:
+            // What the person has done in the app meanwhile can have changed everything in the window.
+            guard try !Person.yield(window.server.pid, job: job) else {
+                throw Refusal("stale", "The developer has just used this app, so the window can have changed. Nothing was done. Take a new screenshot.")
+            }
+            let queue = queue(grant)
             let hands = Hands(window: window.server, element: window.element, independent: Set(windows.filter { $0.element != nil }.map(\.server.id)),
-                              seen: locked { seen[window.server.id] }, ports: Set(call.ports ?? []), job: job) { [self] point, words in
+                              seen: locked { seen[window.server.id] }, ports: Set(call.ports ?? []), job: job,
+                              later: { queue.asyncAfter(deadline: .now() + $0, execute: $1) }) { [self] point, words in
                 announce(point, words, window.server, call.by)
             }
             reply["text"] = try {
@@ -186,24 +210,30 @@ final class Server: @unchecked Sendable {
     }
 
     private func launch(_ grant: Grant, _ job: Job) throws -> ([String: Any], Data?) {
-        let front = NSWorkspace.shared.frontmostApplication
-        let before = ServerWindow.onScreen().first { $0.layer == 0 }
-        let ran = !apps.running(grant).isEmpty
-        try apps.launch(grant, job: job)
+        let running = apps.running(grant)
+        // An app without a window opens one when it is started again.
+        guard AppWindow.list(running).isEmpty else { return (["text": "The app is running.\n" + describe(AppWindow.list(running))], nil) }
+        var desk = Desk()
+        // The person can go on to another window while the app starts.
+        func look() {
+            let pids = Set(apps.running(grant).map(\.processIdentifier))
+            guard !pids.contains(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0), !ServerWindow.onScreen().contains(where: { pids.contains($0.pid) })
+            else { return }
+            desk = Desk()
+        }
+        try apps.launch(grant, job: job, meanwhile: look)
         var windows: [AppWindow] = []
         for _ in 0..<100 {
             windows = AppWindow.list(apps.running(grant))
-            if windows.contains(where: { $0.server.shown }) || ran && !windows.isEmpty { break }
+            if windows.contains(where: { $0.server.shown }) { break }
+            look()
             try job.pause(0.1)
         }
         // Some apps come to the front when they start, although they were asked not to.
-        if !ran, let front, NSWorkspace.shared.frontmostApplication?.processIdentifier != front.processIdentifier {
-            AXUIElementSetAttributeValue(application(front.processIdentifier, patience: 0.4), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-        }
-        if !ran, let before, let element = elements(application(before.pid, patience: 0.4), kAXWindowsAttribute).first(where: { windowId($0) == before.id }) {
-            AXUIElementPerformAction(element, kAXRaiseAction as CFString)
-        }
-        return (["text": (ran ? "The app is running.\n" : "Started the app behind the windows of the developer.\n") + describe(windows)], nil)
+        let restore = { [apps, desk] in for app in apps.running(grant) { desk.restore(over: app.processIdentifier) } }
+        restore()
+        for delay in [0.5, 1.5] { DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: restore) }
+        return (["text": (running.isEmpty ? "Started the app" : "Opened the app again, because it had no window,") + " behind the windows of the developer.\n" + describe(windows)], nil)
     }
 
     // MARK: Pictures
@@ -247,13 +277,16 @@ final class Server: @unchecked Sendable {
         let (image, area) = try shot.get()
         let whole = Shot(jpeg: try jpeg(image), width: image.width, height: image.height, area: area, window: window.server.frame)
         let nodes = try tree?.get()
-        let last = locked { seen[window.server.id]?.last }
-        let now = Seen(shot: whole, tree: nodes ?? Tree(nodes: []))
-        now.last = last
-        locked { seen[window.server.id] = now }
+        let trail = locked { () -> Trail in
+            let trail = seen[window.server.id]?.trail ?? Trail()
+            seen[window.server.id] = Seen(shot: whole, tree: nodes ?? Tree(nodes: []), trail: trail)
+            return trail
+        }
         var text = "Window \(window.server.id) \"\(window.title)\". The picture has \(whole.width) x \(whole.height) pixels, and coordinates mean these."
         if window.minimized || window.hidden { text += " The window is \(window.minimized ? "minimized" : "hidden"). Use show before you click or type." }
         if window.away { text += " The window is on another desktop." }
+        if let later = trail.later { text += "\n" + later }
+        trail.later = nil
         text += "\n" + (nodes?.summary(whole.pixels) ?? "The app describes no elements here. Use coordinates.")
         // A smaller picture takes less room. Coordinates stay those of the whole one.
         let scale = min(1, max(0.1, call.scale ?? 1))
@@ -298,9 +331,7 @@ final class Server: @unchecked Sendable {
     }
 
     /// Sends a small picture of the window whenever it has changed.
-    private func watch(_ id: CGWindowID, _ grant: Grant, fps: Double, side: Double) {
-        let token = UUID()
-        locked { watched[id] = token }
+    private func watch(_ id: CGWindowID, _ grant: Grant, _ token: Int, fps: Double, side: Double) {
         DispatchQueue.global(qos: .utility).async { [self] in
             var last: Data?
             while locked({ watched[id] }) == token {

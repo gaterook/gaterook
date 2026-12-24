@@ -281,9 +281,8 @@ final class Apps {
         return (nil, false, Array(similar.prefix(6)))
     }
 
-    /// Starts an allowed app without giving it the keyboard.
-    func launch(_ grant: Grant, job: Job) throws {
-        guard running(grant).isEmpty else { return }
+    /// Starts an allowed app without giving it the keyboard. One that runs already gets the wish to show a window.
+    func launch(_ grant: Grant, job: Job, meanwhile: () -> Void) throws {
         // An app with a known signer can have moved since then.
         let places = [URL(fileURLWithPath: grant.path)] + NSWorkspace.shared.urlsForApplications(withBundleIdentifier: grant.bundleId)
         guard let url = places.first(where: { record(at: $0)?.key == grant.key }) else {
@@ -300,7 +299,10 @@ final class Apps {
             done.signal()
         }
         let until = ProcessInfo.processInfo.systemUptime + 15
-        while done.wait(timeout: .now() + 0.1) == .timedOut, ProcessInfo.processInfo.systemUptime < until { try job.check() }
+        while done.wait(timeout: .now() + 0.1) == .timedOut, ProcessInfo.processInfo.systemUptime < until {
+            meanwhile()
+            try job.check()
+        }
         if failed { throw Refusal("unsupported", "macOS could not start this app. Ask the developer to open it.") }
     }
 }

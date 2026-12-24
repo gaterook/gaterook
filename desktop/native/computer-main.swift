@@ -42,7 +42,11 @@ func serve(_ parent: pid_t) {
     _ = NSApplication.shared
     NSApp.setActivationPolicy(.accessory)
     signal(SIGPIPE, SIG_IGN)
+    signal(SIGTERM, SIG_IGN)
     let server = Server(parent: parent)
+    let ending = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInitiated))
+    ending.setEventHandler { server.finish() }
+    ending.resume()
     Thread.detachNewThread { server.read() }
     NSApp.run()
 }

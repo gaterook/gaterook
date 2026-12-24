@@ -136,10 +136,10 @@ struct Tree {
     /// A dialog of the window has to be answered before anything under it.
     var dialog: Int? { nodes.lastIndex { $0.role == kAXSheetRole } }
 
-    private func line(_ index: Int, _ place: (CGRect) -> CGRect) -> String {
+    private func line(_ index: Int, _ place: (CGRect) -> CGRect, number: Int? = nil) -> String {
         let node = nodes[index]
         let at = place(node.visible)
-        var parts = ["[\(index)]", words[node.subrole] ?? words[node.role] ?? node.role.replacingOccurrences(of: "AX", with: "").lowercased()]
+        var parts = ["[\(number ?? index)]", words[node.subrole] ?? words[node.role] ?? node.role.replacingOccurrences(of: "AX", with: "").lowercased()]
         if !node.name.isEmpty { parts.append("\"" + node.name + "\"") }
         parts.append("(\(Int(at.minX)),\(Int(at.minY)) \(Int(at.width))x\(Int(at.height)))")
         if !node.value.isEmpty, node.value != node.name, ![kAXStaticTextRole, "AXHeading", kAXButtonRole, "AXLink"].contains(node.role) {
@@ -172,7 +172,8 @@ struct Tree {
         return lines.joined(separator: "\n")
     }
 
-    func find(_ text: String, role: String, _ place: (CGRect) -> CGRect, limit: Int = 50) -> String {
+    /// `number` gives an element the number that an agent uses for it.
+    func find(_ text: String, role: String, limit: Int = 50, number: ((Node) -> Int)? = nil, _ place: (CGRect) -> CGRect) -> String {
         let wanted = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let kind = role.lowercased()
         let list = nodes.indices.filter {
@@ -184,7 +185,7 @@ struct Tree {
                 || node.value.range(of: wanted, options: [.caseInsensitive, .diacriticInsensitive]) != nil
         }
         guard !list.isEmpty else { return "Nothing in this window matches." + (cut ? " It has more elements than can be read, so look at the picture too." : "") }
-        return list.prefix(limit).map { line($0, place) }.joined(separator: "\n") + (list.count > limit ? "\n… \(list.count - limit) more." : "")
+        return list.prefix(limit).map { line($0, place, number: number?(nodes[$0])) }.joined(separator: "\n") + (list.count > limit ? "\n… \(list.count - limit) more." : "")
     }
 }
 

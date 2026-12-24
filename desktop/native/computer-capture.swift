@@ -79,6 +79,8 @@ final class Camera {
             let options = SCStreamConfiguration()
             options.width = max(1, Int((window.frame.width * scale).rounded()))
             options.height = max(1, Int((window.frame.height * scale).rounded()))
+            // Without this a small window stays small in a corner of the picture on a screen with one pixel to a point.
+            options.scalesToFit = true
             options.showsCursor = false
             options.capturesAudio = false
             options.ignoreShadowsSingleWindow = true

@@ -114,8 +114,8 @@ struct AppWindow {
             let known = found[server.id]
             guard known != nil || server.layer == 0 && !server.title.isEmpty && server.frame.width >= 80 && server.frame.height >= 60 else { return nil }
             let element = known?.0
-            let title = (element.flatMap { attribute($0, kAXTitleAttribute) as? String } ?? "").isEmpty ? server.title : attribute(element!, kAXTitleAttribute) as! String
-            return AppWindow(server: server, element: element, title: plainLine(title, limit: 120), main: known?.1 ?? false,
+            let title = element.flatMap { attribute($0, kAXTitleAttribute) as? String } ?? ""
+            return AppWindow(server: server, element: element, title: plainLine(title.isEmpty ? server.title : title, limit: 120), main: known?.1 ?? false,
                              minimized: element.map { attribute($0, kAXMinimizedAttribute) as? Bool == true } ?? false,
                              hidden: hidden[server.pid] ?? false)
         }
@@ -135,38 +135,57 @@ struct AppWindow {
 /// How the windows of the person lay before an action. Some apps bring a window to the front when something happens in it.
 struct Desk {
     private let front: pid_t?
-    private let above: [ServerWindow]
-    private let window: ServerWindow
+    /// The window that has the keyboard of the person.
+    private let own: AXUIElement?
+    private let order: [ServerWindow]
     private let started = ProcessInfo.processInfo.systemUptime
 
-    init(around window: ServerWindow) {
-        self.window = window
+    init() {
         front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let shown = ServerWindow.onScreen().filter { $0.layer == 0 }
-        above = shown.firstIndex { $0.id == window.id }.map { shown[..<$0].filter { $0.pid != window.pid } } ?? shown.filter { $0.pid != window.pid }
+        own = front.flatMap(Self.keyboard)
+        order = Self.now()
     }
 
-    /// Puts the windows of the person back over the one of the agent. Tells whether the app had taken the keyboard.
+    private static func now() -> [ServerWindow] { ServerWindow.onScreen().filter { $0.layer == 0 } }
+    private static func keyboard(_ pid: pid_t) -> AXUIElement? { elementAttribute(application(pid, patience: 0.4), kAXFocusedWindowAttribute) }
+
+    /// Whether the person has clicked nowhere since then. A click can bring any window to the front, and that is their decision.
+    var untouched: Bool { Person.sinceClick() > ProcessInfo.processInfo.systemUptime - started }
+
+    /// The windows that an app has passed since then, or covers with a new one, from front to back.
+    static func passed(by pid: pid_t, before: [ServerWindow], now: [ServerWindow]) -> [ServerWindow] {
+        func places(_ list: [ServerWindow]) -> [CGWindowID: Int] { Dictionary(list.enumerated().map { ($1.id, $0) }) { first, _ in first } }
+        let was = places(before), at = places(now)
+        let own = now.filter { $0.pid == pid }
+        // A new window belongs beside the first one that the app had.
+        let first = before.firstIndex { $0.pid == pid } ?? .max
+        return now.filter { other in
+            guard other.pid != pid, let place = was[other.id] else { return false }
+            return own.contains { at[$0.id]! < at[other.id]! && was[$0.id] ?? first > place && $0.frame.intersects(other.frame) }
+        }
+    }
+
+    /// Puts the windows of the person back over those of an app. Tells whether that app had taken the keyboard.
     @discardableResult
-    func restore() -> Bool {
-        // A click of the person since then can have brought this app to the front. They type on in their own app.
-        guard Person.sinceClick() > ProcessInfo.processInfo.systemUptime - started else { return false }
-        let now = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let took = now == window.pid && front != nil && front != window.pid
-        if took, let front {
-            AXUIElementSetAttributeValue(application(front, patience: 0.4), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-        }
-        guard front != window.pid else { return took }
-        let shown = ServerWindow.onScreen().filter { $0.layer == 0 }
-        guard let first = shown.firstIndex(where: { $0.pid == window.pid }) else { return took }
-        let covered = Set(shown[(first + 1)...].map(\.id))
-        // From back to front, so that they end up in the order that they had.
-        for other in above.prefix(12).reversed() where covered.contains(other.id) && other.frame.intersects(window.frame.insetBy(dx: -40, dy: -40)) {
+    func restore(over pid: pid_t, window: CGWindowID? = nil) -> Bool {
+        guard untouched, let front else { return false }
+        let took = front != pid && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        if took { AXUIElementSetAttributeValue(application(front, patience: 0.4), kAXFrontmostAttribute as CFString, kCFBooleanTrue) }
+        // From back to front, so that they end up in the order that they had. In the app of the person this moves the
+        // keyboard, so while they type only the window that they use comes back.
+        let id = own.flatMap(windowId), typing = Person.sinceKey() < 0.5
+        var moved = false
+        for other in Self.passed(by: pid, before: order, now: Self.now()).prefix(12).reversed() where other.pid != front || other.id == id || !typing {
             let list = elements(application(other.pid, patience: 0.25), kAXWindowsAttribute)
-            if let element = list.first(where: { windowId($0) == other.id }) {
-                AXUIElementPerformAction(element, kAXRaiseAction as CFString)
-            }
+            guard let element = list.first(where: { windowId($0) == other.id }) else { continue }
+            AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+            if other.pid == front, other.id != id { moved = true }
         }
+        if front == pid, let own, let now = Self.keyboard(pid), !CFEqual(now, own) {
+            // Another window of the same app has the keyboard now. The person can have opened it, but not without a key.
+            moved = windowId(now) == window || Person.sinceKey() > ProcessInfo.processInfo.systemUptime - started
+        }
+        if moved, let own { AXUIElementPerformAction(own, kAXRaiseAction as CFString) }
         return took
     }
 }
@@ -183,15 +202,18 @@ enum Person {
         (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
     }
 
-    /// Lets the person finish. In their own app they come first, whatever they do there.
-    static func yield(_ pid: pid_t, job: Job) throws {
+    /// Lets the person finish. In their own app they come first, whatever they do there. Tells whether it had to wait.
+    static func yield(_ pid: pid_t, job: Job) throws -> Bool {
         let until = ProcessInfo.processInfo.systemUptime + 8
+        var waited = false
         while NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, min(sinceKey(), sinceClick()) < 1.2 {
             guard ProcessInfo.processInfo.systemUptime < until else {
                 throw Refusal("busy", "The developer is using this app right now. Nothing was done. Wait a moment, then try again.")
             }
+            waited = true
             try job.pause(0.2)
         }
+        return waited
     }
 
     /// An open menu takes the keyboard, so none opens while the person types.

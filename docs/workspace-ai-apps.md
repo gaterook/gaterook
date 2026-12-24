@@ -242,7 +242,7 @@ What an agent can do depends on the app:
 - GateRook knows an app by the certificate of its developer, not only by its name, and checks it before each action. An app without such a certificate, for example one that you have just built, is allowed for one run at a time. The question then shows where the app is.
 - You come first. While you work in the same app, the agent waits. A menu takes the keyboard of the whole Mac, so none opens while you type. If an app brings its window to the front, GateRook puts yours back.
 - The agent and its model provider see the pictures and the texts of the windows that it uses. Allow an app only if they may see what is open there. Password fields can't be filled in by an agent and show no text. GateRook records which actions the agent took, but neither pictures nor what it typed. The AI app and its provider keep their own history.
-- The shortcuts that quit, hide or leave an app stay with you. A line break in a text sends no message. The agent has to press Return for that.
+- The commands that quit or hide apps, hand something to another app or take the whole screen stay with you, as shortcuts and in the menu bar. An agent can't drag an object out of a window either, because it would land at your pointer. A line break in a text sends no message. The agent has to press Return for that.
 - The page on which you approve requests in GRAI can't be used by an agent in any app.
 - The agent can look at a window on another desktop of the Mac, but not use it. While the screen is locked, it can do neither.
 - Older Codex conversations keep the tool list that they started with. Start a new run to give Codex this tool.

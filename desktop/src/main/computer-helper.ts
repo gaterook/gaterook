@@ -158,11 +158,11 @@ export class ComputerHelper {
     return !!this.child;
   }
 
-  /** The helper ends with its input. */
+  /** The helper ends with its input. Before that it lets go of a button and puts back what it has set in other apps. */
   stop(): void {
     const { child } = this;
     this.child = undefined;
     child?.stdin?.end();
-    child?.kill();
+    setTimeout(() => child?.kill(), 1000).unref();
   }
 }

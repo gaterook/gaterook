@@ -18,6 +18,8 @@ struct ComputerChecks {
         text()
         pictures()
         windows()
+        desk()
+        wheel()
         elements()
         cancelled()
     }
@@ -138,10 +140,30 @@ struct ComputerChecks {
         precondition(chord("cmd++") == Chord(code: 24, flags: [.maskCommand, .maskShift], text: "+") && chord("+")?.text == "+" && chord("cmd+=")?.text == "=")
         precondition(chord("shift+/")?.text == "?" && chord("shift+1")?.text == "!" && chord("é")?.text == "é")
         // The person quits, hides and leaves apps.
-        for words in ["cmd+q", "cmd+h", "cmd+m", "cmd+tab", "cmd+space", "cmd+shift+q", "option+cmd+h", "cmd+`"] {
+        for words in ["cmd+q", "cmd+h", "cmd+m", "cmd+tab", "cmd+space", "cmd+shift+q", "option+cmd+h", "cmd+`", "ctrl+cmd+f"] {
             precondition(refusal { try Chord.parse(words) } == "denied", words)
         }
         for words in ["", "cmd+", "hyper+a", "save", "cmd+saveas"] { precondition(refusal { try Chord.parse(words) } == "invalid", words) }
+
+        precondition(chord("cmd+{")!.same(as: chord("cmd+shift+[")!) && chord("cmd+shift+s")!.same(as: chord("shift+cmd+S")!) && chord("cmd+up")!.same(as: chord("cmd+up")!))
+        precondition(!chord("cmd+s")!.same(as: chord("cmd+shift+s")!) && !chord("cmd+[")!.same(as: chord("cmd+{")!) && !chord("cmd+k")!.same(as: chord("option+cmd+k")!))
+
+        // A shortcut goes to an app as the key of the current keyboard layout, without a text of its own. Another key could
+        // mean another command, such as quit in place of select all on a French keyboard.
+        for words in ["cmd+a", "cmd+shift+s", "control+k", "option+cmd+f"] {
+            guard let key = try? chord(words)!.pressed() else { continue }
+            precondition(key.text == nil && key.flags == chord(words)!.flags, words)
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: key.code, keyDown: true)!
+            event.flags = .maskCommand
+            precondition(NSEvent(cgEvent: event)?.characters?.lowercased() == String(words.last!), words)
+        }
+        for words in ["cmd++", "cmd+shift+/", "cmd+?", "cmd+/"] {
+            guard let key = try? chord(words)!.pressed() else { continue }
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: key.code, keyDown: true)!
+            event.flags = key.flags.contains(.maskShift) ? .maskShift : []
+            precondition(key.text == nil && key.flags.contains(.maskCommand) && NSEvent(cgEvent: event)?.characters == chord(words)!.text, words)
+        }
+        precondition(try! chord("x")!.pressed() == chord("x") && chord("shift+a")!.pressed().text == "A" && chord("cmd+return")!.pressed() == chord("cmd+return"))
     }
 
     static func text() {
@@ -181,6 +203,28 @@ struct ComputerChecks {
     static func server(_ id: Int, pid: Int = 42, _ frame: CGRect, layer: Int = 0, shown: Bool = true) -> ServerWindow {
         ServerWindow([kCGWindowNumber as String: CGWindowID(id), kCGWindowOwnerPID as String: pid_t(pid), kCGWindowLayer as String: layer,
                       kCGWindowBounds as String: frame.dictionaryRepresentation, kCGWindowAlpha as String: 1.0, kCGWindowIsOnscreen as String: shown])!
+    }
+
+    /// The person works in one window, and an app comes over some of the others.
+    static func desk() {
+        let area = CGRect(x: 0, y: 0, width: 600, height: 400), aside = CGRect(x: 900, y: 0, width: 200, height: 200)
+        let editor = server(1, pid: 1, area), notes = server(2, pid: 2, area), far = server(3, pid: 3, aside), under = server(4, pid: 4, area)
+        let agent = server(9, pid: 9, area), dialog = server(10, pid: 9, area)
+        let before = [editor, notes, far, agent, under]
+        func passed(_ now: [ServerWindow]) -> [ServerWindow] { Desk.passed(by: 9, before: before, now: now) }
+        precondition(passed(before).isEmpty && passed([notes, editor, far, agent, under]).isEmpty)
+        // It is over the notes now, not over the window far away, and the one that was below it stays there.
+        precondition(passed([editor, agent, notes, far, under]) == [notes])
+        // A new window of the app counts too. One that the person has opened meanwhile does not have to come back.
+        precondition(passed([dialog, server(5, pid: 5, area), editor, notes, far, agent, under]) == [editor, notes])
+    }
+
+    static func wheel() {
+        let event = CGEvent(source: nil)!
+        Input.turn(event, dx: -30, dy: 25)
+        precondition(event.type == .scrollWheel && event.getIntegerValueField(.scrollWheelEventIsContinuous) == 1)
+        precondition(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == -25 && event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == 30)
+        precondition(event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1) == -2.5 && event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2) == 3)
     }
 
     static func windows() {
@@ -231,6 +275,15 @@ struct ComputerChecks {
                                          node(kAXButtonRole, "Delete", parent: 8, frame: CGRect(x: 120, y: 120, width: 60, height: 20))])
         precondition(asking.summary(place) == "A dialog is open. Answer it first.\n[9] button \"Delete\" (240,240 120x40)")
         precondition(Tree(nodes: []).summary(place) == "The app describes no elements here. Use coordinates.")
+        // An element keeps its number. What find names later goes on after the numbers of the picture.
+        func other(_ pid: pid_t) -> Node {
+            Node(ref: AXUIElementCreateApplication(pid), parent: 0, role: kAXButtonRole, subrole: "", name: "\(pid)", value: "", frame: .zero, visible: .zero,
+                 enabled: true, focused: false, selected: false, web: false)
+        }
+        let seen = Seen(shot: Shot(jpeg: Data(), width: 1, height: 1, area: .zero, window: .zero), tree: Tree(nodes: [other(1), other(2)]), trail: Trail())
+        precondition(seen.number(other(2)) == 1 && seen.number(other(7)) == 2 && seen.number(other(8)) == 3 && seen.number(other(7)) == 2)
+        precondition(seen.node(1)?.name == "2" && seen.node(3)?.name == "8" && seen.node(4) == nil && seen.node(-1) == nil)
+        precondition(tree.find("save", role: "", number: { _ in 42 }, place).hasPrefix("[42] button"))
         precondition(isSecret(kAXTextFieldRole, kAXSecureTextFieldSubrole) && isSecret("AXSecureTextField", "") && !isSecret(kAXTextFieldRole, ""))
     }
 
