@@ -54,9 +54,11 @@ type attachment struct {
 	Expiry time.Time
 	// Type is the media type of a picture. A text has none.
 	Type string
-	// Pasted holds a picture that came from the clipboard and is in no file. It has
+	// Pasted holds a picture that came from the clipboard or from a ticket and is in no file. It has
 	// no type until all of it is here.
 	Pasted []byte
+	// TicketOnly is a file that no agent can read. A ticket takes it all the same.
+	TicketOnly bool
 }
 
 func (f attachment) size() int64 {
@@ -343,13 +345,18 @@ func (s *Service) pick(raw json.RawMessage) (any, error) {
 		Name string `json:"name"`
 		Size int64  `json:"size"`
 		// The page shows a picture instead of an icon.
-		Picture bool `json:"picture,omitempty"`
+		Picture    bool `json:"picture,omitempty"`
+		TicketOnly bool `json:"ticketOnly,omitempty"`
 	}
 	type refusal struct {
 		Name    string `json:"name"`
 		Problem string `json:"problem"`
 	}
-	var p struct{ Paths, Files []string }
+	var p struct {
+		Paths, Files []string
+		// Ticket says that the files are for a ticket and not for a message.
+		Ticket bool
+	}
 	if ipc.Decode(raw, &p) != nil {
 		return nil, invalid
 	}
@@ -364,11 +371,18 @@ func (s *Service) pick(raw json.RawMessage) (any, error) {
 			return nil, denied
 		}
 		f, _, problem := readAttachment(path)
+		if p.Ticket {
+			f, problem = forTicket(path, f, problem)
+		}
 		if problem != "" {
 			refused = append(refused, refusal{filepath.Base(path), problem})
 			continue
 		}
 		f.Expiry = now.Add(30 * time.Minute)
+		if p.Ticket {
+			// It takes a while to describe a task.
+			f.Expiry = now.Add(24 * time.Hour)
+		}
 		fresh = append(fresh, f)
 	}
 
@@ -403,7 +417,7 @@ func (s *Service) pick(raw json.RawMessage) (any, error) {
 			pictures += f.size()
 		}
 	}
-	if expired+len(files) > maxAttachments || text > attachmentsLimit || pictures > picturesLimit {
+	if expired+len(files) > maxAttachments || !p.Ticket && (text > attachmentsLimit || pictures > picturesLimit) {
 		return nil, overLimit
 	}
 	if len(s.files) > 100 {
@@ -415,7 +429,7 @@ func (s *Service) pick(raw json.RawMessage) (any, error) {
 			ids[i] = rand.Text()
 		}
 		s.files[ids[i]] = files[i]
-		list[i] = file{ids[i], title, files[i].size(), files[i].Type != ""}
+		list[i] = file{ids[i], title, files[i].size(), files[i].Type != "", files[i].TicketOnly}
 	}
 	return map[string]any{"files": list, "refused": refused}, nil
 }

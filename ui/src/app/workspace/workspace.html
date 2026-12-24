@@ -127,7 +127,7 @@
               <li
                 ><button
                   type="button"
-                  class="gw-nav__item"
+                  class="gw-nav__item gw-btn gw-btn--primary"
                   id="quick-task"
                   aria-haspopup="dialog"
                   aria-keyshortcuts="Meta+Alt+T Control+Alt+T"
@@ -286,7 +286,6 @@
           [projects]="state?.projects ?? []"
           [folders]="state?.folders ?? {}"
           [usual]="usualProject"
-          [simulated]="!!state?.capabilities?.simulated"
           (dismiss)="creating = undefined"
           (settings)="creating = undefined; go('settings')"
           (created)="created($event)"
@@ -1162,7 +1161,7 @@
             ><button type="button" class="gw-btn" autofocus (click)="close()">Cancel</button
             ><button type="button" class="gw-btn gw-btn--primary" id="confirm-agent"
               [attr.data-agent-id]="next.id" [attr.data-agent-action]="linked(next) ? null : 'connect'"
-              (click)="confirmAgent()">{{ linked(next) ? 'Switch agent' : 'Connect and switch' }}</button></footer
+              (click)="confirmAgent()">Connect and switch</button></footer
           >
         }
         @if (dialog === 'Disconnect app' && leaving; as a) {

@@ -1,8 +1,10 @@
 import { formatDate } from '@angular/common';
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import type { Token } from 'marked';
-import { request } from '../client';
-import type { TicketEdit } from './ticket-edit';
+import { Toasts } from '../../kit/toast';
+import { codeOf, request } from '../client';
+import type { Attachment } from '../model';
+import type { Metadata, TicketEdit } from './ticket-edit';
 
 export type Provider = 'jira' | 'github';
 export const providers = [
@@ -49,6 +51,13 @@ export interface Option {
   id: string;
   name: string;
 }
+/** An attachment of a Jira ticket. */
+export interface TicketFile {
+  readonly id: string;
+  readonly name: string;
+  readonly size: number;
+  readonly type?: string;
+}
 export interface Sprint {
   id: number;
   name: string;
@@ -93,6 +102,8 @@ export interface Issue {
   /** The statuses that the ticket can get now, and where each one leads. */
   transitions?: (Option & { phase?: 'todo' | 'active' | 'done' })[];
   incomplete?: boolean;
+  /** Only Jira has files apart from the text. */
+  files?: readonly TicketFile[];
 }
 interface Page {
   issues: Issue[];
@@ -154,6 +165,19 @@ export const lostAccess = (e: unknown) => hasError(e, 'DENIED', 'AUTH_REQUIRED',
 const OPENED_TICKETS = 40;
 
 const MINUTE = 60_000;
+/** Why a ticket system did not take a file. */
+const NOT_ATTACHED: Readonly<Record<string, string>> = {
+  '': 'Check the ticket, then add the file again.',
+  AUTH_REQUIRED: 'Reconnect this account in Settings.',
+  DENIED: 'This account cannot add files there.',
+  FILE_CHANGED: 'The file has changed since you chose it.',
+  FILE_TOO_LARGE: 'The ticket system takes only smaller files.',
+};
+interface Offer {
+  readonly metadata?: Metadata;
+  readonly at: number;
+  readonly reading?: Promise<Metadata>;
+}
 /**
  * Jira gives everybody who signs in to GateRook one common quota and counts each ticket of an answer. So an open
  * window asks only for what has changed, and reads a whole list again just as often as it has to.
@@ -243,10 +267,12 @@ export class TicketsStore {
   readonly bindings = signal<Binding[]>([]);
   /** Where the last new ticket went, or the account that the person has chosen for them since. */
   private readonly place = signal<Place>({ account: '', scope: '' });
+  /** Where one starts before there is such a place. */
+  private readonly near = signal<Place>({ account: '', scope: '' });
   /** The account that a new ticket starts with, and the project or repository there. */
   readonly usual = computed(() => {
     const all = this.bindings();
-    const { account, scope } = this.place();
+    const { account, scope } = this.place().account ? this.place() : this.near();
     const chosen = all.find((b) => b.id === account);
     const binding = chosen ?? all.find((b) => b.provider === 'jira') ?? all.at(0);
     if (!binding) return undefined;
@@ -293,6 +319,7 @@ export class TicketsStore {
   /** Several parts of the page can ask for the same ticket at once. */
   private readonly loads = new Map<string, Promise<Issue>>();
   private epoch = 0;
+  private readonly toasts = inject(Toasts);
   private dirty = false;
   /** When the lists were last asked for. */
   private asked = 0;
@@ -356,8 +383,69 @@ export class TicketsStore {
     this.epoch++;
     this.busy.set(false);
     this.error.set('');
+    this.offers.clear();
     this.accept(bindings);
     if (method !== 'integration.begin') void this.renew();
+  }
+
+  /** What the ticket systems last offered for a new ticket, by account and project. */
+  private readonly offers = new Map<string, Offer>();
+  offered(account: string, scope: string) {
+    return this.offers.get(account + ' ' + scope)?.metadata;
+  }
+  /** Asks what a new ticket can have there, unless an answer is younger than `age`. Everybody who asks meanwhile waits for the same one. */
+  async offer(account: string, scope: string, age = 5 * MINUTE): Promise<Metadata> {
+    const key = account + ' ' + scope;
+    const known = this.offers.get(key);
+    if (known?.reading) return known.reading;
+    if (known?.metadata && since(known.at) < age) return known.metadata;
+    const reading = request<Metadata>('issue.fields', { id: account, scope });
+    const asked: Offer = { at: 0, ...known, reading };
+    const settle = (next?: Offer) => {
+      if (this.offers.get(key) !== asked) return;
+      if (next) this.offers.set(key, next);
+      else this.offers.delete(key);
+    };
+    this.offers.set(key, asked);
+    try {
+      const metadata = await reading;
+      settle({ metadata, at: Date.now() });
+      return metadata;
+    } catch (e) {
+      settle(known);
+      throw e;
+    }
+  }
+  /** The window for a new ticket is complete at once when the fields of its usual place are here already. */
+  private prepare() {
+    const { binding, scope } = this.usual() ?? {};
+    if (binding && !binding.limited && scope && !this.offered(binding.id, scope))
+      this.offer(binding.id, scope).catch(() => undefined);
+  }
+
+  /** Adds files to a ticket. The person has gone on by then, and hears only of a file that did not get there. */
+  async attach({ id, key }: Pick<Issue, 'id' | 'key'>, files: readonly Attachment[]) {
+    let missing: readonly { readonly name: string; readonly problem: string }[];
+    try {
+      missing = await request('issue.attach', { id, files: files.map((f) => f.id) });
+    } catch (e) {
+      missing = files.map(({ name }) => ({ name, problem: codeOf(e) }));
+    }
+    if (missing.length) {
+      const names = missing.length === 1 ? missing[0].name : missing.length + ' files';
+      const why = [
+        ...new Set(missing.map((f) => NOT_ATTACHED[f.problem] ?? NOT_ATTACHED[''])),
+      ].join(' ');
+      const link = { href: '#task/' + encodeURIComponent(id), label: 'Open' };
+      this.toasts.report(`${key} did not get ${names}`, why, 'warning', link);
+    }
+    if (missing.length < files.length && this.detail(id)) {
+      try {
+        this.keep(await this.load(id, true));
+      } catch {
+        // The page of the ticket reads it again.
+      }
+    }
   }
 
   /** The next new ticket starts here, also after a restart. */
@@ -367,6 +455,12 @@ export class TicketsStore {
     this.place.set(place);
     // The window of the next ticket still shows the choice when it was not saved.
     request('preferences.save', { id: 'newTicket', value: place }).catch(() => undefined);
+  }
+  /** Until the person has chosen a place, a new ticket starts next to this one. */
+  suggest(ticket: string) {
+    const account = this.binding(ticket)?.id;
+    const scope = this.known(ticket)?.scope;
+    if (account && scope) this.near.set({ account, scope });
   }
   private recalled?: Promise<void>;
   private async recall() {
@@ -434,6 +528,7 @@ export class TicketsStore {
         await this.read(binding.id, wanted, epoch);
         if (epoch !== this.epoch) return;
       }
+      this.prepare();
     } catch (e) {
       if (epoch === this.epoch) {
         this.accept([]);

@@ -36,7 +36,7 @@ export class PictureFile {
   private image?: HTMLImageElement;
 
   constructor(
-    private readonly method: 'context.picture' | 'run.picture',
+    private readonly method: 'context.picture' | 'run.picture' | 'issue.picture',
     private readonly input: object,
   ) {}
 
@@ -80,16 +80,22 @@ export interface Viewing {
   readonly start: number;
 }
 
-/** The pictures of messages. One that is on the page is not read again when its message is sent. */
+/** The pictures of messages and tickets. One that is on the page is not read again when its message is sent. */
 @Injectable({ providedIn: 'root' })
 export class Pictures {
   private readonly files = new Map<string, WeakRef<PictureFile>>();
 
   of(id: string) {
-    let file = this.files.get(id)?.deref();
+    return this.file(id, () => new PictureFile('context.picture', { id }));
+  }
+  ofTicket(ticket: string, id: string) {
+    return this.file(ticket + '/' + id, () => new PictureFile('issue.picture', { id: ticket, file: id }));
+  }
+  private file(key: string, read: () => PictureFile) {
+    let file = this.files.get(key)?.deref();
     if (!file) {
-      file = new PictureFile('context.picture', { id });
-      this.files.set(id, new WeakRef(file));
+      file = read();
+      this.files.set(key, new WeakRef(file));
     }
     return file;
   }

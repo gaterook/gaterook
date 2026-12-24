@@ -81,18 +81,25 @@ test('dropped files need the current page and a file on this computer', async ()
   };
   const paths = ['/work/notes.md'];
   await assert.rejects(
-    addDropped(paths, [], () => false, core),
+    addDropped(paths, [], false, () => false, core),
     /^Error: DENIED$/,
   );
   for (const bad of [undefined, {}, '/work/notes.md', [], [''], ['/work/notes.md', ''], [7], [paths]])
     await assert.rejects(
-      addDropped(bad, [], () => true, core),
+      addDropped(bad, [], false, () => true, core),
       /^Error: DENIED$/,
       JSON.stringify(bad),
     );
   assert.deepEqual(calls, []);
-  await addDropped(paths, ['earlier'], () => true, core);
-  assert.deepEqual(calls, [['context.pick', { paths, files: ['earlier'] }]]);
+  await addDropped(paths, ['earlier'], undefined, () => true, core);
+  // Only the word of the page itself says that the files are for a ticket.
+  await addDropped(paths, [], 'true', () => true, core);
+  await addDropped(paths, [], true, () => true, core);
+  assert.deepEqual(calls, [
+    ['context.pick', { paths, files: ['earlier'], ticket: false }],
+    ['context.pick', { paths, files: [], ticket: false }],
+    ['context.pick', { paths, files: [], ticket: true }],
+  ]);
 });
 
 /** Names that begin with a slash are files on this computer. */
@@ -102,7 +109,7 @@ function pasted(names: readonly string[], change: Partial<ClipboardEvent> & { te
   const event = {
     isTrusted: true,
     eventPhase: Event.CAPTURING_PHASE,
-    target: { matches: (selector: string) => selector === into },
+    target: { matches: (selector: string) => selector.split(', ').includes(into) },
     clipboardData: {
       files: names.map((name) => new File(['data'], name)),
       getData: (type: string) => (type === 'text/plain' ? text : ''),
@@ -114,7 +121,7 @@ function pasted(names: readonly string[], change: Partial<ClipboardEvent> & { te
 }
 const fromDisk = (file: File) => (file.name.startsWith('/') ? file.name : '');
 
-test('the page takes the files of a genuine paste into the message box once', () => {
+test('the page takes the files of a genuine paste into a message or a ticket once', () => {
   const pastes = new FilePaste(fromDisk);
   const take = () => {
     const { paths, pictures } = pastes.take();
@@ -127,6 +134,10 @@ test('the page takes the files of a genuine paste into the message box once', ()
   assert.equal(files.prevented(), 1);
   assert.deepEqual(take(), [['/work/notes.md'], ['image.png']]);
   assert.deepEqual(take(), [[], []]);
+  for (const into of ['input#summary', 'textarea#description']) {
+    pastes.capture(pasted(['image.png'], { into }).event);
+    assert.deepEqual(take(), [[], ['image.png']], into);
+  }
 
   for (const change of [
     { isTrusted: false },
@@ -173,14 +184,14 @@ test('a pasted picture reaches the core in parts, before the message gets it', a
     [[], [picture(3), {}], [], yes],
   ];
   for (const [paths, pictures, files, valid] of refused)
-    await assert.rejects(addPasted(paths, pictures, files, valid, core), /^Error: DENIED$/);
+    await assert.rejects(addPasted(paths, pictures, files, false, valid, core), /^Error: DENIED$/);
   const ten = Array.from({ length: 10 }, () => 'earlier');
-  await assert.rejects(addPasted([], [picture(3)], ten, yes, core), /^Error: LIMIT$/);
-  await assert.rejects(addPasted([], [picture((5 << 20) + 1)], [], yes, core), /^Error: LIMIT$/);
+  await assert.rejects(addPasted([], [picture(3)], ten, false, yes, core), /^Error: LIMIT$/);
+  await assert.rejects(addPasted([], [picture((5 << 20) + 1)], [], false, yes, core), /^Error: LIMIT$/);
   assert.equal(calls.length, 0);
 
   const large = picture((512 << 10) * 2 + 5);
-  await addPasted(['/work/notes.md'], [large, picture(3)], ['earlier'], yes, core);
+  await addPasted(['/work/notes.md'], [large, picture(3)], ['earlier'], true, yes, core);
   assert.deepEqual(
     calls.map(([method, { id, last }]) => [method, id, last]),
     [
@@ -193,5 +204,9 @@ test('a pasted picture reaches the core in parts, before the message gets it', a
   );
   const parts = calls.slice(0, 3).map(([, { data }]) => Buffer.from(String(data), 'base64'));
   assert.deepEqual(Buffer.concat(parts), Buffer.from(large));
-  assert.deepEqual(calls[4]?.[1], { paths: ['/work/notes.md'], files: ['earlier', 'grant 3', 'grant 4'] });
+  assert.deepEqual(calls[4]?.[1], {
+    paths: ['/work/notes.md'],
+    files: ['earlier', 'grant 3', 'grant 4'],
+    ticket: true,
+  });
 });

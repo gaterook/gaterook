@@ -29,18 +29,18 @@ contextBridge.exposeInMainWorld(
     ],
     [
       'context.drop',
-      ({ files }: { files: readonly string[] }) => {
+      ({ files, ticket }: { files: readonly string[]; ticket?: boolean }) => {
         const paths = drops.take().map((file) => webUtils.getPathForFile(file));
-        return ipcRenderer.invoke('workspace:context-drop', paths, files);
+        return ipcRenderer.invoke('workspace:context-drop', paths, files, ticket);
       },
     ],
     [
       'context.paste',
-      async ({ files }: { files: readonly string[] }) => {
+      async ({ files, ticket }: { files: readonly string[]; ticket?: boolean }) => {
         const { paths, pictures } = pastes.take();
         try {
           const data = await Promise.all(pictures.map(fitted));
-          return await ipcRenderer.invoke('workspace:context-paste', paths, data, files);
+          return await ipcRenderer.invoke('workspace:context-paste', paths, data, files, ticket);
         } catch (e) {
           return { error: e instanceof Error && e.message === 'LIMIT' ? 'LIMIT' : 'DENIED' };
         }

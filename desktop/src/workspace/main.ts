@@ -206,18 +206,18 @@ async function launch() {
       return failure(e);
     }
   });
-  ipcMain.handle('workspace:context-drop', async (event, paths: unknown, files: unknown) => {
+  ipcMain.handle('workspace:context-drop', async (event, paths: unknown, files: unknown, ticket: unknown) => {
     try {
-      return { value: await addDropped(paths, files, fromPage(event), core) };
+      return { value: await addDropped(paths, files, ticket, fromPage(event), core) };
     } catch (e) {
       return failure(e);
     }
   });
   ipcMain.handle(
     'workspace:context-paste',
-    async (event, paths: unknown, pictures: unknown, files: unknown) => {
+    async (event, paths: unknown, pictures: unknown, files: unknown, ticket: unknown) => {
       try {
-        return { value: await addPasted(paths, pictures, files, fromPage(event), core) };
+        return { value: await addPasted(paths, pictures, files, ticket, fromPage(event), core) };
       } catch (e) {
         return failure(e);
       }
@@ -318,12 +318,15 @@ async function launch() {
           return { value: await addFolder(confirm, path, core, valid) };
         }
         if (method === 'context.pick') {
+          const ticket = input['ticket'] === true;
           const selection = await dialog.showOpenDialog(win, {
             properties: ['openFile', 'multiSelections'],
-            title: 'Choose text files and pictures to share with the selected agent',
+            title: ticket
+              ? 'Choose files to attach to the ticket'
+              : 'Choose text files and pictures to share with the selected agent',
           });
           if (selection.canceled || !selection.filePaths.length) throw new Error('CANCELLED');
-          data = { paths: selection.filePaths.slice(0, SENT_FILES), files: input['files'] };
+          data = { paths: selection.filePaths.slice(0, SENT_FILES), files: input['files'], ticket };
         }
         if (method === 'integration.begin') data = tokenRequest(input);
         if (method === 'repository.trust') {

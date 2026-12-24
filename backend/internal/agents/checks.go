@@ -59,7 +59,7 @@ func passFinding(req Request, args json.RawMessage) (string, error) {
 // else, so a tool that is missing here is refused.
 func reads(tool string, args json.RawMessage) bool {
 	switch tool {
-	case "list_connections", "find_tools", "call_read_tool", "approval_status", "approval_card", "workspace_list", "workspace_read", ReportTool:
+	case "list_connections", "find_tools", "call_read_tool", "approval_status", "approval_card", "workspace_list", "workspace_read", ReportTool, AskTool:
 		return true
 	case TrustedTool:
 		var p struct{ Action string }

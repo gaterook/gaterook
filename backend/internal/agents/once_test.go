@@ -19,6 +19,8 @@ func TestOneAnswerHasNoTools(t *testing.T) {
 		DynamicTools []fields
 		Config       map[string]any
 		ThreadID     string
+
+		DeveloperInstructions string
 	}) {
 		t.Helper()
 		out := new(output)
@@ -45,6 +47,16 @@ func TestOneAnswerHasNoTools(t *testing.T) {
 	}
 	if p := start(Request{Agent: "codex", Prompt: "Hi"}); p.Ephemeral || len(p.DynamicTools) == 0 || p.Config["tools.experimental_request_user_input.enabled"] != true {
 		t.Fatalf("a conversation lost its tools: %+v", p)
+	}
+	ask := func(context.Context, []Question) (map[string]string, error) { return nil, nil }
+	for _, c := range []struct{ asks, once, told bool }{{true, false, true}, {false, false, false}, {true, true, false}} {
+		req := Request{Agent: "codex", Prompt: "Hi", Once: c.once}
+		if c.asks {
+			req.Ask = ask
+		}
+		if p := start(req); strings.Contains(p.DeveloperInstructions, "request_user_input") != c.told {
+			t.Fatalf("Codex does not know how to ask, or asks where nobody answers: %+v: %s", c, p.DeveloperInstructions)
+		}
 	}
 
 	var input bytes.Buffer

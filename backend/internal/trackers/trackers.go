@@ -109,6 +109,8 @@ type Issue struct {
 	Comments    []Comment    `json:"comments,omitempty"`
 	Transitions []Transition `json:"transitions,omitempty"`
 	Incomplete  bool         `json:"incomplete,omitempty"`
+	// Files are the attachments. Only Jira has them apart from the text.
+	Files []File `json:"files,omitempty"`
 	// Rich is the description of a Jira ticket with its formatting, when its lines do not show it.
 	Rich []token `json:"rich,omitempty"`
 	// now holds the options that the ticket has. Names cannot tell two people apart.
@@ -605,7 +607,22 @@ func (c *client) resolve(id string, bindings []Binding) error {
 	return denied
 }
 
+// maxReply is the largest answer that GateRook reads.
+const maxReply = 8 << 20
+
 func (c *client) call(method, path string, in, out any) error {
+	if in == nil {
+		return c.exchange(method, path, nil, out)
+	}
+	encoded, err := json.Marshal(in)
+	if err != nil {
+		return invalid
+	}
+	return c.exchange(method, path, &payload{bytes.NewReader(encoded), "application/json", int64(len(encoded))}, out)
+}
+
+// exchange sends one request. The answer is JSON, unless out takes its bytes.
+func (c *client) exchange(method, path string, body *payload, out any) error {
 	if c.ctx.Err() != nil {
 		return errors.New("CANCELLED")
 	}
@@ -614,14 +631,6 @@ func (c *client) call(method, path string, in, out any) error {
 	}
 	if !c.memory.pausedUntil(c.Binding).IsZero() {
 		return rateLimited
-	}
-	var body io.Reader
-	if in != nil {
-		encoded, err := json.Marshal(in)
-		if err != nil {
-			return invalid
-		}
-		body = bytes.NewReader(encoded)
 	}
 	host := "api.github.com"
 	if c.Method == "signin" {
@@ -647,7 +656,11 @@ func (c *client) call(method, path string, in, out any) error {
 	} else if c.Provider == "jira" {
 		host = c.Host
 	}
-	req, err := http.NewRequestWithContext(c.ctx, method, "https://"+host+path, body)
+	var content io.Reader
+	if body != nil {
+		content = body.Reader
+	}
+	req, err := http.NewRequestWithContext(c.ctx, method, "https://"+host+path, content)
 	if err != nil {
 		return invalid
 	}
@@ -659,11 +672,19 @@ func (c *client) call(method, path string, in, out any) error {
 	default:
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
-	req.Header.Set("Accept", "application/json")
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
+	raw, bytewise := out.(*[]byte)
+	if !bytewise {
+		req.Header.Set("Accept", "application/json")
 	}
-	h := http.Client{Transport: c.transport, Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if body != nil {
+		req.ContentLength = body.size
+		req.Header.Set("Content-Type", body.kind)
+		if strings.HasPrefix(body.kind, "multipart/") {
+			// Jira takes a form only from somebody who says that no web page has sent it.
+			req.Header.Set("X-Atlassian-Token", "no-check")
+		}
+	}
+	h := http.Client{Transport: c.transport, Timeout: body.patience(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	failure := unavailable
 	if method != "GET" {
 		failure = unknown
@@ -707,6 +728,8 @@ func (c *client) call(method, path string, in, out any) error {
 		return invalid
 	case 405:
 		return refused
+	case 413:
+		return tooLarge
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return failure
@@ -714,8 +737,15 @@ func (c *client) call(method, path string, in, out any) error {
 	if out == nil {
 		return nil
 	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
-	if err != nil || len(data) == 8<<20 || (c.Method == "signin" || c.Method == byCLI) && !jsontext.Value(data).IsValid() || json.Unmarshal(data, out) != nil {
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxReply))
+	if err != nil || len(data) == maxReply {
+		return failure
+	}
+	if bytewise {
+		*raw = data
+		return nil
+	}
+	if (c.Method == "signin" || c.Method == byCLI) && !jsontext.Value(data).IsValid() || json.Unmarshal(data, out) != nil {
 		return failure
 	}
 	return nil

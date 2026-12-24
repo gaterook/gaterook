@@ -28,7 +28,12 @@
   <div class="gw-dialog__body">
     <div class="studio-form">
       @if (binding()) {
-        <div class="studio-ticket">
+        <div
+          class="studio-ticket"
+          (paste)="attachments.paste($event)"
+          (dragover)="attachments.drag($event)"
+          (drop)="attachments.drop($event)"
+        >
           <div class="studio-ticket-copy">
             <ng-container *ngTemplateOutlet="destinations" />
             <div class="gw-field">
@@ -52,22 +57,41 @@
               <div
                 gwTicketText
                 [source]="selected()"
-                [simulated]="simulated()"
                 [disabled]="busy"
                 [(text)]="body"
+                (attach)="attachments.pick()"
               >
                 @if (app(); as writing) {
                   <ng-container *ngTemplateOutlet="drafting; context: { $implicit: writing }" />
                 }
               </div>
             </div>
+            <gw-ticket-files
+              #attachments="gwTicketFiles"
+              [source]="selected()"
+              [disabled]="busy"
+              [(files)]="files"
+            />
             <ng-container *ngTemplateOutlet="outcome" />
-            @if (from.files.length) {
+            @if (local().length) {
               <ul class="gw-tag-list" aria-label="Local attachments">
-                @for (name of from.files; track $index) {
+                @for (file of local(); track file.id) {
                   <li class="gw-tag">
                     <svg lucideIcon="paperclip" class="gw-icon gw-icon--sm"></svg
-                    ><span class="gw-tag__label" [title]="name">{{ name }}</span>
+                    ><span class="gw-tag__label" [title]="file.name">{{ file.name }}</span>
+                  </li>
+                }
+                @if (selected() === 'jira') {
+                  <li>
+                    <button
+                      type="button"
+                      class="gw-btn gw-btn--sm"
+                      id="ticket-share"
+                      [disabled]="busy"
+                      (click)="share()"
+                    >
+                      Attach to ticket
+                    </button>
                   </li>
                 }
               </ul>
@@ -219,7 +243,11 @@
         [title]="writer() + ' is writing the ticket'"
         ><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Writing…</span
       >
-      <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" (click)="draft.cancel()">
+      <button
+        type="button"
+        class="gw-btn gw-btn--sm gw-btn--ghost"
+        (click)="draft.cancel(); goOn()"
+      >
         Stop
       </button>
     } @else {
@@ -229,7 +257,7 @@
           class="gw-btn gw-btn--sm"
           id="ticket-use"
           title="The draft is ready. Your text stays until you use it."
-          (click)="apply()"
+          (click)="apply(); goOn()"
         >
           Use draft
         </button>
@@ -250,7 +278,7 @@
         class="gw-btn gw-btn--sm gw-btn--ghost"
         [title]="tooLong() ? 'This text is too long for a draft' : 'Write with ' + writing.label"
         [disabled]="!!saving() || tooLong() || (!summary().trim() && !body().trim())"
-        (click)="write()"
+        (click)="write(); goOn()"
       >
         <svg lucideIcon="sparkles" class="gw-icon gw-icon--sm"></svg>Write with AI
       </button>
@@ -319,7 +347,7 @@
               type="button"
               class="gw-btn gw-btn--sm"
               [disabled]="!!saving()"
-              (click)="reply(option)"
+              (click)="reply(option); goOn()"
             >
               <svg lucideIcon="corner-down-right" class="gw-icon gw-icon--sm"></svg>{{ option }}
             </button>

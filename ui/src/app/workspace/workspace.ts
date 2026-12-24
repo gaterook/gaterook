@@ -35,7 +35,7 @@ import { AppPane, AppWindow } from './computer/app-window';
 import { Computer } from './computer/computer';
 import { FolderSettings, FolderTrustDialog } from './folder-trust';
 import { AddContext } from './add-context';
-import { MOST_FILES, TOO_MANY, takeFiles } from './attachments';
+import { MOST_FILES, TOO_MANY, forMessage, takeFiles } from './attachments';
 import { fileIcon } from './file-view';
 import { codeOf, request } from './client';
 import { folderIcon } from './folders';
@@ -1036,17 +1036,25 @@ export class Workspace {
     }
     if (this.draft.agent === id) return;
     this.draft.agent = id;
+    this.inherited.delete(this.draftID);
     this.prefetchModels();
     if (previousApp !== id) Object.assign(this.draft, { model: '', effort: '', fast: false, ultra: false });
     this.edited();
   }
-  /** Another app or account for the run on screen. It reads the conversation, so the person confirms it first. */
+  /**
+   * Another app or account for the run on screen. It reads the conversation only with the next message, and until then
+   * the person can go back. One that is not connected yet asks before it connects.
+   */
   successor?: Agent;
   private offer(app: Agent) {
+    if (this.linked(app)) {
+      this.handOver(app.id);
+      return;
+    }
     // The focus returns to the button of the menu after the dialog.
     this.menus.close(true);
     this.successor = app;
-    this.open(this.linked(app) ? 'Switch agent?' : 'Connect and switch agent?');
+    this.open('Connect and switch agent?');
   }
   /** The conversation names the files that came with earlier messages. Their contents are not kept. */
   get attachedBefore() {
@@ -1144,6 +1152,7 @@ export class Workspace {
       return;
     }
     this.draft.mode = mode;
+    this.inherited.delete(this.draftID);
     this.edited();
   }
   get modeLabel() {
@@ -1595,12 +1604,18 @@ export class Workspace {
   private showEnd() {
     const thread = document.getElementById('thread');
     if (!thread || !this.run) return;
+    const title = document.querySelector('#agent-question, #agent-request');
+    const card = title?.closest<HTMLElement>('.gw-card');
+    const stayed = Math.abs(thread.scrollTop - this.end) < 1;
+    const fresh = card !== this.introduced || stayed || title === document.activeElement;
+    this.introduced = card;
     thread.scrollTop = thread.scrollHeight;
-    // A question that the person has come to answer shows from its start.
-    const { activeElement } = document;
-    if (activeElement?.matches('#agent-question, #agent-request')) activeElement.scrollIntoView?.({ block: 'nearest' });
+    // A question or a request that is longer than the window shows from its start, until the person goes on to its end.
+    if (card && fresh && card.offsetHeight > thread.clientHeight) card.scrollIntoView({ block: 'start' });
     this.end = thread.scrollTop;
   }
+  /** The last question or request that the person has seen from its start. */
+  private introduced?: HTMLElement | null;
   /** Whether the person reads the latest messages, also when more has appeared below them since. */
   private get atEnd() {
     const thread = document.getElementById('thread');
@@ -2342,10 +2357,12 @@ export class Workspace {
     const list = purpose === 'list';
     const { agent, mode = 'manual' } = list ? this.settingsOf(this.state?.runs.at(-1)) : this.draft;
     const worker = this.available.find((a) => a.id === agent) ?? this.app ?? this.available.at(0);
+    const recent = this.state?.runs.filter((r) => this.known(r.ticket)).at(-1);
+    if (recent) this.tickets.suggest(recent.ticket);
     this.creating = {
       purpose,
       text,
-      files: list ? [] : this.files.map((f) => f.name),
+      files: list ? [] : [...this.files],
       apps: this.available.map((a) => ({ id: a.id, label: this.accountLabel(a) })),
       preferred: worker?.id ?? '',
       // The app of the message box gets the words that it would have got anyway.
@@ -2355,8 +2372,10 @@ export class Workspace {
       worker: worker && { agent: worker.id, mode: this.modeName(mode) },
     };
   }
-  created({ issue, another, start }: CreatedTicket) {
+  created({ issue, another, start, files }: CreatedTicket) {
     const purpose = this.creating?.purpose;
+    // Before a run, whose first message takes them along.
+    if (files.length) void this.tickets.attach(issue, files);
     if (this.page === 'project') this.assign(issue.id, this.id, false);
     if (!another) this.creating = undefined;
     // The words of the message, or of a command in a chat, are in the ticket now.
@@ -2364,7 +2383,7 @@ export class Workspace {
       this.draft.text = '';
       this.edited();
     }
-    if (start) void this.startOn(issue.id, start, purpose === 'attach');
+    if (start) void this.startOn(issue.id, { ...start, files }, purpose === 'attach');
     else if (!another && purpose !== 'list') this.selectIssue(issue);
     else {
       const link = { href: '#' + TASK + encodeURIComponent(issue.id), label: 'Open' };
@@ -2375,7 +2394,11 @@ export class Workspace {
    * Starts the work on a new ticket. A message box that has the ticket keeps it, and otherwise the page of the ticket
    * opens, so a failed start never creates another one.
    */
-  private async startOn(ticket: string, { project, rows }: NonNullable<CreatedTicket['start']>, here: boolean) {
+  private async startOn(
+    ticket: string,
+    { project, rows, files }: NonNullable<CreatedTicket['start']> & Pick<CreatedTicket, 'files'>,
+    here: boolean,
+  ) {
     if (here) this.take(ticket, project);
     else {
       this.arriving = 'new';
@@ -2384,6 +2407,10 @@ export class Workspace {
       this.draft.project = project;
     }
     const { draftID: id, path: from } = this;
+    // The agent sees what the ticket got.
+    const known = this.files.map((f) => f.id);
+    const all = forMessage([...this.files, ...files.filter((f) => !known.includes(f.id))]);
+    this.files.splice(0, this.files.length, ...all.slice(0, MOST_FILES));
     this.chosen.add(id);
     this.setups.set(id, { project, rows });
     this.edited();
@@ -2636,12 +2663,15 @@ export class Workspace {
       this.attachments.delete(id);
       this.chosen.delete(id);
       this.setups.delete(id);
+      this.declined = '';
       // The next chat begins with the settings of this one, wherever the person is by now.
+      const { project, mode, effort, fast, ultra } = d;
+      const settings = { agent: app, mode, model, effort, fast, ultra };
+      const chat = this.drafts.get('launch');
       if (id === 'launch') {
-        const { project, mode, effort, fast, ultra } = d;
-        this.drafts.set(id, { ...blank(), project, agent: app, mode, model, effort, fast, ultra });
+        this.drafts.set(id, { ...blank(), project, ...settings });
         this.inherited.add(id);
-      }
+      } else if (!r && chat && !chat.text && this.inherited.has('launch')) Object.assign(chat, settings);
       await this.reload();
       if (id !== this.draftID) return;
       if (r) {
@@ -2779,10 +2809,17 @@ export class Workspace {
     if (this.starting) return 'Enter starts the agent with this task. Additional instructions are optional.';
     return 'Enter sends. Shift+Enter adds a new line.';
   }
+  /** The app that gets the next message has not seen the conversation yet. */
+  private get joins() {
+    const agents = this.thread?.messages.filter(({ role }) => role !== 'You' && role !== 'Status') ?? [];
+    return !!agents.length && agents.at(-1)!.role !== this.draft.agent;
+  }
   get placeholder() {
     // An answer goes to the agent that asked, any other message to the one that is next.
     if (this.run) {
       const name = agentName(this.question ? this.run.agent : this.draft.agent);
+      if (!this.question && this.joins)
+        return `Message ${name}. It reads this conversation first${this.attachedBefore ? ', without its files' : ''}…`;
       return `Message ${name}${this.continues ? ' or press Enter to continue' : ''}…`;
     }
     if (this.draft.ticket) return 'Add instructions (optional) or start with the task as written…';

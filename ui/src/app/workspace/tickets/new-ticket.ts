@@ -18,11 +18,13 @@ import { GwDialog } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { request } from '../client';
-import type { Project, Selection } from '../model';
+import { MOST_FILES } from '../attachments';
+import type { Attachment, Project, Selection } from '../model';
 import { AgentMark, BusyButton, agentName } from '../parts';
 import { REQUEST_LIMIT, TicketDraft, type Proposal } from './ticket-draft';
 import { described, noPicks, type Metadata, type Picks } from './ticket-edit';
 import { TicketFields } from './ticket-fields';
+import { TicketFiles } from './ticket-files';
 import { ticketIcons } from './ticket-icons';
 import { TicketStart, type StartSetup, type UsualProject } from './ticket-start';
 import { TicketText } from './ticket-text';
@@ -45,8 +47,8 @@ export interface TicketOrigin {
   readonly purpose: 'list' | 'attach' | 'link';
   /** What the person already wrote about it. */
   readonly text: string;
-  /** The names of the files of that message. They never go to a tracker or into a draft. */
-  readonly files: readonly string[];
+  /** The files of that message. They go to the ticket only when the person says so, and never into a draft. */
+  readonly files: readonly Attachment[];
   /** The connected AI apps with their accounts. */
   readonly apps: readonly { readonly id: string; readonly label: string }[];
   /** The app that writes the ticket, unless the person picks another one. */
@@ -63,6 +65,8 @@ export interface CreatedTicket {
   readonly issue: Issue;
   /** The window stays open for the next one. */
   readonly another: boolean;
+  /** What the ticket gets now. */
+  readonly files: readonly Attachment[];
   /** Where the work starts. */
   readonly start?: { readonly project: string; readonly rows: readonly Selection[] };
 }
@@ -115,6 +119,7 @@ const sameWords = (a: Words, b?: Words) => a.title === b?.title && a.body === b.
     GwMenuTrigger,
     NgTemplateOutlet,
     TicketFields,
+    TicketFiles,
     TicketStart,
     TicketText,
   ],
@@ -130,7 +135,6 @@ export class NewTicket {
   readonly folders = input<Readonly<Record<string, string>>>({});
   /** The project that the last work on a ticket of the same tracker project went to. */
   readonly usual = input<UsualProject>(() => '');
-  readonly simulated = input(false);
   readonly created = output<CreatedTicket>();
   readonly settings = output<void>();
   readonly dismiss = output<void>();
@@ -178,6 +182,13 @@ export class NewTicket {
   /** The app that has started early. */
   private early = '';
 
+  /** The files that go to the ticket. */
+  readonly files = signal<readonly Attachment[]>([]);
+  /** The files of the message that stay with it. */
+  protected readonly local = computed(() =>
+    this.origin().files.filter((file) => !this.files().some(({ id }) => id === file.id)),
+  );
+
   readonly selected = signal<Provider>('jira');
   /** The account that the ticket goes to. */
   private readonly account = signal('');
@@ -208,11 +219,7 @@ export class NewTicket {
 
   /** The fields of the project can still be on their way, because a press waits for them. */
   protected readonly ready = computed(
-    () =>
-      !!this.binding() &&
-      (!!this.metadata() || this.loading()) &&
-      !this.uncertain() &&
-      this.summary().length <= this.longest(),
+    () => !!this.binding() && (!!this.metadata() || this.loading()) && !this.uncertain(),
   );
 
   constructor() {
@@ -259,18 +266,26 @@ export class NewTicket {
       { injector: this.injector },
     );
   }
+  /** The pressed button makes room for the next one. The keys of the form work again from the description. */
+  protected goOn() {
+    this.focus('#description');
+  }
   private fill({ title, body }: Words) {
     this.summary.set(title);
     this.body.set(body);
   }
-  /** Points at the title when it has nothing to read in it. */
+  /** Points at the title when it has nothing to read in it, or more than the tracker takes. */
   private titled() {
-    if (this.summary().trim()) return true;
+    const title = this.summary().trim();
+    const most = this.longest();
+    if (title && title.length <= most) return true;
     const field = this.dialog().element.querySelector<HTMLInputElement>('#summary');
     if (field) {
-      field.value = '';
+      if (!title) field.value = '';
+      field.setCustomValidity(title ? `Use at most ${most} characters.` : '');
       field.focus();
       field.reportValidity();
+      field.setCustomValidity('');
     }
     return false;
   }
@@ -288,11 +303,16 @@ export class NewTicket {
     if (e.shiftKey && (purpose === 'link' || !worker)) return;
     this.key(e, () => void this.create(e.shiftKey ? 'start' : 'create'));
   }
+  /** Files that came with the message. */
+  protected share() {
+    this.files.update((files) => [...files, ...this.local()].slice(0, MOST_FILES));
+  }
   /** A field of one line would run the lines of a longer text together and cut it off. */
   protected paste(e: ClipboardEvent) {
     const text = e.clipboardData?.getData('text/plain').trim() ?? '';
-    if (!text.includes('\n') && text.length <= HEADLINE) return;
+    if (e.defaultPrevented || (!text.includes('\n') && text.length <= HEADLINE)) return;
     e.preventDefault();
+    e.stopPropagation();
     const { title } = wordsOf(text);
     if (!this.summary().trim()) this.summary.set(title);
     this.body.update((before) => [before.trim(), text].filter(Boolean).join('\n\n'));
@@ -392,7 +412,6 @@ export class NewTicket {
   switchProvider(binding: Binding, scope = binding.scopes[0]) {
     this.selected.set(binding.provider);
     this.account.set(binding.id);
-    this.editor()?.screenshots.set(0);
     this.editor()?.unlink();
     const proposal = this.proposal();
     if (proposal && this.body() === this.filled()?.body) {
@@ -412,29 +431,58 @@ export class NewTicket {
     this.scope.set(scope);
     this.typed = false;
     this.aim();
-    this.loading.set(true);
     this.error.set('');
-    this.metadata.set(undefined);
-    this.fields.set(noPicks());
-    return (this.reading = this.read(scope, ++this.revision));
+    const known = this.store.offered(this.account(), scope);
+    this.metadata.set(known);
+    this.fields.set(known ? this.usualPicks(known) : noPicks());
+    this.loading.set(!known);
+    const read = this.read(scope, ++this.revision);
+    // What the tracker offered last time is enough to go on with. It checks the choice in any case.
+    return (this.reading = known ? Promise.resolve() : read);
   }
-  private async read(scope: string, rev: number) {
+  private async read(scope: string, rev: number, age?: number) {
     try {
-      const meta = await request<Metadata>('issue.fields', { id: this.binding()?.id, scope });
-      if (rev !== this.revision) return;
-      const mine = meta.assignees?.some((a) => a.id === meta.me) ? [meta.me!] : [];
-      this.pick({
-        type: this.kind(meta),
-        priority: meta.priorities?.find((t) => t.name === 'Medium')?.id ?? '',
-        // The task list starts with the person's own tasks, and the next one belongs there as well.
-        assignees: mine,
-      });
-      this.metadata.set(meta);
+      const metadata = await this.store.offer(this.account(), scope, age);
+      const known = this.metadata();
+      if (rev !== this.revision || metadata === known) return;
+      this.fields.update((fields) =>
+        known ? this.still(metadata, fields) : this.usualPicks(metadata),
+      );
+      this.metadata.set(metadata);
     } catch (e) {
-      if (rev === this.revision) this.error.set(failure(e));
+      if (rev === this.revision && !this.metadata()) this.error.set(failure(e));
     } finally {
       if (rev === this.revision) this.loading.set(false);
     }
+  }
+  /** What a new ticket begins with. */
+  private usualPicks(metadata: Metadata): Picks {
+    const { priorities, assignees, me } = metadata;
+    return {
+      ...noPicks(),
+      type: this.kind(metadata),
+      priority: priorities?.find((p) => p.name === 'Medium')?.id ?? '',
+      // The task list starts with the person's own tasks, and the next one belongs there as well.
+      assignees: assignees?.some((a) => a.id === me) ? [me!] : [],
+    };
+  }
+  /** The choice of the person, as far as the tracker still offers it. */
+  private still(metadata: Metadata, picks: Picks): Picks {
+    const usual = this.usualPicks(metadata);
+    const has = (options: Metadata[keyof Metadata], id: string) =>
+      Array.isArray(options) && options.some((option) => String(option.id) === id);
+    const one = (options: Metadata[keyof Metadata], id: string, other = '') =>
+      !id || has(options, id) ? id : other;
+    return {
+      type: one(metadata.types, picks.type, usual.type),
+      priority: one(metadata.priorities, picks.priority, usual.priority),
+      milestone: one(metadata.milestones, picks.milestone),
+      sprint: one(metadata.sprints, picks.sprint),
+      labels: picks.labels.filter((id) => has(metadata.labels, id)),
+      assignees: picks.assignees.filter((id) => has(metadata.assignees, id)),
+      components: picks.components.filter((id) => has(metadata.components, id)),
+      versions: picks.versions.filter((id) => has(metadata.versions, id)),
+    };
   }
   async create(how: Creation = 'create') {
     const editor = this.editor();
@@ -456,30 +504,33 @@ export class NewTicket {
         title: this.summary().trim(),
         description: this.body(),
         ...this.fields(),
-        ...(editor.pictures() ? { preview: { screenshots: editor.screenshots() } } : {}),
       });
       this.store.saved(issue);
       this.store.prefer(id, this.scope());
       const another = this.another && !start;
-      if (another) this.again(issue, editor);
+      const files = this.selected() === 'jira' ? this.files() : [];
+      if (another) this.again(issue);
       else this.dialog().close('created');
       this.created.emit({
         issue,
         another,
+        files,
         ...(start ? { start: { project: start.project(), rows: start.rows() } } : {}),
       });
     } catch (e) {
       this.error.set(failure(e));
       if (hasError(e, 'OUTCOME_UNKNOWN')) this.uncertain.set(true);
+      // The tracker may offer something else by now.
+      if (hasError(e, 'INVALID_INPUT')) void this.read(this.scope(), ++this.revision, 0);
     } finally {
       this.saving.set(undefined);
     }
   }
-  private again(issue: Issue, editor: TicketText) {
+  private again(issue: Issue) {
     this.notice.set('Created ' + issue.key);
     this.forget();
     this.fill({ title: '', body: '' });
-    editor.screenshots.set(0);
+    this.files.set([]);
     // The form enables its fields again just after it was drawn.
     afterNextRender(
       () =>

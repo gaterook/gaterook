@@ -394,6 +394,8 @@ export interface Attachment {
   size: number;
   /** The page can show it as a picture. */
   picture?: boolean;
+  /** No AI app can read it, so only a ticket takes it. */
+  ticketOnly?: boolean;
 }
 export const navigation = [
   ['new', 'New chat', 'square-pen'],

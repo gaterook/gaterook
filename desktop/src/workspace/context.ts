@@ -29,8 +29,11 @@ export class FileDrop {
   }
 }
 
+/** The fields that take files: the message box, and the title and the description of a ticket. */
+const TAKES_FILES = 'textarea#prompt, input#summary, textarea#description';
+
 /**
- * Keeps the files of a genuine paste into the message box, on the same terms as a drop. The paste is prevented
+ * Keeps the files of a genuine paste into one of these fields, on the same terms as a drop. The paste is prevented
  * here, which tells the page that there are files to ask for.
  */
 export class FilePaste {
@@ -43,7 +46,7 @@ export class FilePaste {
     this.pending = undefined;
     const data = event.clipboardData;
     if (!event.isTrusted || !data?.files.length) return;
-    if (!(event.target as Partial<Element> | null)?.matches?.('textarea#prompt')) return;
+    if (!(event.target as Partial<Element> | null)?.matches?.(TAKES_FILES)) return;
     // Spreadsheets and word processors add a picture of the text that was copied. The person wants the text.
     if (data.getData('text/plain') && !Array.from(data.files).some(this.pathOf)) return;
     event.preventDefault();
@@ -94,17 +97,24 @@ export async function fitted(picture: Blob): Promise<ArrayBuffer> {
 const onDisk = (paths: unknown): paths is string[] =>
   Array.isArray(paths) && paths.length > 0 && paths.every((path) => typeof path === 'string' && !!path);
 
-/** Registers dropped files for a message. */
-export async function addDropped(paths: unknown, files: unknown, valid: () => boolean, core: Core) {
+/** Registers dropped files for a message, or for a ticket. */
+export async function addDropped(
+  paths: unknown,
+  files: unknown,
+  ticket: unknown,
+  valid: () => boolean,
+  core: Core,
+) {
   if (!valid() || !onDisk(paths)) throw new Error('DENIED');
-  return core.call('context.pick', { paths, files });
+  return core.call('context.pick', { paths, files, ticket: ticket === true });
 }
 
-/** Registers pasted files for a message. The core gets a picture that is in no file part by part. */
+/** Registers pasted files in the same way. The core gets a picture that is in no file part by part. */
 export async function addPasted(
   paths: unknown,
   pictures: unknown,
   files: unknown,
+  ticket: unknown,
   valid: () => boolean,
   core: Core,
 ) {
@@ -128,7 +138,7 @@ export async function addPasted(
     }
     added.push(id);
   }
-  return core.call('context.pick', { paths, files: [...files, ...added] });
+  return core.call('context.pick', { paths, files: [...files, ...added], ticket: ticket === true });
 }
 
 /** Registers dropped folders one by one. The first that GateRook cannot use refuses the whole drop. */

@@ -1,12 +1,12 @@
 <div class="studio-editor">
   <div class="gw-toolbar studio-format" role="group" aria-label="Format description">
-    @for (f of formats; track f[1]) {
+    @for (f of formats(); track f[1]) {
       <button
         class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
         type="button"
         [attr.aria-label]="f[0]"
-        [title]="offers(f[1]) ? f[0] : 'Only lists keep their formatting in Jira.'"
-        [disabled]="disabled() || !offers(f[1])"
+        [title]="f[0]"
+        [disabled]="disabled()"
         (mousedown)="$event.preventDefault()"
         (click)="format(f[1])"
       >
@@ -17,18 +17,12 @@
       <button
         type="button"
         class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
-        [disabled]="disabled() || !simulated()"
-        (click)="previewImage()"
-        aria-label="Add screenshot"
-        [title]="
-          simulated()
-            ? 'Add a screenshot placeholder to this preview'
-            : existing()
-              ? 'Add screenshots in Jira.'
-              : 'Add screenshots in Jira after creating the ticket.'
-        "
+        aria-label="Attach files"
+        title="Attach files. You can also paste or drop them."
+        [disabled]="disabled()"
+        (click)="attach.emit()"
       >
-        <svg lucideIcon="image-plus" class="gw-icon gw-icon--sm"></svg>
+        <svg lucideIcon="paperclip" class="gw-icon gw-icon--sm"></svg>
       </button>
     }
     <ng-content />
@@ -65,30 +59,14 @@
     class="gw-textarea gw-textarea--wrap"
     rows="4"
     [maxLength]="limit"
-    aria-describedby="description-hint"
-    (paste)="previewImage($event)"
-    (dragover)="pictures() && $event.preventDefault()"
-    (drop)="previewImage($event)"
+    [attr.aria-describedby]="hint() ? 'description-hint' : null"
     [(ngModel)]="text"
     [disabled]="disabled()"
   ></textarea>
 </div>
-<p class="gw-field__hint" id="description-hint">{{ hint() }}</p>
+@if (hint()) {
+  <p class="gw-field__hint" id="description-hint">{{ hint() }}</p>
+}
 @if (error()) {
   <p role="alert" class="gw-field__error">{{ error() }}</p>
-}
-@if (pictures() && screenshots()) {
-  <div class="gw-toolbar">
-    <span class="gw-text-small gw-fg-muted" role="status"
-      >Local preview · {{ screenshots() }} screenshot placeholders. No files uploaded.</span
-    >
-    <button
-      type="button"
-      class="gw-btn gw-btn--sm"
-      [disabled]="disabled()"
-      (click)="screenshots.set(0)"
-    >
-      Remove screenshots
-    </button>
-  </div>
 }

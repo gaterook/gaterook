@@ -420,6 +420,7 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		return nil, denied
 	}
 	prompt, title, first := opening(p.Text, nil)
+	enclosed := enclosure{}
 	if p.Ticket != "" {
 		issue, e := s.issue(ctx, p.Ticket)
 		if e != nil {
@@ -427,6 +428,8 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		}
 		if start {
 			prompt, title, first = opening(p.Text, &issue)
+			enclosed = s.enclosed(ctx, &issue, p.Files)
+			first.Context += enclosed.line()
 		}
 	}
 	if prompt == "" && own == nil || len(prompt) > 128000 {
@@ -486,7 +489,7 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		}
 		prompt += r.tell()
 	}
-	prompt += files.text + st.surroundings(r)
+	prompt += files.text + enclosed.tell(len(files.pictures)) + st.surroundings(r)
 	r.Status, r.Waiting = "Running", time.Time{}
 	r.Updated = now
 	r.Revision++
@@ -511,7 +514,7 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		delete(s.files, id)
 	}
 	job, cancel := context.WithCancel(s.Ctx)
-	t := &turn{cancel: cancel, wake: make(chan struct{}, 1), pictures: files.pictures}
+	t := &turn{cancel: cancel, wake: make(chan struct{}, 1), pictures: slices.Concat(files.pictures, enclosed.pictures)}
 	s.turns[r.ID] = t
 	s.jobs.Add(1)
 	go s.work(job, *r, t, prompt, begin)

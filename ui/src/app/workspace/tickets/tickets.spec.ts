@@ -448,16 +448,13 @@ describe('Direct tracker workflows', () => {
     await f.whenStable();
     await c.destination('WEB');
     f.detectChanges();
-    const editor = c.editor()!;
-    const button = (label: string): HTMLButtonElement =>
-      f.nativeElement.querySelector(`#ticket-editor [aria-label="${label}"]`);
-    expect(['Add screenshot', 'Bold', 'Bulleted list'].map((l) => button(l).disabled)).toEqual([
-      true,
-      true,
-      false,
+    // Jira gets plain text, so nothing else has an effect there.
+    const tools = f.nativeElement.querySelectorAll('.studio-format button');
+    expect(Array.from<Element>(tools).map((tool) => tool.getAttribute('aria-label'))).toEqual([
+      'Bulleted list',
+      'Numbered list',
+      'Attach files',
     ]);
-    editor.previewImage();
-    expect(editor.screenshots()).toBe(0);
     expect(f.nativeElement.querySelector('#value-assignees').textContent).toBe('Automatic');
     expect(f.nativeElement.querySelector('#value-sprint').textContent).toBe('Backlog');
     c.fields.update((picks) => ({ ...picks, sprint: '6' }));
@@ -479,15 +476,6 @@ describe('Direct tracker workflows', () => {
       components: [],
       versions: [],
     });
-    f.componentRef.setInput('simulated', true);
-    f.detectChanges();
-    expect(button('Add screenshot').disabled).toBe(false);
-    button('Add screenshot').click();
-    expect(editor.screenshots()).toBe(1);
-    await c.create();
-    expect(create).toHaveBeenLastCalledWith(
-      expect.objectContaining({ preview: { screenshots: 1 } }),
-    );
   });
   it('blocks duplicate create requests after an unknown outcome', async () => {
     const create = vi.fn(async () => ({ error: 'OUTCOME_UNKNOWN' }));
