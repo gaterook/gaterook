@@ -185,33 +185,19 @@ describe('A started chat', () => {
   const nextMessage = { agent: 'claude-desktop', model: '', effort: '', fast: false, ultra: false };
 
   describe('takes another agent', () => {
-    it('once the person confirms that it gets the conversation', async () => {
+    it('at once, and says that it reads the conversation first', async () => {
       snapshot.savedEfforts = { 'claude-desktop': 'high' };
-      const { settled, get, click, text, pick, sheet, said, root } = await open();
+      const { settled, get, text, pick, sheet, root } = await open();
+      const placeholder = () => get<HTMLTextAreaElement>('#prompt').placeholder;
       expect(text(agentButton)).toBe('Codex');
       expect(get(agentButton).title).toBe('Codex · work@example.com');
-      expect(get<HTMLTextAreaElement>('#prompt').placeholder).toBe(
-        'Message Codex or press Enter to continue…',
-      );
+      expect(placeholder()).toBe('Message Codex or press Enter to continue…');
       pick('Claude Desktop');
-      expect(sheet().open).toBe(true);
-      expect(sheet().className).toContain('gw-dialog--warning');
-      expect(said('.gw-dialog__title')).toBe('Switch agent?');
-      expect(said('.studio-form')).toBe(
-        'Continue with Claude Desktop · work@example.com in the same chat. This agent will receive ' +
-          'the conversation and its file context with your next message.',
-      );
-      expect(document.activeElement?.textContent).toBe('Cancel');
-      expect(configure).not.toHaveBeenCalled();
-      expect(text(agentButton)).toBe('Codex');
-      click('#confirm-agent');
       expect(sheet().open).toBe(false);
       // Its default model comes with the level last chosen for it.
       await settled(() => expect(text(agentButton)).toBe('Claude Desktop'));
       expect(text(modelButton)).toBe('Model and effort: Opus 9 · High');
-      expect(get<HTMLTextAreaElement>('#prompt').placeholder).toBe(
-        'Message Claude Desktop or press Enter to continue…',
-      );
+      expect(placeholder()).toBe('Message Claude Desktop. It reads this conversation first…');
       await settled(() => expect(root.busy).toBe(false));
       expect(configure).toHaveBeenCalledExactlyOnceWith({
         id: 'r1',
@@ -219,46 +205,33 @@ describe('A started chat', () => {
         ...nextMessage,
         effort: 'high',
       });
+      // Nothing has left the computer yet, so the person can still go back.
+      pick('Codex');
+      await settled(() => expect(placeholder()).toBe('Message Codex or press Enter to continue…'));
+      expect(configure).toHaveBeenCalledTimes(2);
     });
 
     it('or stays with the current one', async () => {
       messages[0].files = ['notes.md'];
-      snapshot.runs = [
-        started({
-          checkouts: [
-            {
-              id: 'api',
-              name: 'API',
-              base: 'main',
-              branch: 'update/r1',
-              direct: false,
-              merged: false,
-            },
-          ],
-        }),
-      ];
-      const { host, pick, sheet, said } = await open();
+      const { host, get, pick, sheet, settled } = await open();
       const checked = () => host.querySelector('#studio-agent [aria-checked="true"]')?.textContent;
-      pick('Claude Desktop');
-      expect(said('.studio-form')).toContain('in the same workspace. This agent');
-      expect(said('.studio-form')).toContain(
-        'Attach your files again if this agent needs their contents.',
-      );
-      sheet().querySelector<HTMLElement>('footer .gw-btn')!.click();
-      expect(sheet().open).toBe(false);
-      expect(configure).not.toHaveBeenCalled();
       expect(checked()).toContain('Codex');
-      // The agent in use needs no question.
       pick('Codex');
       expect(sheet().open).toBe(false);
       expect(configure).not.toHaveBeenCalled();
+      // The conversation names the files of earlier messages, and their contents are gone.
+      pick('Claude Desktop');
+      await settled(() =>
+        expect(get<HTMLTextAreaElement>('#prompt').placeholder).toBe(
+          'Message Claude Desktop. It reads this conversation first, without its files…',
+        ),
+      );
     });
 
     it('during a turn, which its own agent finishes', async () => {
       snapshot.runs = [started({ status: 'Running' })];
       const { root, settled, get, click, text, pick } = await open();
       pick('Claude Desktop');
-      click('#confirm-agent');
       await settled(() => expect(root.run?.next?.agent).toBe('claude-desktop'));
       expect(text(agentButton)).toBe('Claude Desktop');
       expect(get(modelButton).title).toBe('Changes apply after this turn');
@@ -315,7 +288,7 @@ describe('A started chat', () => {
       expect(root.pickerNotice).toBeUndefined();
     });
 
-    it('that needs a sign-in, and asks about its account afterwards', async () => {
+    it('that needs a sign-in, right after it', async () => {
       delete snapshot.connected['claude-desktop'];
       apps[1] = claude({ connected: false, ready: false, canSignIn: true, account: '' });
       let finish!: () => void;
@@ -333,18 +306,14 @@ describe('A started chat', () => {
       expect(text('#app-needed')).toContain('Signing in… Follow the steps in your browser.');
       expect(text(agentButton)).toBe('Codex');
       finish();
-      await settled(() => expect(sheet().open).toBe(true));
-      expect(said('.gw-dialog__title')).toBe('Switch agent?');
-      expect(configure).not.toHaveBeenCalled();
-      click('#confirm-agent');
       await settled(() => expect(text(agentButton)).toBe('Claude Desktop'));
+      expect(sheet().open).toBe(false);
     });
 
     it('and goes back to the old one when the core refuses', async () => {
       configure.mockResolvedValue({ error: 'DENIED' });
       const { root, settled, click, text, pick } = await open();
       pick('Claude Desktop');
-      click('#confirm-agent');
       await settled(() => expect(root.error).toContain('Access denied'));
       expect(text(agentButton)).toBe('Codex');
       expect(text(modelButton)).toBe('Model and effort: Sol 6 · Low');
@@ -362,8 +331,6 @@ describe('A started chat', () => {
     expect(host.querySelector(modelButton)).toBeNull();
     expect(host.querySelector('#studio-agent [aria-checked="true"]')).toBeNull();
     pick('Codex · work@example.com');
-    expect(said('.studio-form')).toContain('Continue with Codex · work@example.com');
-    click('#confirm-agent');
     await settled(() => expect(host.querySelector('#app-needed')).toBeNull());
     expect(configure).toHaveBeenCalledExactlyOnceWith({
       id: 'r1',
@@ -526,7 +493,9 @@ describe('A started chat', () => {
       click(permissions);
       click('#pick-mode [data-value="bypass"]');
       await vi.waitFor(() =>
-        expect(configure).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'r1', mode: 'bypass' })),
+        expect(configure).toHaveBeenLastCalledWith(
+          expect.objectContaining({ id: 'r1', mode: 'bypass' }),
+        ),
       );
       answer({ value: apply({ mode: 'bypass' }) });
       await settled(() => expect(text(permissions)).toBe('Bypass'));
@@ -536,10 +505,16 @@ describe('A started chat', () => {
 
   describe('that waits for GRAI', () => {
     const request = { id: 'Q1', connection: 'orders-dev', tool: 'sql_execute', change: true };
-    const exact = { ...request, environment: 'dev', endpoint: 'default', text: 'DELETE FROM carts;' };
+    const exact = {
+      ...request,
+      environment: 'dev',
+      endpoint: 'default',
+      text: 'DELETE FROM carts;',
+    };
     const again = {
       id: 'again-Q1',
-      title: 'Should I ask for your approval again?\nThe request expired at 14:29. Nothing ran on orders-dev.',
+      title:
+        'Should I ask for your approval again?\nThe request expired at 14:29. Nothing ran on orders-dev.',
       options: ['Ask again', 'Leave it as it is'],
       details: ['You review the same change with a new deadline.', ''],
     };
@@ -561,7 +536,9 @@ describe('A started chat', () => {
     });
     const main = (host: HTMLElement) =>
       Array.from(
-        host.querySelectorAll('#thread .gw-btn--primary, #composer [type="submit"].gw-btn--primary'),
+        host.querySelectorAll(
+          '#thread .gw-btn--primary, #composer [type="submit"].gw-btn--primary',
+        ),
         (button) => button.textContent!.trim() || button.getAttribute('aria-label'),
       );
 
@@ -609,7 +586,10 @@ describe('A started chat', () => {
     it('shows a long question from its start, until the person goes on to its end', async () => {
       const [run] = snapshot.runs;
       snapshot.runs = [{ ...run, waits: { ...run.waits!, question: 'Which cart?' } }];
-      thread = { ...thread, questions: [{ id: 'ask-1', title: 'Which cart?', options: ['All', 'Old ones'] }] };
+      thread = {
+        ...thread,
+        questions: [{ id: 'ask-1', title: 'Which cart?', options: ['All', 'Old ones'] }],
+      };
       const { root, host, settled, get } = await open();
       await settled(() => expect(host.querySelector('#agent-question')).not.toBeNull());
       const chat = get('#thread');
@@ -631,11 +611,15 @@ describe('A started chat', () => {
 
     it('asks what to do about a request that expired, and takes any other message', async () => {
       const [run] = snapshot.runs;
-      snapshot.runs = [{ ...run, waits: { since: run.waits!.since, question: again.title.split('\n')[0] } }];
+      snapshot.runs = [
+        { ...run, waits: { since: run.waits!.since, question: again.title.split('\n')[0] } },
+      ];
       thread = { questions: [again], request: null, decisions: { Q1: 'expired' } };
       const { root, host, settled, get, text } = await open();
       await settled(() => expect(host.querySelector('#agent-question')).not.toBeNull());
-      expect(text('#questions')).toContain('The request expired at 14:29. Nothing ran on orders-dev.');
+      expect(text('#questions')).toContain(
+        'The request expired at 14:29. Nothing ran on orders-dev.',
+      );
       expect(host.querySelector('a[href^="#grai/"]')).toBeNull();
       expect(get('#send').getAttribute('aria-label')).toBe('Send message');
       const [ask] = Array.from(host.querySelectorAll<HTMLElement>('#questions button'));
@@ -726,7 +710,9 @@ describe('A started chat', () => {
       const { root, host, settled, get } = await open();
       const button = get('#send');
       await settled(() => expect(button.getAttribute('aria-label')).toBe('Stop'));
-      get('#prompt').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
+      get('#prompt').dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }),
+      );
       await root.send();
       expect(stop).not.toHaveBeenCalled();
       expect(send).not.toHaveBeenCalled();
@@ -805,7 +791,6 @@ describe('A started chat', () => {
     it('tells the agent that took over to continue', async () => {
       const { root, settled, get, click, pick } = await open();
       pick('Claude Desktop');
-      click('#confirm-agent');
       await settled(() => expect(root.run?.agent).toBe('claude-desktop'));
       await settled(() => expect(root.busy).toBe(false));
       expect(get('#send').getAttribute('aria-label')).toBe('Continue');
@@ -987,7 +972,13 @@ describe('A started chat', () => {
       window.workspace!['repository.branches'] = async () => ({ value: branches });
       // The person has decided about every folder before.
       window.workspace!['repository.folders'] = async (input) => ({
-        value: (input as { ids: string[] }).ids.map((id) => ({ id, name: id, place: '~/' + id, trusted: false, projects: [] })),
+        value: (input as { ids: string[] }).ids.map((id) => ({
+          id,
+          name: id,
+          place: '~/' + id,
+          trusted: false,
+          projects: [],
+        })),
       });
     });
 

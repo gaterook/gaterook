@@ -219,11 +219,7 @@ export class NewTicket {
 
   /** The fields of the project can still be on their way, because a press waits for them. */
   protected readonly ready = computed(
-    () =>
-      !!this.binding() &&
-      (!!this.metadata() || this.loading()) &&
-      !this.uncertain() &&
-      this.summary().length <= this.longest(),
+    () => !!this.binding() && (!!this.metadata() || this.loading()) && !this.uncertain(),
   );
 
   constructor() {
@@ -270,18 +266,26 @@ export class NewTicket {
       { injector: this.injector },
     );
   }
+  /** The pressed button makes room for the next one. The keys of the form work again from the description. */
+  protected goOn() {
+    this.focus('#description');
+  }
   private fill({ title, body }: Words) {
     this.summary.set(title);
     this.body.set(body);
   }
-  /** Points at the title when it has nothing to read in it. */
+  /** Points at the title when it has nothing to read in it, or more than the tracker takes. */
   private titled() {
-    if (this.summary().trim()) return true;
+    const title = this.summary().trim();
+    const most = this.longest();
+    if (title && title.length <= most) return true;
     const field = this.dialog().element.querySelector<HTMLInputElement>('#summary');
     if (field) {
-      field.value = '';
+      if (!title) field.value = '';
+      field.setCustomValidity(title ? `Use at most ${most} characters.` : '');
       field.focus();
       field.reportValidity();
+      field.setCustomValidity('');
     }
     return false;
   }

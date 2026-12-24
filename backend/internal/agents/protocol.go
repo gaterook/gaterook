@@ -773,6 +773,8 @@ func invokeTool(ctx context.Context, req Request, files roots, tool string, args
 		err = readsOnly
 	} else if tool == ReportTool {
 		text, err = passFinding(req, args)
+	} else if tool == AskTool {
+		text, err = askDeveloper(ctx, req, args)
 	} else if tool == SiteTool {
 		action, ok := ParseSiteAction(args)
 		if !ok {

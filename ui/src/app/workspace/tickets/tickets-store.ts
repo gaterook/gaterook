@@ -267,10 +267,12 @@ export class TicketsStore {
   readonly bindings = signal<Binding[]>([]);
   /** Where the last new ticket went, or the account that the person has chosen for them since. */
   private readonly place = signal<Place>({ account: '', scope: '' });
+  /** Where one starts before there is such a place. */
+  private readonly near = signal<Place>({ account: '', scope: '' });
   /** The account that a new ticket starts with, and the project or repository there. */
   readonly usual = computed(() => {
     const all = this.bindings();
-    const { account, scope } = this.place();
+    const { account, scope } = this.place().account ? this.place() : this.near();
     const chosen = all.find((b) => b.id === account);
     const binding = chosen ?? all.find((b) => b.provider === 'jira') ?? all.at(0);
     if (!binding) return undefined;
@@ -458,7 +460,7 @@ export class TicketsStore {
   suggest(ticket: string) {
     const account = this.binding(ticket)?.id;
     const scope = this.known(ticket)?.scope;
-    if (account && scope && !this.place().account) this.place.set({ account, scope });
+    if (account && scope) this.near.set({ account, scope });
   }
   private recalled?: Promise<void>;
   private async recall() {

@@ -1975,9 +1975,35 @@ describe('Workspace', () => {
       expect(root.tickets.usual()?.scope).toBe('PAY');
       root.quickTicket();
       expect(root.tickets.usual()).toMatchObject({ binding: { id: 'b' }, scope: 'WEB' });
-      root.tickets.prefer('b', 'PAY');
+      // A later run moves the place along.
+      root.tickets.saved({ ...issue, id: 'b.10005', key: 'PAY-401', scope: 'PAY' });
+      root.state!.runs = [...root.state!.runs, run('r3', { ticket: 'b.10005' })];
       root.quickTicket();
       expect(root.tickets.usual()?.scope).toBe('PAY');
+      root.tickets.prefer('b', 'WEB');
+      root.quickTicket();
+      expect(root.tickets.usual()?.scope).toBe('WEB');
+    });
+    it('gives an empty new chat the settings of a run that began elsewhere', async () => {
+      snapshot.runs = [run('r1', { mode: 'manual' })];
+      const root = await ready();
+      root.tickets.saved(reply as Issue);
+      const { rows } = await repositoriesOf(snapshot.projects[0], snapshot.folders, []);
+      const start = async (mode: string) => {
+        visit(root, 'task/' + issue.id + '/new');
+        root.chooseMode(mode);
+        root.created({ issue: reply as Issue, files: [], another: false, start: { project: 'api', rows } });
+        await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(root.busy).toBe(false));
+        send.mockClear();
+        visit(root, 'home');
+      };
+      await start('auto');
+      expect(root.draft).toMatchObject({ mode: 'auto', agent: 'codex', text: '' });
+      // What the person has chosen for the chat stays.
+      root.chooseMode('bypass');
+      await start('manual');
+      expect(root.draft.mode).toBe('bypass');
     });
     it('sends a command as it is when the person closes the window that it opened', async () => {
       const root = await ready('Create a ticket: retry the webhooks');
@@ -1992,6 +2018,11 @@ describe('Workspace', () => {
       expect(send).not.toHaveBeenCalled();
       await root.send();
       expect(send.mock.calls[0][0]).toMatchObject({ text: 'Create a ticket: retry the webhooks at night', ticket: '' });
+      // Later the same words are a command again.
+      visit(root, 'home');
+      root.draft.text = 'Create a ticket: retry the webhooks at night';
+      await root.send();
+      expect(root.creating).toMatchObject({ text: 'retry the webhooks at night' });
     });
     it('creates a task from what a search did not find', async () => {
       const root = await ready();
