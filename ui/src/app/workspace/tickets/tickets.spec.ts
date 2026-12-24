@@ -43,7 +43,7 @@ const news: Issue = {
 
 /** A ticket that the person writes without an AI app. */
 const byHand: TicketOrigin = {
-  purpose: 'repeat',
+  purpose: 'list',
   text: '',
   files: [],
   apps: [],
@@ -460,10 +460,10 @@ describe('Direct tracker workflows', () => {
     expect(editor.screenshots()).toBe(0);
     expect(f.nativeElement.querySelector('#value-assignees').textContent).toBe('Automatic');
     expect(f.nativeElement.querySelector('#value-sprint').textContent).toBe('Backlog');
-    c.pick({ sprint: '6' });
+    c.fields.update((picks) => ({ ...picks, sprint: '6' }));
     f.detectChanges();
     expect(f.nativeElement.querySelector('#value-sprint').textContent).toBe('Current');
-    c.summary = 'Preview';
+    c.summary.set('Preview');
     await c.create();
     expect(create).toHaveBeenCalledWith({
       id: 'j',
@@ -498,7 +498,7 @@ describe('Direct tracker workflows', () => {
     await f.whenStable();
     const c = f.componentInstance;
     await c.destination('example/api');
-    c.summary = 'Test';
+    c.summary.set('Test');
     await c.create();
     await c.create();
     expect(create).toHaveBeenCalledTimes(1);
@@ -511,12 +511,12 @@ describe('Direct tracker workflows', () => {
     await f.whenStable();
     const c = f.componentInstance;
     await c.destination('example/api');
-    c.summary = 'Test';
-    c.body = 'Body';
+    c.summary.set('Test');
+    c.body.set('Body');
     await c.create();
     expect(c.error()).toContain('Access denied');
-    expect(c.summary).toBe('Test');
-    expect(c.body).toBe('Body');
+    expect(c.summary()).toBe('Test');
+    expect(c.body()).toBe('Body');
   });
 });
 

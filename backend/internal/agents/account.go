@@ -310,8 +310,8 @@ func (p providerSpec) loginState(dir string, now time.Time) string {
 		// Each start writes this file again, also one that only asks.
 		login = []string{contentState(dir, ".copilot/config.json", "")}
 	case "antigravity":
-		generation, _ := agyGeneration(dir)
-		login = []string{generation}
+		saved, _ := readAgyLogin(dir)
+		login = []string{saved.account()}
 	}
 	if len(login) == 0 || slices.Contains(login, "") {
 		return ""
@@ -369,9 +369,9 @@ func (p providerSpec) profileStatus(ctx context.Context, exe, dir string) (strin
 	if p.id == "copilot" {
 		return copilotStatus(cmd)
 	}
-	var generation string
+	var login agyLogin
 	if p.id == "antigravity" {
-		generation, _ = agyGeneration(dir)
+		login, _ = readAgyLogin(dir)
 	}
 	b, err := boundedOutput(cmd, 256<<10)
 	defer clear(b)
@@ -383,7 +383,7 @@ func (p providerSpec) profileStatus(ctx context.Context, exe, dir string) (strin
 		return "", identityUnavailable
 	}
 	if p.id == "antigravity" {
-		return agyIdentity(dir, generation, b)
+		return agyIdentity(dir, login, b)
 	}
 	return parseAccount(p.id, b)
 }

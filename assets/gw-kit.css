@@ -12021,6 +12021,45 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
     min-height: var(--gw-size-control-sm);
   }
 }
+:root:has(.gw-studio) {
+  --gw-font-size-xs: 11px;
+  --gw-font-size-sm: 12px;
+  --gw-font-size-md: 13px;
+  --gw-font-size-lg: 15px;
+  --gw-font-size-xl: 17px;
+  --gw-font-size-2xl: 20px;
+  --gw-font-size-3xl: 26px;
+  --gw-font-line-height-xs: 15px;
+  --gw-font-line-height-sm: 17px;
+  --gw-font-line-height-md: 18px;
+  --gw-font-line-height-lg: 22px;
+  --gw-font-line-height-xl: 26px;
+  --gw-font-line-height-2xl: 32px;
+  --gw-type-h1-size: var(--gw-font-size-2xl);
+  --gw-type-h1-line: var(--gw-font-line-height-xl);
+  --gw-type-h2-size: var(--gw-font-size-lg);
+  --gw-type-h2-line: var(--gw-font-line-height-lg);
+  --gw-type-h3-size: var(--gw-font-size-md);
+  --gw-type-h3-line: var(--gw-font-line-height-md);
+  --gw-type-body-size: var(--gw-font-size-md);
+  --gw-type-body-line: var(--gw-font-line-height-md);
+  --gw-type-ui-size: var(--gw-font-size-sm);
+  --gw-type-ui-line: var(--gw-font-line-height-md);
+  --gw-type-small-size: var(--gw-font-size-sm);
+  --gw-type-small-line: var(--gw-font-line-height-sm);
+  --gw-type-caption-size: var(--gw-font-size-xs);
+  --gw-type-caption-line: var(--gw-font-line-height-xs);
+  --gw-type-overline-line: var(--gw-font-line-height-xs);
+  --gw-type-code-size: var(--gw-font-size-sm);
+  --gw-type-code-line: var(--gw-font-line-height-md);
+  --gw-type-code-sm-size: var(--gw-font-size-xs);
+  --gw-type-code-sm-line: var(--gw-font-line-height-xs);
+  --gw-type-stat-size: var(--gw-font-size-3xl);
+  --gw-type-stat-line: var(--gw-font-line-height-2xl);
+  --gw-type-body-read-size: var(--gw-font-size-md);
+  --gw-type-body-read-line: 20px;
+}
+
 .gw-shell.gw-studio {
   grid-template-areas: "sidebar titlebar" "sidebar main";
   background: var(--gw-color-bg-surface);
@@ -12367,7 +12406,7 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
   letter-spacing: var(--gw-font-tracking-tighter);
 }
 .gw-shell.gw-studio .studio-launch .gw-composer__input {
-  min-height: var(--gw-space-16);
+  min-height: calc(var(--gw-space-12) + var(--gw-space-1));
   font-size: var(--gw-font-size-lg);
 }
 .gw-shell.gw-studio .studio-sky {
@@ -12556,7 +12595,7 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
 }
 .gw-shell.gw-studio .gw-composer__box {
   border-radius: var(--gw-radius-xl);
-  padding: var(--gw-space-3);
+  padding: var(--gw-space-2);
   border-color: var(--gw-color-border-strong);
   box-shadow: var(--gw-shadow-md);
 }
@@ -12566,7 +12605,7 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
 }
 .gw-shell.gw-studio .gw-composer__input {
   padding: var(--gw-space-2);
-  min-height: var(--gw-space-12);
+  min-height: var(--gw-space-10);
 }
 .gw-shell.gw-studio .studio-options {
   gap: var(--gw-space-1);

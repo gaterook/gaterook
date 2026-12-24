@@ -210,12 +210,17 @@ describe('The window around the pages', () => {
       // An address or the name of an icon is not on screen.
       for (const hidden of ['settings/', 'folder-git-2', 'r1']) {
         type(hidden);
-        expect(root.results).toEqual([]);
+        expect(root.results.map((row) => row[1])).toEqual([`Create task “${hidden}”`]);
       }
       type('web shop');
       expect(root.results.map((row) => [row[1], row[3]])).toEqual([['Web shop', '1 repo']]);
       expect(field().getAttribute('aria-expanded')).toBe('true');
       type(' nowhere ');
+      expect(text('#matches a')).toContain('Create task “nowhere”');
+      expect(count()).toBe('No results. Enter creates a task.');
+      // Without a ticket system nothing can be created.
+      root.tickets.bindings.set([]);
+      type('nowhere');
       expect([list().hidden, list().children.length]).toEqual([true, 0]);
       expect(field().getAttribute('aria-expanded')).toBe('false');
       expect(field().getAttribute('aria-activedescendant')).toBeNull();
@@ -363,7 +368,6 @@ describe('The window around the pages', () => {
       root.append('Compare the two parsers');
       Object.assign(root.draft, { mode: 'plan', ticket: '' });
       void root.send();
-      if (root.choosing) void root.send();
       await page.settled(() => expect(start).toHaveBeenCalledOnce());
       snapshot = {
         ...snapshot,

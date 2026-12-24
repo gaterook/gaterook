@@ -115,6 +115,11 @@ interface SourceState {
   /** The ticket system does not accept the token any more. */
   refused?: boolean;
 }
+/** The account and the project or repository of a new ticket. */
+interface Place {
+  readonly account: string;
+  readonly scope: string;
+}
 /** What a read asks for: only what has changed, the loaded part again, or one batch more. */
 type Extent = 'changes' | 'loaded' | 'more';
 interface Draft {
@@ -236,13 +241,16 @@ function merge(old: readonly Issue[], rows: readonly Issue[], { scopes }: Bindin
 export class TicketsStore {
   private readonly sources = signal<SourceState[]>([]);
   readonly bindings = signal<Binding[]>([]);
-  /** The account that the person chose for new tickets. */
-  readonly preferred = signal('');
-  /** The account that a new ticket starts with. */
+  /** Where the last new ticket went, or the account that the person has chosen for them since. */
+  private readonly place = signal<Place>({ account: '', scope: '' });
+  /** The account that a new ticket starts with, and the project or repository there. */
   readonly usual = computed(() => {
     const all = this.bindings();
-    const chosen = all.find((b) => b.id === this.preferred());
-    return chosen ?? all.find((b) => b.provider === 'jira') ?? all.at(0);
+    const { account, scope } = this.place();
+    const chosen = all.find((b) => b.id === account);
+    const binding = chosen ?? all.find((b) => b.provider === 'jira') ?? all.at(0);
+    if (!binding) return undefined;
+    return { binding, scope: binding.scopes.includes(scope) ? scope : binding.scopes[0] };
   });
   readonly pending = signal<Binding[]>([]);
   readonly issues = computed(() => this.sources().flatMap((s) => s.page?.issues ?? []), {
@@ -352,6 +360,24 @@ export class TicketsStore {
     if (method !== 'integration.begin') void this.renew();
   }
 
+  /** The next new ticket starts here, also after a restart. */
+  prefer(account: string, scope = '') {
+    const place = { account, scope };
+    this.recalled ??= Promise.resolve();
+    this.place.set(place);
+    // The window of the next ticket still shows the choice when it was not saved.
+    request('preferences.save', { id: 'newTicket', value: place }).catch(() => undefined);
+  }
+  private recalled?: Promise<void>;
+  private async recall() {
+    try {
+      const saved = await request<Place | null>('preferences.get', { id: 'newTicket' });
+      if (saved) this.place.set(saved);
+    } catch {
+      // The first account is as good as any other.
+    }
+  }
+
   /** What a connected Jira account with a token can choose from. */
   projects(id: string) {
     return request<Projects>('integration.scopes', { id });
@@ -396,7 +422,11 @@ export class TicketsStore {
     this.busy.set(true);
     this.error.set('');
     try {
-      const current = await request<Binding[]>('integration.status');
+      this.recalled ??= this.recall();
+      const [current] = await Promise.all([
+        request<Binding[]>('integration.status'),
+        this.recalled,
+      ]);
       if (epoch !== this.epoch) return;
       this.accept(current);
       for (const { binding } of this.sources()) {

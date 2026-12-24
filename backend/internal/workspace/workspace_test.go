@@ -38,6 +38,9 @@ func TestPreferencesAreSeparateAndChecked(t *testing.T) {
 		`{"id":"recent","value":["r1","r1"]}`, `{"id":"recent","value":[{"id":"r1","title":"Pay"}]}`,
 		`{"id":"recent","value":["1","2","3","4","5","6","7"]}`,
 		`{"id":"recent","value":["` + strings.Repeat("a", 181) + `"]}`,
+		`{"id":"newTicket"}`, `{"id":"newTicket","value":null}`, `{"id":"newTicket","value":["j","PAY"]}`,
+		`{"id":"newTicket","value":{"account":"j","scope":"PAY","title":"Refund"}}`, `{"id":"newTicket","value":{"account":1}}`,
+		`{"id":"newTicket","value":{"account":"j","scope":"` + strings.Repeat("a", 201) + `"}}`,
 	} {
 		if _, err := s.Handle(t.Context(), "preferences.save", []byte(body)); err == nil {
 			t.Fatalf("accepted invalid preference %s", body)
@@ -49,6 +52,7 @@ func TestPreferencesAreSeparateAndChecked(t *testing.T) {
 	for _, body := range []string{
 		`{"id":"filters","value":[{"name":"Team"}]}`, `{"id":"tasksMine","value":true}`, `{"id":"tasksMine","value":false}`,
 		`{"id":"recent","value":[]}`, `{"id":"recent","value":["task/b.1","r1"]}`,
+		`{"id":"newTicket","value":{"account":"j","scope":""}}`, `{"id":"newTicket","value":{"account":"j","scope":"PAY"}}`,
 	} {
 		if _, err := s.Handle(t.Context(), "preferences.save", []byte(body)); err != nil {
 			t.Fatal(err)
@@ -56,6 +60,7 @@ func TestPreferencesAreSeparateAndChecked(t *testing.T) {
 	}
 	for id, want := range map[string]string{
 		"tasksMine": "false", "filters": `[{"name":"Team"}]`, "recent": `["task/b.1","r1"]`,
+		"newTicket": `{"account":"j","scope":"PAY"}`,
 	} {
 		got, err := s.Handle(t.Context(), "preferences.get", encodeRun(t, map[string]string{"id": id}))
 		if err != nil || string(encodeRun(t, got)) != want {

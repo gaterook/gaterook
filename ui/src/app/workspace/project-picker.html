@@ -85,9 +85,11 @@
     }
     <div class="gw-menu__divider"></div>
   }
-  <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1">
-    <svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg> New project
-  </button>
+  @if (!fixed()) {
+    <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1">
+      <svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg> New project
+    </button>
+  }
 </div>
 <ng-template #option let-id="id" let-name="name" let-hint="hint">
   <button

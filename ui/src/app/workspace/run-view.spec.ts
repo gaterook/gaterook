@@ -346,16 +346,21 @@ describe('conversation', () => {
 describe('resolveProject', () => {
   it('prefers the work project, then a matching choice, then the only match', () => {
     const all = [project('one'), project('two'), project('other', { sources: [] })];
-    expect(resolveProject(issue, all, {}, 'other', 'one')).toBe('other');
-    expect(resolveProject(issue, all, {}, '', 'two')).toBe('two');
-    expect(resolveProject(issue, all, {}, '', 'other')).toBe('?');
+    expect(resolveProject(issue, all, {}, { saved: 'other', preferred: 'one' })).toBe('other');
+    expect(resolveProject(issue, all, {}, { preferred: 'two' })).toBe('two');
+    expect(resolveProject(issue, all, {}, { preferred: 'other' })).toBe('?');
     expect(resolveProject(issue, all, {})).toBe('?');
     expect(resolveProject(issue, all.slice(1), {})).toBe('two');
-    expect(resolveProject(issue, all, {}, 'removed')).toBe('?');
+    expect(resolveProject(issue, all, {}, { saved: 'removed' })).toBe('?');
+    // Earlier work decides between several, but not against the task sources of a project.
+    expect(resolveProject(issue, all, {}, { usual: 'two' })).toBe('two');
+    expect(resolveProject(issue, all, {}, { usual: 'other' })).toBe('?');
+    expect(resolveProject({ ...issue, scope: 'NEW' }, all, {}, { usual: 'other' })).toBe('other');
+    expect(resolveProject({ ...issue, scope: 'NEW' }, all, {}, { usual: 'removed' })).toBe('?');
   });
   it('waits for the issue unless its work project is known', () => {
     expect(resolveProject(undefined, [project('one')], {})).toBe('?');
-    expect(resolveProject(undefined, [project('one')], {}, 'one')).toBe('one');
+    expect(resolveProject(undefined, [project('one')], {}, { saved: 'one' })).toBe('one');
   });
   it('uses the primary repository of a GitHub issue to tell two matches apart', () => {
     const all = [

@@ -1,9 +1,8 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, computed, input, output } from '@angular/core';
+import { Component, booleanAttribute, computed, input, output } from '@angular/core';
 import { GwIcon } from '../kit/icons';
 import { GwMenu, GwMenuTrigger, type MenuPick } from '../kit/menu';
 import { relevant, type Project } from './model';
-import type { Issue } from './tickets/tickets-store';
 
 /** Marks a choice that the developer still has to make. An empty value means no project. */
 export const UNDECIDED = '?';
@@ -22,13 +21,15 @@ export class ProjectPicker {
   readonly field = input<'workspace' | 'repo'>('repo');
   /** The run belongs to a ticket, even while the ticket itself is still loading. */
   readonly ticket = input(false);
-  readonly issue = input<Issue>();
+  readonly issue = input<Parameters<typeof relevant>[0]>();
   readonly projects = input.required<readonly Project[]>();
   readonly folders = input<Readonly<Record<string, string>>>({});
   /** The work project assigned to the issue. */
   readonly saved = input('');
   readonly value = input('');
   readonly disabled = input(false);
+  /** There is no room for the window of a new project. */
+  readonly fixed = input(false, { transform: booleanAttribute });
   readonly picked = output<string>();
   readonly create = output<void>();
 

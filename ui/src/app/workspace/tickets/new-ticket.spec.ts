@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { workspaceIcons } from '../icons';
 import type { Project } from '../model';
-import { NewTicket, type CreatedTicket, type TicketOrigin } from './new-ticket';
+import { NewTicket, headline, type CreatedTicket, type TicketOrigin } from './new-ticket';
 import type { Proposal } from './ticket-draft';
 import { TicketsStore, type Binding } from './tickets-store';
 
@@ -33,12 +33,19 @@ const apps = [
   { id: 'codex', label: 'Codex · Personal' },
 ];
 const origin: TicketOrigin = {
-  purpose: 'repeat',
+  purpose: 'list',
   text: '',
   files: [],
   apps,
   preferred: 'claude-desktop',
   sources: [],
+  worker: { agent: 'codex', mode: 'Bypass' },
+};
+/** What the window gets from a message box with a connected app. */
+const message: Partial<TicketOrigin> = {
+  purpose: 'attach',
+  text: 'Retry the webhooks',
+  drafted: true,
 };
 const proposal: Proposal = {
   title: 'Retry failed refund webhooks',
@@ -52,18 +59,36 @@ const text = [
   '- Stop after three retries.',
   '- Log the refund ID.',
 ].join('\n');
+const people = [
+  { id: 'jo', name: 'Jo' },
+  { id: 'me', name: 'Alex' },
+];
+
+it('takes a title from the start of a longer text', () => {
+  expect(headline('  Retry the webhooks\nThey fail at night.')).toBe('Retry the webhooks');
+  const sentence = 'The webhooks of the payment provider fail every night. ';
+  expect(headline(sentence + 'Nobody retries them. '.repeat(9))).toBe(
+    (sentence + 'Nobody retries them. '.repeat(3)).trim(),
+  );
+  const long = headline('word '.repeat(60));
+  expect(long).toMatch(/^(word )+word…$/);
+  expect(long.length).toBeLessThanOrEqual(120);
+  expect(headline('x'.repeat(300))).toBe('x'.repeat(119) + '…');
+});
 
 describe('New ticket', () => {
   let draft: ReturnType<typeof vi.fn<Call>>;
+  let early: ReturnType<typeof vi.fn<Call>>;
   let cancel: ReturnType<typeof vi.fn<Call>>;
-  let prepare: ReturnType<typeof vi.fn<Call>>;
   let create: ReturnType<typeof vi.fn<Call>>;
+  let saved: ReturnType<typeof vi.fn<Call>>;
 
   beforeEach(() => {
     TestBed.configureTestingModule({ providers: [workspaceIcons()] });
     draft = vi.fn<Call>(async () => ({ value: proposal }));
+    early = vi.fn<Call>(async () => ({ value: true }));
     cancel = vi.fn<Call>(async () => ({ value: true }));
-    prepare = vi.fn<Call>(async () => ({ value: true }));
+    saved = vi.fn<Call>(async () => ({ value: true }));
     create = vi.fn<Call>(async () => ({
       value: { id: 'j.1.1.1', key: 'PAY-400', source: 'jira', scope: 'PAY', title: 'T' },
     }));
@@ -76,13 +101,17 @@ describe('New ticket', () => {
             ? {
                 types: ['Task', 'Bug', 'Story'].map((name) => ({ id: 'type-' + name, name })),
                 sprints: [],
+                assignees: people,
+                me: 'me',
               }
             : { labels: [{ id: 'bug', name: 'bug' }] },
       }),
       'issue.draft': draft,
+      'issue.draft.prepare': early,
       'issue.draft.cancel': cancel,
-      'issue.draft.prepare': prepare,
       'issue.create': create,
+      'preferences.get': async () => ({ value: null }),
+      'preferences.save': saved,
       'repository.branches': async (input) => ({
         value: {
           branch: 'main',
@@ -98,11 +127,12 @@ describe('New ticket', () => {
     delete window.workspace;
   });
 
-  async function open(over: Partial<TicketOrigin> = {}, projects: Project[] = []) {
+  async function open(over: Partial<TicketOrigin> = {}, projects: Project[] = [], usual = '') {
     const fixture = TestBed.createComponent(NewTicket);
     fixture.componentRef.setInput('origin', { ...origin, ...over });
     fixture.componentRef.setInput('projects', projects);
     fixture.componentRef.setInput('folders', { api: 'api', web: 'web' });
+    fixture.componentRef.setInput('usual', () => usual);
     const created: CreatedTicket[] = [];
     fixture.componentInstance.created.subscribe((ticket) => created.push(ticket));
     const host = fixture.nativeElement as HTMLElement;
@@ -116,17 +146,12 @@ describe('New ticket', () => {
     await settle();
     await vi.waitFor(() => {
       fixture.detectChanges();
-      expect(fixture.componentInstance.step()).toBeDefined();
       expect(fixture.componentInstance.metadata()).toBeDefined();
     });
     await settle();
     const find = <T extends HTMLElement>(selector: string) => host.querySelector<T>(selector)!;
-    const press = async (label: string) => {
-      const button = [
-        ...host.querySelectorAll<HTMLButtonElement>('.gw-dialog__footer button'),
-      ].find((b) => b.textContent?.trim() === label);
-      expect(button, label).toBeDefined();
-      button!.click();
+    const press = async (selector: string) => {
+      find(selector).click();
       await settle();
     };
     const type = async (selector: string, value: string) => {
@@ -136,7 +161,12 @@ describe('New ticket', () => {
       await settle();
     };
     const key = async (selector: string, init: KeyboardEventInit = {}) => {
-      const event = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true, ...init });
+      const event = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        cancelable: true,
+        bubbles: true,
+        ...init,
+      });
       find(selector).dispatchEvent(event);
       await settle();
       return event;
@@ -151,60 +181,125 @@ describe('New ticket', () => {
       type,
       key,
       settle,
-      title: () => find('#new-ticket-title').textContent,
-      note: () => find('.gw-dialog__description').textContent,
+      form: () => [
+        find<HTMLInputElement>('#summary').value,
+        find<HTMLTextAreaElement>('#description').value,
+      ],
     };
   }
+  /** Lets the test decide when the app answers. */
+  function later() {
+    let answer!: (reply: Reply) => void;
+    draft.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    return (reply: Reply) => answer(reply);
+  }
 
-  it('drafts a request in the chosen app and creates what the person has reviewed', async () => {
+  it('creates a ticket from a title and Enter, in one window and without an AI app', async () => {
     const t = await open();
-    expect(t.title()).toBe('New ticket');
-    expect(t.find('.gw-dialog').classList).toContain('gw-dialog--md');
-    expect(t.find('#draft-agent-value').textContent).toBe('Claude Desktop · Work');
-    expect(t.find('#summary')).toBeNull();
-    t.find('[aria-controls="draft-agent"]').click();
-    t.find('#draft-agent [data-value="codex"]').click();
-    await t.type('#ticket-request', ' Retry the webhooks ');
-    await t.press('Draft ticket');
-    expect(draft).toHaveBeenCalledExactlyOnceWith({ agent: 'codex', text: 'Retry the webhooks' });
-    expect(t.title()).toBe('Review ticket');
-    expect(t.note()).toBe('Drafted by Codex · Personal');
-    expect(t.find('.gw-dialog').classList).toContain('gw-dialog--lg');
-    expect(t.find<HTMLInputElement>('#summary').value).toBe(proposal.title);
-    expect(t.find<HTMLTextAreaElement>('#description').value).toBe(text);
-    expect(t.find('#value-type').textContent).toBe('Bug');
-    // A second ticket needs a request of its own.
-    expect(t.host.textContent).not.toContain('Create another');
-    expect(create).not.toHaveBeenCalled();
-    await t.type('#summary', 'Retry refund webhooks');
-    await t.press('Create ticket');
+    document.body.append(t.host);
+    const buttons = [...t.host.querySelectorAll('.gw-dialog__footer button')];
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual([
+      'Cancel',
+      'Create and start',
+      'Create',
+    ]);
+    expect(t.find('#ticket-create').classList).toContain('gw-btn--primary');
+    await t.type('#summary', ' Retry the webhooks ');
+    expect((await t.key('#summary')).defaultPrevented).toBe(true);
     expect(create).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         id: 'j',
         scope: 'PAY',
-        title: 'Retry refund webhooks',
-        description: text,
-        type: 'type-Bug',
+        title: 'Retry the webhooks',
+        description: '',
+        type: 'type-Task',
+        // The task list starts with the person's own tasks.
+        assignees: ['me'],
       }),
     );
     expect(t.created).toMatchObject([{ issue: { key: 'PAY-400' }, another: false }]);
     expect(t.created[0].start).toBeUndefined();
+    // Nothing went to an AI app, and none had to start for these few words.
+    expect([...draft.mock.calls, ...early.mock.calls, ...cancel.mock.calls]).toEqual([]);
+    t.host.remove();
   });
 
-  it('sends a request with Enter, but never an empty one, a held key or an unfinished word', async () => {
+  it('needs a title, a finished word and a new press of the key', async () => {
     const t = await open();
-    const field = t.find<HTMLTextAreaElement>('#ticket-request');
-    const report = vi.spyOn(field, 'reportValidity');
-    await t.type('#ticket-request', '  \n ');
-    expect((await t.key('#ticket-request')).defaultPrevented).toBe(true);
+    const report = vi.spyOn(t.find<HTMLInputElement>('#summary'), 'reportValidity');
+    await t.type('#summary', '  ');
+    await t.key('#summary');
     expect(report).toHaveBeenCalledOnce();
-    await t.type('#ticket-request', 'Fix the sync');
-    await t.key('#ticket-request', { shiftKey: true });
-    await t.key('#ticket-request', { isComposing: true });
-    await t.key('#ticket-request', { repeat: true });
-    expect(draft).not.toHaveBeenCalled();
-    await t.key('#ticket-request');
-    expect(draft).toHaveBeenCalledOnce();
+    await t.type('#summary', 'Fix the sync');
+    await t.key('#summary', { isComposing: true });
+    await t.key('#summary', { repeat: true });
+    await t.key('#description');
+    expect(create).not.toHaveBeenCalled();
+    await t.key('#description', { metaKey: true });
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it('waits for the fields of the project when the person is faster', async () => {
+    const read = window.workspace!['issue.fields'];
+    let answer = () => {};
+    window.workspace!['issue.fields'] = (input) =>
+      new Promise((done) => (answer = () => void read(input).then(done)));
+    const fixture = TestBed.createComponent(NewTicket);
+    fixture.componentRef.setInput('origin', origin);
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.componentInstance.scope()).toBe('PAY');
+    });
+    const t = fixture.componentInstance;
+    fixture.detectChanges();
+    t.summary.set('Retry the webhooks');
+    const done = t.create();
+    expect(t.saving()).toBe('create');
+    expect(create).not.toHaveBeenCalled();
+    answer();
+    await done;
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'type-Task' }));
+  });
+
+  it('starts the next ticket where the last one went, also after a restart', async () => {
+    const t = await open();
+    void t.window.destination('WEB');
+    await t.settle();
+    await t.type('#summary', 'Retry the webhooks');
+    await t.press('#ticket-create');
+    const place = { account: 'j', scope: 'WEB' };
+    expect(saved).toHaveBeenCalledExactlyOnceWith({ id: 'newTicket', value: place });
+    expect((await open()).window.scope()).toBe('WEB');
+    TestBed.resetTestingModule().configureTestingModule({ providers: [workspaceIcons()] });
+    window.workspace!['preferences.get'] = async () => ({
+      value: { account: 'g', scope: 'example/api' },
+    });
+    const again = await open();
+    expect([again.window.selected(), again.window.scope()]).toEqual(['github', 'example/api']);
+    // A place that is gone gives way, and so does one that cannot be read.
+    for (const reply of [{ value: { account: 'old', scope: 'X' } }, { error: 'UNAVAILABLE' }]) {
+      TestBed.resetTestingModule().configureTestingModule({ providers: [workspaceIcons()] });
+      window.workspace!['preferences.get'] = async () => reply;
+      expect((await open()).window.scope()).toBe('PAY');
+    }
+  });
+
+  it('puts a longer text into the description and takes its title from it', async () => {
+    const t = await open();
+    const paste = (value: string) => {
+      const event = new Event('paste', { cancelable: true, bubbles: true });
+      Object.defineProperty(event, 'clipboardData', { value: { getData: () => value } });
+      t.find('#summary').dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(paste('Retry the webhooks')).toBe(false);
+    expect(paste(' Retry the webhooks\nThey fail at night. ')).toBe(true);
+    await t.settle();
+    expect(t.form()).toEqual(['Retry the webhooks', 'Retry the webhooks\nThey fail at night.']);
+    expect(paste('More\nlines')).toBe(true);
+    await t.settle();
+    expect(t.form()[0]).toBe('Retry the webhooks');
+    expect(t.form()[1]).toMatch(/at night\.\n\nMore\nlines$/);
   });
 
   it('is ready for the title of the next ticket after "Create another"', async () => {
@@ -212,12 +307,12 @@ describe('New ticket', () => {
     document.body.append(t.host);
     t.find('.gw-dialog__footer input').click();
     await t.type('#summary', 'Retry refund webhooks');
-    const confirm = t.find('.gw-dialog__footer .gw-btn--primary');
+    const confirm = t.find('#ticket-create');
     confirm.focus();
     let answer = () => {};
     const value = { id: 'j.1.1.1', key: 'PAY-400', source: 'jira', scope: 'PAY', title: 'T' };
     create.mockReturnValueOnce(new Promise((done) => (answer = () => done({ value }))));
-    await t.press('Create ticket');
+    await t.press('#ticket-create');
     expect(confirm.getAttribute('aria-busy')).toBe('true');
     expect(document.activeElement).toBe(confirm);
     confirm.click();
@@ -230,124 +325,169 @@ describe('New ticket', () => {
       await t.settle();
       expect(document.activeElement).toBe(t.find('#summary'));
     });
-    expect(t.find<HTMLInputElement>('#summary').value).toBe('');
+    expect(t.form()).toEqual(['', '']);
+    t.host.remove();
   });
 
-  it('asks one question and sends the answer with it', async () => {
-    const question = {
-      question: 'What happens to the other orders?',
-      options: ['Skip the order.'],
-    };
-    draft.mockResolvedValueOnce({ value: { ...proposal, ...question } });
-    const t = await open({ text: 'Fix order sync timeouts' });
-    expect(draft).toHaveBeenCalledExactlyOnceWith({
-      agent: 'claude-desktop',
-      text: 'Fix order sync timeouts',
-    });
-    expect(t.title()).toBe('One question before review');
-    expect(t.note()).toBe('Claude Desktop · Work · Jira · Payments');
-    expect(t.find('.studio-request').textContent).toBe('Fix order sync timeouts');
-    expect(t.find('label[for="ticket-answer"]').textContent).toBe(question.question);
-    await t.key('#ticket-answer', { shiftKey: true });
-    expect(draft).toHaveBeenCalledOnce();
-    t.find('#ticket-suggestions button').click();
-    await t.settle();
-    expect(t.find<HTMLTextAreaElement>('#ticket-answer').value).toBe('Skip the order.');
-    let answer!: (reply: Reply) => void;
-    draft.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
-    await t.key('#ticket-answer', { shiftKey: true });
-    expect(draft).toHaveBeenLastCalledWith({
-      agent: 'claude-desktop',
-      text: 'Fix order sync timeouts',
-      question: question.question,
-      answer: 'Skip the order.',
-    });
-    expect(t.title()).toBe('Preparing ticket');
-    expect(t.find('#ticket-drafting').textContent).toContain('with your answer');
-    expect([...t.host.querySelectorAll('.studio-request')].map((p) => p.textContent)).toEqual([
-      'Fix order sync timeouts',
-      'Skip the order.',
-    ]);
-    answer({ value: proposal });
-    await vi.waitFor(async () => {
+  describe('with an AI app', () => {
+    it('writes the ticket into the form, which stays usable meanwhile', async () => {
+      const answer = later();
+      const t = await open({ ...message, text: 'Retry the webhooks\nThey fail at night.' });
+      expect(draft).toHaveBeenCalledExactlyOnceWith({
+        agent: 'claude-desktop',
+        text: 'Retry the webhooks\nThey fail at night.',
+      });
+      expect(t.form()).toEqual(['Retry the webhooks', 'Retry the webhooks\nThey fail at night.']);
+      expect(t.find('#ticket-drafting').title).toBe('Claude Desktop is writing the ticket');
+      expect(t.find<HTMLButtonElement>('#ticket-create').disabled).toBe(false);
+      answer({ value: proposal });
       await t.settle();
-      expect(t.title()).toBe('Review ticket');
+      expect(t.form()).toEqual([proposal.title, text]);
+      expect(t.find('#value-type').textContent).toBe('Bug');
+      expect(create).not.toHaveBeenCalled();
+      // The person's own words are one press away, until they change the draft.
+      await t.press('#ticket-undo');
+      expect(t.form()).toEqual(['Retry the webhooks', 'Retry the webhooks\nThey fail at night.']);
+      expect(t.find('#value-type').textContent).toBe('Task');
+      await t.press('#ticket-write');
+      expect(t.form()).toEqual([proposal.title, text]);
+      await t.type('#summary', 'Retry refund webhooks');
+      expect(t.find('#ticket-undo')).toBeNull();
+      await t.press('#ticket-create');
+      expect(create).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ title: 'Retry refund webhooks', description: text }),
+      );
     });
-  });
 
-  it('uses the draft that came with the question when the person skips it', async () => {
-    draft.mockResolvedValueOnce({ value: { ...proposal, question: 'Which provider?' } });
-    const t = await open({ text: 'Retry the webhooks' });
-    expect(t.find('#ticket-suggestions')).toBeNull();
-    await t.press('Skip question');
-    expect(draft).toHaveBeenCalledOnce();
-    expect(t.title()).toBe('Review ticket');
-    expect(t.find<HTMLTextAreaElement>('#description').value).toBe(text);
-  });
+    it('creates the ticket from the words in the form when the person does not wait', async () => {
+      const answer = later();
+      const t = await open(message);
+      await t.press('#ticket-create');
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(create).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ title: 'Retry the webhooks', description: '' }),
+      );
+      answer({ value: proposal });
+      await t.settle();
+      expect(t.window.summary()).toBe('Retry the webhooks');
+    });
 
-  it('lets the person write the ticket while the app still works on it', async () => {
-    let answer!: (reply: Reply) => void;
-    draft.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
-    const t = await open({ text: 'Retry the webhooks\nThey fail at night.' });
-    expect(t.title()).toBe('Preparing ticket');
-    await t.press('Edit manually');
-    expect(cancel).toHaveBeenCalledOnce();
-    answer({ value: proposal });
-    await t.settle();
-    expect(t.title()).toBe('New ticket');
-    expect(t.find<HTMLInputElement>('#summary').value).toBe('Retry the webhooks');
-    expect(t.find<HTMLTextAreaElement>('#description').value).toBe(
-      'Retry the webhooks\nThey fail at night.',
-    );
-    expect(t.find('#value-type').textContent).toBe('Task');
-  });
+    it('does not write over what the person has typed in the meantime', async () => {
+      const answer = later();
+      const t = await open(message);
+      await t.type('#description', 'Only refunds.');
+      answer({ value: { ...proposal, question: 'Which provider?' } });
+      await t.settle();
+      expect(t.form()).toEqual(['Retry the webhooks', 'Only refunds.']);
+      expect(t.find('#ticket-question')).toBeNull();
+      await t.press('#ticket-use');
+      expect(t.form()).toEqual([proposal.title, text]);
+      expect(t.find('#ticket-question')).not.toBeNull();
+      await t.press('#ticket-undo');
+      expect(t.form()).toEqual(['Retry the webhooks', 'Only refunds.']);
+    });
 
-  it('stops the app when the window closes, and only then', async () => {
-    draft.mockImplementationOnce(() => new Promise(() => undefined));
-    const waiting = await open({ text: 'Retry the webhooks' });
-    waiting.fixture.destroy();
-    expect(cancel).toHaveBeenCalledOnce();
-    const finished = await open({ text: 'Retry the webhooks' });
-    finished.fixture.destroy();
-    expect(cancel).toHaveBeenCalledOnce();
-  });
+    it('shows its question beside the finished draft and takes an answer with one press', async () => {
+      const question = {
+        question: 'What happens to the other orders?',
+        options: ['Skip the order.'],
+      };
+      draft.mockResolvedValueOnce({ value: { ...proposal, ...question } });
+      const t = await open(message);
+      expect(t.form()).toEqual([proposal.title, text]);
+      expect(t.find('label[for="ticket-answer"]').textContent).toBe(question.question);
+      // The app starts again for the answer.
+      expect(early).toHaveBeenCalledExactlyOnceWith({ agent: 'claude-desktop' });
+      await t.press('#ticket-suggestions button');
+      const asked = { agent: 'claude-desktop', text: 'Retry the webhooks' };
+      expect(draft).toHaveBeenLastCalledWith({
+        ...asked,
+        question: question.question,
+        answer: 'Skip the order.',
+      });
+      expect(t.find('#ticket-question')).toBeNull();
+      await t.press('#ticket-undo');
+      expect(t.form()).toEqual(['Retry the webhooks', '']);
 
-  it('lets the app start while the person still writes', async () => {
-    const t = await open();
-    expect(prepare).toHaveBeenCalledExactlyOnceWith({ agent: 'claude-desktop' });
-    t.find('[aria-controls="draft-agent"]').click();
-    t.find('#draft-agent [data-value="codex"]').click();
-    expect(prepare).toHaveBeenLastCalledWith({ agent: 'codex' });
-    await t.type('#ticket-request', 'Fix order sync timeouts');
-    draft.mockResolvedValueOnce({ value: { ...proposal, question: 'Which orders?' } });
-    await t.press('Draft ticket');
-    // The answer to the question goes to another session.
-    expect(t.title()).toBe('One question before review');
-    expect(prepare).toHaveBeenCalledTimes(3);
-    await t.type('#ticket-answer', 'All of them.');
-    await t.press('Send answer');
-    expect(t.title()).toBe('Review ticket');
-    t.fixture.destroy();
-    expect(cancel).not.toHaveBeenCalled();
-  });
+      draft.mockResolvedValueOnce({ value: { ...proposal, ...question, options: [] } });
+      await t.press('#ticket-write');
+      expect(draft).toHaveBeenLastCalledWith(asked);
+      expect(t.find('#ticket-suggestions')).toBeNull();
+      await t.key('#ticket-answer');
+      expect(draft).toHaveBeenCalledTimes(3);
+      await t.type('#ticket-answer', ' Cancel them. ');
+      await t.key('#ticket-answer');
+      expect(draft).toHaveBeenLastCalledWith(expect.objectContaining({ answer: 'Cancel them.' }));
+      expect(create).not.toHaveBeenCalled();
+    });
 
-  it('ends a session that nobody uses', async () => {
-    const manual = await open();
-    await manual.press('Fill in manually');
-    expect(cancel).toHaveBeenCalledOnce();
-    manual.fixture.destroy();
-    let known = () => {};
-    prepare.mockReturnValueOnce(new Promise((done) => (known = () => done({ value: true }))));
-    const closed = await open();
-    closed.fixture.destroy();
-    await Promise.resolve();
-    // The core has to hear of the session first.
-    expect(cancel).toHaveBeenCalledOnce();
-    known();
-    await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(2));
-    // Words that already exist need no session that waits.
-    await open({ text: 'Retry the webhooks' });
-    expect(prepare).toHaveBeenCalledTimes(2);
+    it('lets the person choose the app and never sends words by itself elsewhere', async () => {
+      const t = await open({ text: 'Retry the webhooks' });
+      expect(t.window.summary()).toBe('Retry the webhooks');
+      expect(draft).not.toHaveBeenCalled();
+      t.find('[aria-controls="draft-agent"]').click();
+      t.find('#draft-agent [data-value="codex"]').click();
+      await t.settle();
+      expect(t.find('#ticket-write').title).toBe('Write with Codex · Personal');
+      await t.press('#ticket-write');
+      expect(draft).toHaveBeenCalledExactlyOnceWith({ agent: 'codex', text: 'Retry the webhooks' });
+      const long = await open({ ...message, text: 'x'.repeat(10001) });
+      expect(long.window.body()).toHaveLength(10001);
+      expect(long.find<HTMLButtonElement>('#ticket-write').disabled).toBe(true);
+      expect((await open({ apps: [] })).find('#ticket-ai')).toBeNull();
+      expect((await open({ apps: [apps[0]] })).find('#draft-agent')).toBeNull();
+      expect(draft).toHaveBeenCalledOnce();
+    });
+
+    it('starts the app once there is something to work with, and ends what nobody needs', async () => {
+      const t = await open();
+      await t.type('#summary', 'Retry the webhooks');
+      expect(early).not.toHaveBeenCalled();
+      await t.type('#description', 'They fail');
+      await t.type('#description', 'They fail at night');
+      expect(early).toHaveBeenCalledExactlyOnceWith({ agent: 'claude-desktop' });
+      t.fixture.destroy();
+      await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+      later();
+      const waiting = await open(message);
+      waiting.fixture.destroy();
+      expect(cancel).toHaveBeenCalledTimes(2);
+      const finished = await open(message);
+      finished.fixture.destroy();
+      expect(cancel).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the words when the app fails or is disconnected', async () => {
+      draft.mockResolvedValueOnce({ error: 'UNAVAILABLE' });
+      const t = await open(message);
+      const alert = () => t.find('[role="alert"]').textContent;
+      expect(alert()).toContain('Claude Desktop · Work did not draft this ticket.');
+      expect(t.find('#ticket-drafting')).toBeNull();
+      expect(t.form()).toEqual(['Retry the webhooks', '']);
+      draft.mockResolvedValueOnce({ error: 'DENIED' });
+      await t.press('#ticket-write');
+      expect(alert()).toContain('is no longer connected');
+      await t.press('#ticket-create');
+      expect(create).toHaveBeenCalledOnce();
+    });
+
+    it('writes the criteria the way the tracker shows them and leaves edited text alone', async () => {
+      const t = await open(message);
+      t.window.switchProvider(github);
+      await t.settle();
+      expect(t.form()[1]).toBe(
+        proposal.description +
+          '\n\n## Acceptance criteria\n\n- Stop after three retries.\n- Log the refund ID.',
+      );
+      await t.type('#description', 'My own text');
+      t.window.switchProvider(jira);
+      await t.settle();
+      expect(t.form()).toEqual([proposal.title, 'My own text']);
+      await vi.waitFor(async () => {
+        await t.settle();
+        expect(t.find('#value-type').textContent).toBe('Bug');
+      });
+    });
   });
 
   it('closes with Escape, except while it creates the ticket', async () => {
@@ -356,34 +496,8 @@ describe('New ticket', () => {
       host.querySelector('dialog')!.dispatchEvent(new Event('cancel', { cancelable: true }));
     // An event handler of a template that returns false would keep the window open.
     expect(escape()).toBe(true);
-    fixture.componentInstance.saving.set(true);
+    fixture.componentInstance.saving.set('create');
     expect(escape()).toBe(false);
-  });
-
-  it('keeps the request when an app fails or is disconnected', async () => {
-    draft.mockResolvedValueOnce({ error: 'UNAVAILABLE' });
-    const t = await open({ text: 'Retry the webhooks' });
-    const alert = () => t.find('[role="alert"]').textContent;
-    expect(t.title()).toBe('Ticket not drafted');
-    expect(alert()).toContain('Claude Desktop · Work did not draft this ticket.');
-    expect(t.find('#ticket-drafting')).toBeNull();
-    draft.mockResolvedValueOnce({ error: 'DENIED' });
-    await t.press('Try again');
-    expect(alert()).toContain('is no longer connected');
-    await t.press('Edit manually');
-    expect(t.find<HTMLTextAreaElement>('#description').value).toBe('Retry the webhooks');
-    expect(cancel).not.toHaveBeenCalled();
-  });
-
-  it('sends words that already exist only to the app of the message box', async () => {
-    const without = await open({ text: 'Retry the webhooks', apps: [], preferred: '' });
-    expect(without.title()).toBe('New ticket');
-    expect(without.find('#summary')).not.toBeNull();
-    const other = await open({ text: 'Retry the webhooks', preferred: 'cursor' });
-    expect(other.find<HTMLInputElement>('#summary').value).toBe('Retry the webhooks');
-    const long = await open({ text: 'x'.repeat(10001) });
-    expect(long.find<HTMLTextAreaElement>('#description').value).toHaveLength(10001);
-    expect(draft).not.toHaveBeenCalled();
   });
 
   it('goes to the chosen account when a system has several', async () => {
@@ -394,8 +508,9 @@ describe('New ticket', () => {
       scopes: ['OPS', 'PAY'],
     };
     window.workspace!['integration.status'] = async () => ({ value: [jira, second, github] });
-    TestBed.inject(TicketsStore).preferred.set('second');
-    const t = await open({ apps: [], preferred: '' });
+    const store = TestBed.inject(TicketsStore);
+    store.prefer('second');
+    const t = await open();
     expect([t.window.binding()?.id, t.window.scope()]).toEqual(['second', 'OPS']);
     const options = [...t.find<HTMLSelectElement>('#destination').options];
     expect(options.map((o) => o.text.trim())).toEqual([
@@ -403,37 +518,10 @@ describe('New ticket', () => {
       'Jira · second.atlassian.net',
       'GitHub',
     ]);
-    t.window.switchProvider(jira);
-    await t.settle();
-    t.window.summary = 'Retry the webhooks';
-    await t.window.create();
-    expect(create).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ id: 'j', scope: 'PAY' }),
-    );
-    // A project that only the second account shows decides before the default.
-    TestBed.inject(TicketsStore).preferred.set('');
-    const ops = await open({ apps: [], preferred: '', sources: ['jira:OPS'] });
+    // A project that only one account shows decides before the last place.
+    store.prefer('j', 'WEB');
+    const ops = await open({ sources: ['jira:OPS'] });
     expect(ops.window.binding()?.id).toBe('second');
-  });
-
-  it('writes the criteria the way the tracker shows them and leaves edited text alone', async () => {
-    const t = await open({ text: 'Retry the webhooks' });
-    const body = () => t.find<HTMLTextAreaElement>('#description').value;
-    t.window.switchProvider(github);
-    await t.settle();
-    expect(body()).toBe(
-      proposal.description +
-        '\n\n## Acceptance criteria\n\n- Stop after three retries.\n- Log the refund ID.',
-    );
-    await t.type('#description', 'My own text');
-    t.window.switchProvider(jira);
-    await t.settle();
-    expect(body()).toBe('My own text');
-    expect(t.find<HTMLInputElement>('#summary').value).toBe(proposal.title);
-    await vi.waitFor(async () => {
-      await t.settle();
-      expect(t.find('#value-type').textContent).toBe('Bug');
-    });
   });
 
   it('puts a ticket where the project in front has its own', async () => {
@@ -444,11 +532,15 @@ describe('New ticket', () => {
   });
 
   it('says what stays in the workspace when a chat becomes a ticket', async () => {
-    const t = await open({ purpose: 'link', text: 'Retry the webhooks', files: ['trace.txt'] });
-    expect(t.host.textContent).toContain('Only the reviewed ticket is linked.');
+    const t = await open({ ...message, purpose: 'link', files: ['trace.txt'] });
+    expect(t.host.textContent).toContain('Only the ticket is linked.');
     expect(t.host.textContent).toContain('These files stay in the workspace.');
     expect(t.find('.gw-tag__label').textContent).toBe('trace.txt');
-    await t.press('Create ticket');
+    // The chat goes on, so there is nothing to start.
+    expect(t.find('#ticket-start')).toBeNull();
+    await t.key('#summary', { metaKey: true, shiftKey: true });
+    expect(create).not.toHaveBeenCalled();
+    await t.press('#ticket-create');
     expect(JSON.stringify([...draft.mock.calls, ...create.mock.calls])).not.toContain('trace');
   });
 
@@ -468,28 +560,36 @@ describe('New ticket', () => {
       project('payments', ['jira:PAY'], ['api', 'web']),
       project('site', ['jira:WEB'], ['web']),
     ];
-    const start: Partial<TicketOrigin> = { purpose: 'start', text: 'Retry the webhooks' };
-    const sources = (t: Awaited<ReturnType<typeof open>>) =>
+    const start: Partial<TicketOrigin> = { text: 'Retry the webhooks' };
+    type Window = Awaited<ReturnType<typeof open>>;
+    const place = (t: Window) => t.find('gw-project-picker > button').textContent.trim();
+    const pick = async (t: Window, id: string) => {
+      const list = t.find('#pick-repo');
+      if (list.hidden) t.find('gw-project-picker > button').click();
+      list.querySelector<HTMLElement>(`[data-value="${id}"]`)!.click();
+      await t.settle();
+    };
+    const sources = (t: Window) =>
       vi.waitFor(async () => {
         await t.settle();
-        const lines = [...t.host.querySelectorAll('#run-sources span')].map((s) => s.textContent);
-        expect(lines.length).toBeGreaterThan(0);
-        return lines;
+        const repos = t.find('.studio-run-picker');
+        expect(repos).not.toBeNull();
+        return repos.title.split('\n');
       });
 
     it('proposes the project of the destination and shows its repositories', async () => {
       const t = await open(start, projects);
-      expect(t.find<HTMLSelectElement>('#run-project').value).toBe('payments');
+      expect(place(t)).toBe('PAYMENTS');
       expect(await sources(t)).toEqual(['api · main · Worktree', 'web · main · Worktree']);
       void t.window.destination('WEB');
       await t.settle();
-      expect(t.find<HTMLSelectElement>('#run-project').value).toBe('site');
+      expect(place(t)).toBe('SITE');
       expect(await sources(t)).toEqual(['web · main · Worktree']);
       await vi.waitFor(async () => {
         await t.settle();
         expect(t.window.metadata()).toBeDefined();
       });
-      await t.press('Create and start');
+      await t.press('#ticket-start');
       expect(t.created[0].start).toMatchObject({
         project: 'site',
         rows: [{ id: 'web', base: 'main', direct: false, included: true }],
@@ -497,20 +597,38 @@ describe('New ticket', () => {
     });
 
     it('waits for a choice when no project or several match', async () => {
-      const t = await open(start, []);
-      const field = t.find<HTMLSelectElement>('#run-project');
-      expect(field.selectedOptions[0].textContent).toBe('Choose project');
-      expect(t.find('#run-sources').textContent).toContain('Choose where to work on this ticket.');
-      await t.press('Create and start');
+      const t = await open(start, projects.slice(1));
+      expect(place(t)).toBe('Choose project');
+      await t.press('#ticket-start');
       expect(create).not.toHaveBeenCalled();
-      expect(field.validationMessage).toBe('Choose a work project or No Project.');
-      field.value = '';
-      field.dispatchEvent(new Event('change'));
-      await t.settle();
-      expect(t.find('#run-sources').textContent).toContain('Ticket only · No local folders');
-      expect(t.find('#review-repos')).toBeNull();
-      await t.press('Create and start');
+      // The choice opens by itself. A window for a new project has no room here.
+      expect(t.find('#pick-repo').hidden).toBe(false);
+      expect(t.find('#pick-repo').textContent).not.toContain('New project');
+      await pick(t, '');
+      expect(place(t)).toBe('No Project');
+      expect(t.find('.studio-run-picker')).toBeNull();
+      await t.press('#ticket-start');
       expect(t.created[0].start).toEqual({ project: '', rows: [] });
+    });
+
+    it('says who starts to work and needs a connected app for it', async () => {
+      const t = await open(start, projects);
+      expect(t.find('#ticket-start').title).toContain('Starts Codex · Bypass');
+      await t.key('#description', { ctrlKey: true, shiftKey: true });
+      expect(t.created[0].start?.project).toBe('payments');
+      const nobody = await open({ ...start, worker: undefined }, projects);
+      expect(nobody.find<HTMLButtonElement>('#ticket-start').disabled).toBe(true);
+      await nobody.key('#description', { ctrlKey: true, shiftKey: true });
+      expect(create).toHaveBeenCalledOnce();
+    });
+
+    it('creates without a work project, and proposes the one of earlier work', async () => {
+      const undecided = await open(start, [projects[1]]);
+      expect(place(undecided)).toBe('Choose project');
+      await undecided.press('#ticket-create');
+      expect(undecided.created).toHaveLength(1);
+      const t = await open(start, [projects[1]], 'site');
+      expect(place(t)).toBe('SITE');
     });
 
     it('keeps the setup of the message', async () => {
@@ -525,7 +643,7 @@ describe('New ticket', () => {
         { id: 'web', name: 'web', repo, base: 'release', direct: false, included: true },
       ];
       const t = await open({ ...start, setup: { project: 'site', picked: true, rows } }, projects);
-      expect(t.find<HTMLSelectElement>('#run-project').value).toBe('site');
+      expect(place(t)).toBe('SITE');
       expect(await sources(t)).toEqual(['web · release · Worktree']);
     });
 
@@ -536,7 +654,7 @@ describe('New ticket', () => {
         await t.settle();
         expect(t.find('#ticket-workspace [role="alert"]').textContent).toContain('Access denied');
       });
-      await t.press('Create and start');
+      await t.press('#ticket-start');
       expect(create).not.toHaveBeenCalled();
     });
 

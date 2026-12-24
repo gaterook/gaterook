@@ -400,16 +400,25 @@ export function conversation(messages: readonly Message[], agent: string): Entry
   return list;
 }
 
+/** Projects that count more than a guess. */
+interface Leads {
+  /** The work project of the issue. */
+  readonly saved?: string;
+  /** The project from which the person opened the issue. It counts when it suggests the issue. */
+  readonly preferred?: string;
+  /** The project of the last run on an issue from the same place. */
+  readonly usual?: string;
+}
 /**
  * The project a new run on this issue starts in: its work project, a project the person chose that
- * matches the issue, or the only match. Everything else is for the person to choose.
+ * matches the issue, the only match, or the one where such issues went before. Everything else is for the person to
+ * choose.
  */
 export function resolveProject(
   issue: Pick<Issue, 'source' | 'scope' | 'key' | 'title' | 'labels'> | undefined,
   projects: readonly Project[],
   folders: Readonly<Record<string, string>>,
-  saved = '',
-  preferred = '',
+  { saved = '', preferred = '', usual = '' }: Leads = {},
 ) {
   if (projects.some((p) => p.id === saved)) return saved;
   if (!issue) return UNDECIDED;
@@ -421,7 +430,7 @@ export function resolveProject(
     const own = matches.filter((p) => folders[p.folders[0]] === name);
     if (own.length === 1) return own[0].id;
   }
-  return UNDECIDED;
+  return (matches.length ? matches : projects).some((p) => p.id === usual) ? usual : UNDECIDED;
 }
 
 /** The agent of the run works, or waits for the person. */
