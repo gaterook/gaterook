@@ -49,7 +49,7 @@ async function exercise() {
   });
   const page = `<!doctype html>
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-fixture'">
-    <textarea id="prompt"></textarea><textarea id="other"></textarea>
+    <textarea id="prompt"></textarea><textarea id="description"></textarea><textarea id="other"></textarea>
     <script nonce="fixture">
       let delayed=false;
       const prevented=[];
@@ -98,6 +98,11 @@ async function exercise() {
     width: 20,
     height: 20,
   });
+
+  // The description of a ticket takes it as well.
+  got = await paste(2, 'description');
+  assert.deepEqual(got.prevented, [true]);
+  assert.equal(got.calls.filter(({ pictures }) => pictures.length).length, 1);
 
   // One that no AI app would take arrives as a smaller file of the same size in pixels.
   const large = noise(1600);
