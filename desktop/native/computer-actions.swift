@@ -240,13 +240,25 @@ struct Hands {
         return AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, value) == .success
     }
 
-    /// What has the keyboard of this app, or nil when the app does not say. Keys go to the app and not to a window, so
-    /// they stay away while another of its windows has the keyboard.
+    /// Keys go to the app, and there to the window that has its keyboard. This makes it ours, while the app stays where
+    /// it is behind the windows of the person.
+    private func takeKeyboard() throws {
+        guard let element, window.shown else { return }
+        for attempt in 0..<12 {
+            let now = elementAttribute(app, kAXFocusedWindowAttribute).flatMap(windowId)
+            if attribute(element, kAXMainAttribute) as? Bool != false, let now, now == window.id || !independent.contains(now) { return }
+            if attempt % 4 == 0 { AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue) }
+            try job.pause(0.02)
+        }
+    }
+
+    /// What has the keyboard of this app, or nil when the app does not say. While another of its windows has it, nothing
+    /// is typed.
     private func focused() throws -> AXUIElement? {
         let element = elementAttribute(app, kAXFocusedUIElementAttribute)
         guard let place = element ?? elementAttribute(app, kAXFocusedWindowAttribute), let id = windowId(place) else { return element }
         guard id == window.id || !independent.contains(id) else {
-            throw Refusal("invalid", "The keyboard of this app is in another of its windows, so nothing was done. Click into this window first, or give a place.")
+            throw Refusal("unsupported", "Another window of this app has its keyboard, and the app did not give it to this one. Nothing was done. Click into this window first.")
         }
         return element
     }
@@ -315,6 +327,7 @@ struct Hands {
     func type(_ call: Call) throws -> String {
         guard let text = call.text, text.utf16.count <= 20_000 else { throw Refusal.arguments }
         return try act {
+            try takeKeyboard()
             let (field, page) = try field(call)
             try present()
             let web = page != nil || electron(window.pid)
@@ -361,6 +374,7 @@ struct Hands {
         guard let words = call.key else { throw Refusal.arguments }
         let chord = try Chord.parse(words)
         return try act {
+            try takeKeyboard()
             if let place = try aim(call) {
                 try check(place.page)
                 remember(place, "Pressing " + plainLine(words, limit: 20))
@@ -539,16 +553,24 @@ struct Hands {
     private func popUp(_ opener: AXUIElement, _ place: Place, option: String?) throws -> String {
         // The app answers only when the menu is closed.
         AXUIElementSetMessagingTimeout(opener, 0.25)
-        let said = try menu(near: opener, option: option) {
-            let result = AXUIElementPerformAction(opener, kAXPressAction as CFString)
-            guard result == .success || result == .cannotComplete else { throw Refusal("unsupported", "The app did not open this list.") }
+        // An app that is still closing its last menu lets a press go by.
+        for _ in 0..<(option == nil ? 1 : 2) {
+            let said = try menu(near: opener, option: option) {
+                let result = AXUIElementPerformAction(opener, kAXPressAction as CFString)
+                guard result == .success || result == .cannotComplete else { throw Refusal("unsupported", "The app did not open this list.") }
+            }
+            if let said { return said }
         }
-        return said ?? "Pressed\(Place(opener, at: place.point).shown). No menu opened."
+        guard option == nil else { throw Refusal("unsupported", "The list did not open, so nothing was chosen. Take a new screenshot.") }
+        return "Pressed\(Place(opener, at: place.point).shown). No menu opened."
     }
 
     private func context(_ place: Place, option: String?) throws -> String {
         try present()
         let said = try menu(near: place.element, option: option) { try Input.click(place.point, in: receiver(place), right: true, job: job) }
+        guard said != nil || option == nil else {
+            throw Refusal("unsupported", "The app opened no menu of the system here, so nothing was chosen. Take a screenshot to see what it did.")
+        }
         return said ?? "Clicked with the right button\(place.shown). The app opened no menu of the system. Take a screenshot to see what it did."
     }
 
@@ -613,13 +635,16 @@ func show(_ window: AppWindow, job: Job) throws -> String {
     guard !window.server.shown else { return "This window is on the desktop already." }
     let desk = Desk(around: window.server)
     if window.hidden { NSRunningApplication(processIdentifier: window.server.pid)?.unhide() }
-    // A window that comes back from the Dock comes to the desktop in front, wherever it was before.
-    if window.away, let element = window.element, settable(element, kAXMinimizedAttribute),
-       AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success { try job.pause(0.6) }
-    if window.minimized || window.away, let element = window.element { AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
+    if window.minimized, let element = window.element { AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
     let until = ProcessInfo.processInfo.systemUptime + 3
     while ServerWindow.find(window.server.id)?.shown != true, ProcessInfo.processInfo.systemUptime < until { try job.pause(0.05) }
     desk.restore()
+    // It grows out of the Dock, and only at the end its place is the one that counts.
+    var last = CGRect.null
+    while let now = ServerWindow.find(window.server.id)?.frame, now != last, ProcessInfo.processInfo.systemUptime < until {
+        last = now
+        try job.pause(0.12)
+    }
     DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { desk.restore() }
     guard ServerWindow.find(window.server.id)?.shown == true else {
         throw Refusal("hidden", "This window is on another desktop of the Mac. You can look at it. To use it, ask the developer to open it on this desktop.")

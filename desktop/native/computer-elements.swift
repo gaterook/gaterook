@@ -72,10 +72,12 @@ struct Tree {
             let role = text(0), subrole = text(1)
             guard !role.isEmpty, !skipped.contains(role) else { continue }
             let place = CGRect(origin: point(list[5]) ?? .zero, size: size(list[6]) ?? .zero)
+            // A dialog and a popover lie over the window and can be larger than it.
+            let over = role == kAXSheetRole || role == "AXPopover"
             // A group can be empty itself while its parts are not.
-            let visible = place.isEmpty ? .null : place.intersection(next.clip)
-            let holds = role == kAXScrollAreaRole || role == "AXWebArea" || role == kAXTableRole || role == kAXOutlineRole || role == kAXSheetRole
-            if holds, !place.isEmpty, visible.isNull || visible.isEmpty, role != kAXSheetRole { continue }
+            let visible = place.isEmpty ? .null : over ? place : place.intersection(next.clip)
+            let holds = role == kAXScrollAreaRole || role == "AXWebArea" || role == kAXTableRole || role == kAXOutlineRole
+            if holds, !place.isEmpty, visible.isNull || visible.isEmpty { continue }
             let secret = isSecret(role, subrole)
             let value = secret ? "" : list[4] is NSString ? text(4) : (list[4] as? NSNumber).map { "\($0)" } ?? ""
             let name = [text(2), text(3), windowButtons[subrole] ?? "", role == kAXStaticTextRole || role == "AXHeading" ? value : "", text(10), text(11)]
@@ -93,7 +95,7 @@ struct Tree {
                 let near = elements(next.ref, kAXVisibleChildrenAttribute)
                 if !near.isEmpty { children = near }
             }
-            let clip = holds && role != kAXSheetRole && !visible.isNull ? visible : role == kAXSheetRole ? place : next.clip
+            let clip = (holds || over) && !visible.isNull ? visible : next.clip
             for child in children.prefix(600).reversed() {
                 waiting.append((child, index, clip, next.web || role == "AXWebArea", next.depth + 1))
             }

@@ -299,7 +299,8 @@ final class Apps {
             failed = error != nil
             done.signal()
         }
-        for _ in 0..<150 where done.wait(timeout: .now() + 0.1) == .timedOut { try job.check() }
+        let until = ProcessInfo.processInfo.systemUptime + 15
+        while done.wait(timeout: .now() + 0.1) == .timedOut, ProcessInfo.processInfo.systemUptime < until { try job.check() }
         if failed { throw Refusal("unsupported", "macOS could not start this app. Ask the developer to open it.") }
     }
 }
