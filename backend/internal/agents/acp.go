@@ -2,6 +2,7 @@ package agents
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -46,7 +47,7 @@ func (p providerSpec) supports(h acpHello) bool {
 	}
 	// Cursor omits agentInfo. Its signed interpreter and the fingerprint of the
 	// complete package, which stands for the version, have already been checked.
-	if name != "" && (h.AgentInfo.Name != name || h.AgentInfo.Version != p.version) || name == "" && (h.AgentInfo.Name != "" || h.AgentInfo.Version != "") {
+	if name != "" && (h.AgentInfo.Name != name || !p.accepts(h.AgentInfo.Version)) || name == "" && (h.AgentInfo.Name != "" || h.AgentInfo.Version != "") {
 		return false
 	}
 	return slices.ContainsFunc(h.AuthMethods, func(auth struct{ ID string }) bool { return auth.ID == method })
@@ -136,6 +137,9 @@ func (p providerSpec) startACP(ctx context.Context, cmd *exec.Cmd, cancel contex
 	}
 	return s, nil
 }
+
+// version is what the runner says. Cursor says nothing, and its package stands for it.
+func (s *acpSession) version() string { return cmp.Or(s.hello.AgentInfo.Version, s.spec.version) }
 
 func (p providerSpec) capabilities() fields {
 	client := fields{"fs": fields{"readTextFile": false, "writeTextFile": false}, "terminal": false}

@@ -49,6 +49,21 @@ func TestACPVersionAndCapabilities(t *testing.T) {
 	if providers["copilot"].supports(h) {
 		t.Fatal("session without scoped channel")
 	}
+	// Antigravity's CLI updates itself, so every later version counts too.
+	for version, want := range map[string]bool{
+		"1.5.25": true, "1.5.26": true, "1.6.4": true, "1.10.0": true, "2.0.0": true, "1.6.0-rc.1": true,
+		"1.5.24": false, "1.4.99": false, "0.9.9": false, "1.5.25-rc.1": false, "1.6": false, "v1.6.4": false, "1.6.4 beta": false, "": false,
+	} {
+		p := providers["antigravity"]
+		h.AgentInfo.Name, h.AgentInfo.Version = "Antigravity ACP Server", version
+		h.AuthMethods, h.AgentCapabilities.MCPCapabilities.HTTP = []struct{ ID string }{{"oauth-personal"}}, true
+		if p.versionOK(version+"\n") != want || p.supports(h) != want {
+			t.Fatal("wrong answer about version", version)
+		}
+	}
+	if providers["copilot"].versionOK("GitHub Copilot CLI 1.0.130.") {
+		t.Fatal("a version that GateRook does not install")
+	}
 }
 
 func TestACPResumeAndNoReplay(t *testing.T) {

@@ -128,10 +128,12 @@ func (p providerSpec) signIn(ctx context.Context, dir string) error {
 	return runBrowserLogin(ctx, cmd)
 }
 
-func (p providerSpec) validate(ctx context.Context, exe, dir string) error {
+// validate returns the version of a runner that GateRook can work with.
+func (p providerSpec) validate(ctx context.Context, exe, dir string) (version string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	return p.probe(ctx, exe, dir, nil)
+	err = p.probe(ctx, exe, dir, func(agent *acpSession, _ string) { version = agent.version() })
+	return version, err
 }
 
 // Reuse the verified handshake when discovering a connected account's models.
@@ -158,9 +160,7 @@ func (p providerSpec) probe(ctx context.Context, exe, dir string, inspect func(*
 		return err
 	}
 	defer agent.close()
-	if inspect != nil {
-		inspect(agent, scratch)
-	}
+	inspect(agent, scratch)
 	return nil
 }
 
@@ -169,7 +169,26 @@ func (p providerSpec) versionOK(out string) bool {
 	if p.id == "copilot" {
 		return line == "GitHub Copilot CLI "+p.version+"."
 	}
-	return line == p.version
+	return p.accepts(line)
+}
+
+var release = regexp.MustCompile(`^(\d{1,6}\.\d{1,6}\.\d{1,6})(?:[-+][0-9A-Za-z.+-]{1,64})?$`)
+
+// accepts tells whether GateRook works with this version of the runner.
+func (p providerSpec) accepts(version string) bool {
+	if version == p.version || !p.later {
+		return version == p.version
+	}
+	found := release.FindStringSubmatch(version)
+	return found != nil && slices.Compare(numbers(found[1]), numbers(p.version)) > 0
+}
+
+// needs names the runner with the versions that GateRook works with.
+func (p providerSpec) needs() string {
+	if p.later {
+		return p.runner + " " + p.version + " or later"
+	}
+	return p.runner + " " + p.version
 }
 
 func (p providerSpec) findApp(ctx context.Context, dir string) (App, string) {
@@ -191,9 +210,9 @@ func (p providerSpec) findApp(ctx context.Context, dir string) (App, string) {
 	app.Desktop, app.Installed = true, true
 	if issue != "" {
 		app.RunnerIssue = issue
-		app.Reason = "The desktop app is installed. Locate " + p.runner + " " + p.version + " to run tasks."
+		app.Reason = "The desktop app is installed. Locate " + p.needs() + " to run tasks."
 		if issue == "unverified" {
-			app.Reason = "GateRook could not verify the CLI. Locate a signed copy of " + p.runner + " " + p.version + "."
+			app.Reason = "GateRook could not verify the CLI. Locate a signed copy of " + p.needs() + "."
 		}
 		app.CanInstall = p.id == "copilot" && canInstallCopilot(dir)
 		return app, ""
@@ -212,12 +231,16 @@ func (p providerSpec) scan(ctx context.Context, dir string, binding *string) (Ap
 	if exe == "" {
 		return app, ""
 	}
-	if safeACPProfile(dir) != nil || p.validate(ctx, exe, dir) != nil {
+	version, err := "", safeACPProfile(dir)
+	if err == nil {
+		version, err = p.validate(ctx, exe, dir)
+	}
+	if err != nil {
 		app.RunnerIssue = "protocol"
-		app.Reason = "Check the private profile and the supported " + p.runner + " " + p.version + " protocol."
+		app.Reason = "Check the private profile and the version of the CLI. GateRook works with " + p.needs() + "."
 		return app, ""
 	}
-	app.Version = p.version
+	app.Version = version
 	// Recheck the exact package after the handshake, immediately before account access.
 	if !p.currentExecutable(ctx, exe) {
 		app.RunnerIssue = "unverified"
