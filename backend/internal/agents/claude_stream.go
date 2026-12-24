@@ -219,7 +219,7 @@ func claudeCommand(ctx context.Context, exe, dir, work, endpoint string, port in
 	}
 	if req.Ask != nil {
 		builtin += "," + claudeAsk
-		instructions += " To ask the developer a question, use " + claudeAsk + "."
+		instructions += askGuide(claudeAsk)
 	}
 	if req.Once {
 		instructions, builtin = "Answer in text. There are no tools, project files or services.", ""

@@ -929,6 +929,24 @@ describe('Workspace', () => {
       clock.mockRestore();
     }
   });
+  it('reads an old list of models again before a start, and goes on when it still has the chosen one', async () => {
+    snapshot.connected = { cursor: true };
+    const model = 'composer-3[]';
+    const now = Date.now();
+    snapshot.drafts['launch'] = { ...blank(), agent: 'cursor', model, text: 'Review this' };
+    const { root } = await composerWith([{ ...pickerCursor, models: [model], modelsCheckedAt: now }]);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 60 * 60_000);
+    const refresh = vi.fn(async () => ({ value: { ...pickerCursor, models: [model, 'grok-4.7[]'], modelsCheckedAt: Date.now() } }));
+    window.workspace!['agent.models'] = refresh;
+    try {
+      await root.send();
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(root.error).toBe('');
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ agent: 'cursor', model, text: 'Review this' }));
+    } finally {
+      clock.mockRestore();
+    }
+  });
   it('discards late model responses after account discovery and rejects a mismatched account', async () => {
     snapshot.connected = { cursor: true };
     const { root } = await composerWith([pickerCursor]);
@@ -1929,6 +1947,31 @@ describe('Workspace', () => {
       expect(root.usualProject({ ...ops, scope: 'PAY' })).toBe('');
       root.state!.projects = root.state!.projects.filter((p) => p.id !== 'web');
       expect(root.usualProject(ops)).toBe('api');
+    });
+    it('creates tickets where the last run had its own until the person has chosen a place', async () => {
+      snapshot.runs = [run('r1', {}), run('r2', { ticket: 'b.gone' })];
+      const root = await ready();
+      root.tickets.saved({ ...issue, id: 'b.10003', key: 'WEB-399', scope: 'WEB' });
+      expect(root.tickets.usual()?.scope).toBe('PAY');
+      root.quickTicket();
+      expect(root.tickets.usual()).toMatchObject({ binding: { id: 'b' }, scope: 'WEB' });
+      root.tickets.prefer('b', 'PAY');
+      root.quickTicket();
+      expect(root.tickets.usual()?.scope).toBe('PAY');
+    });
+    it('sends a command as it is when the person closes the window that it opened', async () => {
+      const root = await ready('Create a ticket: retry the webhooks');
+      await root.send();
+      expect(root.creating).toMatchObject({ purpose: 'attach', text: 'retry the webhooks' });
+      root.creating = undefined;
+      // Other words are another command.
+      root.draft.text += ' at night';
+      await root.send();
+      expect(root.creating).toMatchObject({ text: 'retry the webhooks at night' });
+      root.creating = undefined;
+      expect(send).not.toHaveBeenCalled();
+      await root.send();
+      expect(send.mock.calls[0][0]).toMatchObject({ text: 'Create a ticket: retry the webhooks at night', ticket: '' });
     });
     it('creates a task from what a search did not find', async () => {
       const root = await ready();

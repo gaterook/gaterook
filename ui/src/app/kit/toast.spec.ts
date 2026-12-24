@@ -53,6 +53,16 @@ describe('Toasts', () => {
       'gw-toast gw-toast--warning',
     ]);
   });
+  it('leads to what the news is about, and leaves with that', () => {
+    toasts.report('Created PAY-400', 'Retry failed webhooks', 'success', { href: '#task/b.10004', label: 'Open' });
+    toasts.report('Saved');
+    titles();
+    const links = region.querySelectorAll('a');
+    expect(Array.from(links, (a) => [a.textContent, a.getAttribute('href')])).toEqual([['Open', '#task/b.10004']]);
+    links[0].addEventListener('click', (e) => e.preventDefault());
+    links[0].click();
+    expect(titles()).toEqual(['Saved']);
+  });
   it('leaves at once when the person dismisses it', () => {
     toasts.report('First');
     toasts.report('Second');

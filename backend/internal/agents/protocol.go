@@ -249,6 +249,9 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 	if req.commands(len(files)) {
 		instructions += GitGuide + " If workspace_command is missing in this thread, ask the developer to start a new run."
 	}
+	if req.Ask != nil {
+		instructions += askGuide("request_user_input_async or request_user_input")
+	}
 	if req.Once {
 		instructions = "Answer in text. There are no tools, project files or services. The process working directory is empty."
 	}
