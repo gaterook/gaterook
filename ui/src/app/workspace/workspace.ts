@@ -2747,7 +2747,11 @@ export class Workspace {
    * message box sends nothing.
    */
   get continues() {
-    return !!this.run && !active(this.run) && !this.draft.text.trim();
+    return this.rests && !this.draft.text.trim();
+  }
+  /** The agent does nothing now, so a message that waited for the end of a turn waits for the person. */
+  get rests() {
+    return !!this.run && !active(this.run);
   }
   /** The agent works and there is no text to send, so the button of the message box stops the agent. */
   get stops() {

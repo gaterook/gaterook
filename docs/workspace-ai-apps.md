@@ -76,7 +76,7 @@ The line under the message field of a run shows how much of the context is free,
 
 ## Change the agent of a conversation
 
-Open the agent below the message of a chat or a task run and choose another connected app or account. GateRook asks before it changes anything, because the new agent receives the conversation. An app that is not connected yet can be connected in the same step. An app at work finishes its turn, and the new one answers the next message.
+Open the agent below the message of a chat or a task run and choose another connected app or account. The message box then says that the new agent reads the conversation first. It receives nothing before your next message, so until then you can choose the earlier one again. An app that is not connected yet can be connected in the same step, after a question. An app at work finishes its turn, and the new one answers the next message.
 
 The new agent starts its own session. With your next message it receives the task, the conversation up to a limited length, the names of attached and changed files, the working folders and the project instructions. It treats everything that you did not write as untrusted context. The contents of attached files and pictures do not go with it, so attach a file again if the new agent needs it. Earlier replies stay with the name of the agent that wrote them, and tokens stay counted for the account that used them. The approval mode stays as it is. Sites that the earlier agent was [allowed to use](#let-an-agent-use-a-site) stay closed to the new one.
 
@@ -91,6 +91,8 @@ If the account of a conversation is no longer in use, switch back to it or choos
 | **Manual** | You review each one | You allow each one | None |
 | **Auto** | Applied after one system confirmation | You allow each one | None |
 | **Bypass** | Applied after one system confirmation | Run after the same confirmation | Run after the same confirmation |
+
+The confirmation comes with your first run in a mode. Later runs in this mode start without it, and one for **Bypass** covers **Auto** as well. A run that works in an original folder instead of a worktree asks each time.
 
 The modes count for the folders of the run. A change in a [trusted folder](workspace.md#trust-folders) outside the run waits for your answer in each of them, also a change with `git` or `gh`.
 
@@ -129,7 +131,7 @@ An agent that needs a decision asks in a card at the end of the conversation. Th
 
 | App | How it asks |
 | --- | --- |
-| Claude Desktop, Cursor and Antigravity | With suggested answers, one or several of them |
+| Claude Desktop, Cursor and Antigravity | With suggested answers, one or several of them. Cursor uses a tool of GateRook for this |
 | Codex | With suggested answers. Newer models can go on with other work or wait in the middle of their turn. Your answer still reaches that turn |
 | GitHub Copilot | With a form. Its lists take only the suggested answers |
 
@@ -173,20 +175,20 @@ In a [test](workspace.md#let-the-agent-test-the-work) the agent has fewer rights
 
 ## Draft a ticket
 
-In **New ticket**, describe what has to change and choose a connected app to write the ticket. The app returns a title, a description and acceptance criteria, and at most one question that you can answer or skip. Nothing is created until you review the result and confirm it.
+In **New ticket**, write a few words about what has to change and choose **Write with AI**. The arrow beside it selects another connected app. The app fills the title, the description and the acceptance criteria into the same form, and it can ask one question that you may skip. **Undo** brings your own words back. If you go on writing meanwhile, your text stays and the draft waits behind **Use draft**. The form never waits for the app, and only **Create** or **Create and start** creates a ticket. When you open the window from a message, the app begins with its words at once.
 
 A small model of the app writes the draft with little thinking, so it takes a few seconds: Haiku in Claude Desktop, Luna in Codex, Cursor and GitHub Copilot, and Helium in Antigravity. GateRook chooses the latest release that the account offers, and another small model where that one is missing. If the app has none, the account cannot use it or its text is not a ticket, the default model of the app writes the draft instead and takes longer. Your chats keep the model and the effort that you chose for them.
 
-The app starts while you still write, because some need several seconds for that. It learns nothing about the ticket before you choose **Draft ticket**. If you do not use it, it ends when you close the window, or after 5 minutes.
+The app starts while you still write, because some need several seconds for that. It learns nothing about the ticket before you choose **Write with AI**. If you do not use it, it ends when you close the window, or after 5 minutes.
 
-The app receives only the words of your request and your answer. It gets no project folders, files, tools, GRAI services or tracker access, and its desktop application does not open. GateRook reduces the reply to plain text of a limited size. One draft runs at a time. A newer request, **Cancel** or disconnecting the app stops it. Codex and Claude Code keep no conversation for a draft. Cursor, Antigravity and GitHub Copilot can keep the request in the private profile that GateRook gives them.
+The app receives only the words of your request and your answer. It gets no project folders, files, tools, GRAI services or tracker access, and its desktop application does not open. GateRook reduces the reply to plain text of a limited size. One draft runs at a time. A newer request, **Stop** or disconnecting the app ends it. Codex and Claude Code keep no conversation for a draft. Cursor, Antigravity and GitHub Copilot can keep the request in the private profile that GateRook gives them.
 
 ## Local accounts on macOS
 
 - GateRook checks the signed CLI using its own status or account protocol. The workspace keeps a separate configuration for each profile. The renderer receives a display name and connection state. It cannot supply a credential, profile path or sign-in URL.
 - Codex and Antigravity can use their standard, owner-only CLI credential files through read-only links. The original CLI owns credential refresh. Cursor uses its default login Keychain through the system security helper, with workspace-specific configuration and project data. Claude Code and Copilot use verified workspace profiles.
 - Copilot CLI saves its sign-in in the system Keychain, which a workspace profile does not have. **Sign in** therefore sets the CLI to use a file in that profile. Like the sign-ins of Cursor and Antigravity in their workspace profiles, the file holds the token as plain text. Only your macOS user can read it, and GateRook does not use a profile whose file is open to others.
-- When Antigravity omits an email address, GateRook shows a short profile label. The signed CLI must return a successful authenticated usage report with a stable credential file generation. Replacing or updating that credential invalidates the binding and may require reconnecting and starting a new chat.
+- GateRook knows an Antigravity account by the email address in its sign-in, so a renewed token keeps the connection and the conversations. A sign-in with another address needs **Reconnect**. When the sign-in names no address, GateRook shows a short profile label, and replacing the credential then needs a new connection as well. In both cases the signed CLI must return a successful authenticated usage report.
 
 ## Access and recovery
 

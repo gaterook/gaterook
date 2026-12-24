@@ -362,7 +362,7 @@
         placeholder="Your own answer. Enter updates the draft."
         [disabled]="!!saving()"
         [(ngModel)]="answer"
-        (keydown.enter)="key($event, reply.bind(this, undefined))"
+        (keydown.enter)="key($event, answered)"
       />
     </div>
   }
