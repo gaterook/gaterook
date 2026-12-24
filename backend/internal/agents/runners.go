@@ -18,8 +18,12 @@ import (
 type desktopSpec struct{ name, identifier string }
 type providerSpec struct {
 	id, name, runner, version, binary string
-	apps                              []desktopSpec
-	hosts, args, login                []string
+	// A later version than this one counts as well. Its signature still has to be right.
+	later              bool
+	apps               []desktopSpec
+	hosts, args, login []string
+	// Where Cursor keeps the settings of this session, unless that is the profile.
+	settings string
 }
 
 var antigravityACP = []string{"acp", "--process-per-session", "--disable-telemetry", "--include-default-customizations=false"}
@@ -35,7 +39,8 @@ var providers = map[string]providerSpec{
 		args: []string{"--disable-auto-update", "--trust", "acp"}, login: []string{"--disable-auto-update", "login"},
 	},
 	"antigravity": {
-		id: "antigravity", name: "Antigravity", runner: "Antigravity CLI", version: "1.5.25", binary: "agy",
+		// The CLI updates itself whenever the developer starts it.
+		id: "antigravity", name: "Antigravity", runner: "Antigravity CLI", version: "1.5.25", later: true, binary: "agy",
 		apps:  []desktopSpec{{"Antigravity.app", "com.google.antigravity"}, {"Antigravity IDE.app", "com.google.antigravity-ide"}},
 		hosts: []string{"daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "oauth2.googleapis.com", "accounts.google.com", "www.googleapis.com", "antigravity-pa.googleapis.com"},
 		args:  antigravityACP, login: antigravityACP,

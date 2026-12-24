@@ -1,7 +1,7 @@
 @let from = origin();
 @let busy = !!saving();
 <dialog
-  (cancel)="busy ? $event.preventDefault() : undefined"
+  (cancel)="saving() ? $event.preventDefault() : undefined"
   (keydown)="shortcut($event)"
   gwDialog
   gwDialogStatic

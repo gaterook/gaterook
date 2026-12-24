@@ -123,6 +123,22 @@
                 }
               </a></li
             >
+            @if ($first && tickets.bindings().length) {
+              <li
+                ><button
+                  type="button"
+                  class="gw-nav__item"
+                  id="quick-task"
+                  aria-haspopup="dialog"
+                  aria-keyshortcuts="Meta+Alt+T Control+Alt+T"
+                  aria-label="New task"
+                  title="New task (⌥⌘T)"
+                  (click)="quickTicket()"
+                  ><svg lucideIcon="ticket-plus" class="gw-icon gw-nav__icon"></svg
+                  ><span class="gw-nav__label">New task</span><kbd class="gw-btn__kbd">⌥⌘T</kbd></button
+                ></li
+              >
+            }
           }
         </ul></div
       >
@@ -269,6 +285,7 @@
           [origin]="origin"
           [projects]="state?.projects ?? []"
           [folders]="state?.folders ?? {}"
+          [usual]="usualProject"
           [simulated]="!!state?.capabilities?.simulated"
           (dismiss)="creating = undefined"
           (settings)="creating = undefined; go('settings')"
@@ -442,7 +459,7 @@
                 [projects]="s.projects"
                 [assignments]="s.assignments"
               ></section>
-            } @else if (selected && !draft.ticket && !choosing) {
+            } @else if (selected && !draft.ticket) {
               <section class="studio-suggestions" aria-label="Prompt starters">
                 @for (
                   prompt of [
@@ -733,6 +750,7 @@
                         t of [
                           ['Search workspace', '⌘K / Ctrl+K'],
                           ['New chat', '⌥⌘N / Ctrl+Alt+N'],
+                          ['New task', '⌥⌘T / Ctrl+Alt+T'],
                           ['Search current list', '/'],
                           ['New line', 'Shift+Enter'],
                         ];
@@ -982,7 +1000,13 @@
           }
         </div>
         <p class="gw-sr-only" role="status">{{
-          !query.trim() ? '' : found.length ? plural(found.length, 'result') : 'No results'
+          !query.trim()
+            ? ''
+            : found[0]?.[0] === taskOfWords
+              ? 'No results. Enter creates a task.'
+              : found.length
+                ? plural(found.length, 'result')
+                : 'No results'
         }}</p>
       } @else {
         <header class="gw-dialog__header">
@@ -1741,16 +1765,6 @@
               }
             </div></div
           >
-          @if (choosing) {
-            <button
-              type="button"
-              class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
-              aria-label="Back to editing (Esc)"
-              title="Back to editing (Esc)"
-              (click)="choosing = false; focus()"
-              ><svg lucideIcon="x" class="gw-icon"></svg
-            ></button>
-          } @else {
             <button
               type="submit"
               id="send"
@@ -1770,32 +1784,8 @@
                 class="gw-icon gw-icon--lg"
               ></svg>}</button
             >
-          }
         </div>
       </div>
-      @if (choosing) {
-        <div class="gw-toolbar studio-choice" id="launch-choice" role="group" aria-labelledby="choice-title">
-          <span class="gw-text-h3" id="choice-title">Track this work?</span>
-          <div class="gw-toolbar__end">
-            <button type="button" class="gw-btn" aria-haspopup="dialog" (click)="newTicket()"
-              ><svg lucideIcon="square-plus" class="gw-icon gw-icon--sm"></svg>Create ticket</button
-            >
-            <button type="button" class="gw-btn" aria-haspopup="dialog" (click)="open('Link a ticket')"
-              ><svg lucideIcon="link-2" class="gw-icon gw-icon--sm"></svg>Link ticket</button
-            >
-            <button
-              type="button"
-              class="gw-btn gw-btn--primary"
-              id="continue"
-              [disabled]="!app || occupied"
-              [attr.aria-busy]="busy && !occupied ? 'true' : null"
-              (click)="send()"
-              >@if (sending) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Continue without a ticket
-              @if (!sending) {<svg lucideIcon="corner-down-left" class="gw-icon gw-icon--sm"></svg>}</button
-            >
-          </div>
-        </div>
-      }
     </div>
     <p class="gw-sr-only" role="status">{{ sending ? (starting ? 'Starting the agent' : 'Sending your message') : '' }}</p>
     <p class="gw-sr-only" id="app-check" role="status">{{ appCheck }}</p>
@@ -1853,8 +1843,20 @@
             }
           }
         </div>
-        @if (page !== 'task' && !choosing) {
+        @if (page !== 'task') {
           @if (canTrack) {
+            @if (!draft.ticket) {
+              <button
+                type="button"
+                class="gw-btn gw-btn--ghost gw-btn--sm"
+                data-action="ticket"
+                aria-haspopup="dialog"
+                title="Create a Jira or GitHub issue from this message"
+                [disabled]="busy"
+                (click)="newTicket()"
+                ><svg lucideIcon="ticket-plus" class="gw-icon gw-icon--sm"></svg>Create ticket</button
+              >
+            }
             <button
               type="button"
               class="gw-btn gw-btn--ghost gw-btn--sm"

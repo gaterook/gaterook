@@ -62,3 +62,8 @@
     />
   }
 }
+@if (worker(); as who) {
+  <span class="gw-toolbar__end studio-meta gw-text-small gw-fg-muted" id="run-worker"
+    ><gw-agent-mark [agent]="who.agent" />{{ agentName(who.agent) }} · {{ who.mode }}</span
+  >
+}

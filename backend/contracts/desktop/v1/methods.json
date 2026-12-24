@@ -28,6 +28,7 @@
   "issue.create": "write",
   "issue.draft": "write",
   "issue.draft.cancel": "write",
+  "issue.draft.prepare": "write",
   "issue.edit": "write",
   "issue.fields": "read",
   "issue.get": "read",

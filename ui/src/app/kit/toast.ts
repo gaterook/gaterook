@@ -19,6 +19,12 @@ interface Toast {
   readonly title: string;
   readonly body: string;
   readonly tone: 'success' | 'warning';
+  /** Leads to what the toast is about. */
+  readonly link?: ToastLink;
+}
+export interface ToastLink {
+  readonly href: string;
+  readonly label: string;
 }
 /** A fourth toast takes the place of the oldest. */
 const MOST = 3;
@@ -34,8 +40,8 @@ export class Toasts {
   readonly all = this.list.asReadonly();
   private last = 0;
 
-  report(title: string, body = '', tone: Toast['tone'] = 'success') {
-    this.list.update((all) => [...all.slice(1 - MOST), { id: ++this.last, title, body, tone }]);
+  report(title: string, body = '', tone: Toast['tone'] = 'success', link?: ToastLink) {
+    this.list.update((all) => [...all.slice(1 - MOST), { id: ++this.last, title, body, tone, link }]);
   }
   dismiss(id: number) {
     this.list.update((all) => all.filter((toast) => toast.id !== id));
@@ -103,6 +109,11 @@ export class GwToast {
           <p class="gw-toast__title">{{ toast.title }}</p>
           @if (toast.body) {
             <p class="gw-toast__body">{{ toast.body }}</p>
+          }
+          @if (toast.link; as link) {
+            <div class="gw-toast__actions">
+              <a class="gw-btn gw-btn--sm" [href]="link.href" (click)="toasts.dismiss(toast.id)">{{ link.label }}</a>
+            </div>
           }
         </div>
         <button

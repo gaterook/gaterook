@@ -12,7 +12,7 @@ import { FormsModule } from '@angular/forms';
 import { GwIcon } from '../../kit/icons';
 import { codeOf } from '../client';
 import type { Project, Selection } from '../model';
-import { Loading } from '../parts';
+import { AgentMark, Loading, agentName } from '../parts';
 import { UNDECIDED } from '../project-picker';
 import { RemedyButton, hasRemedy } from '../remedy';
 import { RunRepos, placement, repositoriesOf } from '../run-repos';
@@ -27,10 +27,13 @@ export interface StartSetup {
   readonly rows: readonly Selection[];
 }
 
-/** Where the work on a new ticket starts. It is independent of where the ticket goes. */
+/** Names the project that the last work on a ticket of this tracker project went to. */
+export type UsualProject = (issue: Pick<Issue, 'source' | 'scope'>) => string;
+
+/** Where the work on a new ticket starts, and who does it. It is independent of where the ticket goes. */
 @Component({
   selector: 'div[gwTicketStart]',
-  imports: [FormsModule, GwIcon, Loading, RemedyButton, RunRepos],
+  imports: [AgentMark, FormsModule, GwIcon, Loading, RemedyButton, RunRepos],
   templateUrl: './ticket-start.html',
   host: { id: 'ticket-workspace', class: 'gw-toolbar' },
 })
@@ -41,6 +44,9 @@ export class TicketStart {
   readonly projects = input.required<readonly Project[]>();
   readonly folders = input<Readonly<Record<string, string>>>({});
   readonly setup = input<StartSetup>();
+  readonly usual = input<UsualProject>(() => '');
+  /** The app and the approvals of the run. */
+  readonly worker = input<{ readonly agent: string; readonly mode: string }>();
   readonly disabled = input(false);
 
   protected readonly undecided = UNDECIDED;
@@ -48,8 +54,11 @@ export class TicketStart {
   readonly project = computed(() => {
     const setup = this.setup();
     if (setup?.picked) return this.picked() ?? setup.project;
-    return this.picked() ?? resolveProject(this.issue(), this.projects(), this.folders());
+    const issue = this.issue();
+    const usual = this.usual()(issue);
+    return this.picked() ?? resolveProject(issue, this.projects(), this.folders(), { usual });
   });
+  protected readonly agentName = agentName;
   protected readonly chosen = computed(() => this.projects().find((p) => p.id === this.project()));
   /** The workspace reads its projects again and again. Only another project or a change of it counts. */
   private readonly version = computed(() => this.chosen()?.id + ' ' + this.chosen()?.revision);

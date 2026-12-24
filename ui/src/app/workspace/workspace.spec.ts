@@ -1624,7 +1624,7 @@ describe('Workspace', () => {
     expect(root.draft.text).toBe('Check this change');
     expect(send).not.toHaveBeenCalled();
   });
-  it('waits for a deliberate tracking choice and sends once even when the hub is offline', async () => {
+  it('sends a message at once and only once, with a ticket system and without the hub', async () => {
     const root = await setup();
     root.tickets.bindings.set([
       {
@@ -1638,9 +1638,6 @@ describe('Workspace', () => {
       },
     ]);
     root.append('Review my branch');
-    await root.send();
-    expect(root.choosing).toBe(true);
-    expect(send).not.toHaveBeenCalled();
     await Promise.all([root.send(), root.send()]);
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][0]).toMatchObject({
@@ -1693,19 +1690,19 @@ describe('Workspace', () => {
       root.files = [{ id: 'f1', name: 'trace.txt', size: 1 }];
       root.newTicket();
       expect(root.creating).toMatchObject({
-        purpose: 'attach', text: 'Private words', files: ['trace.txt'], preferred: 'codex',
-        apps: [{ id: 'codex', label: 'Codex' }],
+        purpose: 'attach', text: 'Private words', files: ['trace.txt'], preferred: 'codex', drafted: true,
+        apps: [{ id: 'codex', label: 'Codex' }], worker: { agent: 'codex', mode: 'Manual' },
       });
-      for (const [path, purpose, sources] of [
-        ['tasks', 'repeat', []],
-        ['settings', 'open', []],
-        ['project/web', 'repeat', ['jira:WEB']],
+      for (const [path, sources] of [
+        ['tasks', []],
+        ['settings', []],
+        ['project/web', ['jira:WEB']],
       ] as const) {
         history.replaceState(null, '', '#' + path);
         root.route();
         expect(root.creating).toBeUndefined();
         root.newTicket();
-        expect(root.creating).toMatchObject({ purpose, sources, text: '', files: [] });
+        expect(root.creating).toMatchObject({ purpose: 'list', sources, text: '', files: [], drafted: false });
       }
     });
     it('says what comes next after a task was chosen for a new chat', async () => {
@@ -1787,7 +1784,7 @@ describe('Workspace', () => {
         return fixture.nativeElement.querySelector('.studio-scope').textContent;
       };
       expect(scope()).toContain('Select task');
-      expect(root.sendLabel).toBe('Choose how to start');
+      expect(root.sendLabel).toBe('Send message');
       answer([]);
       await vi.waitFor(() => expect(scope()).toContain('Connect a ticket system'));
       expect(scope()).not.toContain('Select task');
@@ -1827,20 +1824,18 @@ describe('Workspace', () => {
       );
       expect(send).not.toHaveBeenCalled();
     });
-    it('keeps the message that a new ticket goes to', async () => {
+    it('takes the words of the message into the ticket and waits with it', async () => {
       const root = await ready('Look at this first');
       root.newTicket();
       root.created({ issue: reply as Issue, another: false });
       expect(root.creating).toBeUndefined();
-      expect(root.draft).toMatchObject({ ticket: issue.id, text: 'Look at this first', project: 'api' });
+      expect(root.draft).toMatchObject({ ticket: issue.id, text: '', project: 'api' });
       expect(send).not.toHaveBeenCalled();
     });
     it('starts the work with the ticket alone, in the chosen project', async () => {
       const root = await ready('Retry the webhooks');
-      await root.send();
-      expect(root.choosing).toBe(true);
       root.newTicket();
-      expect(root.creating).toMatchObject({ purpose: 'start', text: 'Retry the webhooks' });
+      expect(root.creating).toMatchObject({ purpose: 'attach', text: 'Retry the webhooks' });
       const { rows } = await repositoriesOf(snapshot.projects[1], snapshot.folders, []);
       root.created({
         issue: reply as Issue, another: false,
@@ -1858,7 +1853,7 @@ describe('Workspace', () => {
       const root = await ready();
       root.draft.text = 'Create a ticket: retry the webhooks';
       await root.send();
-      expect(root.creating).toMatchObject({ purpose: 'start', text: 'retry the webhooks' });
+      expect(root.creating).toMatchObject({ purpose: 'attach', text: 'retry the webhooks' });
       const { rows } = await repositoriesOf(snapshot.projects[0], snapshot.folders, []);
       root.created({ issue: reply as Issue, another: false, start: { project: 'api', rows } });
       const started = { ticket: issue.id, text: '', project: 'api', branch: 'update/pay-400-retry-failed-webhooks' };
@@ -1874,23 +1869,84 @@ describe('Workspace', () => {
     it('asks what a bare command is about, and can still send it as it is', async () => {
       const root = await ready('Create a ticket');
       await root.send();
-      expect(root.creating).toMatchObject({ purpose: 'start', text: '' });
+      expect(root.creating).toMatchObject({ purpose: 'attach', text: '' });
       root.creating = undefined;
       await root.send();
       expect(send.mock.calls[0][0]).toMatchObject({ text: 'Create a ticket', ticket: '' });
     });
-    it('stays open for the next ticket and otherwise opens the new one', async () => {
+    it('stays where the person is and offers the new ticket', async () => {
       Object.assign(window.workspace!, { 'issue.workProject.set': call });
       history.replaceState(null, '', '#project/web');
       const root = await ready();
+      const { all } = TestBed.inject(Toasts);
       root.newTicket();
       root.created({ issue: reply as Issue, another: true });
       expect(root.creating).toBeDefined();
       expect(call).toHaveBeenCalledWith({ ticket: issue.id, project: 'web' });
+      expect(all().at(-1)).toMatchObject({ title: 'Created PAY-400', link: undefined });
       root.created({ issue: reply as Issue, another: false });
       expect(root.creating).toBeUndefined();
-      expect(location.hash).toContain('task/b.10004');
+      expect(location.hash).toBe('#project/web');
+      expect(all().at(-1)).toMatchObject({ body: issue.title, link: { href: '#task/b.10004', label: 'Open' } });
     });
+    const run = (id: string, over: Partial<Run>) => ({
+      ...blank(), id, title: 'PAY-399 · Earlier', ticket: 'b.10003', linked: '', project: 'web', agent: 'codex',
+      status: 'In review', revision: 1, branch: '', base: '', repository: '', tokens: 0, updated: '', ...over,
+    }) as Run;
+    it('starts from any page like the last run, and leaves the unsent chat alone', async () => {
+      // The app has replaced the model of that run in the meantime.
+      snapshot.runs = [run('r1', { mode: 'manual' }), run('r2', { mode: 'bypass', model: 'gone', effort: 'high' })];
+      const root = await ready('Private words');
+      root.tickets.saved(reply as Issue);
+      visit(root, 'tasks');
+      const key = new KeyboardEvent('keydown', { key: '\u2020', code: 'KeyT', metaKey: true, altKey: true, cancelable: true });
+      root.key(key);
+      expect(key.defaultPrevented).toBe(true);
+      expect(root.creating).toMatchObject({ purpose: 'list', text: '', worker: { agent: 'codex', mode: 'Bypass' } });
+      const { rows } = await repositoriesOf(snapshot.projects[0], snapshot.folders, []);
+      root.created({ issue: reply as Issue, another: false, start: { project: 'api', rows } });
+      expect(root.creating).toBeUndefined();
+      expect([root.page, root.id, root.tab]).toEqual(['task', issue.id, 'new']);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      expect(send.mock.calls[0][0]).toMatchObject({
+        ticket: issue.id, draftID: 'task/' + issue.id, project: 'api', agent: 'codex', mode: 'bypass', model: '', text: '',
+        branch: 'update/pay-400-retry-failed-webhooks',
+      });
+      visit(root, 'new');
+      expect(root.draft).toMatchObject({ text: 'Private words', ticket: '' });
+    });
+    it('proposes the project where work on such tickets went before', async () => {
+      const root = await ready();
+      root.tickets.saved({ ...issue, id: 'b.10003', key: 'PAY-399', scope: 'OPS' });
+      root.tickets.saved({ ...issue, scope: 'OPS' });
+      root.tickets.bindings.update(([b]) => [{ ...b, scopes: ['PAY', 'WEB', 'OPS'] }]);
+      const ops = { source: 'jira', scope: 'OPS' } as const;
+      expect(root.usualProject(ops)).toBe('');
+      visit(root, 'task/' + issue.id);
+      expect(root.draft.project).toBe('?');
+      root.state!.runs = [run('r1', { project: 'api' }), run('r2', {}), run('r3', { project: '' })];
+      expect(root.usualProject(ops)).toBe('web');
+      expect(root.usualProject({ ...ops, scope: 'PAY' })).toBe('');
+      root.state!.projects = root.state!.projects.filter((p) => p.id !== 'web');
+      expect(root.usualProject(ops)).toBe('api');
+    });
+    it('creates a task from what a search did not find', async () => {
+      const root = await ready();
+      root.open('Search workspace');
+      root.query = 'new task';
+      expect(root.results.map(([, name]) => name)).toEqual(['New task']);
+      root.query = ' retry the webhooks ';
+      expect(root.results).toEqual([['new-task/words', 'Create task “retry the webhooks”', 'ticket-plus', 'New task']]);
+      root.choose(root.results[0][0]);
+      expect(root.dialog).toBe('');
+      expect(root.creating).toMatchObject({ purpose: 'list', text: 'retry the webhooks', drafted: false });
+    });
+  });
+  it('begins a new chat like the last run when nothing unsent is left', async () => {
+    snapshot.runs = [{ ...blank(), id: 'r1', title: 'Webhooks', ticket: '', linked: '', agent: 'codex', mode: 'bypass',
+      status: 'In review', revision: 1, branch: '', base: '', repository: '', tokens: 0, updated: '' } as Run];
+    const root = await setup();
+    expect(root.draft).toMatchObject({ agent: 'codex', mode: 'bypass', text: '', ticket: '' });
   });
   it('blocks stale saves and preserves the user input', async () => {
     window.workspace!['draft.save'] = async () => ({ error: 'STALE' });
@@ -1990,7 +2046,6 @@ describe('Workspace', () => {
     it('sends a message only with the files that were pasted before it', async () => {
       const { root, host, asked, paste } = await open();
       root.append('What is wrong here?');
-      root.choosing = true;
       paste();
       const sent = root.send();
       void root.send();
@@ -2005,7 +2060,6 @@ describe('Workspace', () => {
     it('keeps the message when a file could not be added, and says why', async () => {
       const { root, host, asked, paste } = await open();
       root.append('What is wrong here?');
-      root.choosing = true;
       paste();
       const sent = root.send();
       asked[0].answer({

@@ -49,8 +49,10 @@ export interface TicketOrigin {
   readonly files: readonly string[];
   /** The connected AI apps with their accounts. */
   readonly apps: readonly { readonly id: string; readonly label: string }[];
-  /** The app of the message box. */
+  /** The app that writes the ticket, unless the person picks another one. */
   readonly preferred: string;
+  /** It begins at once with the words that are there already. */
+  readonly drafted?: boolean;
   /** Where the project in front takes its tickets from, as `tracker:scope`. */
   readonly sources: readonly string[];
   readonly setup?: StartSetup;
@@ -75,6 +77,8 @@ type Creation = 'create' | 'start';
 /** The longest title that a tracker takes, and the length that a title taken from a longer text has at most. */
 const TITLES = { jira: 255, github: 256 };
 const HEADLINE = 120;
+/** A shorter title alone is most likely the whole ticket. */
+const ROUGH = 40;
 
 /** A title from the start of a text: its first line, as far as whole sentences or words of it fit. */
 export function headline(text: string) {
@@ -165,6 +169,8 @@ export class NewTicket {
   readonly answer = signal('');
   /** The words that the last draft was written from. An answer goes with them. */
   private request = '';
+  /** The app that has started early. */
+  private early = '';
 
   readonly selected = signal<Provider>('jira');
   /** The account that the ticket goes to. */
@@ -216,6 +222,14 @@ export class NewTicket {
         begun = true;
       });
     });
+    // An app takes seconds to start. That happens while the person writes something that it could work with.
+    effect(() => {
+      const app = this.app()?.id ?? '';
+      const rough = !!this.body().trim() || this.summary().length >= ROUGH;
+      if (!rough || app === this.early || this.draft.busy() || this.proposal()) return;
+      this.early = app;
+      if (app) this.draft.prepare(app);
+    });
     afterNextRender(() => {
       this.dialog().open();
       if (!this.store.ready()) void this.store.refresh();
@@ -223,12 +237,11 @@ export class NewTicket {
     inject(DestroyRef).onDestroy(() => this.draft.cancel());
   }
 
-  /** Words that already exist go straight to the app of the message box, and to no other one. */
   private begin() {
-    const { text, apps, preferred } = this.origin();
+    const { text, drafted } = this.origin();
     this.fill(wordsOf(text));
     this.aim();
-    if (text.trim() && apps.some((app) => app.id === preferred)) this.write();
+    if (drafted) this.write();
     this.focus('#summary');
   }
   private focus(selector: string) {
@@ -300,11 +313,14 @@ export class NewTicket {
     if (!question) this.request = this.wording;
     if (!app || !this.request || this.request.length > REQUEST_LIMIT) return;
     const before = this.words();
+    this.early = app.id;
     this.waits.set(false);
     void this.draft.write(app.id, this.request, question, answer).then((proposal) => {
       if (!proposal) return;
       this.proposal.set(proposal);
       this.answer.set('');
+      // The answer to a question takes a session of its own.
+      if (proposal.question) this.draft.prepare(app.id);
       if (sameWords(this.words(), before)) this.apply();
       else this.waits.set(true);
     });
@@ -377,7 +393,7 @@ export class NewTicket {
       this.body.set(this.proposed(proposal));
       this.filled.set(this.words());
     }
-    this.destination(scope);
+    void this.destination(scope);
   }
   private pick(change: Partial<Picks>) {
     this.fields.update((fields) => ({ ...fields, ...change }));
@@ -394,7 +410,7 @@ export class NewTicket {
     this.error.set('');
     this.metadata.set(undefined);
     this.fields.set(noPicks());
-    this.reading = this.read(scope, ++this.revision);
+    return (this.reading = this.read(scope, ++this.revision));
   }
   private async read(scope: string, rev: number) {
     try {
