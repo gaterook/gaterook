@@ -3,6 +3,7 @@ package agents
 import (
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -10,7 +11,17 @@ var (
 	modelID        = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$`)
 	modelLabel     = regexp.MustCompile(`^[\pL\pN .,:_()/+\[\]·–-]{1,128}$`)
 	parameterValue = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,32}$`)
+	digits         = regexp.MustCompile(`\d+`)
 )
+
+// numbers reads the numbers in a version or in the name of a model.
+func numbers(name string) (list []int) {
+	for _, part := range digits.FindAllString(name, -1) {
+		n, _ := strconv.Atoi(part)
+		list = append(list, n)
+	}
+	return list
+}
 
 // Match the workspace's persisted model limit. Only providers that advertise
 // bracketed IDs can use them. Never treat a parameter as an arbitrary ACP field.

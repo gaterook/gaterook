@@ -257,7 +257,11 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 	} else {
 		params["dynamicTools"] = req.offered(len(files))
 	}
-	model := req.Model
+	model, effort := req.Model, req.Effort
+	if app := (App{ID: "codex"}); req.Quick && s.models(&app) == nil {
+		model = app.small()
+		effort = light(app.ModelEfforts[cmp.Or(model, app.DefaultModel)])
+	}
 	if model == "" && req.Session != "" {
 		// A saved thread keeps its last model and effort until a model is named.
 		app := App{ID: "codex"}
@@ -280,6 +284,9 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 	if req.current == nil || !req.current() {
 		return accountChanged
 	}
+	if err := req.listen(ctx); err != nil {
+		return err
+	}
 	recipient := sha256.Sum256([]byte(key + id))
 	emit(Event{Kind: "session", Session: key + id, Recipient: hex.EncodeToString(recipient[:]), Current: req.current, Stop: req.stopper(s.interrupt)})
 	if ctx.Err() != nil {
@@ -288,8 +295,8 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 	params = fields{"threadId": id, "input": codexInput(req)}
 	if req.Ultra {
 		params["effort"] = ultraEffort
-	} else if req.Effort != "" {
-		params["effort"] = req.Effort
+	} else if effort != "" {
+		params["effort"] = effort
 	}
 	// A saved thread keeps its last speed even when a model is named, so the
 	// speed is always named too.

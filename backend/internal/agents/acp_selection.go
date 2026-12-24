@@ -60,7 +60,14 @@ func (s *acpSession) cursorTarget(ctx context.Context, family string, params []c
 
 func (s *acpSession) configure(ctx context.Context, state acpSettings) (err error) {
 	model, effort := s.req.Model, s.req.Effort
-	if model == "" && effort == "" {
+	if s.req.Quick {
+		model = state.catalog(s.spec.id).small()
+		defer func() {
+			if err != nil && err != accountChanged && err != acpLogin {
+				err = ErrNoSmallModel
+			}
+		}()
+	} else if model == "" && effort == "" {
 		return nil
 	}
 	if model != "" && !validModel(s.spec.id, model) || effort != "" && !validEffort(effort) {
@@ -125,8 +132,15 @@ func (s *acpSession) configure(ctx context.Context, state acpSettings) (err erro
 			}
 		}
 	}
+	level, levels := state.effort()
+	if s.req.Quick {
+		// The model is what counts. Without the level it only thinks longer.
+		if err := apply(level, light(levels)); err == accountChanged || err == acpLogin {
+			return err
+		}
+		return nil
+	}
 	if effort != "" {
-		level, _ := state.effort()
 		return apply(level, effort)
 	}
 	return nil

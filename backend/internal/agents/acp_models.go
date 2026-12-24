@@ -199,7 +199,7 @@ func RefreshModels(ctx context.Context, id, binding string, selected ...string) 
 		if !p.currentExecutable(ctx, exe) {
 			return
 		}
-		app.Version = p.version
+		app.Version = agent.version()
 		login := p.loginState(dir, time.Now())
 		app = p.inspectAccount(ctx, exe, dir, app)
 		if !app.Ready || app.Binding != binding {

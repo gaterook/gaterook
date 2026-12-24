@@ -201,7 +201,10 @@ export class NewTicket {
     if (!apps.length || (this.request() && !chosen) || this.request().length > REQUEST_LIMIT)
       this.review();
     else if (this.request()) this.prepare();
-    else this.show('compose');
+    else {
+      this.show('compose');
+      this.draft.prepare(this.app()!.id);
+    }
   }
   private show(step: Step) {
     this.step.set(step);
@@ -230,6 +233,7 @@ export class NewTicket {
 
   protected pickApp(id: string) {
     this.picked.set(id);
+    this.draft.prepare(id);
   }
   protected suggest(option: string) {
     this.answer.set(option);
@@ -260,6 +264,7 @@ export class NewTicket {
       if (proposal.question) {
         this.answer.set('');
         this.show('ask');
+        this.draft.prepare(app.id);
       } else this.review(proposal);
     });
   }

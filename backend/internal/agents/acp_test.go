@@ -74,7 +74,7 @@ func TestIsolatedACP(t *testing.T) {
 					t.Fatal("runner unavailable", err)
 				}
 			}
-			if err := p.validate(ctx, exe, dir); err != nil {
+			if _, err := p.validate(ctx, exe, dir); err != nil {
 				t.Fatal("version or handshake failed", err)
 			}
 			if _, err := p.account(ctx, exe, dir); !errors.Is(err, acpLogin) {

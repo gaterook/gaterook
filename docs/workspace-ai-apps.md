@@ -15,12 +15,14 @@ GateRook opens the selected desktop app at the start of a new conversation for C
 | Codex | Codex app-server 0.173.0 | Signed executable with its signed tool host, private profile, provider account and model list |
 | Claude Desktop | Explicitly selected Claude Code CLI | Claude Desktop app, signed CLI, first-party account and matching stream identity |
 | Cursor | Cursor Agent CLI 2026.12.15-99da7c2 on Apple Silicon | Cursor app, signed Node interpreter and pinned contents of the official CLI package |
-| Antigravity | Antigravity CLI 1.5.25 | Antigravity or Antigravity IDE app, Google-signed CLI, account identity and isolated session worker |
+| Antigravity | Antigravity CLI 1.5.25 or later | Antigravity or Antigravity IDE app, Google-signed CLI, account identity and isolated session worker |
 | GitHub Copilot | GitHub Copilot CLI 1.0.129 | GitHub Copilot app, signed CLI, signed-in GitHub.com account reported by the runner |
 
 **CLI not found** means the desktop application is present but its command line runner could not be located. **Check CLI** means the runner or its protocol could not be verified. **Sign in** indicates that the runner needs an account. **Check account** means that the runner did not confirm its account, for example without a network. The app stays connected to that account. Choose **Scan again** to repeat the check. **Connected** requires a matching verified account.
 
 Use **Locate** to select an installed application or compatible runner. A matching filename alone is not enough: an application needs the right bundle identifier, a runner the signature of its provider. For Cursor, select the original `cursor-agent` entry in the supported version's package. GateRook uses its verified interpreter and package directly. A command alias that points to a different product is ineligible.
+
+The Antigravity CLI updates itself when you use it in a terminal. GateRook works with version 1.5.25 and every later one, and turns updates off for what it starts itself.
 
 Codex calls its tools through a second program, `codex-code-mode-host`, which has to be in the folder of the runner. If it is missing, install Codex 0.173.0 again and choose **Scan again**.
 
@@ -152,6 +154,10 @@ In a [test](workspace.md#let-the-agent-test-the-work) the agent has fewer rights
 ## Draft a ticket
 
 In **New ticket**, describe what has to change and choose a connected app to write the ticket. The app returns a title, a description and acceptance criteria, and at most one question that you can answer or skip. Nothing is created until you review the result and confirm it.
+
+A small model of the app writes the draft with little thinking, so it takes a few seconds: Haiku in Claude Desktop, Luna in Codex, Cursor and GitHub Copilot, and Helium in Antigravity. GateRook chooses the latest release that the account offers, and another small model where that one is missing. If the app has none, the account cannot use it or its text is not a ticket, the default model of the app writes the draft instead and takes longer. Your chats keep the model and the effort that you chose for them.
+
+The app starts while you still write, because some need several seconds for that. It learns nothing about the ticket before you choose **Draft ticket**. If you do not use it, it ends when you close the window, or after 5 minutes.
 
 The app receives only the words of your request and your answer. It gets no project folders, files, tools, GRAI services or tracker access, and its desktop application does not open. GateRook reduces the reply to plain text of a limited size. One draft runs at a time. A newer request, **Cancel** or disconnecting the app stops it. Codex and Claude Code keep no conversation for a draft. Cursor, Antigravity and GitHub Copilot can keep the request in the private profile that GateRook gives them.
 
