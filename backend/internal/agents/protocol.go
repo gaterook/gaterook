@@ -262,6 +262,10 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 		params["dynamicTools"] = req.offered(len(files))
 	}
 	model := req.Model
+	if app := (App{ID: "codex"}); req.Quick && s.models(&app) == nil {
+		model = app.small()
+		req.Effort = light(app.ModelEfforts[cmp.Or(model, app.DefaultModel)])
+	}
 	if model == "" && req.Session != "" {
 		// A saved thread keeps its last model and effort until a model is named.
 		app := App{ID: "codex"}
@@ -283,6 +287,9 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 	}
 	if req.current == nil || !req.current() {
 		return accountChanged
+	}
+	if err := req.listen(ctx); err != nil {
+		return err
 	}
 	recipient := sha256.Sum256([]byte(key + id))
 	emit(Event{Kind: "session", Session: key + id, Recipient: hex.EncodeToString(recipient[:]), Current: req.current, Stop: req.stopper(s.interrupt)})

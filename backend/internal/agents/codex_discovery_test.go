@@ -100,6 +100,9 @@ func TestCodexNamesTheModelOfASavedThread(t *testing.T) {
 		opened  = `"result":{"thread":{"id":"` + thread + `"}}`
 		started = `"result":{"turn":{"id":"turn"}}`
 		catalog = `"result":{"data":[{"model":"one","supportedReasoningEfforts":[]},{"model":"two","isDefault":true}]}`
+		levels  = `"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]`
+		large   = `"result":{"data":[{"model":"two","isDefault":true,` + levels + `}]}`
+		small   = `"result":{"data":[{"model":"two","isDefault":true},{"model":"gpt-6-luna",` + levels + `}]}`
 	)
 	for name, tc := range map[string]struct {
 		req     Request
@@ -113,6 +116,9 @@ func TestCodexNamesTheModelOfASavedThread(t *testing.T) {
 		"ultra":               {Request{Model: "one", Effort: "high", Ultra: true}, []string{opened, started}, "thread/start:one turn/start:ultra:default"},
 		"no default":          {Request{Session: thread}, []string{`"result":{"data":[{"model":"one"}]}`, opened, started}, "model/list thread/resume: turn/start::default"},
 		"no catalog":          {Request{Session: thread}, []string{`"error":{"code":-32600}`}, "model/list"},
+		"quick":               {Request{Once: true, Quick: true}, []string{small, opened, started}, "model/list thread/start:gpt-6-luna turn/start:low:default"},
+		"quick, none small":   {Request{Once: true, Quick: true}, []string{large, opened, started}, "model/list thread/start: turn/start:low:default"},
+		"quick, no catalog":   {Request{Once: true, Quick: true}, []string{`"error":{"code":-32600}`, opened, started}, "model/list thread/start: turn/start::default"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var frames strings.Builder

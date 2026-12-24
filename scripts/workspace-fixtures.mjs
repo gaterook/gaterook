@@ -1210,6 +1210,7 @@ function install({
     },
     "issue.draft": ok(proposal),
     "issue.draft.cancel": ok(true),
+    "issue.draft.prepare": ok(true),
     "issue.create": async ({ id, scope, title, description, sprint }) => {
       if (!bindings.some((b) => b.id === id && b.scopes.includes(scope)))
         return { error: "DENIED" };

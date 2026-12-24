@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
@@ -179,5 +180,266 @@ func TestTicketDraftStops(t *testing.T) {
 	wait("cancelled", third)
 	if _, err := s.Handle(t.Context(), "issue.draft.cancel", []byte(`{}`)); err != nil {
 		t.Fatal("nothing to cancel", err)
+	}
+}
+
+const draftOfTheApp = `{"title":"Fix it"}`
+
+func TestTicketDraftNamesTheLettersOfTheRequest(t *testing.T) {
+	for text, want := range map[string]string{
+		"Background:\nКнопка «Add Tag» меняет только открытую страницу.\n\nTask:\nПередавайте весь выбор.": "Cyrillic",
+		"The export is empty when the filter «Оплачено» is on.":                                            "Latin",
+		"エクスポートが空になります。Fix it.":                                                                            "Hiragana",
+		"请修复导出 CSV": "Han",
+		"404":       "",
+	} {
+		rule := "They are written in " + want + " letters, so yours are too."
+		if want == "" {
+			rule = "of the request. Copy names"
+		}
+		if prompt := (draftRequest{Text: text}).prompt(); !strings.Contains(prompt, rule) {
+			t.Error(text, prompt)
+		}
+	}
+}
+
+// A small model writes first. The default model has its turn only where the words
+// left and nothing came of it, or where the app has no small model.
+func TestTicketDraftFallsBackToTheDefaultModel(t *testing.T) {
+	s := runWorkspace(t)
+	bindAccount(t, s, "codex", "private-binding-work")
+	sent := func(text string, err error) runner {
+		return func(_ context.Context, _ agents.Request, emit func(agents.Event)) error {
+			emit(agents.Event{Kind: "session"})
+			emit(agents.Event{Kind: "message", Text: text})
+			return err
+		}
+	}
+	kept := func(err error) runner {
+		return func(context.Context, agents.Request, func(agents.Event)) error { return err }
+	}
+	broken := errors.New("private details of the runner")
+	for name, tc := range map[string]struct {
+		small, standard runner
+		calls           int
+		ok              bool
+	}{
+		"small model":                {sent(draftOfTheApp, nil), nil, 1, true},
+		"no ticket in its text":      {sent("I cannot do that.", nil), sent(draftOfTheApp, nil), 2, true},
+		"closed to the account":      {sent("", broken), sent(draftOfTheApp, nil), 2, true},
+		"no small model":             {kept(agents.ErrNoSmallModel), sent(draftOfTheApp, nil), 2, true},
+		"the app does not start":     {kept(broken), nil, 1, false},
+		"neither of them writes one": {sent("", nil), sent("", nil), 2, false},
+	} {
+		calls := 0
+		draft, err := s.draftIssue(t.Context(), encodeRun(t, map[string]string{"agent": "codex", "text": "Fix it"}), func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
+			if calls++; calls > tc.calls || req.Quick != (calls == 1) || !req.Once || req.Model != "" || req.Words != nil || !strings.Contains(req.Prompt, "Fix it") {
+				t.Errorf("%s: call %d %+v", name, calls, req)
+			}
+			if calls == 1 {
+				return tc.small(ctx, req, emit)
+			}
+			return tc.standard(ctx, req, emit)
+		})
+		if calls != tc.calls || (err == nil) != tc.ok || err != nil && err.Error() != "UNAVAILABLE" {
+			t.Fatal(name, calls, draft, err)
+		}
+	}
+}
+
+// opened is a session that an app keeps open for the words of a person.
+type opened struct {
+	req   agents.Request
+	ended chan struct{}
+}
+
+func waitingApp(sessions chan<- *opened) runner {
+	return func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
+		next := &opened{req, make(chan struct{})}
+		sessions <- next
+		defer close(next.ended)
+		words, err := req.Words(ctx)
+		if err != nil {
+			return err
+		}
+		emit(agents.Event{Kind: "session"})
+		emit(agents.Event{Kind: "message", Text: `{"title":"Prepared","description":"` + map[bool]string{true: "words", false: "none"}[strings.Contains(words, "Fix it")] + `"}`})
+		return nil
+	}
+}
+
+func TestTicketDraftUsesTheSessionThatWaits(t *testing.T) {
+	s := runWorkspace(t)
+	sessions := make(chan *opened, 4)
+	run := waitingApp(sessions)
+	prepare := func(app string) error {
+		_, err := s.prepareDraft(encodeRun(t, map[string]string{"agent": app}), run)
+		return err
+	}
+	next := func() *opened {
+		t.Helper()
+		select {
+		case session := <-sessions:
+			return session
+		case <-time.After(5 * time.Second):
+			t.Fatal("no session opened")
+			return nil
+		}
+	}
+	over := func(name string, session *opened) {
+		t.Helper()
+		select {
+		case <-session.ended:
+		case <-time.After(5 * time.Second):
+			t.Fatal(name, "still waits")
+		}
+	}
+	fresh := func(context.Context, agents.Request, func(agents.Event)) error {
+		t.Error("opened another session")
+		return nil
+	}
+	input := encodeRun(t, map[string]string{"agent": "codex", "text": "Fix it"})
+
+	if err := prepare("codex"); !errors.Is(err, denied) {
+		t.Fatal("started an app that is not connected", err)
+	}
+	if err := prepare("other"); !errors.Is(err, invalid) {
+		t.Fatal(err)
+	}
+	bindAccount(t, s, "codex", "private-binding-work")
+	bindAccount(t, s, "cursor", "private-binding-cursor")
+	if err := prepare("codex"); err != nil {
+		t.Fatal(err)
+	}
+	session := next()
+	if r := session.req; !r.Once || !r.Quick || r.Prompt != "" || r.Binding != "private-binding-work" || r.Session != "" || r.Directory != "" || r.Directories != nil || r.Services != nil {
+		t.Fatalf("the session has more than its account: %+v", r)
+	}
+	if prepare("codex") != nil || len(sessions) != 0 {
+		t.Fatal("a second session for the same account")
+	}
+	draft, err := s.draftIssue(t.Context(), input, fresh)
+	if err != nil || draft.(ticketDraft).Title != "Prepared" || draft.(ticketDraft).Description != "words" {
+		t.Fatal(draft, err)
+	}
+	over("a used session", session)
+
+	// Whatever takes the account away ends the session as well.
+	for name, end := range map[string]func() error{
+		"another app was chosen": func() error { return prepare("cursor") },
+		"the window closed":      func() error { _, err := s.Handle(t.Context(), "issue.draft.cancel", []byte(`{}`)); return err },
+		"the app disconnected": func() error {
+			_, err := s.Handle(t.Context(), "agent.disconnect", []byte(`{"id":"codex"}`))
+			return err
+		},
+		"a draft of another app": func() error {
+			_, err := s.draftIssue(t.Context(), encodeRun(t, map[string]string{"agent": "cursor", "text": "Fix it"}), replies(draftOfTheApp))
+			return err
+		},
+	} {
+		bindAccount(t, s, "codex", "private-binding-work")
+		if err := prepare("codex"); err != nil {
+			t.Fatal(name, err)
+		}
+		session := next()
+		if err := end(); err != nil {
+			t.Fatal(name, err)
+		}
+		over(name, session)
+		s.drafts.cancel("")
+		for len(sessions) > 0 {
+			over(name, <-sessions)
+		}
+	}
+
+	// Another account since then gets a session of its own.
+	bindAccount(t, s, "codex", "private-binding-work")
+	if err := prepare("codex"); err != nil {
+		t.Fatal(err)
+	}
+	session = next()
+	bindAccount(t, s, "codex", "private-binding-home")
+	used := ""
+	if _, err := s.draftIssue(t.Context(), input, func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
+		used = req.Binding
+		return replies(draftOfTheApp)(ctx, req, emit)
+	}); err != nil || used != "private-binding-home" {
+		t.Fatal("the words went to the account before", used, err)
+	}
+	over("a session of the account before", session)
+}
+
+func TestTicketDraftEndsASessionThatNobodyNeeds(t *testing.T) {
+	s := runWorkspace(t)
+	bindAccount(t, s, "codex", "private-binding-work")
+	input := []byte(`{"agent":"codex"}`)
+
+	// Closing the window also stops a session that is writing already.
+	writing, ended := make(chan struct{}), make(chan struct{})
+	if _, err := s.prepareDraft(input, func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
+		defer close(ended)
+		req.Words(ctx)
+		emit(agents.Event{Kind: "session"})
+		close(writing)
+		<-ctx.Done()
+		return ctx.Err()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		<-writing
+		s.drafts.cancel("")
+	}()
+	_, err := s.draftIssue(t.Context(), encodeRun(t, map[string]string{"agent": "codex", "text": "Fix it"}), func(context.Context, agents.Request, func(agents.Event)) error {
+		t.Error("asked again after the person had gone")
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	<-ended
+	s.Wait()
+
+	other := runWorkspace(t)
+	bindAccount(t, other, "codex", "private-binding-work")
+	synctest.Test(t, func(t *testing.T) {
+		var reason error
+		if _, err := other.prepareDraft(input, func(ctx context.Context, req agents.Request, _ func(agents.Event)) error {
+			_, reason = req.Words(ctx)
+			return reason
+		}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(waitForWords)
+		synctest.Wait()
+		if !errors.Is(reason, context.DeadlineExceeded) || other.drafts.waiting != nil {
+			t.Fatal("the session still waits", reason)
+		}
+	})
+}
+
+// A session can end while it waits, for example with the program behind it. The
+// words are still here then, so a new one gets them.
+func TestTicketDraftSurvivesALostSession(t *testing.T) {
+	s := runWorkspace(t)
+	bindAccount(t, s, "codex", "private-binding-work")
+	lost := make(chan struct{})
+	if _, err := s.prepareDraft([]byte(`{"agent":"codex"}`), func(ctx context.Context, req agents.Request, _ func(agents.Event)) error {
+		defer close(lost)
+		req.Words(ctx)
+		return errors.New("private details of the runner")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	draft, err := s.draftIssue(t.Context(), encodeRun(t, map[string]string{"agent": "codex", "text": "Fix it"}), func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
+		<-lost
+		if calls++; !req.Quick || req.Words != nil || !strings.Contains(req.Prompt, "Fix it") {
+			t.Errorf("%+v", req)
+		}
+		return replies(draftOfTheApp)(ctx, req, emit)
+	})
+	if err != nil || calls != 1 || draft.(ticketDraft).Title != "Fix it" {
+		t.Fatal(calls, draft, err)
 	}
 }

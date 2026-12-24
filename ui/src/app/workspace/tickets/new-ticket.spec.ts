@@ -56,12 +56,14 @@ const text = [
 describe('New ticket', () => {
   let draft: ReturnType<typeof vi.fn<Call>>;
   let cancel: ReturnType<typeof vi.fn<Call>>;
+  let prepare: ReturnType<typeof vi.fn<Call>>;
   let create: ReturnType<typeof vi.fn<Call>>;
 
   beforeEach(() => {
     TestBed.configureTestingModule({ providers: [workspaceIcons()] });
     draft = vi.fn<Call>(async () => ({ value: proposal }));
     cancel = vi.fn<Call>(async () => ({ value: true }));
+    prepare = vi.fn<Call>(async () => ({ value: true }));
     create = vi.fn<Call>(async () => ({
       value: { id: 'j.1.1.1', key: 'PAY-400', source: 'jira', scope: 'PAY', title: 'T' },
     }));
@@ -79,6 +81,7 @@ describe('New ticket', () => {
       }),
       'issue.draft': draft,
       'issue.draft.cancel': cancel,
+      'issue.draft.prepare': prepare,
       'issue.create': create,
       'repository.branches': async (input) => ({
         value: {
@@ -307,6 +310,44 @@ describe('New ticket', () => {
     const finished = await open({ text: 'Retry the webhooks' });
     finished.fixture.destroy();
     expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('lets the app start while the person still writes', async () => {
+    const t = await open();
+    expect(prepare).toHaveBeenCalledExactlyOnceWith({ agent: 'claude-desktop' });
+    t.find('[aria-controls="draft-agent"]').click();
+    t.find('#draft-agent [data-value="codex"]').click();
+    expect(prepare).toHaveBeenLastCalledWith({ agent: 'codex' });
+    await t.type('#ticket-request', 'Fix order sync timeouts');
+    draft.mockResolvedValueOnce({ value: { ...proposal, question: 'Which orders?' } });
+    await t.press('Draft ticket');
+    // The answer to the question goes to another session.
+    expect(t.title()).toBe('One question before review');
+    expect(prepare).toHaveBeenCalledTimes(3);
+    await t.type('#ticket-answer', 'All of them.');
+    await t.press('Send answer');
+    expect(t.title()).toBe('Review ticket');
+    t.fixture.destroy();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it('ends a session that nobody uses', async () => {
+    const manual = await open();
+    await manual.press('Fill in manually');
+    expect(cancel).toHaveBeenCalledOnce();
+    manual.fixture.destroy();
+    let known = () => {};
+    prepare.mockReturnValueOnce(new Promise((done) => (known = () => done({ value: true }))));
+    const closed = await open();
+    closed.fixture.destroy();
+    await Promise.resolve();
+    // The core has to hear of the session first.
+    expect(cancel).toHaveBeenCalledOnce();
+    known();
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(2));
+    // Words that already exist need no session that waits.
+    await open({ text: 'Retry the webhooks' });
+    expect(prepare).toHaveBeenCalledTimes(2);
   });
 
   it('closes with Escape, except while it creates the ticket', async () => {

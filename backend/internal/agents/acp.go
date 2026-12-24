@@ -2,6 +2,7 @@ package agents
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -46,7 +47,7 @@ func (p providerSpec) supports(h acpHello) bool {
 	}
 	// Cursor omits agentInfo. Its signed interpreter and the fingerprint of the
 	// complete package, which stands for the version, have already been checked.
-	if name != "" && (h.AgentInfo.Name != name || h.AgentInfo.Version != p.version) || name == "" && (h.AgentInfo.Name != "" || h.AgentInfo.Version != "") {
+	if name != "" && (h.AgentInfo.Name != name || !p.accepts(h.AgentInfo.Version)) || name == "" && (h.AgentInfo.Name != "" || h.AgentInfo.Version != "") {
 		return false
 	}
 	return slices.ContainsFunc(h.AuthMethods, func(auth struct{ ID string }) bool { return auth.ID == method })
@@ -136,6 +137,9 @@ func (p providerSpec) startACP(ctx context.Context, cmd *exec.Cmd, cancel contex
 	}
 	return s, nil
 }
+
+// version is what the runner says. Cursor says nothing, and its package stands for it.
+func (s *acpSession) version() string { return cmp.Or(s.hello.AgentInfo.Version, s.spec.version) }
 
 func (p providerSpec) capabilities() fields {
 	client := fields{"fs": fields{"readTextFile": false, "writeTextFile": false}, "terminal": false}
@@ -414,15 +418,29 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 		return unavailable
 	}
 	login := p.loginState(req.Profile, time.Now())
-	account, err := p.account(ctx, exe, req.Profile)
-	if err != nil {
-		return err
+	var checks sync.WaitGroup
+	defer checks.Wait()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	confirm := sync.OnceValues(func() (string, error) {
+		account, err := p.account(ctx, exe, req.Profile)
+		if err == nil && sessionKey(Request{Agent: p.id, Profile: req.Profile}, account) != req.Binding {
+			err = accountChanged
+		}
+		return account, err
+	})
+	key, resume := req.Binding, ""
+	if req.Once {
+		// The session opens meanwhile. It learns nothing of the person before the
+		// account is confirmed.
+		checks.Go(func() { confirm() })
+	} else {
+		account, err := confirm()
+		if err != nil {
+			return err
+		}
+		key = sessionKey(req, account)
 	}
-	if sessionKey(Request{Agent: p.id, Profile: req.Profile}, account) != req.Binding {
-		return accountChanged
-	}
-	key := sessionKey(req, account)
-	resume := ""
 	if req.Session != "" {
 		var ok bool
 		resume, ok = strings.CutPrefix(req.Session, key)
@@ -435,13 +453,16 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 		return err
 	}
 	defer dirs.close()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	var active atomic.Bool
-	same := p.current(ctx, req.Profile, login, func() bool {
+	unchanged := p.current(ctx, req.Profile, login, func() bool {
+		account, _ := confirm()
 		current, err := p.account(ctx, exe, req.Profile)
 		return err == nil && current == account
 	})
+	same := func() bool {
+		_, err := confirm()
+		return err == nil && unchanged()
+	}
 	req.current = func() bool {
 		return active.Load() && ctx.Err() == nil && same() && active.Load() && ctx.Err() == nil
 	}
@@ -461,12 +482,19 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 		return unavailable
 	}
 	defer remove()
+	// The account is asked about with the settings of the profile.
+	runner := p
+	if req.Once && p.id == "cursor" {
+		if err := runner.ownSettings(req.Profile, scratch, req.Quick); err != nil {
+			return err
+		}
+	}
 	timer := time.AfterFunc(45*time.Second, cancel)
 	defer timer.Stop()
 	if !p.currentExecutable(ctx, exe) {
 		return unavailable
 	}
-	s, err := p.start(ctx, exe, req.Profile, scratch, port)
+	s, err := runner.start(ctx, exe, req.Profile, scratch, port)
 	if err != nil {
 		return err
 	}
@@ -486,8 +514,17 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 		return unavailable
 	case <-ready:
 	}
+	if req.Quick && runner.settings != "" {
+		runner.keepSmall(req.Profile)
+	}
+	if _, err := confirm(); err != nil {
+		return err
+	}
 	if !timer.Stop() || !s.req.current() {
 		return accountChanged
+	}
+	if err := s.req.listen(ctx); err != nil {
+		return err
 	}
 	recipient := sha256.Sum256([]byte(key + s.id))
 	emit(Event{Kind: "session", Session: key + s.id, Recipient: hex.EncodeToString(recipient[:])})
@@ -516,7 +553,7 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 	}
 	prompt := guide + "\n\nDeveloper request:\n" + req.Prompt
 	if req.Once {
-		prompt = "Answer in text without tools. The working directory is empty.\n\n" + req.Prompt
+		prompt = "Answer in text without tools. The working directory is empty.\n\n" + s.req.Prompt
 	}
 	readRest := func() {}
 	if p.id == "antigravity" {
