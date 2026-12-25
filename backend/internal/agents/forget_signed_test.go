@@ -301,8 +301,10 @@ func TestSignedAppsRecordNoDraft(t *testing.T) {
 					t.Error("this version records a draft in", name)
 				}
 			}
-			if all := AllRecords(base); len(all) != 0 {
-				t.Error("this version records the session of a draft", all)
+			for _, r := range AllRecords(base) {
+				if names, err := r.Except(t.Context(), nil); err != nil || len(names) != 0 {
+					t.Error("this version records the session of a draft", names, err)
+				}
 			}
 		})
 	}
