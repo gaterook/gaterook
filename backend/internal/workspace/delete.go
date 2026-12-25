@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/git"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
@@ -31,6 +32,26 @@ func (s *Service) worktrees(r *run) []worktree {
 	}
 	for _, v := range r.Removed {
 		add(v.Checkout, v.Grant)
+	}
+	return list
+}
+
+// record leads to what an AI app has recorded of a session. Once the session is deleted, there
+// can be others with the names of what belongs to it.
+type record struct{ Agent, Binding, Session string }
+
+// records lists all the sessions that a run has had. Runs from before Left have the earlier
+// ones only where their usage counts.
+func (r *run) records() []record {
+	all := append(slices.Clone(r.Left), record{r.Agent, r.Binding, r.Session})
+	for _, p := range r.Parts {
+		all = append(all, record{p.Agent, p.Binding, p.Session})
+	}
+	var list []record
+	for _, v := range all {
+		if v.Session != "" && !slices.Contains(list, v) {
+			list = append(list, v)
+		}
 	}
 	return list
 }
@@ -84,9 +105,10 @@ func (s *Service) previewDelete(ctx context.Context, raw json.RawMessage) (any, 
 	return losses(ctx, s.worktrees(r)), nil
 }
 
-// deleteRun takes a run and its conversation out of GateRook for good. Its worktrees
-// go with it, and branches with commits stay. Work that is on none of them goes only
-// when the developer has seen that it does, which is what Unsaved says.
+// deleteRun takes a run and its conversation out of GateRook for good. Its worktrees and
+// the records of the AI apps go with it, and branches with commits stay. Work that is on
+// none of them goes only when the developer has seen that it does, which is what Unsaved
+// says.
 func (s *Service) deleteRun(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		ID       string
@@ -114,12 +136,17 @@ func (s *Service) deleteRun(ctx context.Context, raw json.RawMessage) (any, erro
 	st.Runs = slices.DeleteFunc(st.Runs, func(r run) bool { return r.ID == p.ID })
 	delete(st.Drafts, p.ID)
 	st.Discarded = append(st.Discarded, made...)
+	recorded := slices.DeleteFunc(r.records(), func(v record) bool {
+		return slices.ContainsFunc(st.Runs, func(other run) bool { return slices.Contains(other.records(), v) })
+	})
+	st.Recorded = append(st.Recorded, recorded...)
 	if err := s.DB.Put("state", n, st); err != nil {
 		return nil, err
 	}
 	s.sites.drop(p.ID)
 	s.computer.drop(p.ID)
 	s.jobs.Go(func() { s.sweep(made) })
+	s.forget(recorded)
 	return true, nil
 }
 
@@ -139,5 +166,45 @@ func (s *Service) sweep(list []worktree) {
 			s.DB.Put("state", n, st)
 		}
 		s.mu.Unlock()
+	}
+}
+
+// forget has the AI apps' records of deleted runs taken off the disk. A part of that waits for
+// an app that works on another conversation, so nobody waits for it either. What is still there
+// when GateRook ends goes at the next start.
+func (s *Service) forget(list []record) {
+	sessions := map[record][]string{}
+	for _, r := range list {
+		account := record{Agent: r.Agent, Binding: r.Binding}
+		sessions[account] = append(sessions[account], r.Session)
+	}
+	for account, own := range sessions {
+		edit := func(change func(st *state)) error {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			st, n, err := s.read()
+			if err != nil {
+				return err
+			}
+			change(st)
+			return s.DB.Put("state", n, st)
+		}
+		s.jobs.Go(func() {
+			err := agents.Forget(s.Ctx, account.Agent, agents.ProfileForBinding(s.agentProfile(), account.Binding), own, func(names []string) error {
+				own = append(own, names...)
+				return edit(func(st *state) {
+					for _, name := range names {
+						st.Recorded = append(st.Recorded, record{account.Agent, account.Binding, name})
+					}
+				})
+			})
+			if err == nil {
+				edit(func(st *state) {
+					st.Recorded = slices.DeleteFunc(st.Recorded, func(r record) bool {
+						return r.Agent == account.Agent && r.Binding == account.Binding && slices.Contains(own, r.Session)
+					})
+				})
+			}
+		})
 	}
 }

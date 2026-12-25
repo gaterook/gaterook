@@ -287,6 +287,9 @@ func (r *run) correct() bool {
 
 // leave closes the present session. What it used stays counted for its account.
 func (r *run) leave() {
+	if r.Session != "" {
+		r.Left = append(r.Left, record{r.Agent, r.Binding, r.Session})
+	}
 	if r.Tokens > 0 || r.Cost != nil {
 		r.Parts = append(r.Parts, r.session())
 	}

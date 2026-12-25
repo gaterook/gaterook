@@ -40,6 +40,7 @@ type session struct {
 	pending []frame
 	// The current turn of each working subagent, by its thread.
 	branches sync.Map
+	leave    func()
 }
 
 var otherCodex = errors.New("The managed session requires Codex app-server " + codexVersion + " or later.")
@@ -55,18 +56,21 @@ func start(ctx context.Context, exe, dir string) (*session, error) {
 }
 
 func connect(cmd *exec.Cmd, cancel context.CancelFunc, dir string) (*session, error) {
+	leave := enter(dir)
 	in, err := cmd.StdinPipe()
 	if err != nil {
+		leave()
 		cancel()
 		return nil, unavailable
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
+		leave()
 		in.Close()
 		cancel()
 		return nil, unavailable
 	}
-	s := &session{cmd: cmd, cancel: cancel, in: in, out: bufio.NewScanner(out)}
+	s := &session{cmd: cmd, cancel: cancel, in: in, out: bufio.NewScanner(out), leave: leave}
 	s.out.Buffer(make([]byte, 8192), maxLine)
 	var result struct{ UserAgent, CodexHome string }
 	err = s.call("initialize", fields{"clientInfo": fields{"name": "gaterook", "version": appversion.Version}, "capabilities": fields{"experimentalApi": true}}, &result)
@@ -87,6 +91,7 @@ func (s *session) close() {
 	s.in.Close()
 	s.cancel()
 	s.cmd.Wait()
+	s.leave()
 }
 
 func (s *session) send(v fields) error {

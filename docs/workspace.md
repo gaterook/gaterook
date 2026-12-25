@@ -97,14 +97,16 @@ No merge changes the ticket. The last button in the table does, and only when yo
 
 The trash icon is in the heading of a chat or a run, and on the row of a chat under the pointer. An agent at work has **Stop** in this place, because it has to stop first.
 
-A deleted run cannot come back. Its conversation, its unsent message and its worktrees go. These stay:
+A deleted run cannot come back. Its conversation, its unsent message and its worktrees go. What the AI apps have recorded of the conversation in the folders that GateRook has for them goes too, also that of subagents and of an app that worked in the run before. These stay:
 
 - The ticket, a pull request on GitHub and files in original folders.
 - Branches with commits. A branch that nobody has committed to goes with its worktree.
-- What the AI app has recorded of the conversation. These files are in the folder that GateRook has for this app, and no page shows them.
 - Requests that wait in GRAI.
+- What the provider of an AI app keeps on its own servers.
 
-GateRook commits the work of an agent only when you merge it or create a pull request. The window therefore names the files that are not committed, and other work that is on no branch, before you delete them. Files that Git ignores, such as builds, are not named. The core looks once more before it deletes anything and refuses if there is new work that you have not seen. It takes the worktrees off the disk in the background. After an interruption it goes on at the next start.
+GateRook commits the work of an agent only when you merge it or create a pull request. The window therefore names the files that are not committed, and other work that is on no branch, before you delete them. Files that Git ignores, such as builds, are not named. The core looks once more before it deletes anything and refuses if there is new work that you have not seen. It takes the worktrees and the records of the AI apps off the disk in the background. After an interruption it goes on at the next start.
+
+While the same app works on another conversation, a part of this has to wait: rows in a database and entries in a list that the app keeps for all its conversations. They can hold text of the deleted one until that work has ended.
 
 One press on the button confirms the deletion if the window of GateRook is in front. Otherwise the system asks.
 

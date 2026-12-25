@@ -2,6 +2,7 @@ package agents
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -379,7 +380,7 @@ func signedAntigravity(t *testing.T, req Request, emit func(Event), model func(b
 	p := providers["antigravity"]
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
-	dir := temp(t)
+	dir := cmp.Or(req.Profile, temp(t))
 	exe, err := p.resolve(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -421,14 +422,15 @@ func signedAntigravity(t *testing.T, req Request, emit func(Event), model func(b
 	}
 	defer s.close()
 	s.req, s.emit = req, emit
-	if _, err := s.open(ctx, work, front.URL+b.path, ""); err != nil {
+	if _, err := s.open(ctx, work, front.URL+b.path, req.Session); err != nil {
 		t.Fatal(err)
 	}
+	emit(Event{Kind: "session", Session: s.id})
 	if s.records, err = openRecords(dir, s.id, req.team); err != nil {
 		t.Fatal(err)
 	}
 	defer s.records.watch(ctx)()
-	return s.converse(ctx, acpPrompt("Begin.", nil))
+	return s.converse(ctx, acpPrompt(req.Prompt, req.Pictures))
 }
 
 // The model of Cursor gets no question tool in a session like this, so GateRook lends it one.

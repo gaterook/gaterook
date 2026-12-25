@@ -209,6 +209,7 @@ The app receives only the words of your request and your answer. It gets no proj
 ## Access and recovery
 
 - A successful connection records an account binding. An older profile without a binding needs a fresh connection. A resumed conversation must match its original account, runner profile and ordered folder grants. A different app or account never resumes it. It needs your choice and starts its own session. Other [repositories](workspace.md#work-on-a-task) in a run start a new session too. Disconnecting cancels active work for that app. An interrupted operation is never sent again automatically.
+- Each app records its conversations in its private profile. When you [delete a run](workspace.md#delete-a-chat-or-a-run), the core deletes these records there, whether or not the app is still installed or signed in. It looks for the exact identifiers of the sessions and leaves a session that another run uses. The files of a session go at once. Databases and lists that the app keeps for all conversations follow when none of its processes uses them, and the databases are rewritten so that no deleted text stays readable in them. A signed-in Codex is asked to delete its thread itself first.
 - Cursor, Antigravity and Copilot use Agent Client Protocol (ACP) version 1. The runner must advertise HTTP MCP support and connect to the private tool channel before a prompt is sent. Antigravity and Copilot must also have listed its tools by then. Cursor lists them with each prompt. GateRook accepts only supported session load or resume operations. If the runner cannot resume, the existing conversation stays separate.
 - Cursor works only in a folder that it trusts. GateRook gives it this trust for the new empty folder in which each run starts, never for a project.
 - If GitHub reports that MCP servers are turned off for the account, Copilot does not connect to the tool channel. GateRook then stops the message before sending it.
@@ -272,7 +273,7 @@ cd backend
 go test -race ./internal/agents ./internal/workspace
 ```
 
-For the optional checks below, use a Mac with the applications and compatible runners in the table. Supply a trusted Copilot CLI executable. The checks use disposable profiles and probe the runner protocols without contacting a model provider or launching a sign-in. The checks of Codex, Claude Code and Antigravity run their turns against a stand-in for the model on the same computer.
+For the optional checks below, use a Mac with the applications and compatible runners in the table. Supply a trusted Copilot CLI executable. The checks use disposable profiles and probe the runner protocols without contacting a model provider or launching a sign-in. The checks of Codex, Claude Code, Antigravity and Copilot run their turns against a stand-in for the model on the same computer. One of them deletes a conversation and searches the whole profile for its words. A new version of an app can keep them in another place, so run it after an update.
 
 ```sh
 GATEROOK_TEST_CODEX=1 \

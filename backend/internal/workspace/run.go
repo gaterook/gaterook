@@ -134,8 +134,10 @@ type run struct {
 	// The apps of this computer whose access the developer ended here, by their keys. One that is
 	// allowed for good is asked for again too.
 	EndedApps []string `json:",omitempty"`
-	// The sessions of the apps and accounts that worked in the run before.
-	Parts   []part
+	// What the apps and accounts used that worked in the run before.
+	Parts []part
+	// Every session that the run has left. The apps keep a record of them.
+	Left    []record         `json:",omitempty"`
 	Earlier map[string]int64 `json:"earlier,omitempty"`
 }
 type turn struct {
