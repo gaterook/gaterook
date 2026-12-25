@@ -287,6 +287,7 @@ describe('Full Jira website content', () => {
     const inlineJira = host.querySelector<HTMLAnchorElement>('a.studio-inline-card')!;
     expect(inlineJira.getAttribute('href')).toBe('#task/j.1.70.70/issue');
     expect(inlineJira.hasAttribute('data-external-link')).toBe(false);
+    expect(inlineJira.textContent).toBe('PAY-9');
 
     // External link opens via link.open on click.
     const externalSpec = host.querySelector<HTMLAnchorElement>('a[href="https://docs.example.org/spec"]')!;

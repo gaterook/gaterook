@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { APP_URL, routeAppUrl, serveUi } from '../desktop/src/main/app-protocol.ts';
 
-import { populatedRoutes, openPopulated } from './workspace-fixtures.mjs';
+import { heightOf, populatedRoutes, openPopulated } from './workspace-fixtures.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const kit = realpathSync(process.argv[2]);
 const require = createRequire(join(kit, 'package.json'));
@@ -112,7 +112,7 @@ const triggers = {
 };
 try {
   const compare = async (route, [variant, width, colorScheme, contrast]) => {
-    const viewport = { width, height: 848 };
+    const viewport = { width, height: heightOf(route) };
     const key = (variant === 'light' ? '' : variant + '-') + route.replace('/', '-');
     const ctx = await browser.newContext({
       viewport,

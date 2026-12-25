@@ -279,8 +279,8 @@
               [title]="href"
               (click)="openLink($event, href)"
             >
-              <svg class="gw-icon gw-icon--xs" lucideIcon="link"></svg>{{ t.text || href }}
-            </a>
+              <svg class="gw-icon gw-icon--xs" lucideIcon="link"></svg>{{ t.text || href }}</a
+            >
           } @else {
             <span [title]="t.href || ''">{{ t.text || t.href }}</span>
           }
