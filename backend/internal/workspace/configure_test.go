@@ -243,8 +243,17 @@ func TestPickedAppWaitsForAnEndedTurn(t *testing.T) {
 	s.jobs.Add(1)
 	s.work(t.Context(), stored, job, "Fix it", func(context.Context, agents.Request, func(agents.Event)) error { return denied })
 	changed(s, "Failed")
-	if r := storedRun(t, s); len(r.Queued) != 1 {
-		t.Fatal(r.Queued)
+	if r := storedRun(t, s); len(r.Queued) != 1 || !strings.Contains(r.Messages[len(r.Messages)-1].Text, "Check the AI app and its sign-in") {
+		t.Fatal(r.Queued, r.Messages)
+	}
+	// Nothing is wrong with the app when its agent keeps to tools that are not allowed.
+	s = twoApps(t, stored)
+	s.turns["run"] = job
+	s.jobs.Add(1)
+	s.work(t.Context(), stored, job, "Fix it", func(context.Context, agents.Request, func(agents.Event)) error { return agents.ErrOwnTools })
+	changed(s, "Failed")
+	if r := storedRun(t, s); !strings.HasSuffix(r.Messages[len(r.Messages)-1].Text, "Send a message to go on.") {
+		t.Fatal(r.Messages)
 	}
 	// The account of the picked app is gone when its turn comes.
 	s = twoApps(t, stored)

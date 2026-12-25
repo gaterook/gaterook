@@ -54,6 +54,9 @@ func (s *acpSession) request(ctx context.Context, method string, raw []byte) (fi
 			return p.ToolCall.uses(s.spec.id, tool["name"].(string))
 		})
 		if !known || s.req.current == nil || !s.req.current() {
+			if s.spec.id == "antigravity" && !s.req.Once {
+				s.declined.add(p.ToolCall.ToolCallID)
+			}
 			return cancel, nil
 		}
 		for _, o := range p.Options {

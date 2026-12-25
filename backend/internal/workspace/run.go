@@ -868,7 +868,11 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 				entry.passOver(now)
 			case err != nil:
 				entry.Status = "Failed"
-				entry.Messages = append(entry.Messages, message{Role: "Status", Text: "The turn failed. Check the AI app and its sign-in before resuming.", Time: now})
+				text := "The turn failed. Check the AI app and its sign-in before resuming."
+				if errors.Is(err, agents.ErrOwnTools) {
+					text = "The agent kept asking for tools of its own, which GateRook does not allow. Send a message to go on."
+				}
+				entry.Messages = append(entry.Messages, message{Role: "Status", Text: text, Time: now})
 				entry.passOver(now)
 			case len(entry.expired()) > 0:
 				// The developer says whether the agent asks for the approval again.
