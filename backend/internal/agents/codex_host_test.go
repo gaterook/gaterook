@@ -2,6 +2,7 @@ package agents
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -146,7 +147,7 @@ func signedCodexTurn(ctx context.Context, t *testing.T, req Request, emit func(E
 	defer stub.Close()
 	running, stop := context.WithCancel(ctx)
 	defer stop()
-	dir := temp(t)
+	dir := cmp.Or(req.Profile, temp(t))
 	cmd, err := sandbox(running, exe, dir)
 	if err != nil {
 		t.Fatal(err)

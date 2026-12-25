@@ -3,6 +3,7 @@ package agents
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -148,7 +149,10 @@ func signedClaude(t *testing.T, profile string, req Request, model http.HandlerF
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Session, req.Prompt, req.Model, req.Profile = claudeTestSession, "MAIN", "sonnet", profile
+	req.Session, req.Model, req.Profile = cmp.Or(req.Session, claudeTestSession), "sonnet", profile
+	if !strings.Contains(req.Prompt, "MAIN") {
+		req.Prompt = "MAIN"
+	}
 	files, err := openRoots(req)
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +172,7 @@ func signedClaude(t *testing.T, profile string, req Request, model http.HandlerF
 	}))
 	t.Cleanup(front.Close)
 	port := front.Listener.Addr().(*net.TCPAddr).Port
-	cmd, err := claudeCommand(ctx, exe, profile, temp(t), front.URL+b.path, port, req, false)
+	cmd, err := claudeCommand(ctx, exe, profile, temp(t), front.URL+b.path, port, req, existing(filepath.Join(profile, "session-"+req.Session)))
 	if err != nil {
 		t.Fatal(err)
 	}

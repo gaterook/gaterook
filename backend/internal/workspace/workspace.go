@@ -112,8 +112,10 @@ type state struct {
 	Apps    []savedApp `json:",omitempty"`
 	AppsOff bool       `json:",omitempty"`
 	Runs    []run
-	// The worktrees of deleted runs that are still on the disk.
+	// The worktrees of deleted runs that are still on the disk, and the sessions of those runs
+	// that an AI app can still have a record of.
 	Discarded []worktree `json:",omitempty"`
+	Recorded  []record   `json:",omitempty"`
 }
 
 func (s *Service) read() (*state, int64, error) {
@@ -170,6 +172,7 @@ func (s *Service) Recover() error {
 	if len(st.Discarded) > 0 {
 		s.jobs.Go(func() { s.sweep(st.Discarded) })
 	}
+	s.forget(st.Recorded)
 	return nil
 }
 func (s *Service) Wait() { s.tools.end(); s.jobs.Wait() }

@@ -1,13 +1,17 @@
 package workspace
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/git/gittest"
 )
 
@@ -175,4 +179,108 @@ func TestWorktreesOfDeletedRunsGoAtTheNextStart(t *testing.T) {
 	if list := gitIn(t, root, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
 		t.Error(list)
 	}
+}
+
+// kept makes a session with a file in which the app has recorded it.
+func kept(t *testing.T, s *Service, agent, binding string, number int) (r record, file string) {
+	t.Helper()
+	id := fmt.Sprintf("0a1b2c3d-1111-4000-8000-%012d", number)
+	name := map[string]string{"claude-desktop": "projects/home-session-%s/log.jsonl", "cursor": ".cursor/acp-sessions/%s/meta.json", "copilot": ".copilot/session-state/%s/events.jsonl", "antigravity": ".gemini/antigravity-cli/brain/%s/log.jsonl"}[agent]
+	file = filepath.Join(filepath.Dir(agents.ProfileForBinding(s.agentProfile(), binding)), agent, fmt.Sprintf(name, id))
+	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0700), os.WriteFile(file, []byte("words"), 0600)); err != nil {
+		t.Fatal(err)
+	}
+	return record{agent, binding, binding + id}, file
+}
+
+func TestDeletedRunTakesTheRecordsOfItsAppsAlong(t *testing.T) {
+	s := runWorkspace(t)
+	cursor, first := kept(t, s, "cursor", "cli:cursor:", 1)
+	shared, second := kept(t, s, "antigravity", "agy:", 2)
+	claude, third := kept(t, s, "claude-desktop", "extra:claude:", 3)
+	copilot, fourth := kept(t, s, "copilot", "copilot:", 4)
+	_, foreign := kept(t, s, "cursor", "cli:cursor:", 5)
+	change(t, s, func(st *state) {
+		r := run{Binding: cursor.Binding, Session: cursor.Session, summary: summary{ID: "gone", Agent: "cursor", Status: "Stopped", Revision: 1}}
+		// Neither app says what it used, so the usage of the run does not name their sessions.
+		for _, next := range []record{shared, claude} {
+			r.pick(choice{Agent: next.Agent}, next.Binding)
+			s.change(&r)
+			r.Session = next.Session
+		}
+		if len(r.Parts) != 0 || len(r.shares(nil)) != 0 {
+			t.Error("shows accounts without usage", r.Parts)
+		}
+		// This is all that a run from before has of an earlier session.
+		r.Parts = []part{{Agent: copilot.Agent, Binding: copilot.Binding, Session: copilot.Session, amount: amount{Tokens: 7}}}
+		st.Runs = []run{r, {Binding: shared.Binding, Session: shared.Session, summary: summary{ID: "other", Agent: shared.Agent, Status: "Stopped", Revision: 1}}}
+	})
+	remove := func(id string) {
+		t.Helper()
+		if _, err := s.Handle(t.Context(), "run.delete", encodeRun(t, map[string]any{"id": id, "revision": 1})); err != nil {
+			t.Fatal(err)
+		}
+		s.Wait()
+		if st, _, err := s.read(); err != nil || len(st.Recorded) != 0 {
+			t.Fatal(st.Recorded, err)
+		}
+	}
+	remove("gone")
+	for _, file := range []string{first, third, fourth} {
+		if !gone(t, filepath.Dir(file)) {
+			t.Error("still there", file)
+		}
+	}
+	if gone(t, second) || gone(t, foreign) {
+		t.Error("deleted a conversation that goes on")
+	}
+	if remove("other"); !gone(t, second) || gone(t, foreign) {
+		t.Error("kept what nobody uses any more, or deleted what nobody has deleted")
+	}
+}
+
+func TestRecordsOfDeletedRunsGoAtTheNextStart(t *testing.T) {
+	s := runWorkspace(t)
+	one, first := kept(t, s, "cursor", "cursor:", 1)
+	two, second := kept(t, s, "copilot", "copilot:", 2)
+	damaged := filepath.Join(s.Root, "profiles", "copilot", ".copilot", "session-store.db")
+	if err := os.WriteFile(damaged, []byte("no database, but a file that is long enough for one"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	change(t, s, func(st *state) {
+		st.Runs = []run{{Binding: one.Binding, Session: one.Session, Left: []record{two}, summary: summary{ID: "gone", Agent: one.Agent, Status: "Stopped", Revision: 1}}}
+	})
+	left := func(want ...record) {
+		t.Helper()
+		s.Wait()
+		if st, _, err := s.read(); err != nil || len(st.Runs) != 0 || !slices.Equal(st.Recorded, want) {
+			t.Fatal(st.Runs, st.Recorded, err)
+		}
+	}
+	start := func(want ...record) {
+		t.Helper()
+		if err := s.Recover(); err != nil {
+			t.Fatal(err)
+		}
+		left(want...)
+	}
+	// GateRook ends at the moment of the deletion.
+	present := s.Ctx
+	ended, end := context.WithCancel(present)
+	end()
+	s.Ctx = ended
+	if _, err := s.Handle(t.Context(), "run.delete", encodeRun(t, map[string]any{"id": "gone", "revision": 1})); err != nil {
+		t.Fatal(err)
+	}
+	if left(two, one); gone(t, first) || gone(t, second) {
+		t.Fatal("this deletion was not interrupted")
+	}
+	s.Ctx = present
+	if start(two); !gone(t, first) || !gone(t, second) {
+		t.Error("one thing that cannot be deleted stops all others")
+	}
+	if err := os.Remove(damaged); err != nil {
+		t.Fatal(err)
+	}
+	start()
 }

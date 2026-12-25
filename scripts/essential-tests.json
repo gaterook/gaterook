@@ -19,6 +19,7 @@
       "TestCLIProfileCredentialIsolation",
       "TestLocalAuthRejectsSubstitution",
       "TestProviderIdentityAndPinnedDownload",
+      "TestADeletedConversationLeavesNoText",
       "TestStream"
     ],
     "internal/git": [

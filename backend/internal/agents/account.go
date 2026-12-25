@@ -115,6 +115,7 @@ func (p providerSpec) signIn(ctx context.Context, dir string) error {
 	if !p.currentExecutable(ctx, exe) || safeACPProfile(dir) != nil || p.id == "copilot" && keepCopilotLogin(dir) != nil {
 		return unavailable
 	}
+	defer enter(dir)()
 	args, env := p.prepare(exe, dir, p.login)
 	cmd := disclaim.Command(ctx, exe, args...)
 	cmd.Dir = dir
@@ -501,24 +502,35 @@ func parseCopilotStatus(data []byte) (string, error) {
 	return v.Login, nil
 }
 
+// scratch makes the folder that a process of the app starts in. No process that was started for
+// it may outlive remove.
+//
 // Long temporary paths make Cursor fall back to a shared /tmp/.cursor
 // socket. A private short path keeps its socket inside the sandbox.
 func (p providerSpec) scratch(dir string) (path string, remove func(), err error) {
-	if p.id != "cursor" {
-		path, err = os.MkdirTemp(dir, "session-")
-		return path, func() { os.RemoveAll(path) }, err
+	parent, name := dir, "session-"
+	if p.id == "cursor" {
+		parent, name = filepath.Split(cursorWork)
 	}
-	path, err = os.MkdirTemp("/private/tmp", "gr-acp-")
+	leave := enter(dir)
+	if path, err = os.MkdirTemp(parent, name); err != nil {
+		leave()
+		return "", nil, err
+	}
 	return path, func() {
+		defer leave()
 		os.RemoveAll(path)
+		if p.id != "cursor" {
+			return
+		}
 		root, err := os.OpenRoot(dir)
 		if err != nil {
 			return
 		}
 		defer root.Close()
-		// Cursor marks every folder it trusts. What else it keeps stays.
-		mark := ".cursor/projects/" + strings.ReplaceAll(path[1:], "/", "-")
+		// Cursor marks every folder it trusts. What else it keeps belongs to the session.
+		mark := cursorProject(path)
 		root.Remove(mark + "/.workspace-trusted")
 		root.Remove(mark)
-	}, err
+	}, nil
 }

@@ -104,6 +104,7 @@ func TestSignedAntigravityGoesOnAfterADeclinedTool(t *testing.T) {
 			used.Add(1)
 			return "rows", nil
 		})
+		req.Prompt = "Begin."
 		if err := signedAntigravity(t, req, log.emit, func(body []byte) fields { return model(body, bytes.Count(body, []byte(`"functionResponse"`))) }); err != nil {
 			t.Fatal(err)
 		}
