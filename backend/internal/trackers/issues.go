@@ -53,10 +53,30 @@ type githubIssue struct {
 }
 
 type jiraIssue struct {
-	ID, Key string
-	Fields  map[string]json.RawMessage
-	Names   map[string]string
-	Schema  map[string]struct{ Type, Custom string }
+	ID, Key        string
+	Fields         map[string]json.RawMessage
+	RenderedFields struct{ Description string }
+	Names          map[string]string
+	Schema         map[string]struct{ Type, Custom string }
+}
+
+type jiraRef struct {
+	ID     string
+	Key    string
+	Fields struct {
+		Summary   string
+		Status    jiraStatus
+		IssueType Option
+	}
+}
+
+type jiraIssueLink struct {
+	ID   string
+	Type struct {
+		Name, Inward, Outward string
+	}
+	InwardIssue  *jiraRef
+	OutwardIssue *jiraRef
 }
 
 type jiraFields struct {
@@ -70,6 +90,9 @@ type jiraFields struct {
 	Attachment              []jiraFile
 	Status                  jiraStatus
 	Priority, IssueType     Option
+	Parent                  *jiraRef
+	Subtasks                []jiraRef
+	IssueLinks              []jiraIssueLink
 }
 
 type jiraStatus struct {
@@ -85,6 +108,31 @@ func (s jiraStatus) phase() string {
 		return "active"
 	}
 	return "todo"
+}
+
+func (c *client) linkedIssue(ref jiraRef, relationship string) (LinkedIssue, bool) {
+	if !issueKeyRe.MatchString(ref.Key) {
+		return LinkedIssue{}, false
+	}
+	item := LinkedIssue{
+		Key:          ref.Key,
+		Title:        strings.TrimSpace(ref.Fields.Summary),
+		Status:       ref.Fields.Status.Name,
+		Type:         ref.Fields.IssueType.Name,
+		Relationship: strings.TrimSpace(relationship),
+	}
+	if ref.Fields.Status.Name != "" {
+		item.Phase = ref.Fields.Status.phase()
+	}
+	if site.MatchString(c.Host) {
+		item.URL = "https://" + c.Host + "/browse/" + ref.Key
+	}
+	if proj, _, ok := strings.Cut(ref.Key, "-"); ok && number.MatchString(ref.ID) && slices.Contains(c.Scopes, proj) {
+		if container := c.Containers[proj]; container != "" {
+			item.ID = strings.Join([]string{c.ID, container, ref.ID, ref.ID}, ".")
+		}
+	}
+	return item, true
 }
 
 func (c *client) github(g githubIssue, summary bool) (Issue, error) {
@@ -133,10 +181,44 @@ func (c *client) jira(j jiraIssue, summary bool, sprint string) (Issue, error) {
 		i.Components = append(i.Components, component.Name)
 	}
 	if !summary {
-		i.Description, i.Rich, i.text = f.Description.plain(), f.Description.rich(), f.Description
-		i.Due, i.Files = f.DueDate, files(f.Attachment)
+		i.Files = files(f.Attachment)
+		i.rendered = j.RenderedFields.Description
+		media := newMediaMap(i.Files, i.rendered)
+		i.media = media
+		i.Description, i.Rich, i.Editable, i.text = f.Description.plain(), f.Description.richWith(media), f.Description.markdown(media), f.Description
+		i.Due = f.DueDate
 		for _, version := range f.FixVersions {
 			i.FixVersions = append(i.FixVersions, version.Name)
+		}
+		if f.Parent != nil {
+			if parent, ok := c.linkedIssue(*f.Parent, "Parent"); ok {
+				i.Parent = &parent
+			}
+		}
+		for _, sub := range f.Subtasks {
+			if item, ok := c.linkedIssue(sub, ""); ok {
+				i.Subtasks = append(i.Subtasks, item)
+			}
+		}
+		for _, link := range f.IssueLinks {
+			if link.OutwardIssue != nil {
+				rel := link.Type.Outward
+				if rel == "" {
+					rel = link.Type.Name
+				}
+				if item, ok := c.linkedIssue(*link.OutwardIssue, rel); ok {
+					i.IssueLinks = append(i.IssueLinks, item)
+				}
+			}
+			if link.InwardIssue != nil {
+				rel := link.Type.Inward
+				if rel == "" {
+					rel = link.Type.Name
+				}
+				if item, ok := c.linkedIssue(*link.InwardIssue, rel); ok {
+					i.IssueLinks = append(i.IssueLinks, item)
+				}
+			}
 		}
 		// Field IDs vary by Jira site. Use only this issue’s expanded schema.
 		for key, field := range j.Schema {
@@ -468,7 +550,7 @@ func (c *client) issue(schema bool) (Issue, error) {
 	var j jiraIssue
 	path := c.path()
 	if schema {
-		path += "?expand=names,schema"
+		path += "?expand=names,schema,renderedFields"
 	}
 	if err := c.call("GET", path, nil, &j); err != nil {
 		return Issue{}, err
@@ -479,7 +561,7 @@ func (c *client) issue(schema bool) (Issue, error) {
 	return c.jira(j, false, "")
 }
 
-// read also brings the comments and the statuses that the ticket can get.
+// read also brings the comments, remote web links, and the statuses that the ticket can get.
 func (c *client) read() (Issue, error) {
 	issue, err := c.issue(true)
 	if err != nil {
@@ -492,14 +574,53 @@ func (c *client) read() (Issue, error) {
 				To jiraStatus
 			}
 		}
-		if err = c.call("GET", c.path()+"/transitions", nil, &t); err != nil {
-			return Issue{}, err
+		var remoteLinks []struct {
+			ID           json.Number
+			Relationship string
+			Object       struct {
+				URL   string
+				Title string
+			}
+		}
+		var transErr error
+		var commentErr error
+		together(
+			func() { transErr = c.call("GET", c.path()+"/transitions", nil, &t) },
+			func() { commentErr = c.comments(&issue) },
+			func() {
+				// Remote links are optional; some sites or mocks do not expose them.
+				_ = c.call("GET", c.path()+"/remotelink", nil, &remoteLinks)
+			},
+		)
+		if transErr != nil {
+			return Issue{}, transErr
+		}
+		if commentErr != nil {
+			return Issue{}, commentErr
 		}
 		for _, tr := range t.Transitions {
 			if number.MatchString(tr.ID) {
 				issue.Transitions = append(issue.Transitions, Transition{Option{tr.ID, tr.To.Name}, tr.To.phase()})
 			}
 		}
+		for _, rl := range remoteLinks {
+			u := safeWebURL(rl.Object.URL)
+			if u == "" {
+				continue
+			}
+			title := strings.TrimSpace(rl.Object.Title)
+			if title == "" {
+				title = cardLabel(u)
+			}
+			issue.WebLinks = append(issue.WebLinks, WebLink{
+				ID:           rl.ID.String(),
+				Title:        title,
+				URL:          u,
+				Relationship: strings.TrimSpace(rl.Relationship),
+			})
+		}
+		issue.fit()
+		return issue, nil
 	}
 	err = c.comments(&issue)
 	return issue, err
@@ -509,6 +630,7 @@ func (c *client) comments(i *Issue) error {
 	type record struct {
 		ID               json.Number
 		Body             json.RawMessage
+		RenderedBody     string
 		Author, User     person
 		Created, Updated string
 		CreatedAt        string `json:"created_at"`
@@ -520,7 +642,7 @@ func (c *client) comments(i *Issue) error {
 			Comments []record
 			Total    int
 		}
-		if err := c.call("GET", c.path()+"/comment?maxResults=100", nil, &result); err != nil {
+		if err := c.call("GET", c.path()+"/comment?maxResults=100&expand=renderedBody", nil, &result); err != nil {
 			return err
 		}
 		rows = result.Comments
@@ -532,6 +654,13 @@ func (c *client) comments(i *Issue) error {
 		i.Incomplete = len(rows) == 100
 	}
 	size := ipc.Size(i.Description)
+	var allDocs []adf
+	if c.Provider == "jira" {
+		if i.media == nil {
+			i.media = newMediaMap(i.Files, i.rendered)
+		}
+		allDocs = append(allDocs, i.text)
+	}
 	for _, row := range rows {
 		var body string
 		var doc adf
@@ -540,6 +669,8 @@ func (c *client) comments(i *Issue) error {
 				return unavailable
 			}
 			body = doc.plain()
+			i.media.learnHTML(row.RenderedBody)
+			allDocs = append(allDocs, doc)
 		} else {
 			if json.Unmarshal(row.Body, &body) != nil {
 				return unavailable
@@ -556,10 +687,73 @@ func (c *client) comments(i *Issue) error {
 		if !number.MatchString(row.ID.String()) || row.Updated == "" {
 			return unavailable
 		}
-		i.Comments = append(i.Comments, Comment{row.ID.String(), row.Updated, row.Author.name(c.Principal), body, row.Author.identity() == c.Principal, row.Created != row.Updated, doc.rich(), doc})
+		i.Comments = append(i.Comments, Comment{
+			ID:       row.ID.String(),
+			Revision: row.Updated,
+			Author:   row.Author.name(c.Principal),
+			Body:     body,
+			Own:      row.Author.identity() == c.Principal,
+			Edited:   row.Created != row.Updated,
+			text:     doc,
+		})
+	}
+	if c.Provider == "jira" {
+		c.fillMediaUUIDs(i.media, allDocs...)
+		i.Rich = i.text.richWith(i.media)
+		i.Editable = i.text.markdown(i.media)
+		for idx := range i.Comments {
+			i.Comments[idx].Rich = i.Comments[idx].text.richWith(i.media)
+			i.Comments[idx].Editable = i.Comments[idx].text.markdown(i.media)
+		}
 	}
 	i.fit()
 	return nil
+}
+
+// resolveURL resolves a Jira issue URL on one of the connected accounts to an authorized GateRook ticket ID.
+func (c *client) resolveURL(rawURL string, bindings []Binding) (string, error) {
+	safe := safeWebURL(rawURL)
+	if safe == "" {
+		return "", nil
+	}
+	u, err := url.Parse(safe)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") {
+		return "", nil
+	}
+	key := jiraKeyFromURL(u)
+	if key == "" {
+		return "", nil
+	}
+	proj, _, ok := strings.Cut(key, "-")
+	if !ok {
+		return "", nil
+	}
+	for _, b := range bindings {
+		if b.Pending || b.Provider != "jira" || !strings.EqualFold(b.Host, u.Hostname()) {
+			continue
+		}
+		if !slices.Contains(b.Scopes, proj) || b.Containers[proj] == "" {
+			continue
+		}
+		if err := c.bind(b.ID, bindings); err != nil {
+			continue
+		}
+		var j struct {
+			ID     string
+			Key    string
+			Fields struct {
+				Project struct{ ID, Key string }
+			}
+		}
+		if err := c.call("GET", "/rest/api/3/issue/"+key+"?fields=project", nil, &j); err != nil {
+			return "", nil
+		}
+		if number.MatchString(j.ID) && slices.Contains(b.Scopes, j.Fields.Project.Key) && b.Containers[j.Fields.Project.Key] == j.Fields.Project.ID {
+			return strings.Join([]string{b.ID, j.Fields.Project.ID, j.ID, j.ID}, "."), nil
+		}
+		return "", nil
+	}
+	return "", nil
 }
 
 func (c *client) validText(title, description string) bool {
@@ -568,6 +762,24 @@ func (c *client) validText(title, description string) bool {
 		limit = 255
 	}
 	return strings.TrimSpace(title) != "" && utf8.RuneCountInString(title) <= limit && utf8.RuneCountInString(description) <= 32000
+}
+
+func (c *client) mediaResolverFor(issue Issue) mediaResolver {
+	return func(fileID string) (string, bool) {
+		if !slices.ContainsFunc(issue.Files, func(f File) bool { return f.ID == fileID }) {
+			return "", false
+		}
+		if issue.media != nil && issue.media.uuidOf[fileID] != "" {
+			return issue.media.uuidOf[fileID], true
+		}
+		if uuid := c.mediaUUID(fileID); uuid != "" {
+			if issue.media != nil {
+				issue.media.uuidOf[fileID] = strings.ToLower(uuid)
+			}
+			return uuid, true
+		}
+		return "", false
+	}
 }
 
 func (c *client) change(method string, in change, issue Issue, sprint string) error {
@@ -581,7 +793,7 @@ func (c *client) change(method string, in change, issue Issue, sprint string) er
 		if jira {
 			fields["summary"] = strings.TrimSpace(*in.Title)
 			if in.Description != nil {
-				fields["description"] = issue.text.revise(*in.Description)
+				fields["description"] = issue.text.reviseMarkdown(*in.Description, issue.media, c.mediaResolverFor(issue))
 			}
 			if err := c.fill(fields, in.picks, sprint); err != nil {
 				return err
@@ -612,7 +824,11 @@ func (c *client) change(method string, in change, issue Issue, sprint string) er
 		fields["body"] = in.Body
 		if jira {
 			path = c.path() + "/comment"
-			fields["body"] = document(in.Body)
+			if hasRichMarkdown(in.Body) {
+				fields["body"] = markdownToADF(in.Body, c.mediaResolverFor(issue))
+			} else {
+				fields["body"] = document(in.Body)
+			}
 		}
 		if method == "comment.edit" {
 			idx := slices.IndexFunc(issue.Comments, func(m Comment) bool { return m.ID == in.Comment && m.Own })
@@ -625,7 +841,7 @@ func (c *client) change(method string, in change, issue Issue, sprint string) er
 			if jira {
 				verb = "PUT"
 				path += "/" + in.Comment
-				fields["body"] = issue.Comments[idx].text.revise(in.Body)
+				fields["body"] = issue.Comments[idx].text.reviseMarkdown(in.Body, issue.media, c.mediaResolverFor(issue))
 			} else {
 				verb = "PATCH"
 				path = "/repos/" + c.scope + "/issues/comments/" + in.Comment
@@ -640,7 +856,10 @@ func (c *client) change(method string, in change, issue Issue, sprint string) er
 // empty cell of a table, for instance, stays in Jira.
 func (i Issue) saved(old adf, text string) string {
 	if i.Source == "jira" {
-		return old.revise(text).plain()
+		resolve := func(fileID string) (string, bool) {
+			return fileID, slices.ContainsFunc(i.Files, func(f File) bool { return f.ID == fileID })
+		}
+		return old.reviseMarkdown(text, i.media, resolve).plain()
 	}
 	return text
 }

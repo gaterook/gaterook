@@ -49,6 +49,8 @@ func (m *jiraMeter) RoundTrip(r *http.Request) (*http.Response, error) {
 		return ok(fmt.Sprintf(`{"id":"1","key":"APP-1","fields":{"updated":"a","summary":"One","project":%s}}`, m.project))
 	case "/rest/api/3/issue/1/transitions", "/rest/api/3/issue/1/comment":
 		return ok("{}")
+	case "/rest/api/3/issue/1/remotelink":
+		return ok("[]")
 	case "/rest/api/3/search/jql":
 		return m.search(r)
 	}

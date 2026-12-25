@@ -1,5 +1,5 @@
 <div class="studio-editor">
-  <div class="gw-toolbar studio-format" role="group" aria-label="Format description">
+  <div class="gw-toolbar studio-format" role="group" [attr.aria-label]="toolbarLabel()">
     @for (f of formats(); track f[1]) {
       <button
         class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
@@ -13,7 +13,7 @@
         <svg class="gw-icon gw-icon--sm" [lucideIcon]="f[1]"></svg>
       </button>
     }
-    @if (source() === 'jira') {
+    @if (source() === 'jira' && attachable()) {
       <button
         type="button"
         class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
@@ -24,6 +24,43 @@
       >
         <svg lucideIcon="paperclip" class="gw-icon gw-icon--sm"></svg>
       </button>
+    }
+    @if (source() === 'jira' && attachments().length) {
+      <div class="gw-menu-host">
+        <button
+          type="button"
+          class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
+          aria-label="Insert attached media"
+          title="Insert attached media inline"
+          aria-haspopup="menu"
+          [gwMenuTrigger]="mediaMenu"
+          [disabled]="disabled()"
+          (mousedown)="$event.preventDefault()"
+        >
+          <svg lucideIcon="image" class="gw-icon gw-icon--sm"></svg>
+        </button>
+        <div
+          hidden
+          class="gw-menu"
+          role="menu"
+          aria-label="Insert attached media"
+          gwMenu
+          #mediaMenu="gwMenu"
+          (picked)="insertMedia($event.value)"
+        >
+          @for (file of attachments(); track file.id) {
+            <button
+              class="gw-menu__item"
+              type="button"
+              role="menuitem"
+              tabindex="-1"
+              [attr.data-value]="file.id"
+            >
+              <span class="gw-menu__label" [title]="file.name">{{ file.name }}</span>
+            </button>
+          }
+        </div>
+      </div>
     }
     <ng-content />
   </div>
@@ -36,6 +73,7 @@
           placeholder="https://…"
           aria-label="Link URL"
           [(ngModel)]="url"
+          [ngModelOptions]="{ standalone: true }"
           (keydown.enter)="$event.preventDefault(); format('link')"
           (keydown.escape)="
             $event.preventDefault(); $event.stopPropagation(); unlink(); editor.focus()
@@ -54,13 +92,17 @@
   }
   <textarea
     #editor
-    id="description"
-    placeholder="Describe the task…"
+    [attr.id]="inputId()"
+    [attr.name]="inputName()"
+    [placeholder]="placeholder()"
     class="gw-textarea gw-textarea--wrap"
-    rows="4"
-    [maxLength]="limit"
-    [attr.aria-describedby]="hint() ? 'description-hint' : null"
+    [attr.rows]="rows()"
+    [required]="required()"
+    [maxLength]="maxLength()"
+    [attr.aria-describedby]="ariaDescribedBy()"
     [(ngModel)]="text"
+    [ngModelOptions]="{ standalone: true }"
+    (keydown)="editorKeydown.emit($event)"
     [disabled]="disabled()"
   ></textarea>
 </div>

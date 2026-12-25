@@ -191,7 +191,7 @@ func TestJiraScopeAndCreate(t *testing.T) {
 		case "/rest/api/3/project/APP", "/rest/api/3/project/12":
 			return ok(`{"id":"12","key":"APP","name":"Application","issueTypes":[{"id":"5","name":"Task"}]}`)
 		case "/rest/api/3/issue/67":
-			if r.URL.Query().Get("expand") != "names,schema" {
+			if !strings.Contains(r.URL.Query().Get("expand"), "names,schema") {
 				t.Fatal("missing site schema")
 			}
 			return ok(`{"id":"67","key":"APP-5","names":{"customfield_43":"Story Points","customfield_45":"Story Points"},"schema":{"customfield_42":{"custom":"x:gh-sprint"},"customfield_43":{"type":"number"},"customfield_45":{"type":"string"}},"fields":{"project":{"id":"12","key":"APP","name":"Application"},"updated":"today","customfield_42":[{"id":1,"state":"active","name":"A"}],"customfield_43":3.5,"customfield_45":"untrusted","duedate":"2026-10-21","components":[{"name":"Web"}],"fixVersions":[{"name":"1.1"}]}}`)

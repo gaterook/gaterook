@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"mime/multipart"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -65,6 +66,13 @@ func Download(ctx context.Context, bindings []Binding, id, file string, limit in
 	c := live(ctx)
 	c.readOnly = true
 	return c.download(bindings, id, file, limit)
+}
+
+// DownloadTo streams one verified Jira attachment directly into dst up to limit bytes.
+func DownloadTo(ctx context.Context, bindings []Binding, id, file string, limit int64, dst io.Writer) (File, error) {
+	c := live(ctx)
+	c.readOnly = true
+	return c.downloadTo(bindings, id, file, limit, dst)
 }
 
 // holder opens the ticket for work with its files. GitHub takes and gives them only on its own page. The ticket is
@@ -138,6 +146,81 @@ func (c *client) download(bindings []Binding, id, file string, limit int64) ([]b
 		return nil, unavailable
 	}
 	return data, nil
+}
+
+func (c *client) downloadTo(bindings []Binding, id, file string, limit int64, dst io.Writer) (File, error) {
+	issue, err := c.holder(bindings, id)
+	if err != nil {
+		return File{}, err
+	}
+	at := slices.IndexFunc(issue.Files, func(f File) bool { return f.ID == file })
+	if at < 0 {
+		return File{}, denied
+	}
+	meta := issue.Files[at]
+	if meta.Size > limit {
+		return File{}, tooLarge
+	}
+	if c.ctx.Err() != nil {
+		return File{}, errors.New("CANCELLED")
+	}
+	if !c.memory.pausedUntil(c.Binding).IsZero() {
+		return File{}, rateLimited
+	}
+	host := c.Host
+	pathStr := "/rest/api/3/attachment/content/" + file + "?redirect=false"
+	if c.Method == "signin" {
+		if err := c.signInCredential(); err != nil {
+			return File{}, err
+		}
+		if !cloudID.MatchString(c.CloudID) || !site.MatchString(c.Host) {
+			return File{}, denied
+		}
+		host = "api.atlassian.com"
+		pathStr = "/ex/jira/" + c.CloudID + pathStr
+	}
+	req, err := http.NewRequestWithContext(c.ctx, http.MethodGet, "https://"+host+pathStr, nil)
+	if err != nil {
+		return File{}, invalid
+	}
+	if c.Method == "signin" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	} else {
+		req.SetBasicAuth(c.Email, c.Token)
+	}
+	h := http.Client{
+		Transport:     c.transport,
+		Timeout:       (&payload{size: meta.Size}).patience(),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	res, err := h.Do(req)
+	if err != nil {
+		return File{}, contextFailure(c.ctx, unavailable)
+	}
+	defer res.Body.Close()
+	if wait, limited := refusal(c.Provider, res); limited {
+		c.memory.pause(c.Binding, wait)
+		return File{}, rateLimited
+	}
+	if res.StatusCode == http.StatusUnauthorized || stranger(res) {
+		c.memory.distrust(c.grant)
+		if c.Method == "signin" {
+			return File{}, denied
+		}
+		return File{}, authRequired
+	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		if res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusGone || (res.StatusCode >= 300 && res.StatusCode < 400) {
+			c.memory.distrust(c.grant)
+			return File{}, denied
+		}
+		return File{}, unavailable
+	}
+	written, err := io.Copy(dst, io.LimitReader(res.Body, meta.Size+1))
+	if err != nil || written != meta.Size {
+		return File{}, unavailable
+	}
+	return meta, nil
 }
 
 // payload is the body of a request.

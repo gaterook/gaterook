@@ -13,6 +13,7 @@ import { RichText } from './transcript';
         <gw-rich-text
           [text]="text()"
           [rich]="rich()"
+          [ticket]="ticket()"
           [part]="part()"
           [size]="size()"
           [lines]="lines()"
@@ -29,6 +30,8 @@ export class Formatted {
   readonly text = input.required<string>();
   /** The same text with the formatting that Jira has for it. GitHub has Markdown. */
   readonly rich = input<readonly Token[]>();
+  /** The ticket id, enabling inline ticket media, downloads, and safe clickable links. */
+  readonly ticket = input('');
   /** The acceptance criteria of a description have a place of their own. */
   readonly part = input<'all' | 'text' | 'criteria'>('all');
   readonly size = input('gw-text-body-read');

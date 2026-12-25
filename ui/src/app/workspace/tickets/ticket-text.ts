@@ -12,18 +12,19 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { GwIcon } from '../../kit/icons';
-import { formats, formatted, type Format } from './ticket-editor';
-import type { Provider } from './tickets-store';
+import { GwMenu, GwMenuTrigger } from '../../kit/menu';
+import { formats, formatted, mediaMarkdown, type Format } from './ticket-editor';
+import type { Provider, TicketFile } from './tickets-store';
 
 /** The most characters that a description can have. */
 export const TEXT_LIMIT = 32000;
 
-/** The description of a ticket. A new ticket and an edit of one share this editor. */
+/** The description or comment editor of a ticket. New tickets, edits, and comments share this editor. */
 @Component({
   selector: 'div[gwTicketText]',
-  imports: [FormsModule, GwIcon],
+  imports: [FormsModule, GwIcon, GwMenu, GwMenuTrigger],
   templateUrl: './ticket-text.html',
-  host: { id: 'ticket-editor', class: 'gw-stack gw-stack--sm' },
+  host: { '[attr.id]': 'hostId()', class: 'gw-stack gw-stack--sm' },
 })
 export class TicketText {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
@@ -33,22 +34,37 @@ export class TicketText {
   readonly text = model.required<string>();
   readonly disabled = input(false);
   readonly existing = input(false, { transform: booleanAttribute });
-  /** The Jira description has formatting that this editor does not show. */
+  /** The Jira description has non-Markdown ADF formatting that this editor does not show. */
   readonly kept = input(false);
+  /** Existing attachments on the Jira ticket that can be embedded inline in descriptions or comments. */
+  readonly attachments = input<readonly TicketFile[]>([]);
+  /** Whether the toolbar shows the Attach files button (disabled in comments where attachments live on the ticket). */
+  readonly attachable = input(true);
+  readonly hostId = input<string | null>('ticket-editor');
+  readonly inputId = input('description');
+  readonly inputName = input<string | null>(null);
+  readonly rows = input(4);
+  readonly maxLength = input(TEXT_LIMIT);
+  readonly placeholder = input('Describe the task…');
+  readonly toolbarLabel = input('Format description');
+  readonly describedBy = input('');
+  readonly required = input(false, { transform: booleanAttribute });
 
   /** The person wants to pick files for the ticket. */
   readonly attach = output<void>();
+  /** Forwarded keydown events from the textarea (e.g. Ctrl/Cmd+Enter in comments). */
+  readonly editorKeydown = output<KeyboardEvent>();
 
-  readonly limit = TEXT_LIMIT;
-  /** Jira gets plain text in which only lists have a form of their own. */
+  /** Both Jira and GitHub offer rich Markdown formatting; Jira also offers Info panels. */
   readonly formats = computed(() =>
-    formats.filter(([, kind]) => this.source() === 'github' || kind.startsWith('list')),
+    formats.filter(([, kind]) => this.source() === 'jira' || kind !== 'info'),
   );
   readonly error = signal('');
   readonly link = signal(false);
   url = '';
 
   readonly hint = computed(() => {
+    if (!this.attachable()) return '';
     if (this.source() === 'github')
       return this.existing()
         ? 'Add files on GitHub.'
@@ -56,6 +72,13 @@ export class TicketText {
     return this.kept()
       ? 'Paragraphs that you change lose their formatting. The others keep it.'
       : '';
+  });
+
+  readonly ariaDescribedBy = computed(() => {
+    const parts: string[] = [];
+    if (this.describedBy()) parts.push(this.describedBy());
+    if (this.hint()) parts.push('description-hint');
+    return parts.join(' ') || null;
   });
 
   format(kind: Format) {
@@ -77,7 +100,7 @@ export class TicketText {
       );
       return;
     }
-    if (text.length + value.length - (end - start) > TEXT_LIMIT) {
+    if (text.length + value.length - (end - start) > this.maxLength()) {
       this.error.set('The description is too long.');
       return;
     }
@@ -86,6 +109,28 @@ export class TicketText {
     this.unlink();
     input.focus();
   }
+
+  insertMedia(fileId: string) {
+    if (this.disabled()) return;
+    const file = this.attachments().find((f) => f.id === fileId);
+    if (!file) return;
+    const input = this.editor().nativeElement;
+    const { selectionStart: start, selectionEnd: end } = input;
+    const text = this.text();
+    const snippet = mediaMarkdown(file.id, file.name);
+    const before = start > 0 && text[start - 1] !== '\n' ? '\n' : '';
+    const after = end < text.length && text[end] !== '\n' ? '\n' : '';
+    const value = before + snippet + after;
+    if (text.length + value.length - (end - start) > this.maxLength()) {
+      this.error.set('The description is too long.');
+      return;
+    }
+    input.setRangeText(value, start, end, 'end');
+    this.text.set(input.value);
+    this.error.set('');
+    input.focus();
+  }
+
   unlink() {
     this.link.set(false);
     this.url = '';

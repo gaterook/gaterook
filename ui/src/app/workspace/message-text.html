@@ -10,13 +10,19 @@
     } @else {
       @switch (t.type) {
         @case ('paragraph') {
-          <p class="studio-copy"><ng-container *ngTemplateOutlet="inline; context: inner" /></p>
+          <p [class]="'studio-copy ' + alignClass(t.align)">
+            <ng-container *ngTemplateOutlet="inline; context: inner" />
+          </p>
         }
         @case ('text') {
           <ng-container *ngTemplateOutlet="inline; context: { $implicit: [t], depth: depth + 1 }" />
         }
         @case ('heading') {
-          <p class="gw-text-h3" role="heading" [attr.aria-level]="t.depth > 3 ? 6 : t.depth + 2">
+          <p
+            [class]="'gw-text-h3 ' + alignClass(t.align)"
+            role="heading"
+            [attr.aria-level]="t.depth > 3 ? 6 : t.depth + 2"
+          >
             <ng-container *ngTemplateOutlet="inline; context: inner" />
           </p>
         }
@@ -31,6 +37,20 @@
             </ul>
           }
         }
+        @case ('decision_list') {
+          <ul class="studio-decision-list">
+            @for (item of t.items ?? []; track $index) {
+              <li>
+                <svg class="gw-icon gw-icon--sm studio-decision-icon" lucideIcon="corner-down-right"></svg>
+                <span>
+                  <ng-container
+                    *ngTemplateOutlet="inline; context: { $implicit: item.tokens ?? [], depth: depth + 1 }"
+                  />
+                </span>
+              </li>
+            }
+          </ul>
+        }
         @case ('code') {
           <gw-code-block wrap [lang]="t.lang || ''" [text]="t.text" regionLabel="Code in message" />
         }
@@ -39,6 +59,73 @@
             <ng-container *ngTemplateOutlet="blocks; context: inner" />
           </blockquote>
         }
+        @case ('panel') {
+          <div [class]="'studio-panel studio-panel--' + (t.tone || 'info')">
+            <svg class="gw-icon gw-icon--sm studio-panel__icon" [lucideIcon]="panelIcon(t.tone)"></svg>
+            <div class="studio-panel__body">
+              <ng-container *ngTemplateOutlet="blocks; context: inner" />
+            </div>
+          </div>
+        }
+        @case ('expand') {
+          <details class="studio-disclosure studio-expand">
+            <summary>{{ t.title || 'Details' }}</summary>
+            <div class="studio-expand__body">
+              <ng-container *ngTemplateOutlet="blocks; context: inner" />
+            </div>
+          </details>
+        }
+        @case ('layout') {
+          <div class="studio-layout">
+            @for (col of t.items ?? []; track $index) {
+              <div class="studio-layout__column">
+                <ng-container
+                  *ngTemplateOutlet="blocks; context: { $implicit: col.tokens ?? [], depth: depth + 1 }"
+                />
+              </div>
+            }
+          </div>
+        }
+        @case ('card') {
+          @if (safeHref(t.href); as href) {
+            @let local = localHref(href);
+            <a
+              class="studio-link-card"
+              [href]="local || href"
+              [attr.data-external-link]="local ? null : ''"
+              [title]="href"
+              (click)="openLink($event, href)"
+            >
+              <svg class="gw-icon gw-icon--sm" lucideIcon="link"></svg>
+              <span class="studio-link-card__body">
+                <span class="studio-link-card__title">{{ t.title || href }}</span>
+                <span class="studio-link-card__url">{{ href }}</span>
+              </span>
+              <svg class="gw-icon gw-icon--sm" lucideIcon="external-link"></svg>
+            </a>
+          } @else {
+            <p class="studio-copy">{{ t.title || t.href }}</p>
+          }
+        }
+        @case ('media_single') {
+          <figure class="studio-media-figure">
+            @for (item of t.items ?? []; track $index) {
+              <ng-container *ngTemplateOutlet="mediaItem; context: { $implicit: item, inlineMode: true }" />
+            }
+            @if (t.tokens?.length) {
+              <figcaption class="studio-media-caption">
+                <ng-container *ngTemplateOutlet="inline; context: inner" />
+              </figcaption>
+            }
+          </figure>
+        }
+        @case ('media_group') {
+          <div class="studio-media-group">
+            @for (item of t.items ?? []; track $index) {
+              <ng-container *ngTemplateOutlet="mediaItem; context: { $implicit: item, inlineMode: false }" />
+            }
+          </div>
+        }
         @case ('table') {
           <div class="gw-table-wrap" role="region" tabindex="0" aria-label="Table in message">
             <table class="gw-table">
@@ -46,12 +133,13 @@
                 <thead>
                   <tr>
                     @for (cell of t.header; track $index) {
-                      <th scope="col">
+                      <th
+                        scope="col"
+                        [attr.colspan]="cell.colspan > 1 ? cell.colspan : null"
+                        [attr.rowspan]="cell.rowspan > 1 ? cell.rowspan : null"
+                      >
                         <ng-container
-                          *ngTemplateOutlet="
-                            inline;
-                            context: { $implicit: cell.tokens, depth: depth + 1 }
-                          "
+                          *ngTemplateOutlet="cellContent; context: { $implicit: cell.tokens ?? [], depth: depth + 1 }"
                         />
                       </th>
                     }
@@ -62,14 +150,26 @@
                 @for (row of t.rows; track $index) {
                   <tr>
                     @for (cell of row; track $index) {
-                      <td>
-                        <ng-container
-                          *ngTemplateOutlet="
-                            inline;
-                            context: { $implicit: cell.tokens, depth: depth + 1 }
-                          "
-                        />
-                      </td>
+                      @if (cell.headerCell) {
+                        <th
+                          scope="row"
+                          [attr.colspan]="cell.colspan > 1 ? cell.colspan : null"
+                          [attr.rowspan]="cell.rowspan > 1 ? cell.rowspan : null"
+                        >
+                          <ng-container
+                            *ngTemplateOutlet="cellContent; context: { $implicit: cell.tokens ?? [], depth: depth + 1 }"
+                          />
+                        </th>
+                      } @else {
+                        <td
+                          [attr.colspan]="cell.colspan > 1 ? cell.colspan : null"
+                          [attr.rowspan]="cell.rowspan > 1 ? cell.rowspan : null"
+                        >
+                          <ng-container
+                            *ngTemplateOutlet="cellContent; context: { $implicit: cell.tokens ?? [], depth: depth + 1 }"
+                          />
+                        </td>
+                      }
                     }
                   </tr>
                 }
@@ -93,6 +193,15 @@
         }
       }
     }
+  }
+</ng-template>
+<ng-template #cellContent let-tokens let-depth="depth">
+  @if (isBlockList(tokens)) {
+    <div class="studio-cell-blocks">
+      <ng-container *ngTemplateOutlet="blocks; context: { $implicit: tokens, depth }" />
+    </div>
+  } @else {
+    <ng-container *ngTemplateOutlet="inline; context: { $implicit: tokens, depth }" />
   }
 </ng-template>
 <ng-template #entries let-items let-depth="depth">
@@ -121,22 +230,97 @@
         @case ('del') {
           <del><ng-container *ngTemplateOutlet="inline; context: inner" /></del>
         }
+        @case ('underline') {
+          <u><ng-container *ngTemplateOutlet="inline; context: inner" /></u>
+        }
+        @case ('sub') {
+          <sub><ng-container *ngTemplateOutlet="inline; context: inner" /></sub>
+        }
+        @case ('sup') {
+          <sup><ng-container *ngTemplateOutlet="inline; context: inner" /></sup>
+        }
+        @case ('color') {
+          <span [class]="'studio-tone-' + (t.tone || 'muted')"
+            ><ng-container *ngTemplateOutlet="inline; context: inner"
+          /></span>
+        }
+        @case ('mark') {
+          <mark [class]="'studio-mark-' + (t.tone || 'neutral')"
+            ><ng-container *ngTemplateOutlet="inline; context: inner"
+          /></mark>
+        }
         @case ('codespan') {
           <code class="gw-code">{{ t.text }}</code>
         }
         @case ('br') {
           <br />
         }
+        @case ('mention') {
+          <span class="studio-mention">{{ t.text }}</span>
+        }
+        @case ('status') {
+          <span [class]="'gw-badge gw-badge--sm gw-badge--' + (t.tone || 'neutral')">{{ t.text }}</span>
+        }
+        @case ('date') {
+          <span class="studio-date"
+            ><svg class="gw-icon gw-icon--xs" lucideIcon="calendar-days"></svg>{{ t.text }}</span
+          >
+        }
+        @case ('emoji') {
+          <span>{{ t.text }}</span>
+        }
+        @case ('inline_card') {
+          @if (safeHref(t.href); as href) {
+            @let local = localHref(href);
+            <a
+              class="gw-link studio-inline-card"
+              [href]="local || href"
+              [attr.data-external-link]="local ? null : ''"
+              [title]="href"
+              (click)="openLink($event, href)"
+            >
+              <svg class="gw-icon gw-icon--xs" lucideIcon="link"></svg>{{ t.text || href }}
+            </a>
+          } @else {
+            <span [title]="t.href || ''">{{ t.text || t.href }}</span>
+          }
+        }
         @case ('link') {
-          <span [title]="t.href"><ng-container *ngTemplateOutlet="inline; context: inner" /></span>
+          @if (safeHref(t.href); as href) {
+            @let local = localHref(href);
+            <a
+              class="gw-link"
+              [href]="local || href"
+              [attr.data-external-link]="local ? null : ''"
+              [title]="href"
+              (click)="openLink($event, href)"
+              ><ng-container *ngTemplateOutlet="inline; context: inner"
+            /></a>
+          } @else {
+            <span [title]="t.href"><ng-container *ngTemplateOutlet="inline; context: inner" /></span>
+          }
+        }
+        @case ('media') {
+          <ng-container *ngTemplateOutlet="mediaItem; context: { $implicit: t, inlineMode: false }" />
         }
         @case ('pictures') {
           <ng-container *ngTemplateOutlet="row; context: { $implicit: t }" />
         }
         @case ('image') {
-          <span class="gw-fg-muted" [title]="t.href || ''"
-            >Picture{{ t.text ? ': ' + t.text : '' }}</span
-          >
+          @if (safeHref(t.href); as href) {
+            <a
+              class="gw-link"
+              [href]="href"
+              data-external-link
+              [title]="href"
+              (click)="openLink($event, href)"
+              >Picture{{ t.text ? ': ' + t.text : '' }}</a
+            >
+          } @else {
+            <span class="gw-fg-muted" [title]="t.href || ''"
+              >Picture{{ t.text ? ': ' + t.text : '' }}</span
+            >
+          }
         }
         @case ('checkbox') {
           <ng-container *ngTemplateOutlet="box; context: { $implicit: t }" />
@@ -156,6 +340,55 @@
         }
       }
     }
+  }
+</ng-template>
+<ng-template #mediaItem let-item let-inlineMode="inlineMode">
+  @if (ticketPicture(item.file, item.mediaType, item.size); as pic) {
+    <gw-picture
+      [inline]="inlineMode"
+      [name]="item.text || item.title || 'Picture'"
+      [file]="pic"
+      (view)="viewMedia(item.text || item.title || 'Picture', pic)"
+      (grown)="grown.emit()"
+      ><span class="gw-fg-muted">Picture{{ item.text ? ': ' + item.text : '' }}</span></gw-picture
+    >
+  } @else if (item.file && ticket()) {
+    <span class="gw-tag">
+      <svg [lucideIcon]="fileIcon(item.title || item.text || 'file')" class="gw-icon gw-icon--sm"></svg>
+      <bdi class="gw-tag__label" [title]="item.title || item.text">{{ item.text || item.title }}</bdi>
+      <button
+        type="button"
+        class="gw-tag__remove"
+        [attr.aria-label]="'Download ' + (item.title || item.text || 'file')"
+        [title]="'Download ' + (item.title || item.text || 'file')"
+        [attr.data-download-ticket]="ticket()"
+        [attr.data-download-file]="item.file"
+        [attr.data-download-name]="item.title || item.text || 'attachment'"
+        (click)="downloadFile(item.file, item.title || item.text || 'attachment')"
+      >
+        <svg lucideIcon="download" class="gw-icon gw-icon--sm"></svg>
+      </button>
+    </span>
+  } @else if (safeHref(item.href); as href) {
+    @let local = localHref(href);
+    <a
+      class="studio-link-card"
+      [href]="local || href"
+      [attr.data-external-link]="local ? null : ''"
+      [title]="href"
+      (click)="openLink($event, href)"
+    >
+      <svg class="gw-icon gw-icon--sm" lucideIcon="image"></svg>
+      <span class="studio-link-card__body">
+        <span class="studio-link-card__title">{{ item.text || href }}</span>
+        <span class="studio-link-card__url">{{ href }}</span>
+      </span>
+      <svg class="gw-icon gw-icon--sm" lucideIcon="external-link"></svg>
+    </a>
+  } @else {
+    <span class="gw-fg-muted" [title]="item.href || ''"
+      >Picture{{ item.text ? ': ' + item.text : '' }}</span
+    >
   }
 </ng-template>
 <ng-template #row let-t>

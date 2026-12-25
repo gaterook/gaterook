@@ -12,3 +12,40 @@ export const openLink =
     if (url === TOKEN_PAGE) open(TOKEN_PAGE).catch(() => {});
     return { action: 'deny' } as const;
   };
+
+/** Accepts only absolute HTTP or HTTPS URLs without embedded credentials. */
+export function validateExternalUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 4096 || !/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+/** Opens a validated HTTP or HTTPS link after a trusted click in the workspace. */
+export function openExternalLink(open: (address: string) => Promise<unknown>) {
+  return async (raw: unknown) => {
+    const safe = validateExternalUrl(raw);
+    if (!safe) throw new Error('INVALID_INPUT');
+    await open(safe).catch(() => {});
+    return safe;
+  };
+}
+
+/** Produces a safe suggested filename for a native Save dialog. */
+export function safeDownloadName(raw: unknown): string {
+  if (typeof raw !== 'string') return 'attachment';
+  const base = raw.split(/[/\\]/).pop() ?? '';
+  const cleaned = base
+    .replace(/[:*?"<>|\u0000-\u001f\u007f]/g, '_')
+    .replace(/^\.+/, '')
+    .trim()
+    .slice(0, 200);
+  return cleaned || 'attachment';
+}

@@ -84,39 +84,66 @@ type Choices struct {
 	Truncated  bool              `json:"truncated,omitempty"`
 }
 
+// LinkedIssue is a related Jira work item (parent, subtask, or issue link).
+type LinkedIssue struct {
+	ID           string `json:"id,omitempty"`
+	Key          string `json:"key"`
+	Title        string `json:"title,omitempty"`
+	Status       string `json:"status,omitempty"`
+	Phase        string `json:"phase,omitempty"`
+	Type         string `json:"type,omitempty"`
+	Relationship string `json:"relationship,omitempty"`
+	URL          string `json:"url,omitempty"`
+}
+
+// WebLink is a Jira remote/web link attached to a ticket.
+type WebLink struct {
+	ID           string `json:"id,omitempty"`
+	Title        string `json:"title"`
+	URL          string `json:"url"`
+	Relationship string `json:"relationship,omitempty"`
+}
+
 type Issue struct {
-	ID          string       `json:"id"`
-	Revision    string       `json:"revision"`
-	Source      string       `json:"source"`
-	Scope       string       `json:"scope"`
-	Project     string       `json:"project,omitempty"`
-	Due         string       `json:"due,omitempty"`
-	Points      string       `json:"points,omitempty"`
-	Components  []string     `json:"components,omitempty"`
-	FixVersions []string     `json:"fixVersions,omitempty"`
-	Milestone   string       `json:"milestone,omitempty"`
-	Key         string       `json:"key"`
-	Title       string       `json:"title"`
-	Description string       `json:"description,omitempty"`
-	Status      string       `json:"status"`
-	Phase       string       `json:"phase"`
-	Priority    string       `json:"priority,omitempty"`
-	Type        string       `json:"type"`
-	Assignees   []string     `json:"assignees,omitempty"`
-	Reporter    string       `json:"reporter,omitempty"`
-	Labels      []string     `json:"labels,omitempty"`
-	Sprints     []Sprint     `json:"sprints,omitempty"`
-	Comments    []Comment    `json:"comments,omitempty"`
-	Transitions []Transition `json:"transitions,omitempty"`
-	Incomplete  bool         `json:"incomplete,omitempty"`
+	ID          string        `json:"id"`
+	Revision    string        `json:"revision"`
+	Source      string        `json:"source"`
+	Scope       string        `json:"scope"`
+	Project     string        `json:"project,omitempty"`
+	Due         string        `json:"due,omitempty"`
+	Points      string        `json:"points,omitempty"`
+	Components  []string      `json:"components,omitempty"`
+	FixVersions []string      `json:"fixVersions,omitempty"`
+	Milestone   string        `json:"milestone,omitempty"`
+	Key         string        `json:"key"`
+	Title       string        `json:"title"`
+	Description string        `json:"description,omitempty"`
+	Editable    string        `json:"editable,omitempty"`
+	Status      string        `json:"status"`
+	Phase       string        `json:"phase"`
+	Priority    string        `json:"priority,omitempty"`
+	Type        string        `json:"type"`
+	Assignees   []string      `json:"assignees,omitempty"`
+	Reporter    string        `json:"reporter,omitempty"`
+	Labels      []string      `json:"labels,omitempty"`
+	Sprints     []Sprint      `json:"sprints,omitempty"`
+	Comments    []Comment     `json:"comments,omitempty"`
+	Transitions []Transition  `json:"transitions,omitempty"`
+	Incomplete  bool          `json:"incomplete,omitempty"`
 	// Files are the attachments. Only Jira has them apart from the text.
 	Files []File `json:"files,omitempty"`
 	// Rich is the description of a Jira ticket with its formatting, when its lines do not show it.
-	Rich []token `json:"rich,omitempty"`
+	Rich       []token       `json:"rich,omitempty"`
+	Parent     *LinkedIssue  `json:"parent,omitempty"`
+	Subtasks   []LinkedIssue `json:"subtasks,omitempty"`
+	IssueLinks []LinkedIssue `json:"issueLinks,omitempty"`
+	WebLinks   []WebLink     `json:"webLinks,omitempty"`
 	// now holds the options that the ticket has. Names cannot tell two people apart.
 	now Fields
 	// text is the description with its formatting. Only Jira has one that differs from the text.
-	text adf
+	text     adf
+	rendered string
+	media    *mediaMap
 }
 
 type Page struct {
@@ -138,6 +165,7 @@ type Comment struct {
 	Revision string  `json:"revision"`
 	Author   string  `json:"author"`
 	Body     string  `json:"body"`
+	Editable string  `json:"editable,omitempty"`
 	Own      bool    `json:"own"`
 	Edited   bool    `json:"edited"`
 	Rich     []token `json:"rich,omitempty"`
@@ -436,6 +464,13 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 				bindings = append(bindings, c.Binding)
 			}
 		}
+	case "issue.resolve":
+		var req struct{ URL string }
+		if decode(raw, &req) != nil || req.URL == "" {
+			return Result{}, invalid
+		}
+		id, e := c.resolveURL(req.URL, bindings)
+		return Result{bindings, map[string]string{"id": id}}, e
 	case "issue.list":
 		var list struct{ ID, Cursor, Since string }
 		if decode(raw, &list) != nil || len(list.Cursor) > 64 || list.Cursor != "" && list.Since != "" {
