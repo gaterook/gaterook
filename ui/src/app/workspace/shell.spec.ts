@@ -239,6 +239,19 @@ describe('The window around the pages', () => {
       expect(snapshot.runs.map(({ id }) => id)).toEqual(['r2']);
     });
 
+    it('an earlier task is back under Recent', async () => {
+      const tasks = ['b.1', 'b.2', 'b.3', 'b.4', 'b.5', 'b.6'].map((id) => 'task/' + id);
+      recent = { value: tasks };
+      read.mockImplementation(async (input) => ({ value: { ...older, ...input } }));
+      const { host, settled, deletes } = await visit('#chat/r1');
+      const shown = () =>
+        Array.from(host.querySelectorAll('#recent a'), (a) => a.getAttribute('href')!.slice(1));
+      await settled(() => expect(shown()).toEqual(['chat/r1', ...tasks.slice(0, 5)]));
+      await deletes('.studio-heading');
+      await settled(() => expect(shown()).toEqual(tasks));
+      await settled(() => expect(save).toHaveBeenLastCalledWith({ id: 'recent', value: tasks }));
+    });
+
     it('while its agent works there is only Stop', async () => {
       snapshot.runs = [run('r1', { status: 'Running' })];
       const { host, text } = await visit('#chat/r1');

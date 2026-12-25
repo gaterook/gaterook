@@ -27,7 +27,7 @@ func newTicket(value json.RawMessage) bool {
 // access to its ticket.
 func recent(value json.RawMessage) bool {
 	var ids []string
-	if json.Unmarshal(value, &ids) != nil || ids == nil || len(ids) > 6 {
+	if json.Unmarshal(value, &ids) != nil || ids == nil || len(ids) > 12 {
 		return false
 	}
 	for i, id := range ids {
