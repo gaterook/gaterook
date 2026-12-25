@@ -134,7 +134,7 @@ test('the page takes the files of a genuine paste into a message or a ticket onc
   assert.equal(files.prevented(), 1);
   assert.deepEqual(take(), [['/work/notes.md'], ['image.png']]);
   assert.deepEqual(take(), [[], []]);
-  for (const into of ['input#summary', 'textarea#description']) {
+  for (const into of ['textarea#ticket-request', 'input#summary', 'textarea#description']) {
     pastes.capture(pasted(['image.png'], { into }).event);
     assert.deepEqual(take(), [[], ['image.png']], into);
   }

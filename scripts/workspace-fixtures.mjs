@@ -15,10 +15,11 @@ const views = {
     tab: "issue",
     ready: "#comments-heading",
   },
+  // Nobody writes the ticket here without an AI app, so the window starts with its form.
   "new-ticket-populated": {
     route: "tasks",
     ready: "#work-list .studio-row",
-    press: "New issue",
+    press: "New task",
     opens: "dialog[open] #ticket-properties .studio-property :enabled",
   },
   "edit-ticket-populated": {
@@ -33,13 +34,29 @@ const views = {
     route: "tasks",
     query: "",
     ready: "#work-list .studio-row",
-    press: "New issue",
+    press: "New task",
     opens: "#ticket-request",
   },
+  "manual-ticket-populated": {
+    route: "tasks",
+    query: "",
+    ready: "#work-list .studio-row",
+    press: "New task",
+    click: "#ticket-manual",
+    opens: "dialog[open] .gw-dialog__footer",
+  },
   // An app writes the ticket from a message on the start page. The kit has a sample for each step.
+  "draft-ticket-populated": {
+    route: "home",
+    query: "dialog=new-ticket&draft=writing",
+    ready: "#prompt",
+    ask: "Fix order sync timeouts",
+    project: "orders-service",
+    opens: "#ticket-drafting",
+  },
   "clarify-ticket-populated": {
     route: "home",
-    query: "dialog=clarify-ticket",
+    query: "dialog=new-ticket&draft=question",
     ready: "#prompt",
     ask: "Fix order sync timeouts",
     project: "orders-service",
@@ -47,7 +64,7 @@ const views = {
   },
   "review-ticket-populated": {
     route: "home",
-    query: "dialog=review-ticket",
+    query: "dialog=new-ticket&draft=ready",
     ready: "#prompt",
     ask: "Retry failed refund webhooks when the payment provider is unavailable. Stop after three retries and log the refund ID.",
     project: "payments",
@@ -804,20 +821,14 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
         : [],
     ),
   ];
-  // What the kit's agent makes of the request. The app gets the criteria apart from the text.
+  // What the kit's agent makes of the request.
   const written = ask && window.gwStudioDraft.generate(ask);
-  const [text, criteria] = written
-    ? written.description.split("\nAcceptance criteria\n")
-    : [];
   const open = ask && window.gwStudioDraft.clarify(ask);
   const proposal = written && {
     title: written.title,
     type: written.type,
-    description: text,
-    criteria: (criteria ?? "")
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => line.replace(/^- /, "")),
+    description: written.paragraphs.join("\n"),
+    criteria: written.criteria,
     ...(open ? { question: open.question, options: open.suggestions } : {}),
   };
   // What each app offers. The first model is its default. Cursor names a variant by its settings.
@@ -886,6 +897,7 @@ function install({
   connected,
   sample,
   waiting,
+  writing,
   launch,
   profile,
   picked,
@@ -1240,9 +1252,14 @@ function install({
         ...(accounts ? row(ids[i], name) : {}),
       })),
     ),
-    // The kit's list starts with everyone's tasks.
+    // The kit's list starts with everyone's tasks, and its next ticket goes to Payments.
     "preferences.get": async ({ id }) => ({
-      value: id === "tasksMine" ? false : null,
+      value:
+        id === "tasksMine"
+          ? false
+          : id === "newTicket"
+            ? { account: "jira", scope: "PAY" }
+            : null,
     }),
     "integration.status": ok(bindings),
     "issue.list": async ({ id }) => ({
@@ -1266,7 +1283,7 @@ function install({
       const issue = rows.find((i) => i.id === id);
       return { value: issue ? chosen(issue) : fields(id, scope) };
     },
-    "issue.draft": ok(proposal),
+    "issue.draft": writing ? () => new Promise(() => {}) : ok(proposal),
     "issue.draft.cancel": ok(true),
     "issue.draft.prepare": ok(true),
     "issue.create": async ({ id, scope, title, description, sprint }) => {
@@ -1475,6 +1492,7 @@ export async function openPopulated(
     connected,
     sample: view.sample,
     waiting,
+    writing: view.query?.includes("draft=writing"),
     launch,
     profile: view.profile,
     picked: view.folder,
@@ -1491,8 +1509,9 @@ export async function openPopulated(
   }
   if (view.ask) {
     await app.locator("#prompt").fill(view.ask);
-    await app.locator("#prompt").press("Enter");
-    await app.getByRole("button", { name: "Create ticket" }).click();
+    await app.locator('#composer [data-action="ticket"]').click();
+    // The pointer would rest on a field of the window.
+    await app.mouse.move(0, 0);
     await Promise.all(
       [reference, app].map((page) =>
         page.waitForSelector(view.opens, { timeout: 5000 }),

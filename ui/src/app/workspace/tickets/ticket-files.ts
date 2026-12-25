@@ -1,4 +1,12 @@
-import { Component, computed, inject, input, linkedSignal, model } from '@angular/core';
+import {
+  Component,
+  booleanAttribute,
+  computed,
+  inject,
+  input,
+  linkedSignal,
+  model,
+} from '@angular/core';
 import { takeFiles } from '../attachments';
 import { Files } from '../files';
 import type { Attachment } from '../model';
@@ -13,7 +21,7 @@ import type { Provider } from './tickets-store';
   host: { class: 'gw-stack gw-stack--sm', '[hidden]': '!files().length && !error()' },
   template: `@if (files().length) {
       <gw-files removable [files]="shown()" [disabled]="disabled()" (removed)="remove($event)" />
-      @if (source() === 'github') {
+      @if (source() === 'github' && !drafting()) {
         <p class="gw-field__hint">
           GitHub takes files only on its own page. These stay in the workspace.
         </p>
@@ -29,6 +37,8 @@ export class TicketFiles {
   readonly files = model.required<readonly Attachment[]>();
   readonly source = input.required<Provider>();
   readonly disabled = input(false);
+  /** An AI app reads the files for its draft, so they are of use to a ticket that cannot take them as well. */
+  readonly drafting = input(false, { transform: booleanAttribute });
   /** Why a file stays away. Another ticket system can take it. */
   readonly error = linkedSignal({ source: () => this.source(), computation: () => '' });
   protected readonly shown = computed(() =>
@@ -39,12 +49,19 @@ export class TicketFiles {
     })),
   );
 
+  /** The files on their way, and whether all of them got here. */
+  private adding?: Promise<boolean>;
+  /** Waits for the files that the person has just added. One that stays away has its reason on the page. */
+  settled() {
+    return this.adding ?? Promise.resolve(true);
+  }
+
   pick() {
-    void this.add('context.pick');
+    this.add('context.pick');
   }
   /** The desktop has kept the files of the clipboard out of the text. */
   paste(e: ClipboardEvent) {
-    if (e.defaultPrevented) void this.add('context.paste');
+    if (e.defaultPrevented) this.add('context.paste');
   }
   drag(e: DragEvent) {
     if (e.dataTransfer?.types.includes('Files')) e.preventDefault();
@@ -52,17 +69,27 @@ export class TicketFiles {
   drop(e: DragEvent) {
     if (!e.dataTransfer?.files.length) return;
     e.preventDefault();
-    void this.add('context.drop');
+    this.add('context.drop');
+  }
+  private add(method: Parameters<typeof takeFiles>[0]) {
+    const adding = Promise.all([this.settled(), this.take(method)]).then(
+      (all) => !all.includes(false),
+    );
+    this.adding = adding;
+    void adding.then(() => {
+      if (this.adding === adding) this.adding = undefined;
+    });
   }
   /** The desktop hands files over only while it still is the same event. */
-  private async add(method: 'context.pick' | 'context.drop' | 'context.paste') {
-    if (this.disabled()) return;
-    if (this.source() === 'github') {
+  private async take(method: Parameters<typeof takeFiles>[0]) {
+    if (this.disabled()) return true;
+    const github = this.source() === 'github';
+    if (github && !this.drafting()) {
       this.error.set('GitHub takes files only on its own page.');
-      return;
+      return false;
     }
     const before = this.files();
-    const { files, error } = await takeFiles(method, before, true);
+    const { files, error } = await takeFiles(method, before, !github);
     const fresh = files.filter((file) => !before.some(({ id }) => id === file.id));
     // More can have come or gone in the meantime.
     this.files.update((now) => [
@@ -70,6 +97,7 @@ export class TicketFiles {
       ...fresh,
     ]);
     this.error.set(error);
+    return !error;
   }
   protected remove(id: string) {
     this.files.update((files) => files.filter((file) => file.id !== id));

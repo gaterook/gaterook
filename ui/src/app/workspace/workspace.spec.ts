@@ -1915,6 +1915,14 @@ describe('Workspace', () => {
       expect(attach.mock.calls).toEqual([[{ id: issue.id, files: ['p1', 'a1', 'l1', 'n1'] }]]);
       expect(send.mock.calls[0][0]).toMatchObject({ ticket: issue.id, files: ['p1', 'n1'] });
       expect(attach.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[0]);
+      // GitHub takes none, but the agent can still use them.
+      send.mockClear();
+      root.quickTicket();
+      const github = { ...reply, id: 'g.1', source: 'github', key: 'api#1' } as Issue;
+      root.created({ issue: github, files, another: false, start: { project: 'api', rows } });
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      expect(attach).toHaveBeenCalledOnce();
+      expect(send.mock.calls[0][0]).toMatchObject({ ticket: 'g.1', files: ['p1', 'n1'] });
     });
     it('names the branch after the new ticket and never creates it again when the start fails', async () => {
       const create = vi.fn();
