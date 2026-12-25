@@ -102,7 +102,7 @@ func signedCopilot(t *testing.T, req Request, emit func(Event), model func(body 
 		t.Skip("requires the signed Copilot CLI")
 	}
 	p := providers["copilot"]
-	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second+longCall)
 	defer cancel()
 	exe, err := p.resolve(ctx)
 	if supplied := os.Getenv("GATEROOK_TEST_COPILOT"); supplied != "" {

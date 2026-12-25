@@ -55,6 +55,8 @@ type member struct {
 	Subagent
 	// The latest message, from an agent that sends it in pieces.
 	message, words string
+	// Closed when its work fails or is stopped.
+	gone chan struct{}
 }
 
 // openCall is a tool call that an agent has announced and that isn't over.
@@ -104,6 +106,9 @@ func (t *team) goesOn(actor string) {
 
 func (t *team) resume(m *member) {
 	m.words = ""
+	if m.gone == nil {
+		m.gone = make(chan struct{})
+	}
 	if m.State != "working" {
 		m.State, m.Answer, m.Ended = "working", "", time.Time{}
 		t.tell(m)
@@ -165,6 +170,10 @@ func (t *team) end(handle, state, answer string) {
 
 func (t *team) close(m *member, state, answer string) {
 	m.State, m.Answer, m.Ended = state, clip(cmp.Or(answer, m.words), maxSubagentAnswer), time.Now().UTC()
+	if state != "finished" {
+		close(m.gone)
+		m.gone = nil
+	}
 	t.tell(m)
 }
 
@@ -195,6 +204,27 @@ func (t *team) works(handle string) bool {
 		}
 	}
 	return false
+}
+
+// during ends a context when the subagent that acts fails or is stopped. The app does not
+// always withdraw what that one still asks for.
+func (t *team) during(ctx context.Context, actor string) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	if t == nil {
+		return ctx, cancel
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if m := t.member(actor); m != nil && m.gone != nil {
+		go func(gone chan struct{}) {
+			select {
+			case <-gone:
+				cancel()
+			case <-ctx.Done():
+			}
+		}(m.gone)
+	}
+	return ctx, cancel
 }
 
 // acts binds a tool call, a session or a helper inside a workflow to who acts.

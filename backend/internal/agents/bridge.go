@@ -33,6 +33,8 @@ type turnBridge struct {
 	initialized bool
 	// What ends each call. A number that was used once is never run again.
 	calls map[string]context.CancelFunc
+	// Calls that were carried out before the app made them.
+	early []earlyCall
 }
 
 func startBridge(ctx context.Context, req Request, files roots) (string, int, error) {
@@ -98,8 +100,13 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	response := fields{"jsonrpc": "2.0", "id": q.ID}
+	response, events := fields{"jsonrpc": "2.0", "id": q.ID}, false
 	failed := func() { response["error"] = fields{"code": -32601, "message": "Unsupported operation"} }
+	refuse := func() {
+		if !events {
+			w.WriteHeader(403)
+		}
+	}
 	switch q.Method {
 	case "initialize":
 		var init struct{ ProtocolVersion string }
@@ -151,28 +158,26 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		stop := context.AfterFunc(r.Context(), cancel)
 		defer stop()
-		select {
-		case b.slots <- struct{}{}:
-			defer func() { <-b.slots }()
-		case <-ctx.Done():
-		}
-		if ctx.Err() != nil || !b.req.current() {
-			w.WriteHeader(403)
-			return
-		}
 		// What an app adds to the call tells which subagent acts. Cursor adds
 		// nothing, but announces each call in its session.
 		var meta struct {
 			Claude      string `json:"claudecode/toolUseId"`
 			Copilot     string `json:"com.github.copilot/toolCallId"`
 			Antigravity string `json:"antigravity.google/conversation_id"`
+			// Only an app that waits for reports sends this.
+			ProgressToken json.RawMessage
 		}
 		json.Unmarshal(call.Meta, &meta)
 		b.req.team.await(ctx, meta.Copilot)
 		actor := cmp.Or(meta.Claude, meta.Copilot, meta.Antigravity, b.req.team.caller(call.Name, call.Arguments))
-		result, invokeErr := invokeTool(ctx, b.req.by(actor), b.files, call.Name, call.Arguments)
+		result, invokeErr, found := b.fetch(actor, call.Name, call.Arguments)
+		if !found {
+			end := reports(w, r, meta.ProgressToken)
+			result, invokeErr = b.invoke(ctx, actor, call.Name, call.Arguments)
+			events = end()
+		}
 		if ctx.Err() != nil || !b.req.current() {
-			w.WriteHeader(403)
+			refuse()
 			return
 		}
 		content := []fields{{"type": "text", "text": result.Text}}
@@ -184,10 +189,27 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failed()
 	}
 	if b.ctx.Err() != nil {
-		w.WriteHeader(403)
+		refuse()
+		return
+	}
+	if events {
+		sendEvent(w, response)
 		return
 	}
 	json.NewEncoder(w).Encode(response)
+}
+
+// invoke runs a tool for one of the agents of the turn.
+func (b *turnBridge) invoke(ctx context.Context, actor, tool string, args json.RawMessage) (BrowserResult, error) {
+	select {
+	case b.slots <- struct{}{}:
+		defer func() { <-b.slots }()
+	case <-ctx.Done():
+	}
+	if ctx.Err() != nil || !b.req.current() {
+		return BrowserResult{}, accountChanged
+	}
+	return invokeTool(ctx, b.req.by(actor), b.files, tool, args)
 }
 
 // ready is closed once a prompt can follow. Cursor lists the tools only with it.

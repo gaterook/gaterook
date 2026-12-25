@@ -69,6 +69,7 @@ type acpSession struct {
 	seen    map[string]bool
 	req     Request
 	emit    func(Event)
+	bridge  *turnBridge
 	size    int
 	// The message of the last text, and whether the next text begins another
 	// one, as after a tool call. Not every app names its messages.
@@ -475,14 +476,14 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 	}
 	endpoint, port := "", 0
 	ready := make(chan struct{})
+	var bridge *turnBridge
 	if req.Once {
 		close(ready)
 	} else {
-		bridge, local, err := openBridge(ctx, req, dirs)
-		if err != nil {
+		if bridge, port, err = openBridge(ctx, req, dirs); err != nil {
 			return err
 		}
-		endpoint, port, ready = bridge.endpoint(), local, bridge.ready(p.id)
+		endpoint, ready = bridge.endpoint(), bridge.ready(p.id)
 	}
 	scratch, remove, err := p.scratch(req.Profile)
 	if err != nil {
@@ -508,6 +509,7 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 	defer s.close()
 	s.req = req
 	s.emit = emit
+	s.bridge = bridge
 	s.req.current = func() bool { return same() && ctx.Err() == nil }
 	state, err := s.open(ctx, scratch, endpoint, resume)
 	if err != nil {

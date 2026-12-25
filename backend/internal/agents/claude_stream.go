@@ -186,7 +186,9 @@ func claudeCommand(ctx context.Context, exe, dir, work, endpoint string, port in
 		if !strings.HasPrefix(endpoint, fmt.Sprintf("http://127.0.0.1:%d/", port)) || port <= 0 {
 			return nil, invalid
 		}
-		servers["gaterook"] = fields{"type": "http", "url": endpoint}
+		// Without a limit of its own a call would end after one minute. The developer can take
+		// days to decide.
+		servers["gaterook"] = fields{"type": "http", "url": endpoint, "timeout": (7 * 24 * time.Hour).Milliseconds()}
 	}
 	if req.Binding != "" {
 		hosts = []string{"api.anthropic.com", "platform.claude.com", "console.anthropic.com", "claude.ai"}

@@ -12,7 +12,7 @@ import (
 type acpCall struct {
 	Kind, Title, ToolCallID string
 	// Only Antigravity names the tool here. Another app can write anything.
-	Name, RawInput json.RawMessage
+	Name, RawInput, Content json.RawMessage
 }
 
 // uses tells whether the call goes to this tool of GateRook, in the words of the app.
@@ -50,13 +50,19 @@ func (s *acpSession) request(ctx context.Context, method string, raw []byte) (fi
 	if method == "session/request_permission" {
 		// Never authorize a command or a provider-native path operation. Accept
 		// a single request only for a named tool of this isolated MCP server.
-		known := p.ToolCall.ToolCallID != "" && slices.ContainsFunc(s.req.offered(len(s.req.Directories)), func(tool fields) bool {
-			return p.ToolCall.uses(s.spec.id, tool["name"].(string))
-		})
-		if !known || s.req.current == nil || !s.req.current() {
+		tool := ""
+		for _, offered := range s.req.offered(len(s.req.Directories)) {
+			if name := offered["name"].(string); p.ToolCall.uses(s.spec.id, name) {
+				tool = name
+			}
+		}
+		if p.ToolCall.ToolCallID == "" || tool == "" || s.req.current == nil || !s.req.current() {
 			if s.spec.id == "antigravity" && !s.req.Once {
 				s.declined.add(p.ToolCall.ToolCallID)
 			}
+			return cancel, nil
+		}
+		if !s.early(ctx, p.ToolCall, tool) || !s.req.current() {
 			return cancel, nil
 		}
 		for _, o := range p.Options {
