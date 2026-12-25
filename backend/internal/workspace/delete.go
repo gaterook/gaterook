@@ -36,7 +36,8 @@ func (s *Service) worktrees(r *run) []worktree {
 	return list
 }
 
-// record leads to what an AI app has recorded of a session.
+// record leads to what an AI app has recorded of a session. Once the session is deleted, there
+// can be others with the names of what belongs to it.
 type record struct{ Agent, Binding, Session string }
 
 // records lists all the sessions that a run has had. Runs from before Left have the earlier
@@ -168,9 +169,9 @@ func (s *Service) sweep(list []worktree) {
 	}
 }
 
-// forget has the AI apps' records of deleted runs taken off the disk. That can wait for an app
-// that works on another conversation, so nobody waits for it either. What is still there when
-// GateRook ends goes at the next start.
+// forget has the AI apps' records of deleted runs taken off the disk. A part of that waits for
+// an app that works on another conversation, so nobody waits for it either. What is still there
+// when GateRook ends goes at the next start.
 func (s *Service) forget(list []record) {
 	sessions := map[record][]string{}
 	for _, r := range list {
@@ -178,17 +179,31 @@ func (s *Service) forget(list []record) {
 		sessions[account] = append(sessions[account], r.Session)
 	}
 	for account, own := range sessions {
-		s.jobs.Go(func() {
-			if agents.Forget(s.Ctx, account.Agent, agents.ProfileForBinding(s.agentProfile(), account.Binding), own) != nil {
-				return
-			}
+		edit := func(change func(st *state)) error {
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			if st, n, err := s.read(); err == nil {
-				st.Recorded = slices.DeleteFunc(st.Recorded, func(r record) bool {
-					return r.Agent == account.Agent && r.Binding == account.Binding && slices.Contains(own, r.Session)
+			st, n, err := s.read()
+			if err != nil {
+				return err
+			}
+			change(st)
+			return s.DB.Put("state", n, st)
+		}
+		s.jobs.Go(func() {
+			err := agents.Forget(s.Ctx, account.Agent, agents.ProfileForBinding(s.agentProfile(), account.Binding), own, func(names []string) error {
+				own = append(own, names...)
+				return edit(func(st *state) {
+					for _, name := range names {
+						st.Recorded = append(st.Recorded, record{account.Agent, account.Binding, name})
+					}
 				})
-				s.DB.Put("state", n, st)
+			})
+			if err == nil {
+				edit(func(st *state) {
+					st.Recorded = slices.DeleteFunc(st.Recorded, func(r record) bool {
+						return r.Agent == account.Agent && r.Binding == account.Binding && slices.Contains(own, r.Session)
+					})
+				})
 			}
 		})
 	}

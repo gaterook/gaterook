@@ -229,7 +229,10 @@ func TestSignedAppsForgetAConversation(t *testing.T) {
 			}
 			forgotten := make(chan error, 1)
 			say(&second, "heron", "begins", func() {
-				go func() { forgotten <- Forget(t.Context(), id, base, []string{first}) }()
+				go func() {
+					_, err := forget(t.Context(), id, base, first)
+					forgotten <- err
+				}()
 				time.Sleep(time.Second)
 			})
 			if err := <-forgotten; err != nil {
@@ -271,13 +274,11 @@ func TestSignedCodexDeletesItsThread(t *testing.T) {
 	}
 	defer root.Close()
 	f, list := appFolder{"codex", dir, root}, []string{thread}
-	if names, err := f.named(t.Context(), list); err != nil || len(names) == 0 {
-		t.Fatal("nothing to delete", err)
+	files := "sessions/*/*/*/*-" + thread + ".*"
+	if len(f.files(files)) != 1 {
+		t.Fatal("nothing to delete")
 	}
-	if err := f.askCodex(t.Context(), list); err != nil {
-		t.Fatal(err)
-	}
-	if names, err := f.named(t.Context(), list); err != nil || len(names) != 0 {
-		t.Fatal(names, err)
+	if err := f.askCodex(t.Context(), list); err != nil || len(f.files(files)) != 0 {
+		t.Fatal(err, f.files(files))
 	}
 }

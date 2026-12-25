@@ -106,7 +106,7 @@ A deleted run cannot come back. Its conversation, its unsent message and its wor
 
 GateRook commits the work of an agent only when you merge it or create a pull request. The window therefore names the files that are not committed, and other work that is on no branch, before you delete them. Files that Git ignores, such as builds, are not named. The core looks once more before it deletes anything and refuses if there is new work that you have not seen. It takes the worktrees and the records of the AI apps off the disk in the background. After an interruption it goes on at the next start.
 
-While Antigravity works on another conversation, it can write the title and the beginning of a deleted one into its own list again. GateRook removes them as soon as Antigravity has finished.
+While the same app works on another conversation, a part of this has to wait: rows in a database and entries in a list that the app keeps for all its conversations. They can hold text of the deleted one until that work has ended.
 
 One press on the button confirms the deletion if the window of GateRook is in front. Otherwise the system asks.
 

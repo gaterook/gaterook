@@ -56,6 +56,15 @@ func database(t *testing.T, path string, statements ...string) {
 	}
 }
 
+// forget deletes sessions and returns what turned out to belong to them.
+func forget(ctx context.Context, id, base string, sessions ...string) (names []string, err error) {
+	err = Forget(ctx, id, base, sessions, func(found []string) error {
+		names = found
+		return nil
+	})
+	return names, err
+}
+
 func rows(t *testing.T, path, query string) (list []string) {
 	t.Helper()
 	db, err := sql.Open("sqlite", path)
@@ -63,7 +72,7 @@ func rows(t *testing.T, path, query string) (list []string) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := values(t.Context(), db, func(v string) { list = append(list, v) }, query); err != nil {
+	if err := each(t.Context(), db, func(v string) { list = append(list, v) }, query); err != nil {
 		t.Fatal(err)
 	}
 	return list
@@ -211,7 +220,7 @@ func TestADeletedConversationLeavesNoText(t *testing.T) {
 				t.Fatal("nothing to delete", traces(t, dir))
 			}
 			for range 2 {
-				if err := Forget(t.Context(), id, base, []string{"no-uuid", "cli:0123456789abcdef:" + goneChat}); err != nil {
+				if _, err := forget(t.Context(), id, base, "no-uuid", "cli:0123456789abcdef:"+goneChat); err != nil {
 					t.Fatal(err)
 				}
 				if left := traces(t, dir); len(left) != 0 {
@@ -259,7 +268,7 @@ func TestForgetEmptiesTheJournalOfAnOpenDatabase(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := Forget(t.Context(), "codex", base, []string{goneChat}); err != nil || len(traces(t, base)) != 0 {
+	if _, err := forget(t.Context(), "codex", base, goneChat); err != nil || len(traces(t, base)) != 0 {
 		t.Fatal(err, traces(t, base))
 	}
 }
@@ -282,7 +291,7 @@ func TestOnlyTheWholeIdentifierCounts(t *testing.T) {
 	before := contents(t, dir)
 	// Nothing that is less than an identifier is ever looked for.
 	for _, session := range []string{goneChat, "", "key:", "key:.cursor", "key:" + goneChat[:35], "key:../" + goneChat, "key:*"} {
-		if err := Forget(t.Context(), "cursor", base, []string{session}); err != nil {
+		if _, err := forget(t.Context(), "cursor", base, session); err != nil {
 			t.Error(session, err)
 		}
 	}
@@ -305,11 +314,15 @@ func TestForgetStaysInTheFolderOfTheApp(t *testing.T) {
 		}
 	}
 	link(outside+"/base", base+"/state_5.sqlite")
+	// The driver of SQLite reads what follows a question mark as settings.
+	link(outside+"/base", base+"/x")
+	write(t, base+"/x?.sqlite", "")
+	write(t, base+"/y?_pragma=user_version;ATTACH '"+strings.ReplaceAll(outside, "/", "%2F")+"%2Fnew' AS o;CREATE TABLE o.t(a) --.sqlite", "")
 	link(outside+"/"+goneChat, base+"/sessions/"+goneChat)
 	link(outside, base+"/sessions/2026")
 	link(outside+"/notes.json", filepath.Join(filepath.Dir(base), claudeID, "sessions", "1.json"))
 	for _, id := range []string{"codex", claudeID} {
-		if err := Forget(t.Context(), id, base, []string{goneChat}); err != nil {
+		if _, err := forget(t.Context(), id, base, goneChat); err != nil {
 			t.Fatal(id, err)
 		}
 	}
@@ -325,17 +338,19 @@ func TestForgetStaysInTheFolderOfTheApp(t *testing.T) {
 		database(t, name, "CREATE TABLE thread_items (thread_id TEXT)", "INSERT INTO thread_items VALUES ('"+goneChat+"')")
 		os.Remove(name + part)
 		link(outside+"/notes.json", name+part)
-		if err := Forget(t.Context(), "codex", base, []string{goneChat}); err == nil || !maps.Equal(contents(t, outside), before) {
+		if _, err := forget(t.Context(), "codex", base, goneChat); err == nil || !maps.Equal(contents(t, outside), before) {
 			t.Error("followed a link beside a database", part, err)
 		}
 		os.Remove(name + part)
 	}
 	link(outside, filepath.Join(filepath.Dir(base), "cursor"))
-	if err := Forget(t.Context(), "cursor", base, []string{goneChat}); err != unavailable || !maps.Equal(contents(t, outside), before) {
+	if _, err := forget(t.Context(), "cursor", base, goneChat); err != unavailable || !maps.Equal(contents(t, outside), before) {
 		t.Error("followed a link to the folder itself", err)
 	}
-	if err := errors.Join(Forget(t.Context(), "copilot", base, []string{goneChat}), Forget(t.Context(), "another", base, []string{goneChat})); err != nil {
-		t.Error("an app without a folder", err)
+	for _, id := range []string{"copilot", "another"} {
+		if _, err := forget(t.Context(), id, base, goneChat); err != nil {
+			t.Error("an app without a folder", id, err)
+		}
 	}
 }
 
@@ -343,42 +358,64 @@ func TestForgetStaysInTheFolderOfTheApp(t *testing.T) {
 func TestForgetOutlastsAnAppAtWork(t *testing.T) {
 	base := filepath.Join(temp(t), "codex")
 	dir := privateProfile("antigravity", base)
-	list := dir + "/.gemini/antigravity-cli/jetbox_summaries_proto.pb"
-	begin := func(ctx context.Context) (leave func(), forgotten chan error) {
-		t.Helper()
-		records["antigravity"](t, dir)
-		_, leave, err := providers["antigravity"].scratch(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		forgotten = make(chan error, 1)
-		go func() { forgotten <- Forget(ctx, "antigravity", base, []string{goneChat}) }()
-		for range 500 {
-			if len(traces(t, dir)) == 0 {
-				return leave, forgotten
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		t.Fatal("waits for the app with everything", traces(t, dir))
-		return nil, nil
+	own := dir + "/.gemini/antigravity-cli"
+	records["antigravity"](t, dir)
+	_, leave, err := providers["antigravity"].scratch(dir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	leave, forgotten := begin(t.Context())
-	write(t, list, goneChat+": secret words")
+	ctx, stop := context.WithCancel(t.Context())
+	var names []string
+	forgotten := make(chan error, 1)
+	begin := func(sessions ...string) {
+		go func() {
+			found, err := forget(ctx, "antigravity", base, sessions...)
+			names = append(names, found...)
+			forgotten <- err
+		}()
+		time.Sleep(300 * time.Millisecond)
+	}
+	begin(goneChat)
+	for _, id := range []string{goneChat, goneHelper, goneSecond} {
+		if _, err := os.Lstat(own + "/brain/" + id); !os.IsNotExist(err) {
+			t.Error("waits for the app with everything", id, err)
+		}
+	}
+	if text, err := os.ReadFile(own + "/jetbox_summaries_proto.pb"); err != nil || !strings.Contains(string(text), "secret") {
+		t.Error("takes a list away that the app is using", err)
+	}
+	// GateRook ends first. Now nothing but the names leads to a subagent any more.
+	stop()
+	if err := <-forgotten; !errors.Is(err, context.Canceled) || !slices.Equal(names, []string{goneHelper, goneSecond}) {
+		t.Fatal(names, err)
+	}
+	write(t, own+"/cache/conversation_metadata.json", goneSecond+": secret words")
+	write(t, own+"/brain/"+goneSecond+"/log.txt", "secret words")
+	ctx = t.Context()
+	begin(append([]string{goneChat}, names...)...)
 	select {
 	case err := <-forgotten:
 		t.Fatal("the app is still at work", err)
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(time.Second):
 	}
 	leave()
 	if err := <-forgotten; err != nil || len(traces(t, dir)) != 0 {
 		t.Fatal(err, traces(t, dir))
 	}
-	// An app can start again, and GateRook can end before the app does.
-	ctx, stop := context.WithCancel(t.Context())
-	leave, forgotten = begin(ctx)
-	defer leave()
-	stop()
-	if err := <-forgotten; !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
+}
+
+func TestNothingIsDeletedBeforeItsNamesAreKept(t *testing.T) {
+	for _, id := range []string{"codex", "cursor", "antigravity"} {
+		base := filepath.Join(temp(t), "codex")
+		dir := privateProfile(id, base)
+		records[id](t, dir)
+		before, full := traces(t, dir), errors.New("full")
+		if err := Forget(t.Context(), id, base, []string{goneChat}, func([]string) error { return full }); err != full {
+			t.Error(id, err)
+		}
+		after := traces(t, dir)
+		if missing := slices.DeleteFunc(before, func(name string) bool { return slices.Contains(after, name) }); len(missing) != 0 {
+			t.Error(id, "deleted", missing)
+		}
 	}
 }
