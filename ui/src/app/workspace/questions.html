@@ -40,106 +40,105 @@
       </div>
     </div>
   } @else {
-    @let several = rows().length > 1;
-    <div class="studio-question-list">
-      @for (q of rows(); track q.id) {
-        @let heading = $first ? 'agent-question' : 'agent-question-' + $index;
-        <div
-          [attr.role]="several ? 'group' : null"
-          [attr.aria-labelledby]="several ? heading : null"
+    @for (q of shown(); track q.id) {
+      <div class="gw-card__heading">
+        @if (several()) {
+          <p class="gw-text-caption gw-fg-muted" id="agent-question-number">
+            Question {{ step() + 1 }} of {{ rows().length }}
+          </p>
+        }
+        <h2
+          class="gw-card__title"
+          id="agent-question"
+          tabindex="-1"
+          [attr.aria-describedby]="several() ? 'agent-question-number' : null"
         >
-          <div class="gw-card__heading">
-            <h2 class="gw-card__title" [id]="heading" [attr.tabindex]="$first ? -1 : null">
-              <svg class="gw-icon gw-icon--sm" lucideIcon="message-circle-question"></svg
-              >{{ q.title }}
-            </h2>
-            @if (q.text) {
-              <p
-                class="gw-text-small gw-fg-secondary"
-                [style.white-space]="'pre-line'"
-                [textContent]="q.text"
-              ></p>
-            }
-            @if (q.multiple && q.options.length) {
-              <p class="gw-text-caption gw-fg-muted">Choose all that apply.</p>
-            }
-          </div>
-          @if (q.options.length) {
-            <ul
-              class="studio-options-list"
-              role="list"
-              [attr.aria-label]="
-                several ? 'Suggested answers to question ' + ($index + 1) : 'Suggested answers'
-              "
-            >
-              @for (option of q.options; track $index) {
-                @let chosen = collects() && draft(q.id).picks.includes(option.value);
-                @let note = 'answer-note-' + q.id + '-' + $index;
-                @let mark = q.multiple ? 'square' : 'circle';
-                <li class="gw-card gw-card--interactive" [class.gw-card--selected]="chosen">
-                  <div class="gw-card__heading">
-                    <button
-                      type="button"
-                      class="gw-card__link gw-text-h3"
-                      [disabled]="busy()"
-                      [attr.aria-pressed]="collects() ? chosen : null"
-                      [attr.aria-describedby]="option.note ? note : null"
-                      (click)="collects() ? pick(q, option.value) : send(q.id, option.value)"
-                    >
-                      <span
-                        ><span class="gw-sr-only">{{ collects() ? 'Choose' : 'Send' }} answer </span
-                        >{{ option.label }}</span
-                      >
-                      @if (option.recommended) {
-                        <span class="gw-badge gw-badge--success gw-badge--sm">Recommended</span>
-                      }
-                    </button>
-                    @if (option.note) {
-                      <p class="gw-card__description" [id]="note">{{ option.note }}</p>
-                    }
-                  </div>
-                  <span [class]="chosen ? 'gw-fg-brand' : 'gw-fg-muted'" aria-hidden="true"
-                    ><svg
-                      class="gw-icon gw-icon--sm"
-                      [lucideIcon]="
-                        !collects() ? 'corner-down-left' : chosen ? mark + '-check' : mark
-                      "
-                    ></svg
-                  ></span>
-                </li>
-              }
-            </ul>
+          <svg class="gw-icon gw-icon--sm" lucideIcon="message-circle-question"></svg>{{ q.title }}
+        </h2>
+        @if (q.text) {
+          <p
+            class="gw-text-small gw-fg-secondary"
+            [style.white-space]="'pre-line'"
+            [textContent]="q.text"
+          ></p>
+        }
+        @if (q.multiple && q.options.length) {
+          <p class="gw-text-caption gw-fg-muted">Choose all that apply.</p>
+        }
+      </div>
+      @if (q.options.length) {
+        <ul class="studio-options-list" role="list" aria-label="Suggested answers">
+          @for (option of q.options; track $index) {
+            @let chosen = collects() && draft(q.id).picks.includes(option.value);
+            @let note = 'answer-note-' + q.id + '-' + $index;
+            @let mark = q.multiple ? 'square' : 'circle';
+            <li class="gw-card gw-card--interactive" [class.gw-card--selected]="chosen">
+              <div class="gw-card__heading">
+                <button
+                  type="button"
+                  class="gw-card__link gw-text-h3"
+                  [disabled]="busy()"
+                  [attr.aria-pressed]="collects() ? chosen : null"
+                  [attr.aria-describedby]="option.note ? note : null"
+                  (click)="collects() ? pick(q, option.value, $event) : send(q.id, option.value)"
+                >
+                  <span
+                    ><span class="gw-sr-only">{{ collects() ? 'Choose' : 'Send' }} answer </span
+                    >{{ option.label }}</span
+                  >
+                  @if (option.recommended) {
+                    <span class="gw-badge gw-badge--success gw-badge--sm">Recommended</span>
+                  }
+                </button>
+                @if (option.note) {
+                  <p class="gw-card__description" [id]="note">{{ option.note }}</p>
+                }
+              </div>
+              <span [class]="chosen ? 'gw-fg-brand' : 'gw-fg-muted'" aria-hidden="true"
+                ><svg
+                  class="gw-icon gw-icon--sm"
+                  [lucideIcon]="!collects() ? 'corner-down-left' : chosen ? mark + '-check' : mark"
+                ></svg
+              ></span>
+            </li>
           }
-          @if (collects()) {
-            <input
-              class="gw-input"
-              maxlength="8000"
-              [placeholder]="
-                q.multiple && q.options.length ? 'Add your own answer' : 'Your own answer'
-              "
-              [attr.aria-label]="
-                several ? 'Your answer to question ' + ($index + 1) : 'Your own answer'
-              "
-              [value]="draft(q.id).own"
-              (input)="write(q, $any($event.target).value)"
-              (keydown.enter)="sendAll($event)"
-            />
-          }
-        </div>
+        </ul>
       }
-    </div>
+      @if (collects()) {
+        <input
+          class="gw-input"
+          maxlength="8000"
+          [placeholder]="q.multiple && q.options.length ? 'Add your own answer' : 'Your own answer'"
+          aria-label="Your own answer"
+          [value]="draft(q.id).own"
+          (input)="write(q, $any($event.target).value)"
+          (keydown.enter)="next($event)"
+        />
+      }
+    }
     <div class="studio-question-actions">
       @if (collects()) {
-        <span class="gw-text-caption gw-fg-muted">{{
-          several ? 'Answer every question to continue.' : 'Choose an answer or write your own.'
-        }}</span>
+        @if (step()) {
+          <button
+            type="button"
+            class="gw-btn gw-btn--sm"
+            [disabled]="busy()"
+            (click)="back($event)"
+          >
+            Back
+          </button>
+        } @else {
+          <span class="gw-text-caption gw-fg-muted">{{
+            several() ? 'Answer every question to continue.' : 'Choose an answer or write your own.'
+          }}</span>
+        }
         <button
           type="button"
           class="gw-btn gw-btn--sm gw-btn--primary"
-          [disabled]="busy() || !complete()"
-          (click)="sendAll()"
+          [disabled]="busy() || !ready()"
+          (click)="next($event)"
         >
-          {{ several ? 'Send answers' : 'Send answer' }}
+          {{ !last() ? 'Next' : several() ? 'Send answers' : 'Send answer' }}
         </button>
       } @else {
         <button

@@ -126,7 +126,7 @@ Codex conversations keep the tools that they started with. Start a new run if an
 An agent that needs a decision asks in a card at the end of the conversation. The run then says **Needs you** and appears under **Waiting for you** on **Home**.
 
 - Select a suggested answer to send it. To answer in your own words, choose **Write my own answer** and use the message box.
-- Several questions share a card. Choose an answer to each one or write your own, then select **Send answers**.
+- Several questions come one after the other, and the card says which one you see. A suggested answer leads to the next question. After your own words, or when a question takes several answers, select **Next**. **Back** returns to an earlier question and keeps your answers. **Send answers** after the last question sends them all.
 - **Choose all that apply** marks a question that takes several answers. What you write yourself is added to them.
 
 | App | How it asks |
@@ -139,7 +139,7 @@ If Codex ends its turn before you answer, the question stays in the conversation
 
 An agent can also ask in the text of its reply. Answer with your next message then. Some models of Codex do this during a turn and wait. A message that you send at that time reaches Codex at once and does not wait for the end of the turn.
 
-A card holds up to 12 questions with up to 16 answers each. GateRook tells the agent when a question does not fit, so that it can ask in its reply.
+An agent can ask up to 12 questions at once, with up to 16 answers each. GateRook tells the agent when a question does not fit, so that it can ask in its reply.
 
 ## Follow subagents
 

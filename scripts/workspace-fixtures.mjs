@@ -271,6 +271,14 @@ const views = {
   },
   "question-populated": { task: "PAY-311", query: "", ready: "#questions" },
   "questions-populated": { task: "PAY-318", query: "question=several", ready: "#questions" },
+  // An answer to the first of several questions leads to the next one.
+  "questions-next-populated": {
+    task: "PAY-318",
+    query: "question=several",
+    ready: "#questions",
+    click: ".studio-question li:first-child button",
+    opens: '.studio-question .gw-btn:text-is("Back")',
+  },
   "question-multiple-populated": { task: "PAY-318", query: "question=multiple", ready: "#questions" },
   // An agent asks for apps of the Mac, with and without the permissions of macOS, and then works in one.
   // Its buttons rest for a moment, so that no earlier press answers.
@@ -865,6 +873,7 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
 }
 
 function install({
+  samplePicture,
   bindings,
   pulls,
   proposal,
@@ -1462,6 +1471,7 @@ export async function openPopulated(
   };
   await app.addInitScript(install, {
     ...data,
+    samplePicture,
     connected,
     sample: view.sample,
     waiting,
