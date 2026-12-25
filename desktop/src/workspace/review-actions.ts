@@ -221,17 +221,45 @@ export async function confirmSettings(
   );
 }
 
-/** Asks before a run's reviewed commits go into a local branch. */
+/**
+ * The merges that the person has just confirmed in the window of the app. The preload saw the press of the button and
+ * what the window named then. Each of them counts once and for a few minutes, because GateRook commits and checks the
+ * work first. The next press takes the place of the last one.
+ */
+export class MergePermit {
+  private run = '';
+  private targets = new Map<unknown, unknown>();
+  private until = 0;
+  grant({ id, targets }: { id?: unknown; targets?: unknown }, now = Date.now()) {
+    if (typeof id !== 'string' || !targets || typeof targets !== 'object') throw new Error('INVALID_INPUT');
+    this.run = id;
+    this.targets = new Map(Object.entries(targets));
+    this.until = now + 5 * 60_000;
+  }
+  spend(run: string, folder: string, target: string, now = Date.now()) {
+    if (now > this.until || run !== this.run || this.targets.get(folder) !== target) return false;
+    return this.targets.delete(folder);
+  }
+}
+
+/**
+ * Makes sure that the person wants a run's reviewed commits in a local branch. Without a press of the button that named
+ * this merge the system asks. Returns the request for the core.
+ */
 export async function confirmMerge(
   confirm: Confirm,
   input: Record<string, unknown>,
   known: ReadonlyMap<string, KnownRun>,
+  permit: MergePermit,
 ) {
   const run = known.get(String(input['id']));
   const checkout = run?.checkouts?.find((c) => c.id === input['folder']);
   const target = input['target'];
   if (!run || !checkout || typeof target !== 'string' || !target || target.length > 250)
     throw new Error('INVALID_INPUT');
+  // The core reads JSON keys in any case, so nothing else from the page gets through.
+  const merge = { id: run.id, folder: checkout.id, digest: input['digest'], target };
+  if (permit.spend(merge.id, merge.folder, target)) return merge;
   await ask(
     confirm,
     'Merge the reviewed commits into ' + JSON.stringify(target) + '?',
@@ -242,6 +270,7 @@ export async function confirmMerge(
     ],
     'Merge',
   );
+  return merge;
 }
 
 /**

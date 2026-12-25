@@ -37,6 +37,7 @@ import {
   selections,
   type KnownRun,
   type NewPull,
+  MergePermit,
 } from './review-actions.ts';
 import { openLink } from './links.ts';
 import { RunnerActions, selectedApp } from './runner.ts';
@@ -185,6 +186,7 @@ async function launch() {
   wc.once('destroyed', cancelLogins);
   let known = new Map<string, KnownRun>();
   let publication: { preview: string; pull: NewPull } | undefined;
+  const merges = new MergePermit();
   const controls = installBrowser(win, home, (id) => known.has(id), core);
   installGrai(win, core);
   installComputer(win, core, (id) => known.has(id));
@@ -223,6 +225,16 @@ async function launch() {
       }
     },
   );
+  ipcMain.handle('workspace:review-allow', (event, input: unknown) => {
+    try {
+      if (!fromPage(event)() || !win.isVisible() || !win.isFocused() || !wc.isFocused() || !input)
+        throw new Error('DENIED');
+      merges.grant(input);
+      return { value: true };
+    } catch (e) {
+      return failure(e);
+    }
+  });
   for (const method of rendererMethods) {
     ipcMain.handle('workspace:' + method, async (event, input: Record<string, unknown>) => {
       const valid = fromPage(event);
@@ -386,7 +398,7 @@ async function launch() {
         }
         if (method === 'run.checkouts.set') data = await confirmRepositories(confirm, input, known, path);
         if (method === 'run.configure') await confirmSettings(confirm, input, known);
-        if (method === 'review.execute') await confirmMerge(confirm, input, known);
+        if (method === 'review.execute') data = await confirmMerge(confirm, input, known, merges);
         if (method === 'pull.create') {
           if (!publication || publication.preview !== input['preview']) throw new Error('STALE');
           const { pull } = publication;

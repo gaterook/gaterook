@@ -399,11 +399,15 @@ export class RunReviews {
     into: Readonly<Record<string, string>> = {},
   ) {
     const merged: string[] = [];
+    // The desktop hears of the press while it lasts. A merge that it did not see confirmed here asks in the system.
+    const targets = Object.fromEntries(repos.map((repo) => [repo.id, into[repo.id] ?? repo.base]));
+    const seen = request('review.allow', { id: run.id, targets }).catch(() => undefined);
     try {
+      await seen;
       await this.act(run, repos, async (repo, wrote) => {
         let { digest } = (await this.unchanged(run, repo)).diff;
         if (repo.dirty) digest = await this.record(run, repo, digest, title, wrote);
-        const target = into[repo.id] ?? repo.base;
+        const target = targets[repo.id];
         try {
           await request('review.execute', { id: run.id, folder: repo.id, digest, target });
         } catch (e) {

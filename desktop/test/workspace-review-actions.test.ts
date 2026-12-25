@@ -5,6 +5,7 @@ import { rendererMethods } from '../src/workspace/renderer-methods.ts';
 import {
   confirmEdits,
   confirmMerge,
+  MergePermit,
   confirmNewPull,
   confirmPull,
   confirmRepositories,
@@ -292,18 +293,56 @@ test('only an original folder that a run does not have yet needs consent', async
   }
 });
 
-test('a local merge names the branch, the repository and the run, with Cancel as the default', async () => {
+test('a local merge that nobody confirmed in the window names the branch, the repository and the run', async () => {
   const { dialogs, confirm } = setup();
-  await confirmMerge(confirm, { id: 'run-1', folder: 'orders', digest: 'd', target: 'release "2"' }, known);
+  const input = { id: 'run-1', folder: 'orders', digest: 'd', target: 'release "2"' };
+  // The core would read another spelling of a name as well.
+  const forged = { ...input, Target: 'main', extra: true };
+  assert.deepEqual(await confirmMerge(confirm, forged, known, new MergePermit()), input);
   const [question] = dialogs;
   assert.equal(question!.message, 'Merge the reviewed commits into "release \\"2\\""?');
   assert.match(question!.detail!, /^ORD-482 · Fix failing order sync\n"orders-service" · "update\/run-1"\n/);
   assert.match(question!.detail!, /Nothing is pushed\.$/);
   assert.deepEqual([question!.buttons, question!.defaultId, question!.cancelId], [['Cancel', 'Merge'], 0, 0]);
   await assert.rejects(
-    confirmMerge(setup(0).confirm, { id: 'run-1', folder: 'orders', target: 'main' }, known),
+    confirmMerge(setup(0).confirm, { id: 'run-1', folder: 'orders', target: 'main' }, known, new MergePermit()),
     /CANCELLED/,
   );
+});
+
+test('a merge that the person has confirmed in the window asks nothing more, once and only for a while', async () => {
+  const run = { ...known.get('run-1')! };
+  run.checkouts = [...run.checkouts!, { ...run.checkouts![0]!, id: 'docs', name: 'docs' }];
+  const runs = new Map([['run-1', run]]);
+  const permit = new MergePermit();
+  /** Tells whether the system had to ask. */
+  const merges = async (folder: string, target: string) => {
+    const { dialogs, confirm } = setup();
+    const input = { id: 'run-1', folder, digest: 'd', target };
+    assert.deepEqual(await confirmMerge(confirm, input, runs, permit), input);
+    return dialogs.length > 0;
+  };
+  assert.equal(await merges('orders', 'main'), true);
+  permit.grant({ id: 'run-1', targets: { orders: 'main', docs: 'develop' } });
+  assert.equal(await merges('orders', 'develop'), true, 'another branch');
+  assert.equal(await merges('orders', 'main'), false);
+  assert.equal(await merges('orders', 'main'), true, 'twice');
+  assert.equal(await merges('docs', 'develop'), false);
+
+  // The next press takes the place of the last one, also for another run.
+  permit.grant({ id: 'run-1', targets: { orders: 'main' } });
+  permit.grant({ id: 'run-9', targets: { orders: 'main' } });
+  assert.equal(await merges('orders', 'main'), true, 'another run');
+  const now = Date.now();
+  permit.grant({ id: 'run-1', targets: { orders: 'main', docs: 'main' } }, now);
+  assert.equal(permit.spend('run-1', 'orders', 'main', now + 5 * 60_000), true);
+  assert.equal(permit.spend('run-1', 'docs', 'main', now + 5 * 60_000 + 1), false, 'too late');
+  for (const bad of [{}, { id: 'run-1' }, { id: 7, targets: {} }, { id: 'run-1', targets: 'main' }])
+    assert.throws(() => permit.grant(bad), /INVALID_INPUT/);
+
+  // A folder that the run does not have stays out, whatever the page says.
+  permit.grant({ id: 'run-1', targets: { other: 'main' } });
+  await assert.rejects(merges('other', 'main'), /INVALID_INPUT/);
 });
 
 test('a local merge of an unknown run, folder or branch is refused without a question', async () => {
@@ -316,7 +355,7 @@ test('a local merge of an unknown run, folder or branch is refused without a que
     { id: 'run-1', folder: 'orders', target: 'x'.repeat(251) },
   ]) {
     const { dialogs, confirm } = setup();
-    await assert.rejects(confirmMerge(confirm, input, known), /INVALID_INPUT/);
+    await assert.rejects(confirmMerge(confirm, input, known, new MergePermit()), /INVALID_INPUT/);
     assert.equal(dialogs.length, 0);
   }
 });
