@@ -145,12 +145,18 @@ describe('Next step in the conversation', () => {
   }
   type Block = ReturnType<typeof show>;
   const refusal = (text: string, code: string) => Object.assign(new Error(text), { code });
+  const settled = async (block: Block, check: () => void) =>
+    vi.waitFor(() => {
+      block.fixture.detectChanges();
+      check();
+    });
 
   it.each<
     [label: string, repos: RepoChanges[], pulls: Record<string, Pull>, opens: boolean, step: object]
   >([
-    ['Create PR', [repo('api')], {}, true, { kind: 'pull' }],
     ['Merge to…', [repo('api', { github: false })], {}, true, { kind: 'merge' }],
+    // The branch that the run started from has the work, and GitHub does not have it yet.
+    ['Create PR', [repo('api', { merged: true })], {}, true, { kind: 'pull' }],
     [
       'View PR #7',
       [repo('api')],
@@ -171,10 +177,27 @@ describe('Next step in the conversation', () => {
     const block = show();
     expect(block.host.querySelectorAll('.gw-btn--primary')).toHaveLength(1);
     expect(block.label()).toBe(label);
-    expect(block.offered()).toEqual([label, 'Review changes +2−1', 'More']);
+    expect(block.offered()).toEqual([label, 'More']);
     expect(block.main()!.getAttribute('aria-haspopup')).toBe(opens ? 'dialog' : null);
     block.main()!.click();
     expect(block.steps).toEqual([step]);
+  });
+
+  it('puts a merge on this computer first and a new pull request beside it', async () => {
+    reviews.rows.set([repo('api')]);
+    const block = show();
+    expect(block.offered()).toEqual(['Merge to…', 'Create PR', 'More']);
+    expect(block.label()).toBe('Merge to…');
+    block.main()!.click();
+    const create = block.host.querySelectorAll<HTMLElement>('.gw-toolbar .gw-btn')[1];
+    expect(create.getAttribute('aria-haspopup')).toBe('dialog');
+    create.focus();
+    create.click();
+    expect(block.steps).toEqual([{ kind: 'merge' }, { kind: 'pull' }]);
+    // The button goes away with the new pull request, and the keyboard goes on with the next step.
+    reviews.pulls.set({ api: pull });
+    await settled(block, () => expect(block.offered()).toEqual(['Merge PR #7', 'More']));
+    await settled(block, () => expect(document.activeElement).toBe(block.main()));
   });
 
   it('leads to Changes for several repositories and for a pull request that cannot be read', () => {
@@ -209,36 +232,41 @@ describe('Next step in the conversation', () => {
     expect(block.label()).toBe('Manage repos');
     expect(block.note()).toBe('Add api back to the run to finish its changes.');
     // A merge could not take its work either.
-    expect(block.more()).toEqual(['Code review']);
+    expect(block.more()).toEqual(['Review changes', 'Code review']);
     block.main()!.click();
     expect(block.manage).toHaveBeenCalledExactlyOnceWith(['api']);
   });
 
   it('keeps the less frequent actions under More', () => {
     reviews.rows.set([repo('api')]);
+    reviews.pulls.set({ api: pull });
     const block = show();
-    expect(block.more()).toEqual(['Code review', 'Merge to…']);
-    expect(block.host.querySelector('#review-more')?.textContent).toContain(
-      'Drafts a request for Codex',
-    );
+    const menu = () => block.host.querySelector('#review-more')?.textContent;
+    expect(block.more()).toEqual(['Review changes', 'Code review', 'Merge to…']);
+    expect(menu()).toContain('+2−1');
+    expect(menu()).toContain('Drafts a request for Codex');
     block.pick('Code review');
     expect(block.ask).toHaveBeenCalledOnce();
+    block.pick('Review changes');
     block.pick('Merge to…');
-    expect(block.steps).toEqual([{ kind: 'merge' }]);
+    expect(block.steps).toEqual([{ kind: 'changes' }, { kind: 'merge' }]);
+    reviews.pulls.set({});
+    block.fixture.detectChanges();
+    expect(block.more()).toEqual(['Review changes', 'Code review']);
     // The repository is on GitHub, and nobody is signed in there.
     reviews.rows.set([repo('api', { github: false })]);
     block.fixture.detectChanges();
     expect(block.label()).toBe('Merge to…');
-    expect(block.more()).toEqual(['Code review', 'Connect GitHub']);
+    expect(block.more()).toEqual(['Review changes', 'Code review', 'Connect GitHub']);
     block.pick('Connect GitHub');
     expect(block.steps.at(-1)).toEqual({ kind: 'pull' });
     reviews.rows.set([repo('local', { github: false })]);
     block.fixture.detectChanges();
-    expect(block.more()).toEqual(['Code review']);
+    expect(block.more()).toEqual(['Review changes', 'Code review']);
     // Another branch than the one that the run started from has the work.
     reviews.rows.set([repo('local', { github: false, merged: true, into: 'develop', done: true })]);
     block.fixture.detectChanges();
-    expect(block.main()).toBeNull();
+    expect(block.offered()).toEqual(['Review changes +2−1', 'More']);
     expect(block.more()).toEqual(['Code review', 'Merge to…']);
     expect(block.host.querySelector('[role="status"]')?.textContent).toContain(
       'Merged · local → develop',
@@ -255,12 +283,6 @@ describe('Next step in the conversation', () => {
     block.host.querySelector<HTMLElement>('.gw-toolbar .gw-btn')!.click();
     expect(block.ask).toHaveBeenCalledOnce();
   });
-
-  const settled = async (block: Block, check: () => void) =>
-    vi.waitFor(() => {
-      block.fixture.detectChanges();
-      check();
-    });
 
   it('merges the pull request, ends the run and goes on to its ticket', async () => {
     reviews.rows.set([repo('api')]);
@@ -471,7 +493,7 @@ describe('Next step in the conversation', () => {
       reviews.rows.set([repo('api')]);
       reviews.pulls.set({ api: { ...pull, draft: true } });
       const block = showWith({ Dev: tested('passed') });
-      expect(block.offered()).toEqual(['View PR #7', 'Review changes +2−1', 'More']);
+      expect(block.offered()).toEqual(['View PR #7', 'More']);
       expect(block.note()).toContain('is a draft');
       for (const work of [tested('running'), tested('failed', { fixing: true })]) {
         block.set({ Dev: work }, { status: 'Running' });
@@ -501,10 +523,10 @@ describe('Next step in the conversation', () => {
     it('leads to the problem first when the test has failed', () => {
       reviews.rows.set([repo('api')]);
       const block = showWith({ Dev: tested('failed') });
-      expect(block.offered()[0]).toBe('Create PR');
+      expect(block.offered()).toEqual(['Merge to…', 'Create PR', 'More']);
       expect(block.main()).toBeNull();
       block.set({ Dev: tested('passed') });
-      expect(block.label()).toBe('Create PR');
+      expect(block.label()).toBe('Merge to…');
     });
 
     it('tests on Dev until the merge and checks Production after it', () => {
