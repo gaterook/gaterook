@@ -37,7 +37,7 @@ func TestPreferencesAreSeparateAndChecked(t *testing.T) {
 		`{"id":"recent"}`, `{"id":"recent","value":null}`, `{"id":"recent","value":"r1"}`,
 		`{"id":"recent","value":[1]}`, `{"id":"recent","value":[null]}`, `{"id":"recent","value":[""]}`,
 		`{"id":"recent","value":["r1","r1"]}`, `{"id":"recent","value":[{"id":"r1","title":"Pay"}]}`,
-		`{"id":"recent","value":["1","2","3","4","5","6","7"]}`,
+		`{"id":"recent","value":["1","2","3","4","5","6","7","8","9","10","11","12","13"]}`,
 		`{"id":"recent","value":["` + strings.Repeat("a", 181) + `"]}`,
 		`{"id":"newTicket"}`, `{"id":"newTicket","value":null}`, `{"id":"newTicket","value":["j","PAY"]}`,
 		`{"id":"newTicket","value":{"account":"j","scope":"PAY","title":"Refund"}}`, `{"id":"newTicket","value":{"account":1}}`,
@@ -52,6 +52,7 @@ func TestPreferencesAreSeparateAndChecked(t *testing.T) {
 	}
 	for _, body := range []string{
 		`{"id":"filters","value":[{"name":"Team"}]}`, `{"id":"tasksMine","value":true}`, `{"id":"tasksMine","value":false}`,
+		`{"id":"recent","value":["1","2","3","4","5","6","7","8","9","10","11","12"]}`,
 		`{"id":"recent","value":[]}`, `{"id":"recent","value":["task/b.1","r1"]}`,
 		`{"id":"newTicket","value":{"account":"j","scope":""}}`, `{"id":"newTicket","value":{"account":"j","scope":"PAY"}}`,
 	} {
