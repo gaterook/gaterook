@@ -65,11 +65,28 @@ export interface Sprint {
   startDate: string;
   endDate: string;
 }
+export interface LinkedIssue {
+  readonly id?: string;
+  readonly key: string;
+  readonly title?: string;
+  readonly status?: string;
+  readonly phase?: 'todo' | 'active' | 'done';
+  readonly type?: string;
+  readonly relationship?: string;
+  readonly url?: string;
+}
+export interface WebLink {
+  readonly id?: string;
+  readonly title: string;
+  readonly url: string;
+  readonly relationship?: string;
+}
 export interface Comment {
   id: string;
   revision: string;
   author: string;
   body: string;
+  editable?: string;
   own: boolean;
   edited: boolean;
   rich?: readonly Token[];
@@ -102,8 +119,14 @@ export interface Issue {
   /** The statuses that the ticket can get now, and where each one leads. */
   transitions?: (Option & { phase?: 'todo' | 'active' | 'done' })[];
   incomplete?: boolean;
+  /** Markdown form of a Jira description when its ADF carries formatting. */
+  editable?: string;
   /** Only Jira has files apart from the text. */
   files?: readonly TicketFile[];
+  parent?: LinkedIssue;
+  subtasks?: readonly LinkedIssue[];
+  issueLinks?: readonly LinkedIssue[];
+  webLinks?: readonly WebLink[];
 }
 interface Page {
   issues: Issue[];
@@ -802,6 +825,40 @@ export class TicketsStore {
   /** The name that gives an avatar its letters. The person has the same ones everywhere. */
   avatar(name: string) {
     return name === 'You' ? this.me() || name : name;
+  }
+
+  /** Finds a locally loaded authorized Jira ticket matching a Jira issue URL. */
+  resolveLocalUrl(rawUrl: string): string | undefined {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return undefined;
+    }
+    if (parsed.protocol !== 'https:' || !parsed.hostname) return undefined;
+    let key = parsed.searchParams.get('selectedIssue') ?? '';
+    if (!/^[A-Z][A-Z0-9_]{1,63}-[1-9][0-9]{0,19}$/.test(key)) {
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      key = '';
+      for (let i = 0; i + 1 < parts.length; i++) {
+        if ((parts[i] === 'browse' || parts[i] === 'issues') && /^[A-Z][A-Z0-9_]{1,63}-[1-9][0-9]{0,19}$/.test(parts[i + 1])) {
+          key = parts[i + 1];
+          break;
+        }
+      }
+    }
+    if (!key) return undefined;
+    const host = parsed.hostname.toLowerCase();
+    const binding = this.bindings().find(
+      (b) => !b.pending && b.provider === 'jira' && b.host.toLowerCase() === host && !this.denied().includes(b.id),
+    );
+    if (!binding) return undefined;
+    const prefix = binding.id + '.';
+    for (const issue of this.opened().values()) {
+      if (issue.id.startsWith(prefix) && issue.key === key && this.visible(issue)) return issue.id;
+    }
+    const listed = this.issues().find((i) => i.id.startsWith(prefix) && i.key === key && this.visible(i));
+    return listed?.id;
   }
 
   draft(id: string) {

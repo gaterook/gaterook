@@ -20,6 +20,8 @@ export class RunnerClick {
     scopes?: string[];
     profile?: string;
     run?: string;
+    file?: string;
+    name?: string;
     /** A sign-in in the browser, and the account that gets a new credential. */
     signin?: boolean;
     account?: string;
@@ -34,8 +36,27 @@ export class RunnerClick {
     this.pending = undefined;
     if (!event.isTrusted || event.button !== 0 || !navigator.userActivation?.isActive || !document.hasFocus())
       return;
+    const anchor = event.target instanceof Element ? event.target.closest('a[data-external-link]') : null;
+    if (anchor instanceof HTMLAnchorElement && anchor.isConnected) {
+      const href = anchor.getAttribute('href') ?? '';
+      if (href) {
+        this.pending = { event, method: 'link.open', id: href };
+        return;
+      }
+    }
     const button = event.target instanceof Element ? event.target.closest('button') : null;
     if (!(button instanceof HTMLButtonElement) || button.disabled || !button.isConnected) return;
+    const { downloadTicket, downloadFile, downloadName } = button.dataset;
+    if (downloadTicket && downloadFile) {
+      this.pending = {
+        event,
+        method: 'issue.download',
+        id: downloadTicket,
+        file: downloadFile,
+        name: downloadName ?? '',
+      };
+      return;
+    }
     const { agentAction, agentId, trackerAction, trackerProvider, trackerId, excludeSite, allowSite, runId } =
       button.dataset;
     const { web, importProfile, trustFolder, appAnswer, questionId, mergeRun, deleteRun } = button.dataset;
@@ -118,6 +139,9 @@ export class RunnerClick {
       return false;
     if (method === 'browser.profiles') return true;
     const args = input as Record<string, unknown>;
+    if (method === 'link.open') return typeof args['url'] === 'string' && args['url'] === p.id;
+    if (method === 'issue.download')
+      return args['id'] === p.id && args['file'] === p.file && (args['name'] ?? '') === (p.name ?? '');
     if (method === 'browser.import') return args['profile'] === p.id;
     if (method === 'browser.excludeSite') return args['domain'] === p.id && args['profile'] === p.profile;
     if (method === 'browser.siteAllow') return args['origin'] === p.id && args['runId'] === p.run;

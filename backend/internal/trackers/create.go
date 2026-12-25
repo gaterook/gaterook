@@ -158,7 +158,11 @@ func (c *client) create(in create) (Issue, error) {
 		"summary": strings.TrimSpace(in.Title), "project": ref(c.container), "issuetype": ref(in.Type),
 	}
 	if in.Description != "" {
-		fields["description"] = document(in.Description)
+		if hasRichMarkdown(in.Description) {
+			fields["description"] = markdownToADF(in.Description, nil)
+		} else {
+			fields["description"] = document(in.Description)
+		}
 	}
 	if in.Priority != "" {
 		fields["priority"] = ref(in.Priority)

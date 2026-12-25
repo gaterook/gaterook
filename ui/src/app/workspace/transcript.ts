@@ -12,6 +12,9 @@ import {
 import { Lexer, type Token } from 'marked';
 import { GwCodeBlock } from '../code/code-block';
 import { GwIcon } from '../kit/icons';
+import { Toasts } from '../kit/toast';
+import { request } from './client';
+import { fileIcon } from './file-view';
 import type { Thread } from './model';
 import { AgentMark, agentName } from './parts';
 import {
@@ -23,6 +26,7 @@ import {
   type Viewing,
 } from './pictures';
 import { ACCEPTANCE, briefOf, conversation } from './run-view';
+import { TicketsStore, failure, hasError } from './tickets/tickets-store';
 
 /** Uses the lexer only. Every token maps to a template, and raw HTML stays text. */
 function markdown(text: string): readonly Token[] {
@@ -36,6 +40,21 @@ function markdown(text: string): readonly Token[] {
 const inner = (token: Token): readonly Token[] => ('tokens' in token ? (token.tokens ?? []) : []);
 const words = (token: Token): string =>
   inner(token).map(words).join('') || ('text' in token ? token.text : '');
+
+/** Accepts only absolute HTTP or HTTPS URLs without credentials. */
+export function safeWebHref(raw?: string): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 4096 || !/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
 
 /** A picture in an answer. Its words stand in for it when it can't be shown. */
 interface Named extends Picture {
@@ -104,9 +123,28 @@ function nested(token: Token, find: Finder): Token {
   } as Token;
 }
 
+const BLOCK_TYPES = new Set([
+  'paragraph',
+  'heading',
+  'list',
+  'code',
+  'blockquote',
+  'panel',
+  'expand',
+  'layout',
+  'decision_list',
+  'card',
+  'media_single',
+  'media_group',
+  'table',
+  'hr',
+  'pictures',
+]);
+
 /**
- * An agent's answer or the text of a ticket. Links and pictures keep their address in a tooltip,
- * because the workspace opens no pages. The answer of a run shows the pictures in its folders.
+ * An agent's answer or the text of a ticket. Agent answers keep links as tooltips and show pictures
+ * from run folders. Ticket content supports full Jira ADF blocks, inline ticket media, file downloads,
+ * and safe clickable links.
  */
 @Component({
   selector: 'gw-message-text',
@@ -116,13 +154,20 @@ function nested(token: Token, find: Finder): Token {
   preserveWhitespaces: false,
 })
 export class MessageText {
+  private readonly pictures = inject(Pictures);
+  private readonly tickets = inject(TicketsStore);
+  private readonly toasts = inject(Toasts);
+
   /** Markdown, or a text that has its tokens already. */
   readonly text = input.required<string | readonly Token[]>();
   /** The id of the run that the text belongs to. */
   readonly run = input('');
+  /** The id of the ticket that the text belongs to. */
+  readonly ticket = input('');
   /** A picture takes its room with the next rendering. */
   readonly grown = output<void>();
   protected readonly viewing = signal<Viewing | undefined>(undefined);
+  protected readonly fileIcon = fileIcon;
   /** The text grows while the agent writes it, and its pictures stay. */
   private readonly files = computed(() => ({
     run: this.run(),
@@ -144,6 +189,77 @@ export class MessageText {
     const name = words(token) || path.split('/').at(-1)!;
     return { name, file, path, words: token.type === 'image' ? 'Picture: ' + name : name };
   }
+
+  protected safeHref(raw?: string) {
+    return this.ticket() ? safeWebHref(raw) : null;
+  }
+
+  protected localHref(raw?: string) {
+    const safe = this.safeHref(raw);
+    if (!safe) return null;
+    const id = this.tickets.resolveLocalUrl(safe);
+    return id ? '#task/' + encodeURIComponent(id) + '/issue' : null;
+  }
+
+  protected openLink(event: MouseEvent, raw?: string) {
+    if (this.localHref(raw)) return;
+    event.preventDefault();
+    const safe = this.safeHref(raw);
+    if (!safe) return;
+    void request<{ ticket?: string; opened?: boolean }>('link.open', { url: safe })
+      .then((res) => {
+        if (res?.ticket) location.hash = '#task/' + encodeURIComponent(res.ticket) + '/issue';
+      })
+      .catch(() => {});
+  }
+
+  protected ticketPicture(fileId?: string, mediaType?: string, size?: number) {
+    const ticket = this.ticket();
+    if (!ticket || !fileId) return undefined;
+    if (!/^image\/(png|jpeg|gif|webp)$/.test(mediaType ?? '') || (size ?? 0) > 5 << 20) return undefined;
+    return this.pictures.ofTicket(ticket, fileId);
+  }
+
+  protected viewMedia(name: string, file: PictureFile) {
+    this.viewing.set({ pictures: [{ name, file }], start: 0 });
+  }
+
+  protected downloadFile(fileId: string, name: string) {
+    const id = this.ticket();
+    if (!id || !fileId) return;
+    void request<{ name: string; size: number }>('issue.download', { id, file: fileId, name })
+      .then((saved) => {
+        if (saved?.name) this.toasts.report('Saved ' + saved.name);
+      })
+      .catch((e) => {
+        if (!hasError(e, 'CANCELLED')) this.toasts.report('Could not save ' + name, failure(e), 'warning');
+      });
+  }
+
+  protected panelIcon(tone?: string) {
+    switch (tone) {
+      case 'warning':
+        return 'triangle-alert';
+      case 'success':
+        return 'circle-check';
+      case 'danger':
+        return 'circle-alert';
+      case 'note':
+        return 'sparkles';
+      default:
+        return 'info';
+    }
+  }
+
+  protected alignClass(align?: string) {
+    if (align === 'center') return 'studio-align-center';
+    if (align === 'end') return 'studio-align-end';
+    return '';
+  }
+
+  protected isBlockList(tokens?: readonly Token[]) {
+    return !!tokens?.some((t) => BLOCK_TYPES.has(t.type));
+  }
 }
 
 /** Parts that a plain line shows as well. */
@@ -162,7 +278,7 @@ const listed = (token: Token) =>
   preserveWhitespaces: false,
   template: `@if (blocks(); as tokens) {
       <div [class]="'studio-description gw-stack gw-stack--sm ' + size()">
-        <gw-message-text [text]="tokens" />
+        <gw-message-text [text]="tokens" [ticket]="ticket()" />
       </div>
     } @else {
       <ng-container *ngTemplateOutlet="lines(); context: { $implicit: text() }" />
@@ -171,6 +287,7 @@ const listed = (token: Token) =>
 export class RichText {
   readonly text = input.required<string>();
   readonly rich = input<readonly Token[]>();
+  readonly ticket = input('');
   readonly part = input<'all' | 'text' | 'criteria'>('all');
   readonly size = input('');
   readonly lines = input.required<TemplateRef<{ $implicit: string }>>();

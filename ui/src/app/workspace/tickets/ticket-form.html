@@ -63,7 +63,8 @@
       <div
         gwTicketText
         existing
-        [kept]="!!issue().rich"
+        [kept]="!!issue().rich && !issue().editable"
+        [attachments]="issue().files ?? []"
         [source]="issue().source"
         [disabled]="disabled()"
         [text]="values.text"
