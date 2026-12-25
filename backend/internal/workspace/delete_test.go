@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/git/gittest"
+	"github.com/gaterook/gaterook/backend/internal/store"
 )
 
 func gone(t *testing.T, path string) bool {
@@ -283,4 +285,83 @@ func TestRecordsOfDeletedRunsGoAtTheNextStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	start()
+}
+
+// Earlier builds left records that no run knows. They go at one start, and what a run knows stays.
+func TestRecordsWithoutARunGoOnce(t *testing.T) {
+	s := runWorkspace(t)
+	present, one := kept(t, s, "cursor", "cli:cursor:", 1)
+	left, two := kept(t, s, "antigravity", "agy:", 2)
+	counted, three := kept(t, s, "copilot", "extra:copilot:", 3)
+	var others [3]string
+	leave := func() {
+		for i, binding := range []string{"cli:cursor:", "agy:", "claude:"} {
+			_, others[i] = kept(t, s, []string{"cursor", "antigravity", "claude-desktop"}[i], binding, 4+i)
+		}
+	}
+	start := func(waiting int, stay ...string) {
+		t.Helper()
+		if err := s.Recover(); err != nil {
+			t.Fatal(err)
+		}
+		// A session of this moment is not in the state yet.
+		_, young := kept(t, s, "cursor", "cli:cursor:", 9)
+		s.Wait()
+		if st, _, err := s.read(); err != nil || len(st.Recorded) != waiting {
+			t.Fatal(st.Recorded, err)
+		}
+		for _, file := range []string{one, two, three, young} {
+			if gone(t, file) {
+				t.Fatal("deleted a conversation that goes on", file)
+			}
+		}
+		for _, file := range others {
+			if gone(t, file) == slices.Contains(stay, file) {
+				t.Error("deleted", gone(t, file), file)
+			}
+		}
+		if err := os.RemoveAll(filepath.Dir(young)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	leave()
+	// The state is a new one here. The records can belong to another one that comes back.
+	db, err := store.Open(filepath.Join(s.Root, "new"), "test", make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s.DB = db
+	start(0, others[:]...)
+	change(t, s, func(st *state) {
+		st.Runs = []run{{Binding: present.Binding, Session: present.Session, Left: []record{left}, summary: summary{ID: "one", Agent: present.Agent, Status: "Stopped"},
+			Parts: []part{{Agent: counted.Agent, Binding: counted.Binding, Session: counted.Session}}}}
+	})
+	start(0, others[:]...)
+
+	earlier := func() { change(t, s, func(st *state) { st.Cleared = false }) }
+	earlier()
+	// Without its database nobody can tell the subagents of Antigravity. The others do not wait.
+	start(0, others[1])
+	summaries, err := sql.Open("sqlite", filepath.Join(s.Root, "profiles/antigravity/.gemini/antigravity-cli/conversation_summaries.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := summaries.Exec("CREATE TABLE conversation_summaries (conversation_id TEXT, parent_conversation_id TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	summaries.Close()
+	start(0)
+	// From now on GateRook writes down what will have no run. It does not look again.
+	leave()
+	start(0, others[:]...)
+
+	earlier()
+	life := s.Ctx
+	ended, end := context.WithCancel(life)
+	end()
+	s.Ctx = ended
+	start(2, others[:]...)
+	s.Ctx = life
+	start(0)
 }

@@ -108,6 +108,8 @@ GateRook commits the work of an agent only when you merge it or create a pull re
 
 While the same app works on another conversation, a part of this has to wait: rows in a database and entries in a list that the app keeps for all its conversations. They can hold text of the deleted one until that work has ended.
 
+Earlier builds left records that belong to no run: of runs that you deleted, of apps that a run no longer used and of [ticket drafts](workspace-ai-apps.md#draft-a-ticket). The first start of a newer build deletes them once.
+
 One press on the button confirms the deletion if the window of GateRook is in front. Otherwise the system asks.
 
 The tokens and costs of a deleted run leave **Usage & limits** as well.

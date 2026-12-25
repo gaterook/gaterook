@@ -393,6 +393,38 @@ func TestModelRefreshRequiresTheSameConnectedAccount(t *testing.T) {
 	if err != stale || len(app.Models) > 0 {
 		t.Fatal("released choices after an account switch")
 	}
+	// The app records the session that the choices came with, although nobody says anything there.
+	r, file := kept(t, s, id, "active", 1)
+	connect("active")
+	read := func(life context.Context) {
+		t.Helper()
+		s.Ctx = life
+		if _, err := s.agentModels(ctx, id, func(ctx context.Context, provider, binding string, profile ...string) agents.App {
+			app := probe(ctx, provider, binding, profile...)
+			app.Opened = strings.TrimPrefix(r.Session, r.Binding)
+			return app
+		}); err != nil {
+			t.Fatal(err)
+		}
+		s.Wait()
+	}
+	if read(ctx); !gone(t, file) {
+		t.Fatal("left the record of a session")
+	}
+	// GateRook ends at this moment, and the next start goes on.
+	kept(t, s, id, "active", 1)
+	ended, end := context.WithCancel(ctx)
+	end()
+	if read(ended); gone(t, file) {
+		t.Fatal("this was not interrupted")
+	}
+	s.Ctx = ctx
+	if err := s.Recover(); err != nil {
+		t.Fatal(err)
+	}
+	if s.Wait(); !gone(t, file) {
+		t.Fatal("left the record of a session after an interruption")
+	}
 }
 
 // Deleting a project removes only the project. Its runs, folders and texts belong to the developer.

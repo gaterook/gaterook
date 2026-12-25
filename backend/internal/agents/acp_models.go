@@ -221,6 +221,7 @@ func RefreshModels(ctx context.Context, id, binding string, selected ...string) 
 // displayable choices for this verified profile, never session IDs or frames.
 func (s *acpSession) refreshModels(ctx context.Context, scratch string, app *App) {
 	catalog, err := s.catalog(ctx, scratch)
+	app.Opened = s.id
 	if errors.Is(err, accountChanged) || errors.Is(err, acpLogin) || err == nil && (s.req.current == nil || !s.req.current()) {
 		app.modelCatalog = modelCatalog{}
 		app.Ready = false

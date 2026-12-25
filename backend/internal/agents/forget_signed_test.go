@@ -169,7 +169,8 @@ func signedCopilot(t *testing.T, req Request, emit func(Event), model func(body 
 
 // Another version of an app can keep its conversations in another place. So each signed app has
 // two of them here. One is deleted while the other one works, its words are searched for in the
-// whole folder, and the other one goes on. Cursor has no stand-in for its model.
+// whole folder, and the other one goes on. What belongs to a conversation, such as its subagent,
+// is never taken for left over. Cursor has no stand-in for its model.
 func TestSignedAppsForgetAConversation(t *testing.T) {
 	for id, talk := range talks {
 		t.Run(id, func(t *testing.T) {
@@ -222,8 +223,21 @@ func TestSignedAppsForgetAConversation(t *testing.T) {
 				slices.Sort(found)
 				return found
 			}
+			left := func(sessions ...string) (names []string) {
+				t.Helper()
+				for _, r := range AllRecords(base) {
+					found, err := r.Except(t.Context(), sessions)
+					if names = append(names, found...); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return names
+			}
 			var first, second string
 			say(&first, "kestrel", "begins", func() {})
+			if !slices.Contains(left(), first) || len(left(first)) != 0 {
+				t.Error("this version names its conversations in another way", left(), left(first))
+			}
 			if found := words(); len(found) < 2 {
 				t.Fatal("nothing to delete", found)
 			}
@@ -246,6 +260,49 @@ func TestSignedAppsForgetAConversation(t *testing.T) {
 			}
 			if found := words(); len(found) != 0 {
 				t.Error("the text came back", found)
+			}
+			if !slices.Contains(left(), second) || len(left(second)) != 0 {
+				t.Error("something is left over", left(), left(second))
+			}
+		})
+	}
+}
+
+// These two are told to record nothing of a ticket draft. GateRook deletes what the others record.
+func TestSignedAppsRecordNoDraft(t *testing.T) {
+	for id, ask := range map[string]func(t *testing.T, req Request, emit func(Event)) error{
+		"codex": func(t *testing.T, req Request, emit func(Event)) error {
+			return signedCodexTurn(t.Context(), t, req, emit, func(string) fields { return codexText("kestrel answer") })
+		},
+		claudeID: func(t *testing.T, req Request, emit func(Event)) error {
+			_, turn := signedClaudeTurn(t, req.Profile, req, emit, func(w http.ResponseWriter, r *http.Request) {
+				claudeModelStub(w, r, fields{"parts": []fields{{"type": "text", "text": "kestrel answer"}}})
+			})
+			return ends(t, turn)
+		},
+	} {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+			base := filepath.Join(temp(t), "codex")
+			var log report
+			req := log.request(nil)
+			req.Profile, req.Prompt, req.Once = privateProfile(id, base), "MAIN kestrel", true
+			if err := os.MkdirAll(req.Profile, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if id == "codex" {
+				write(t, base+"/auth.json", madeUpKey)
+			}
+			if err := ask(t, req, log.emit); err != nil || !strings.Contains(strings.Join(log.main, ""), "kestrel answer") {
+				t.Fatal(err, log.main)
+			}
+			for name, text := range contents(t, req.Profile) {
+				if strings.Contains(name+text, "kestrel") {
+					t.Error("this version records a draft in", name)
+				}
+			}
+			if all := AllRecords(base); len(all) != 0 {
+				t.Error("this version records the session of a draft", all)
 			}
 		})
 	}
@@ -273,7 +330,7 @@ func TestSignedCodexDeletesItsThread(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	f, list := appFolder{"codex", dir, root}, []string{thread}
+	f, list := appFolder{id: "codex", dir: dir, root: root}, []string{thread}
 	files := "sessions/*/*/*/*-" + thread + ".*"
 	if len(f.files(files)) != 1 {
 		t.Fatal("nothing to delete")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -442,4 +443,78 @@ func TestTicketDraftSurvivesALostSession(t *testing.T) {
 	if err != nil || calls != 1 || draft.(ticketDraft).Title != "Fix it" {
 		t.Fatal(calls, draft, err)
 	}
+}
+
+// Some apps record a session even if it only waits for words. Nobody goes on with it.
+func TestTicketDraftLeavesNoRecord(t *testing.T) {
+	s := runWorkspace(t)
+	bindAccount(t, s, "antigravity", "cli:agy:")
+	number, file := 0, ""
+	// The app opens the session, and the state has to know that before the words are there.
+	open := func(req agents.Request, emit func(agents.Event)) {
+		number++
+		var r record
+		r, file = kept(t, s, req.Agent, req.Binding, number)
+		r.Session = strings.TrimPrefix(r.Session, req.Binding)
+		emit(agents.Event{Kind: "opened", Session: r.Session})
+		if st, _, err := s.read(); err != nil || !slices.Contains(st.Recorded, r) {
+			t.Error("the end of GateRook would leave the words there", st.Recorded, err)
+		}
+	}
+	run := func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
+		open(req, emit)
+		if req.Words != nil {
+			if _, err := req.Words(ctx); err != nil {
+				return err
+			}
+		}
+		return replies(draftOfTheApp)(ctx, req, emit)
+	}
+	over := func(name string, opened int) {
+		t.Helper()
+		s.Wait()
+		if st, _, err := s.read(); err != nil || len(st.Recorded) != 0 || number != opened || !gone(t, file) {
+			t.Fatal(name, st.Recorded, number, err)
+		}
+	}
+	input := encodeRun(t, map[string]string{"agent": "antigravity", "text": "Fix it"})
+	if _, err := s.draftIssue(t.Context(), input, run); err != nil {
+		t.Fatal(err)
+	}
+	over("a draft", 1)
+	if _, err := s.draftIssue(t.Context(), input, func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
+		if open(req, emit); req.Quick {
+			return replies("no ticket")(ctx, req, emit)
+		}
+		return replies(draftOfTheApp)(ctx, req, emit)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	over("a draft with two models", 3)
+	prepare := func() {
+		t.Helper()
+		if _, err := s.prepareDraft([]byte(`{"agent":"antigravity"}`), run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prepare()
+	if _, err := s.draftIssue(t.Context(), input, run); err != nil {
+		t.Fatal(err)
+	}
+	over("a session that waited", 4)
+
+	// GateRook ends while a session waits.
+	life := s.Ctx
+	ctx, end := context.WithCancel(life)
+	s.Ctx = ctx
+	prepare()
+	end()
+	if s.Wait(); gone(t, file) {
+		t.Fatal("this was not interrupted")
+	}
+	s.Ctx = life
+	if err := s.Recover(); err != nil {
+		t.Fatal(err)
+	}
+	over("the next start", 5)
 }
