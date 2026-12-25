@@ -34,6 +34,7 @@ import { AppRequest } from './computer/app-request';
 import { AppPane, AppWindow } from './computer/app-window';
 import { Computer } from './computer/computer';
 import { FolderSettings, FolderTrustDialog } from './folder-trust';
+import { DeleteRunButton, RunDelete } from './run-delete';
 import { AddContext } from './add-context';
 import { MOST_FILES, TOO_MANY, forMessage, takeFiles } from './attachments';
 import { fileIcon } from './file-view';
@@ -230,6 +231,8 @@ interface Setup {
     BrowserSettings,
     FolderSettings,
     FolderTrustDialog,
+    DeleteRunButton,
+    RunDelete,
     Chats,
     RecentWork,
     WaitingRows,
@@ -2133,6 +2136,19 @@ export class Workspace {
       if (this.page === 'project' && this.id === id) this.go('home');
       else if (this.messaging) await this.loadBranches();
     });
+  }
+  /** The page of a deleted run leads to what is left: the other runs of its ticket, or the chats. */
+  runDeleted(run: Run) {
+    const open = this.run?.id === run.id;
+    if (this.state) this.state = { ...this.state, runs: this.state.runs.filter(({ id }) => id !== run.id) };
+    for (const kept of [this.threads, this.drafts, this.dirtyDrafts, this.attachments, this.setups]) kept.delete(run.id);
+    if (open) {
+      // Nothing is at its address anymore, so the way back does not lead there.
+      history.replaceState(history.state, '', run.ticket ? '#' + TASK + encodeURIComponent(run.ticket) : '#chats');
+      this.route();
+    } else this.land(false);
+    this.toasts.report(run.ticket ? 'Run deleted' : 'Chat deleted');
+    void this.attempt(() => this.reload());
   }
   /** A message on a ticket may have a project now that suggests it. */
   sourcesSaved() {

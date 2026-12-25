@@ -1062,7 +1062,7 @@ func (c checkout) create(ctx context.Context, g grant) error {
 func (r *run) discard(ctx context.Context, from, to int) {
 	for i, c := range r.Checkouts[from:to] {
 		if g := r.Grants[from+i]; !c.Direct {
-			git.Discard(context.WithoutCancel(ctx), g.Root, c.Branch, g.BaseSHA, g.Directory)
+			git.Remove(context.WithoutCancel(ctx), g.Root, c.Branch, g.BaseSHA, g.Directory)
 		}
 	}
 }

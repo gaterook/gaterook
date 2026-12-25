@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Toasts } from '../kit/toast';
 import { workspaceIcons } from './icons';
 import { type Agent, blank, type Project, type Run, type Snapshot } from './model';
 import type { Binding, Issue } from './tickets/tickets-store';
@@ -176,6 +177,74 @@ describe('The window around the pages', () => {
     document.body.append(button);
     fixture.destroy();
     expect(press(button, 'Enter', { repeat: true })).toBe(false);
+  });
+
+  describe('after a run is deleted', () => {
+    const remove = vi.fn(async (input: object): Promise<Reply> => {
+      const { id } = input as { id: string };
+      snapshot = { ...snapshot, runs: snapshot.runs.filter((r) => r.id !== id) };
+      return { value: true };
+    });
+    const saved = vi.fn(async (_input: object): Promise<Reply> => ({ value: 1 }));
+    const visit = async (hash: string) => {
+      Object.assign(window.workspace!, { 'run.delete': remove, 'draft.save': saved });
+      remove.mockClear();
+      saved.mockClear();
+      const page = await open(hash);
+      return {
+        ...page,
+        /** The button is in the heading of the page, or in a list. */
+        deletes: async (place: string) => {
+          page.get(place + ' [aria-haspopup=dialog][title^=Delete]').click();
+          await page.settled(() => expect(page.get('[data-delete-run]').disabled).toBe(false));
+          page.get('[data-delete-run]').click();
+          await page.settled(() => expect(page.get<HTMLDialogElement>('#run-delete').open).toBe(false));
+        },
+        rows: () =>
+          Array.from(page.host.querySelectorAll('.studio-row .gw-text-h3'), (row) =>
+            row.textContent.trim(),
+          ),
+        toasts: () => TestBed.inject(Toasts).all().map(({ title }) => title),
+      };
+    };
+
+    it('its chat makes way for the list of the others', async () => {
+      const { root, settled, text, deletes, rows, toasts, get } = await visit('#chat/r1');
+      const length = history.length;
+      await deletes('.studio-heading');
+      expect(remove.mock.calls).toEqual([[{ id: 'r1', revision: 1, unsaved: false }]]);
+      await settled(() => expect([location.hash, rows()]).toEqual(['#chats', ['Compare two caches']]));
+      // The way back does not lead to a chat that is gone, and nothing is saved for it.
+      expect(history.length).toBe(length);
+      expect(toasts()).toEqual(['Chat deleted']);
+      expect(document.activeElement).toBe(get('#main'));
+      expect(saved.mock.calls.filter(([input]) => 'id' in input && input.id === 'r1')).toEqual([]);
+      expect(root.error).toBe('');
+      await deletes('#work-list');
+      await settled(() => expect(text('.gw-empty__title')).toBe('No chats yet'));
+      expect(document.activeElement).toBe(get('#main'));
+    });
+
+    it('its ticket goes on with another run, or with the start of a new one', async () => {
+      const ticket = { ticket: older.id, title: 'PAY-7 · An older ticket' };
+      snapshot.runs = [run('r1', ticket), run('r2'), run('r3', { ...ticket, status: 'Stopped' })];
+      const { settled, text, deletes, toasts } = await visit('#task/b.7/r3');
+      await settled(() => expect(text('.studio-heading h1')).toBe('An older ticket'));
+      await deletes('.studio-heading');
+      await settled(() => expect(location.hash).toBe('#task/b.7/r1'));
+      expect(toasts()).toEqual(['Run deleted']);
+      await deletes('.studio-heading');
+      await settled(() => expect(location.hash).toBe('#task/b.7/new'));
+      expect(remove.mock.calls.map(([input]) => 'id' in input && input.id)).toEqual(['r3', 'r1']);
+      expect(snapshot.runs.map(({ id }) => id)).toEqual(['r2']);
+    });
+
+    it('while its agent works there is only Stop', async () => {
+      snapshot.runs = [run('r1', { status: 'Running' })];
+      const { host, text } = await visit('#chat/r1');
+      expect(text('.studio-heading .gw-toolbar__end')).toMatch(/Stop$/);
+      expect(host.querySelector('[title^=Delete]')).toBeNull();
+    });
   });
 
   describe('searches', () => {

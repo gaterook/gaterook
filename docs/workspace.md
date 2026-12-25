@@ -93,6 +93,22 @@ A run becomes **Merged** once all of its work has arrived. For a repository on G
 
 No merge changes the ticket. The last button in the table does, and only when you choose it. It appears when exactly one status finishes the ticket.
 
+### Delete a chat or a run
+
+The trash icon is in the heading of a chat or a run, and on the row of a chat under the pointer. An agent at work has **Stop** in this place, because it has to stop first.
+
+A deleted run cannot come back. Its conversation, its unsent message and its worktrees go. These stay:
+
+- The ticket, a pull request on GitHub and files in original folders.
+- Branches with commits. A branch that nobody has committed to goes with its worktree.
+- What the AI app keeps about the conversation in its own history, and requests that wait in GRAI.
+
+GateRook commits the work of an agent only when you merge it or create a pull request. The window therefore names the files that are not committed, and other work that is on no branch, before you delete them. Files that Git ignores, such as builds, are not named. The core looks once more before it deletes anything and refuses if there is new work that you have not seen. It takes the worktrees off the disk in the background. After an interruption it goes on at the next start.
+
+One press on the button confirms the deletion if the window of GateRook is in front. Otherwise the system asks.
+
+The tokens and costs of a deleted run leave **Usage & limits** as well.
+
 ### Let the agent test the work
 
 Below the next step of finished work is a card for its test: **Test on Dev** before the merge and **Verify on Production** after it. The agent of the run carries it out, and only after you choose **Start test** or **Start check**.

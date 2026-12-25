@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { MessageBoxOptions } from 'electron';
 import { rendererMethods } from '../src/workspace/renderer-methods.ts';
 import {
+  confirmDeletion,
   confirmEdits,
   confirmMerge,
   MergePermit,
@@ -358,6 +359,36 @@ test('a local merge of an unknown run, folder or branch is refused without a que
     await assert.rejects(confirmMerge(confirm, input, known, new MergePermit()), /INVALID_INPUT/);
     assert.equal(dialogs.length, 0);
   }
+});
+
+test('a run that nobody deleted in the window goes only after a question that says what is lost', async () => {
+  const input = { id: 'run-1', revision: 4 };
+  const deletes = async (change: object, pressed: boolean, answer = 1, runs = known) => {
+    const { dialogs, confirm } = setup(answer);
+    return { data: await confirmDeletion(confirm, { ...input, ...change }, runs, pressed), dialogs };
+  };
+  const press = await deletes({ unsaved: true }, true);
+  assert.deepEqual([press.data, press.dialogs], [{ ...input, unsaved: true }, []]);
+
+  const { data, dialogs } = await deletes({ unsaved: true }, false);
+  assert.deepEqual(data, { ...input, unsaved: true });
+  assert.equal(dialogs[0]!.message, 'Delete this conversation?');
+  assert.equal(
+    dialogs[0]!.detail,
+    'ORD-482 · Fix failing order sync\nIt is deleted for good.\nIts worktrees go with it. Commits stay on their branches.\nWork that is not committed is lost.',
+  );
+  assert.deepEqual([dialogs[0]!.buttons, dialogs[0]!.defaultId, dialogs[0]!.cancelId], [['Cancel', 'Delete'], 0, 0]);
+  // Nothing is lost here, and an original folder stays.
+  const direct = new Map([['run-1', { ...run, checkouts: [{ ...run.checkouts![0]!, direct: true }] }]]);
+  const simple = await deletes({}, false, 1, direct);
+  assert.deepEqual(simple.data, { ...input, unsaved: false });
+  assert.equal(simple.dialogs[0]!.detail, 'ORD-482 · Fix failing order sync\nIt is deleted for good.');
+
+  await assert.rejects(deletes({}, false, 0), /CANCELLED/);
+  // No press lets through what the core could read in another way.
+  for (const change of [{ id: 'run-2' }, { Unsaved: true }, { unsaved: 'no' }, { revision: '4' }])
+    await assert.rejects(deletes(change, true), /INVALID_INPUT/);
+  await assert.rejects(deletes({ revision: 5 }, true), /STALE/);
 });
 
 test('merging a pull request asks about what GitHub has and acts on exactly that', async () => {

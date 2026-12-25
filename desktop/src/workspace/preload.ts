@@ -69,6 +69,11 @@ contextBridge.exposeInMainWorld(
         return ipcRenderer.invoke('workspace:' + method, input);
       },
     ]),
+    [
+      'run.delete',
+      // The main process asks about a deletion that this press does not confirm.
+      (input: object) => ipcRenderer.invoke('workspace:run.delete', input, clicks.take('run.delete', input)),
+    ],
   ]),
 );
 const browserActions = new Set([

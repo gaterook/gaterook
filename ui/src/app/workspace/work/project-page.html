@@ -155,15 +155,22 @@
             </button>
           </div>
         } @else {
-          <a
-            gwWorkRow
-            detailed
-            [href]="'#' + row.path"
-            [issue]="row.issue"
-            [run]="row.run"
-            [status]="row.status"
-            [place]="row.place"
-          ></a>
+          <div class="studio-entry">
+            <a
+              gwWorkRow
+              detailed
+              [href]="'#' + row.path"
+              [issue]="row.issue"
+              [run]="row.run"
+              [status]="row.status"
+              [place]="row.place"
+            ></a>
+            @if (row.run; as run) {
+              @if (!run.ticket && !active(run)) {
+                <button [gwDeleteRun]="run"></button>
+              }
+            }
+          </div>
         }
       }
     </section>

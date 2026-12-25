@@ -33,14 +33,16 @@ func folderAt(t *testing.T, parts ...string) string {
 	return dir
 }
 
-func gitIn(t *testing.T, dir string, args ...string) {
+func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "/usr/bin/git", append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.org"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatal(args, string(out), err)
 	}
+	return strings.TrimSpace(string(out))
 }
 
 func addFolder(t *testing.T, s *Service, path string) picked {

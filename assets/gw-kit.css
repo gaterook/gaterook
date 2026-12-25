@@ -12750,6 +12750,23 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
 .gw-shell.gw-studio .studio-row:hover {
   background: var(--gw-color-bg-sunken);
 }
+.gw-shell.gw-studio .studio-entry {
+  position: relative;
+}
+.gw-shell.gw-studio .studio-entry > .gw-btn {
+  position: absolute;
+  inset-inline-end: var(--gw-space-2);
+  inset-block: 0;
+  margin-block: auto;
+  opacity: 0;
+}
+.gw-shell.gw-studio .studio-entry:hover > .gw-btn,
+.gw-shell.gw-studio .studio-entry > .gw-btn:focus-visible {
+  opacity: 1;
+}
+.gw-shell.gw-studio .studio-entry:hover:has(> .gw-btn) .studio-time, .gw-shell.gw-studio .studio-entry:has(> .gw-btn:focus-visible) .studio-time {
+  visibility: hidden;
+}
 .gw-shell.gw-studio .studio-subject {
   display: grid;
   gap: var(--gw-space-1);
@@ -12833,7 +12850,8 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
     gap: var(--gw-space-2);
     padding-inline: var(--gw-space-1);
   }
-  .gw-shell.gw-studio .studio-time {
+  .gw-shell.gw-studio .studio-time,
+  .gw-shell.gw-studio .studio-entry > .gw-btn {
     display: none;
   }
   .gw-shell.gw-studio .studio-activity {

@@ -1,0 +1,143 @@
+package workspace
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/gaterook/gaterook/backend/internal/git"
+	"github.com/gaterook/gaterook/backend/internal/ipc"
+)
+
+// worktree is a folder that was made for a run.
+type worktree struct{ Name, Root, Branch, Head, Directory string }
+
+// worktrees lists the folders that were made for a run, also those of repositories
+// that have left it. An original folder is none of them.
+func (s *Service) worktrees(r *run) []worktree {
+	var list []worktree
+	add := func(c checkout, g grant) {
+		own := filepath.Dir(g.Directory) == filepath.Join(s.Root, "checkouts") && strings.HasPrefix(filepath.Base(g.Directory), r.ID+"-")
+		if own && !c.Direct && !c.plain() {
+			list = append(list, worktree{c.Name, g.Root, c.Branch, g.BaseSHA, g.Directory})
+		}
+	}
+	for i, g := range r.Grants {
+		add(r.Checkouts[i], g)
+	}
+	for _, v := range r.Removed {
+		add(v.Checkout, v.Grant)
+	}
+	return list
+}
+
+// loss is work that nothing but a worktree has. There can be more of it than the
+// files that are not committed, for example where the folder cannot be read.
+type loss struct {
+	Name  string `json:"name"`
+	Files int    `json:"files"`
+	More  bool   `json:"more,omitempty"`
+}
+
+func losses(ctx context.Context, list []worktree) []loss {
+	found := make([]loss, len(list))
+	var jobs sync.WaitGroup
+	for i, w := range list {
+		jobs.Go(func() {
+			v := &found[i]
+			v.Name = w.Name
+			if _, err := os.Lstat(w.Directory); os.IsNotExist(err) {
+				return
+			}
+			repo, err := git.Inspect(ctx, w.Directory)
+			if err == nil {
+				v.Files, v.More, err = repo.Unsaved(ctx)
+			}
+			v.More = v.More || err != nil
+		})
+	}
+	jobs.Wait()
+	return slices.DeleteFunc(found, func(v loss) bool { return v.Files == 0 && !v.More })
+}
+
+// previewDelete names the work that the developer would lose with a run.
+func (s *Service) previewDelete(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct{ ID string }
+	if ipc.Decode(raw, &p) != nil {
+		return nil, invalid
+	}
+	s.mu.Lock()
+	st, _, err := s.read()
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	r := st.find(p.ID)
+	if r == nil {
+		return nil, denied
+	}
+	r.normalize()
+	return losses(ctx, s.worktrees(r)), nil
+}
+
+// deleteRun takes a run and its conversation out of GateRook for good. Its worktrees
+// go with it, and branches with commits stay. Work that is on none of them goes only
+// when the developer has seen that it does, which is what Unsaved says.
+func (s *Service) deleteRun(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID       string
+		Revision int64
+		Unsaved  bool
+	}
+	if ipc.Decode(raw, &p) != nil {
+		return nil, invalid
+	}
+	_, r, err := s.holdIdle(p.ID, p.Revision)
+	if err != nil {
+		return nil, err
+	}
+	defer s.release(p.ID)
+	made := s.worktrees(r)
+	if !p.Unsaved && len(losses(ctx, made)) > 0 {
+		return nil, stale
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, n, err := s.read()
+	if err != nil {
+		return nil, err
+	}
+	st.Runs = slices.DeleteFunc(st.Runs, func(r run) bool { return r.ID == p.ID })
+	delete(st.Drafts, p.ID)
+	st.Discarded = append(st.Discarded, made...)
+	if err := s.DB.Put("state", n, st); err != nil {
+		return nil, err
+	}
+	s.sites.drop(p.ID)
+	s.computer.drop(p.ID)
+	s.jobs.Go(func() { s.sweep(made) })
+	return true, nil
+}
+
+// sweep takes the worktrees of deleted runs off the disk. A large one takes a while,
+// so nobody waits for it. What is still there when GateRook ends goes at the next start.
+func (s *Service) sweep(list []worktree) {
+	for _, w := range list {
+		if s.Ctx.Err() != nil {
+			return
+		}
+		if git.Remove(context.WithoutCancel(s.Ctx), w.Root, w.Branch, w.Head, w.Directory) != nil {
+			continue
+		}
+		s.mu.Lock()
+		if st, n, err := s.read(); err == nil {
+			st.Discarded = slices.DeleteFunc(st.Discarded, func(v worktree) bool { return v.Directory == w.Directory })
+			s.DB.Put("state", n, st)
+		}
+		s.mu.Unlock()
+	}
+}

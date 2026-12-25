@@ -101,6 +101,8 @@
   "run.answer": "write",
   "run.checkouts.set": "write",
   "run.configure": "write",
+  "run.delete": "write",
+  "run.delete.preview": "read",
   "run.items": "read",
   "run.picture": "read",
   "run.send": "write",

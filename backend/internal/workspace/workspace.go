@@ -112,6 +112,8 @@ type state struct {
 	Apps    []savedApp `json:",omitempty"`
 	AppsOff bool       `json:",omitempty"`
 	Runs    []run
+	// The worktrees of deleted runs that are still on the disk.
+	Discarded []worktree `json:",omitempty"`
 }
 
 func (s *Service) read() (*state, int64, error) {
@@ -161,7 +163,12 @@ func (s *Service) Recover() error {
 		}
 	}
 	if dirty {
-		return s.DB.Put("state", n, st)
+		if e := s.DB.Put("state", n, st); e != nil {
+			return e
+		}
+	}
+	if len(st.Discarded) > 0 {
+		s.jobs.Go(func() { s.sweep(st.Discarded) })
 	}
 	return nil
 }
@@ -486,6 +493,10 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.configure(ctx, b, agents.InspectApp)
 	case "run.checkouts.set":
 		return s.setCheckouts(ctx, b)
+	case "run.delete.preview":
+		return s.previewDelete(ctx, b)
+	case "run.delete":
+		return s.deleteRun(ctx, b)
 	case "run.subagent.stop":
 		return s.stopSubagent(b)
 	case "private.run.request":
