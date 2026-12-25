@@ -16,7 +16,17 @@
       {{ main.label }}
     </button>
   }
-  @if (files().length) {
+  @if (pullable()) {
+    <button
+      type="button"
+      class="gw-btn gw-btn--sm"
+      aria-haspopup="dialog"
+      (click)="show.emit({ kind: 'pull' })"
+    >
+      <svg class="gw-icon gw-icon--sm" lucideIcon="git-pull-request"></svg>Create PR
+    </button>
+  }
+  @if (files().length && !tucked()) {
     <button
       type="button"
       class="gw-btn gw-btn--sm"
@@ -56,6 +66,22 @@
         gwMenu
         #more="gwMenu"
       >
+        @if (files().length && tucked()) {
+          <button
+            type="button"
+            class="gw-menu__item"
+            role="menuitem"
+            tabindex="-1"
+            aria-haspopup="dialog"
+            (click)="show.emit({ kind: 'changes' })"
+          >
+            <svg class="gw-icon gw-icon--sm" lucideIcon="git-compare"></svg
+            ><span class="gw-menu__label"
+              >Review changes<span class="gw-menu__hint"
+                ><gw-diff-stats [files]="files()" /></span
+            ></span>
+          </button>
+        }
         <button
           type="button"
           class="gw-menu__item"

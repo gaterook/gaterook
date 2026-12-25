@@ -95,6 +95,13 @@ export class ReviewActions {
   private readonly repos = computed(() => this.reviews.repos(this.run()));
   protected readonly files = computed(() => this.repos().flatMap((r) => r.files));
   protected readonly next = computed(() => nextStep(this.run(), this.reviews));
+  /** A merge on this computer is the quickest way on, so it comes before a new pull request. */
+  private readonly lead = computed<Stage>(() => {
+    const { stage, mergeable } = this.next();
+    return stage === 'create' && mergeable ? 'local' : stage;
+  });
+  /** The pull request then stands beside it. */
+  protected readonly pullable = computed(() => !this.atWork() && this.lead() !== this.next().stage);
   /** The code review stands alone when there is nothing else to do with the work. A menu has it otherwise. */
   protected readonly extra = computed(() => {
     const { stage, mergeable } = this.next();
@@ -104,16 +111,19 @@ export class ReviewActions {
   });
   protected readonly main = computed(() => {
     if (this.atWork()) return undefined;
-    const { stage, work } = this.next();
+    const stage = this.lead();
     if (stage === 'merged') {
       const label = this.closing()?.label;
       return label ? { label, icon: 'ticket-check', opens: false } : undefined;
     }
     const [text, icon] = buttons[stage] ?? [];
     if (!text || !icon) return undefined;
+    const { work } = this.next();
     const label = text + (work ? ' #' + work.number : '') + (stage === 'reading' ? '…' : '');
     return { label, icon, opens: stage !== 'several' };
   });
+  /** The menu has the changes too, unless it would stand alone then. */
+  protected readonly tucked = computed(() => this.extra() === 'menu' && !!this.main());
   private readonly meant = meantFor(computed(() => this.run().id + '/' + this.main()?.label));
   protected readonly busy = computed(() => {
     const { stage, work } = this.next();
@@ -125,10 +135,10 @@ export class ReviewActions {
     source: computed(() => this.run().id + '/' + this.next().stage),
     computation: () => undefined,
   });
-  protected readonly mergeable = computed(() => {
-    const { mergeable, stage } = this.next();
-    return mergeable && stage !== 'local' && stage !== 'away';
-  });
+  /** The menu has the merge on this computer while something else comes first. */
+  protected readonly mergeable = computed(
+    () => this.next().mergeable && !['local', 'away'].includes(this.lead()),
+  );
   /** A repository comes from GitHub, and nobody is signed in who can open its pull requests. */
   protected readonly unconnected = computed(() =>
     this.repos().some((r) => !r.direct && !r.github && this.reviews.hosted(r.id)),
@@ -148,7 +158,9 @@ export class ReviewActions {
     effect(() => {
       if (over()) untracked(() => this.changed.emit());
     });
-    const steps = computed(() => [!!this.main(), !!this.files().length, this.extra()].join());
+    const steps = computed(() =>
+      [!!this.main(), this.pullable(), !!this.files().length, this.extra()].join(),
+    );
     effect(() => {
       steps();
       // The one with the focus can go away with what has just been read.
@@ -184,7 +196,8 @@ export class ReviewActions {
 
   protected press() {
     const run = this.run();
-    const { stage, work, back } = this.next();
+    const { work, back } = this.next();
+    const stage = this.lead();
     if (this.busy() || stage === 'reading' || !this.meant()) return;
     switch (stage) {
       case 'create':
