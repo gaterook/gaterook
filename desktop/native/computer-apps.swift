@@ -144,6 +144,30 @@ struct AppRecord: Encodable, Equatable {
     }
 }
 
+/// What the name that an agent gives for an app means on this Mac.
+struct Match {
+    var app: AppRecord?
+    /// Another app that runs has the same name. Only the place tells the person which one this is.
+    var twin = false
+    /// No agent may use it.
+    var closed = false
+    /// The name fits the app that runs this helper, and no agent may use that one either.
+    var own = false
+    /// The apps that the name can mean. The agent asks again for one of them, so that nobody decides about the wrong one.
+    var choices: [AppRecord] = []
+    var similar: [String] = []
+
+    /// Takes the app that a name fits, if there is only one. An app that no agent may use has no record. `own` is the
+    /// identifier of this app when the name fits it too. Then another copy of it is meant, and nothing that is only
+    /// called the same.
+    static func among(_ fitting: [AppRecord?], own: String? = nil) -> Match {
+        var apps: [AppRecord] = []
+        for app in fitting.compactMap({ $0 }) where !apps.contains(where: { $0.key == app.key }) { apps.append(app) }
+        if apps.count == 1, own == nil || apps[0].bundleId == own { return Match(app: apps[0]) }
+        return Match(closed: apps.isEmpty && !fitting.isEmpty && own == nil, own: own != nil, choices: Array(apps.prefix(8)))
+    }
+}
+
 /// The apps of this Mac. Checking a signature takes a moment, so the answer is kept for each running program.
 final class Apps {
     private struct Running: Hashable {
@@ -165,11 +189,18 @@ final class Apps {
         return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
     }
 
+    private static func place(_ app: NSRunningApplication) -> URL? { (app.bundleURL ?? app.executableURL)?.resolvingSymlinksInPath() }
+
+    /// Whether the app that runs this helper is in this place. Another copy of it can run from there too.
+    private func own(_ url: URL) -> Bool {
+        NSRunningApplication(processIdentifier: parent).flatMap(Self.place)?.path == url.resolvingSymlinksInPath().path
+    }
+
     /// Nil for this app itself, for programs without windows and for those that no agent may use.
     func record(_ app: NSRunningApplication) -> AppRecord? {
         let pid = app.processIdentifier
         guard pid > 1, pid != parent, pid != getpid(), !app.isTerminated, app.activationPolicy != .prohibited,
-              let started = Self.started(pid), let url = (app.bundleURL ?? app.executableURL)?.resolvingSymlinksInPath() else { return nil }
+              let started = Self.started(pid), let url = Self.place(app) else { return nil }
         let id = Running(pid: pid, started: started)
         lock.lock()
         let kept = known[id]
@@ -206,11 +237,20 @@ final class Apps {
 
     /// The names of the apps with a window of their own on this Mac now, without those that no agent may use.
     func names() -> [String] {
-        let names = NSWorkspace.shared.runningApplications.filter { app in
-            app.activationPolicy == .regular && app.processIdentifier != parent
-                && (app.bundleURL ?? app.executableURL).map { access(bundleId: app.bundleIdentifier ?? "", path: $0.resolvingSymlinksInPath().path) != nil } == true
-        }.compactMap(\.localizedName).map { plainLine($0, limit: 60) }.filter { !$0.isEmpty }
-        return Array(Set(names)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        Self.labels(NSWorkspace.shared.runningApplications.compactMap { app in
+            let own = app.processIdentifier == parent
+            guard own || app.activationPolicy == .regular, let path = Self.place(app)?.path, access(bundleId: app.bundleIdentifier ?? "", path: path) != nil,
+                  let name = app.localizedName.map({ plainLine($0, limit: 60) }), !name.isEmpty else { return nil }
+            return (name, path, own)
+        })
+    }
+
+    /// Adds its place to an app whose name another one has too. This app itself is left out, but its name counts.
+    static func labels(_ apps: [(name: String, path: String, own: Bool)]) -> [String] {
+        let labels = apps.filter { !$0.own }.map { app in
+            apps.contains { $0.name == app.name && ($0.own || $0.path != app.path) } ? app.name + " (" + plainLine(app.path, limit: 300) + ")" : app.name
+        }
+        return Array(Set(labels)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
     private static func name(_ url: URL) -> String {
@@ -248,27 +288,41 @@ final class Apps {
     }
 
     /// Finds an app by its name, its identifier or its place on the disk. Without a match it names similar ones.
-    func resolve(_ text: String) -> (app: AppRecord?, closed: Bool, similar: [String]) {
-        let wanted = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !wanted.isEmpty, wanted.utf8.count <= 1024 else { return (nil, false, []) }
+    func resolve(_ text: String) -> Match {
+        let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy != .prohibited }
+        var match = find(text.trimmingCharacters(in: .whitespacesAndNewlines), running)
+        if let app = match.app {
+            match.twin = running.contains {
+                $0.localizedName.map { plainLine($0, limit: 80) } == app.name
+                    && ($0.processIdentifier == parent || $0.activationPolicy == .regular && Self.place($0)?.path != app.path)
+            }
+        }
+        return match
+    }
+
+    private func find(_ wanted: String, _ running: [NSRunningApplication]) -> Match {
+        guard !wanted.isEmpty, wanted.utf8.count <= 1024 else { return Match() }
         if wanted.hasPrefix("/") || wanted.hasPrefix("~/") {
             let url = URL(fileURLWithPath: (wanted as NSString).expandingTildeInPath)
-            guard url.pathExtension == "app", Bundle(url: url)?.bundleIdentifier != nil else { return (nil, false, []) }
+            guard url.pathExtension == "app", Bundle(url: url)?.bundleIdentifier != nil else { return Match() }
             let app = record(at: url)
-            return (app, app == nil, [])
+            return own(url) && app?.running != true ? Match(own: true) : Match(app: app, closed: app == nil)
         }
         func same(_ a: String?, _ b: String) -> Bool { a?.compare(b, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
-        let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy != .prohibited && $0.processIdentifier != parent }
-        if let app = running.first(where: { same($0.bundleIdentifier, wanted) }) ?? running.first(where: { same($0.localizedName, wanted) }) {
-            let record = record(app)
-            return (record, record == nil, [])
+        // What runs comes first, because older builds of an app can lie anywhere on the disk.
+        let identified = running.filter { same($0.bundleIdentifier, wanted) }
+        let fitting = identified.isEmpty ? running.filter { same($0.localizedName, wanted) } : identified
+        if !fitting.isEmpty {
+            let own = fitting.first { $0.processIdentifier == parent }, others = fitting.filter { $0.processIdentifier != parent }
+            // A service in the background can have the name of an app. It counts only when no app has it.
+            let shown = others.filter { $0.activationPolicy == .regular }
+            return .among((shown.isEmpty ? others : shown).map(record), own: own.map { $0.bundleIdentifier ?? "" })
         }
         let list = stored()
-        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: wanted)
-            ?? list.first(where: { same($0.name, wanted) || same($0.url.deletingPathExtension().lastPathComponent, wanted) })?.url {
-            let app = record(at: url)
-            return (app, app == nil, [])
-        }
+        // The one that macOS itself would open comes first.
+        var places = [NSWorkspace.shared.urlForApplication(withBundleIdentifier: wanted)].compactMap { $0 } + NSWorkspace.shared.urlsForApplications(withBundleIdentifier: wanted)
+        if places.isEmpty { places = list.filter { same($0.name, wanted) || same($0.url.deletingPathExtension().lastPathComponent, wanted) }.map(\.url) }
+        if !places.isEmpty { return .among(places.prefix(12).map(record(at:))) }
         func bare(_ text: String) -> String {
             text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).filter { !$0.isWhitespace && $0 != "-" }
         }
@@ -278,7 +332,7 @@ final class Apps {
             let name = bare($0)
             return name.count > 2 && short.count > 2 && (name.contains(short) || short.contains(name))
         }.map { plainLine($0, limit: 60) }.filter { seen.insert($0).inserted }
-        return (nil, false, Array(similar.prefix(6)))
+        return Match(similar: Array(similar.prefix(6)))
     }
 
     /// Starts an allowed app without giving it the keyboard. One that runs already gets the wish to show a window.
@@ -287,6 +341,10 @@ final class Apps {
         let places = [URL(fileURLWithPath: grant.path)] + NSWorkspace.shared.urlsForApplications(withBundleIdentifier: grant.bundleId)
         guard let url = places.first(where: { record(at: $0)?.key == grant.key }) else {
             throw Refusal("gone", "This app has changed or moved since the developer allowed it. Ask for it again with request.")
+        }
+        // macOS would turn to the app that runs this helper instead of starting another copy.
+        guard !own(url) else {
+            throw Refusal("unsupported", "Only the developer can start another copy of GateRook or open its window. Ask them.")
         }
         let options = NSWorkspace.OpenConfiguration()
         options.activates = false

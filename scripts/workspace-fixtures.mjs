@@ -320,6 +320,8 @@ const views = {
     query: "question=apps",
     ready: "#app-access:has(.gw-alert) [data-app-answer]:enabled",
   },
+  // Another app has the same name, so the question says where this one is.
+  "app-twin-populated": { task: "PAY-318", query: "question=app-twin&mac=on", ready: "#app-access button:enabled" },
   "app-window-populated": { task: "PAY-318", query: "mac=on&app=open", ready: "#app-window img" },
   "app-beside-populated": {
     task: "PAY-318",
@@ -727,7 +729,7 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
               options: ["Deny", "Allow for run", "Always allow"],
               reason: part.reason,
               // The app has a word for why the level is lower, and the kit the sentence that follows from it.
-              apps: part.apps.map(({ name, level, note, path }) => ({ name, level, path, kind: note && "commands" })),
+              apps: part.apps.map(({ name, level, note, unsigned, path }) => ({ name, level, unsigned, path, kind: note && "commands" })),
             }
           : {}),
       }));

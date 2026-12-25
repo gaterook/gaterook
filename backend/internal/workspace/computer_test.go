@@ -164,7 +164,7 @@ func TestAppsNeedTheDecisionOfTheDeveloper(t *testing.T) {
 		}
 
 		q, got := asks(t, ctx, s, req, "TextEdit", "Keychain", "Text Edit", "Shop")
-		want := []agents.AppRequest{{Name: "TextEdit", BundleID: editor.BundleID, Level: "full", Running: true}, {Name: "Shop", BundleID: shop.BundleID, Level: "full", Running: true, Path: shop.Path}}
+		want := []agents.AppRequest{{Name: "TextEdit", BundleID: editor.BundleID, Level: "full", Running: true}, {Name: "Shop", BundleID: shop.BundleID, Level: "full", Running: true, Unsigned: true, Path: shop.Path}}
 		if !slices.Equal(q.Apps, want) || q.Reason != "Check how the report prints" || !slices.Equal(q.Options, []string{"Deny", "Allow for run", "Always allow"}) {
 			t.Errorf("%+v", q)
 		}
@@ -219,6 +219,83 @@ func TestAppsNeedTheDecisionOfTheDeveloper(t *testing.T) {
 	want := []string{"You: Fix it", "codex: Asked to use TextEdit, Shop. Check how the report prints", "You: Deny", "codex: Asked to use TextEdit. Check how the report prints", "You: Allow for run"}
 	if got := words(done); !slices.Equal(got, want) {
 		t.Errorf("%q", got)
+	}
+}
+
+// An installed release, a build of the developer and the GateRook of the run can all have the same name.
+func TestAppsWithOneNameAreToldApart(t *testing.T) {
+	withApps(t)
+	release, build := appFor("GateRook", agents.LevelFull, true), appFor("GateRook", agents.LevelFull, false)
+	build.Key, build.BundleID, build.Path = strings.Repeat("b", 64), "org.example.build", "/Users/example/build/GateRook.app"
+	idle := build
+	idle.Running = false
+	done := working(t, run{}, func(ctx context.Context, s *Service, req agents.Request, _ func(agents.Event)) {
+		m := newMac(t, s)
+		m.apps["GateRook"] = computerFound{Own: true, Choices: []computerApp{release, build}}
+		m.apps["org.example.own"] = computerFound{Own: true}
+		m.apps["Shop"] = computerFound{Choices: []computerApp{release, idle}}
+		request := func(names ...string) string {
+			t.Helper()
+			a, err := req.Computer(ctx, agents.ComputerAction{Action: "request", Apps: names, Reason: "Test the build"})
+			if err != nil {
+				t.Error(err)
+			}
+			return a.Text
+		}
+		// The developer is asked about an app only once it is clear which one the agent means.
+		want := `"GateRook" is the GateRook that you work in, and no agent can use it. Other apps have this name too: /Applications/GateRook.app (running), /Users/example/build/GateRook.app (running). If you need one of them, ask again with its path.
+"org.example.own" is the GateRook that you work in, and no agent can use it. No other copy of it is running. If you need one, ask the developer to start it.
+"Shop" can mean several apps: /Applications/GateRook.app (running), /Users/example/build/GateRook.app (not running). Ask again with the path of the one that you need.`
+		if got := request("GateRook", "org.example.own", "Shop"); got != want {
+			t.Error(got)
+		}
+		if got := allowedNow(t, s); got != "" {
+			t.Error("allowed without a decision", got)
+		}
+
+		m.apps[release.Path], m.apps[build.Path] = computerFound{App: &release, Twin: true}, computerFound{App: &build, Twin: true}
+		q, got := asks(t, ctx, s, req, release.Path)
+		if row := q.Apps[0]; row.Unsigned || row.Path != release.Path || !slices.Contains(q.Options, "Always allow") {
+			t.Errorf("the developer can't tell which one it is: %+v", q)
+		}
+		if err := m.decide(q.ID, "run"); err != nil {
+			t.Fatal(err)
+		}
+		if a := <-got; a.Text != "GateRook (/Applications/GateRook.app) is allowed now: everything." {
+			t.Error(a)
+		}
+		if got := request(release.Path); got != "GateRook (/Applications/GateRook.app) is allowed already." {
+			t.Error(got)
+		}
+		allowApp(t, ctx, m, req, "run", build.Path)
+		if a, err := req.Computer(ctx, agents.ComputerAction{Action: "apps"}); err != nil || !strings.HasPrefix(a.Text, "Allowed here:\n- GateRook (/Applications/GateRook.app): everything\n- GateRook (/Users/example/build/GateRook.app): everything\n") {
+			t.Error(a.Text, err)
+		}
+		look := agents.ComputerAction{Action: "screenshot", App: "GateRook"}
+		if _, err := req.Computer(ctx, look); err == nil || !strings.Contains(err.Error(), "Give the path") {
+			t.Error("one of two apps was chosen", err)
+		}
+		for _, a := range []computerApp{release, build} {
+			look.App = a.Path
+			if _, err := req.Computer(ctx, look); err != nil {
+				t.Error(err)
+			}
+			if c := m.commands()[len(m.commands())-1]; c.Grant == nil || c.Grant.Key != a.Key {
+				t.Errorf("%+v", c.Grant)
+			}
+		}
+	})
+	if got := words(done); len(got) < 2 || got[1] != "codex: Asked to use GateRook (/Applications/GateRook.app). Check how the report prints" {
+		t.Errorf("%q", got)
+	}
+
+	// What the helper sends is checked like the app of a question.
+	wrong := release
+	wrong.Path = "GateRook.app"
+	for _, choices := range [][]computerApp{{wrong}, slices.Repeat([]computerApp{release}, 9)} {
+		if (computerResult{found: []computerFound{{Choices: choices}}}).valid(&computerCommand{ComputerAction: agents.ComputerAction{Action: "request", Apps: []string{"GateRook"}}}) {
+			t.Error("accepted", len(choices))
+		}
 	}
 }
 

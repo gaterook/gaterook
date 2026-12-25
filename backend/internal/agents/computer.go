@@ -65,7 +65,9 @@ type AppRequest struct {
 	Level    string `json:"level"`
 	// Kind says why the level is lower, or what the developer should know.
 	Kind string `json:"kind,omitempty"`
-	// Path is there for an app that no known developer signed.
+	// Unsigned is for an app that no known developer signed.
+	Unsigned bool `json:"unsigned,omitempty"`
+	// Path is there for such an app, and when another one that runs has the same name.
 	Path    string `json:"path,omitempty"`
 	Running bool   `json:"running,omitempty"`
 }

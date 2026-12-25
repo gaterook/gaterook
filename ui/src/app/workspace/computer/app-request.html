@@ -21,10 +21,12 @@
           <p class="gw-text-small gw-fg-secondary">
             {{ levels[app.level] }}@if (note(app); as text) {. {{ text }}}
           </p>
-          @if (app.path) {
+          @if (app.unsigned) {
             <p class="gw-text-small gw-fg-warning">
               No known developer has signed it, so it is allowed for this run only
             </p>
+          }
+          @if (app.path) {
             <p class="gw-text-code-sm gw-fg-muted gw-wrap-anywhere">{{ app.path }}</p>
           }
         </div>

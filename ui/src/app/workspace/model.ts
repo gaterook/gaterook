@@ -296,7 +296,9 @@ export interface AppAsked {
   level: 'view' | 'click' | 'full';
   /** Why the level is lower, or what the person should know. */
   kind?: string;
-  /** Where the app is, when no known developer has signed it. */
+  /** No known developer has signed it. */
+  unsigned?: boolean;
+  /** Where such an app is, or one whose name another app has too. */
   path?: string;
   running?: boolean;
 }
