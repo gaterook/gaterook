@@ -117,6 +117,30 @@ func TestACPResumeAndNoReplay(t *testing.T) {
 	}
 }
 
+// Without this request the model of Antigravity 1.6 sees only the names of the tools.
+func TestAntigravityDescribesTheToolsToItsModel(t *testing.T) {
+	open := func(id, endpoint, resume string) string {
+		s, out := acpTranscript(id, `{"jsonrpc":"2.0","id":1,"result":{"sessionId":"previous"}}`)
+		s.hello.AgentCapabilities.LoadSession = true
+		s.hello.AgentCapabilities.SessionCapabilities.Resume = json.RawMessage("{}")
+		if _, err := s.open(t.Context(), "/isolated", endpoint, resume); err != nil {
+			t.Fatal(id, resume, err)
+		}
+		return out.String()
+	}
+	for id := range providers {
+		for _, resume := range []string{"", "previous"} {
+			sent := open(id, "http://127.0.0.1/example", resume)
+			if strings.Contains(sent, `"_meta":{"antigravity":{"eagerMcpServers":["gaterook"]}}`) != (id == "antigravity") || strings.Contains(sent, "_meta") != (id == "antigravity") {
+				t.Error(id, resume, sent)
+			}
+		}
+	}
+	if sent := open("antigravity", "", ""); strings.Contains(sent, "_meta") {
+		t.Error("a session without tools", sent)
+	}
+}
+
 func TestACPSeparatesMessages(t *testing.T) {
 	named := func(id, text string) string {
 		return strings.TrimSuffix(acpText(text), "}") + `,"messageId":"` + id + `"}`
