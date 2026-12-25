@@ -20,14 +20,7 @@ func acpTurn(t *testing.T, id string, req Request, emit func(Event)) (*wire, *ac
 	s, _ := acpTranscript(id)
 	s.in, s.out, s.cancel, s.id, s.req, s.emit = w, lines, w.hangUp, "main", req, emit
 	turn := make(chan error, 1)
-	go func() {
-		var result struct{ StopReason string }
-		err := s.call(t.Context(), "session/prompt", fields{"sessionId": s.id}, &result)
-		if err == nil && result.StopReason != "end_turn" {
-			err = errors.New(result.StopReason)
-		}
-		turn <- err
-	}()
+	go func() { turn <- s.converse(t.Context(), nil) }()
 	w.hears(`"session/prompt"`)
 	return w, s, turn
 }

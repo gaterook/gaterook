@@ -328,9 +328,51 @@ func TestSignedClaudeAsksTheDeveloper(t *testing.T) {
 	}
 }
 
-// The signed Antigravity CLI asks, and its model reads the answers. A stub stands in for
-// the model, so this needs no account and nothing leaves the computer.
+// The signed Antigravity CLI asks, and its model reads the answers.
 func TestSignedAntigravityAsksTheDeveloper(t *testing.T) {
+	ask := func(t *testing.T, d *developer, option string) (said []string, heard chan string) {
+		var log report
+		req := log.request(rowsService)
+		req.Ask, heard = d.ask, make(chan string, 9)
+		if err := signedAntigravity(t, req, log.emit, func(body []byte) fields {
+			if bytes.Contains(body, []byte(`"ask_question"`)) && !bytes.Contains(body, []byte(`"name":"mcp_gaterook_list_connections"`)) {
+				t.Error("the model does not know the tools of GateRook")
+			}
+			if i := bytes.Index(body, []byte(`"functionResponse"`)); i >= 0 {
+				heard <- string(body[i:])
+			} else if bytes.Contains(body, []byte(`"ask_question"`)) {
+				return geminiCall("ask_question", fields{"questions": []fields{
+					{"question": "Which color?", "options": []string{"(Recommended) Red: warm", option}, "is_multi_select": false},
+					{"question": "Which sizes?", "options": []string{"Small", "Medium", "Large"}, "is_multi_select": true},
+				}})
+			}
+			return fields{"text": "Going on."}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return log.main, heard
+	}
+	d := newDeveloper(map[string]string{"Which color?": "Blue: cold", "Which sizes?": "Small\nLarge\nand XXL"})
+	said, heard := ask(t, d, "Blue: cold")
+	same(t, d.saw(t), `[{"id":"q1","title":"Which color?","options":["(Recommended) Red: warm","Blue: cold"]},{"id":"q2","title":"Which sizes?","options":["Small","Medium","Large"],"multiple":true}]`)
+	if got := <-heard; !strings.Contains(got, `"output":"A1: Blue: cold\nA2: Small, Large, and XXL"`) || !slices.Equal(said, []string{"Going on."}) {
+		t.Fatalf("%s %q", got, said)
+	}
+	// It writes a question that no card can hold into the conversation.
+	said, heard = ask(t, d, strings.Repeat("ж", maxOption+1))
+	if len(d.asked)+len(heard) != 0 || len(said) != 1 || !strings.Contains(said[0], "Which color?") || !strings.Contains(said[0], "[3] Large") {
+		t.Fatalf("%d %d %q", len(d.asked), len(heard), said)
+	}
+}
+
+func geminiCall(name string, args fields) fields {
+	return fields{"functionCall": fields{"id": "call_" + name, "name": name, "args": args}}
+}
+
+// signedAntigravity sends one message through the signed CLI. A stub stands in for the
+// model, so this needs no account and nothing leaves the computer.
+func signedAntigravity(t *testing.T, req Request, emit func(Event), model func(body []byte) fields) error {
+	t.Helper()
 	if os.Getenv("GATEROOK_TEST_ACP") != "1" {
 		t.Skip("requires the signed Antigravity CLI")
 	}
@@ -346,75 +388,47 @@ func TestSignedAntigravityAsksTheDeveloper(t *testing.T) {
 	if err := errors.Join(os.MkdirAll(filepath.Dir(settings), 0700), os.WriteFile(settings, []byte(`{"modelProvider":"gemini"}`), 0600)); err != nil {
 		t.Fatal(err)
 	}
-	ask := func(t *testing.T, d *developer, option string) (said []string, heard chan string) {
-		var log report
-		req := log.request(rowsService)
-		req.Ask, heard = d.ask, make(chan string, 9)
-		b, _, err := openBridge(ctx, req, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !strings.HasPrefix(r.URL.Path, "/v1beta/") {
-				r.Host = b.address
-				b.ServeHTTP(w, r)
-				return
-			}
-			body, _ := io.ReadAll(r.Body)
-			say := fields{"text": "Going on."}
-			if bytes.Contains(body, []byte(`"ask_question"`)) && !bytes.Contains(body, []byte(`"name":"mcp_gaterook_list_connections"`)) {
-				t.Error("the model does not know the tools of GateRook")
-			}
-			if i := bytes.Index(body, []byte(`"functionResponse"`)); i >= 0 {
-				heard <- string(body[i:])
-			} else if bytes.Contains(body, []byte(`"ask_question"`)) {
-				say = fields{"functionCall": fields{"id": "call_1", "name": "ask_question", "args": fields{"questions": []fields{
-					{"question": "Which color?", "options": []string{"(Recommended) Red: warm", option}, "is_multi_select": false},
-					{"question": "Which sizes?", "options": []string{"Small", "Medium", "Large"}, "is_multi_select": true},
-				}}}}
-			}
-			answer, _ := json.Marshal(fields{"candidates": []fields{{"content": fields{"role": "model", "parts": []fields{say}}, "finishReason": "STOP"}}, "usageMetadata": fields{"totalTokenCount": 15}})
-			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprintf(w, "data: %s\n\n", answer)
-		}))
-		defer front.Close()
-		work, remove, err := p.scratch(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer remove()
-		args, env := p.prepare(exe, dir, p.args)
-		running, stop := context.WithCancel(ctx)
-		cmd, err := managedCmd(running, exe, dir, work, nil, args, append(env, "GEMINI_API_KEY=made-up", "GOOGLE_GEMINI_BASE_URL="+front.URL), front.Listener.Addr().(*net.TCPAddr).Port, p.id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s, err := p.startACP(running, cmd, stop)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer s.close()
-		s.req, s.emit = req, log.emit
-		if _, err := s.open(ctx, work, front.URL+b.path, ""); err != nil {
-			t.Fatal(err)
-		}
-		var result struct{ StopReason string }
-		if err := s.call(ctx, "session/prompt", fields{"sessionId": s.id, "prompt": acpPrompt("Ask me.", nil)}, &result); err != nil || result.StopReason != "end_turn" {
-			t.Fatal(err, result)
-		}
-		return log.main, heard
+	b, _, err := openBridge(ctx, req, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	d := newDeveloper(map[string]string{"Which color?": "Blue: cold", "Which sizes?": "Small\nLarge\nand XXL"})
-	said, heard := ask(t, d, "Blue: cold")
-	same(t, d.saw(t), `[{"id":"q1","title":"Which color?","options":["(Recommended) Red: warm","Blue: cold"]},{"id":"q2","title":"Which sizes?","options":["Small","Medium","Large"],"multiple":true}]`)
-	if got := <-heard; !strings.Contains(got, `"output":"A1: Blue: cold\nA2: Small, Large, and XXL"`) || !slices.Equal(said, []string{"Going on."}) {
-		t.Fatalf("%s %q", got, said)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/v1beta/") {
+			r.Host = b.address
+			b.ServeHTTP(w, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		answer, _ := json.Marshal(fields{"candidates": []fields{{"content": fields{"role": "model", "parts": []fields{model(body)}}, "finishReason": "STOP"}}, "usageMetadata": fields{"totalTokenCount": 15}})
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\n", answer)
+	}))
+	defer front.Close()
+	work, remove, err := p.scratch(dir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// It writes a question that no card can hold into the conversation.
-	said, heard = ask(t, d, strings.Repeat("ж", maxOption+1))
-	if len(d.asked)+len(heard) != 0 || len(said) != 1 || !strings.Contains(said[0], "Which color?") || !strings.Contains(said[0], "[3] Large") {
-		t.Fatalf("%d %d %q", len(d.asked), len(heard), said)
+	defer remove()
+	args, env := p.prepare(exe, dir, p.args)
+	running, stop := context.WithCancel(ctx)
+	cmd, err := managedCmd(running, exe, dir, work, nil, args, append(env, "GEMINI_API_KEY=made-up", "GOOGLE_GEMINI_BASE_URL="+front.URL), front.Listener.Addr().(*net.TCPAddr).Port, p.id)
+	if err != nil {
+		t.Fatal(err)
 	}
+	s, err := p.startACP(running, cmd, stop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	s.req, s.emit = req, emit
+	if _, err := s.open(ctx, work, front.URL+b.path, ""); err != nil {
+		t.Fatal(err)
+	}
+	if s.records, err = openRecords(dir, s.id, req.team); err != nil {
+		t.Fatal(err)
+	}
+	defer s.records.watch(ctx)()
+	return s.converse(ctx, acpPrompt("Begin.", nil))
 }
 
 // The model of Cursor gets no question tool in a session like this, so GateRook lends it one.
