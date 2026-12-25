@@ -39,9 +39,6 @@ func TestPicturesFollowTheText(t *testing.T) {
 			t.Errorf("%s: %s %v", name, got, err)
 		}
 	}
-	if err := Run(t.Context(), Request{Once: true, Agent: "codex", Prompt: "Look", Pictures: req.Pictures}, func(Event) {}); err != invalid {
-		t.Fatal("a single answer with a picture", err)
-	}
 }
 
 // The signed apps hand a picture on to the model.

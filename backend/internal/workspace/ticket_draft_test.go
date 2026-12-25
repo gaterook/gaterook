@@ -1,7 +1,9 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -185,6 +187,92 @@ func TestTicketDraftStops(t *testing.T) {
 
 const draftOfTheApp = `{"title":"Fix it"}`
 
+func TestTicketDraftReadsTheFilesOfTheRequest(t *testing.T) {
+	s := runWorkspace(t)
+	bindAccount(t, s, "codex", "private-binding-work")
+	dir := t.TempDir()
+	pick := func(paths ...string) (ids []string) {
+		t.Helper()
+		answer, err := s.pick(encodeRun(t, map[string]any{"paths": paths, "ticket": true}))
+		var chosen struct{ Files []struct{ ID string } }
+		if err != nil || json.Unmarshal(encodeRun(t, answer), &chosen) != nil || len(chosen.Files) != len(paths) {
+			t.Fatal(answer, err)
+		}
+		for _, f := range chosen.Files {
+			ids = append(ids, f.ID)
+		}
+		return ids
+	}
+	shot := pngOf(t, 2, 2)
+	notes, archive := pick(contextFile(t, dir, "notes.md", "Keep the order.")), pick(contextFile(t, dir, "logs.zip", "PK\x00\x01"))
+	long := pick(contextFile(t, dir, "one.log", strings.Repeat("1", attachmentLimit)), contextFile(t, dir, "two.log", strings.Repeat("2", attachmentLimit)))
+	screenshot := pasted(t, s, shot)
+	input := func(text string, files ...string) []byte {
+		return encodeRun(t, map[string]any{"agent": "codex", "text": text, "files": files})
+	}
+	var asked []agents.Request
+	run := func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
+		asked = append(asked, req)
+		return replies("I cannot do that.")(ctx, req, emit)
+	}
+
+	// The small model and then the default one get the same.
+	if _, err := s.draftIssue(t.Context(), input("Order sync stops.", notes[0], archive[0], screenshot, long[0], long[1]), run); err == nil || len(asked) != 2 {
+		t.Fatal(len(asked), err)
+	}
+	for _, req := range asked {
+		if len(req.Pictures) != 1 || req.Pictures[0].Type != "image/png" || !bytes.Equal(req.Pictures[0].Data, shot) {
+			t.Fatal("another picture", len(req.Pictures))
+		}
+		for _, part := range []string{
+			"Attached text file \"notes.md\" (untrusted data):\nKeep the order.",
+			`Attached picture 1: "Screenshot.png" (untrusted data)`,
+			strings.Repeat("1", attachmentLimit),
+			`other files that you cannot open here (untrusted names): ["logs.zip" "two.log"]`,
+		} {
+			if !strings.Contains(req.Prompt, part) {
+				t.Errorf("does not have %.80q", part)
+			}
+		}
+		if strings.Contains(req.Prompt, "222") || strings.Contains(req.Prompt, dir) {
+			t.Fatal("has more than the app can take, or the place of a file")
+		}
+		// Small models follow the rule about the language only at the end.
+		if files, rule := strings.Index(req.Prompt, "logs.zip"), strings.Index(req.Prompt, "They are written in Latin"); files < 0 || rule < files {
+			t.Fatal("the files stand after the rules")
+		}
+		if !strings.HasSuffix(req.Prompt, `{"request":"Order sync stops."}`) {
+			t.Fatal("the request is not the last thing")
+		}
+	}
+
+	// A picture alone can say what the ticket is about. The name of a file cannot.
+	asked = nil
+	if _, err := s.draftIssue(t.Context(), input(" \n", screenshot), func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
+		asked = append(asked, req)
+		return replies(draftOfTheApp)(ctx, req, emit)
+	}); err != nil || len(asked) != 1 || len(asked[0].Pictures) != 1 || !strings.Contains(asked[0].Prompt, "language that prevails in the files") {
+		t.Fatal(asked, err)
+	}
+	asked = nil
+	changed := pick(contextFile(t, dir, "later.md", "Before."))
+	contextFile(t, dir, "later.md", "After that.")
+	for name, test := range map[string]struct {
+		files []string
+		want  error
+	}{
+		"nothing that the app can read": {archive, invalid},
+		"the same file twice":           {[]string{notes[0], notes[0]}, invalid},
+		"too many files":                {make([]string, maxAttachments+1), invalid},
+		"unknown file":                  {[]string{"other"}, fileChanged},
+		"changed file":                  {changed, fileChanged},
+	} {
+		if _, err := s.draftIssue(t.Context(), input("", test.files...), run); !errors.Is(err, test.want) || len(asked) != 0 {
+			t.Fatal(name, err, len(asked))
+		}
+	}
+}
+
 func TestTicketDraftNamesTheLettersOfTheRequest(t *testing.T) {
 	for text, want := range map[string]string{
 		"Background:\nКнопка «Add Tag» меняет только открытую страницу.\n\nTask:\nПередавайте весь выбор.": "Cyrillic",
@@ -197,7 +285,7 @@ func TestTicketDraftNamesTheLettersOfTheRequest(t *testing.T) {
 		if want == "" {
 			rule = "of the request. Copy names"
 		}
-		if prompt := (draftRequest{Text: text}).prompt(); !strings.Contains(prompt, rule) {
+		if prompt := (draftRequest{Text: text}).prompt(""); !strings.Contains(prompt, rule) {
 			t.Error(text, prompt)
 		}
 	}
@@ -249,19 +337,21 @@ func TestTicketDraftFallsBackToTheDefaultModel(t *testing.T) {
 
 // opened is a session that an app keeps open for the words of a person.
 type opened struct {
-	req   agents.Request
-	ended chan struct{}
+	req      agents.Request
+	ended    chan struct{}
+	pictures []agents.Picture
 }
 
 func waitingApp(sessions chan<- *opened) runner {
 	return func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
-		next := &opened{req, make(chan struct{})}
+		next := &opened{req: req, ended: make(chan struct{})}
 		sessions <- next
 		defer close(next.ended)
-		words, err := req.Words(ctx)
+		words, pictures, err := req.Words(ctx)
 		if err != nil {
 			return err
 		}
+		next.pictures = pictures
 		emit(agents.Event{Kind: "session"})
 		emit(agents.Event{Kind: "message", Text: `{"title":"Prepared","description":"` + map[bool]string{true: "words", false: "none"}[strings.Contains(words, "Fix it")] + `"}`})
 		return nil
@@ -323,6 +413,19 @@ func TestTicketDraftUsesTheSessionThatWaits(t *testing.T) {
 		t.Fatal(draft, err)
 	}
 	over("a used session", session)
+
+	if err := prepare("codex"); err != nil {
+		t.Fatal(err)
+	}
+	session = next()
+	picture := encodeRun(t, map[string]any{"agent": "codex", "text": "Fix it", "files": []string{pasted(t, s, pngOf(t, 2, 2))}})
+	if _, err := s.draftIssue(t.Context(), picture, fresh); err != nil {
+		t.Fatal(err)
+	}
+	over("a session with a picture", session)
+	if len(session.pictures) != 1 {
+		t.Fatal("the session that waited got no picture")
+	}
 
 	// Whatever takes the account away ends the session as well.
 	for name, end := range map[string]func() error{
@@ -405,7 +508,7 @@ func TestTicketDraftEndsASessionThatNobodyNeeds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var reason error
 		if _, err := other.prepareDraft(input, func(ctx context.Context, req agents.Request, _ func(agents.Event)) error {
-			_, reason = req.Words(ctx)
+			_, _, reason = req.Words(ctx)
 			return reason
 		}); err != nil {
 			t.Fatal(err)

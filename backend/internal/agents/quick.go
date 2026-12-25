@@ -69,14 +69,14 @@ func (r *Request) listen(ctx context.Context) error {
 	if r.Words == nil {
 		return nil
 	}
-	words, err := r.Words(ctx)
+	words, pictures, err := r.Words(ctx)
 	if err != nil {
 		return err
 	}
 	if !validPrompt(words) {
 		return invalid
 	}
-	if r.Prompt = words; r.current == nil || !r.current() {
+	if r.Prompt, r.Pictures = words, pictures; r.current == nil || !r.current() {
 		return accountChanged
 	}
 	return nil
