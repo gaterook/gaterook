@@ -129,6 +129,8 @@ export interface Issue {
   issueLinks?: readonly LinkedIssue[];
   webLinks?: readonly WebLink[];
 }
+/** Where a ticket is, and what it is called. A ticket system says that before all the rest. */
+export type TicketPlace = Pick<Issue, 'id' | 'key' | 'title'>;
 interface Page {
   issues: Issue[];
   partial: boolean;
@@ -848,14 +850,11 @@ export class TicketsStore {
       .map((name) => this.at(name))
       .find((issue) => !!issue);
   }
-  /** Asks the ticket system for the ticket with this name. There is none when nothing comes back. */
-  async find({ url }: TicketName): Promise<Issue | undefined> {
+  /** Asks the ticket system where the ticket with this name is. There is none when nothing comes back. */
+  async locate({ url }: TicketName): Promise<TicketPlace | undefined> {
     try {
-      const { id } = await request<{ id: string }>('issue.resolve', { url });
-      if (!id) return undefined;
-      const issue = await this.load(id);
-      this.keep(issue);
-      return issue;
+      const place = await request<TicketPlace>('issue.resolve', { url });
+      return place.id ? place : undefined;
     } catch (e) {
       if (hasError(e, 'RATE_LIMITED')) await this.check();
       throw e;

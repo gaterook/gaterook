@@ -1,19 +1,28 @@
 import { computed, effect, inject, signal, untracked } from '@angular/core';
 import type { TicketName } from './ticket-name';
-import { TicketsStore, failure, limitText, type Issue } from './tickets-store';
+import {
+  TicketsStore,
+  failure,
+  limitText,
+  systemName,
+  type Issue,
+  type TicketPlace,
+} from './tickets-store';
 
 /** Somebody who types does not pause for this long. Each part of a key is a key as well. */
 const PAUSE = 300;
 
-/** The ticket that a ticket system has for a name, if any, or why it could not be asked. */
+/** Where the ticket with a name is, if there is one, and what kept it from being read. */
 interface Answer {
-  readonly ticket?: string;
+  readonly place?: TicketPlace;
   readonly error?: string;
 }
-/** A name with what is known about it. Without a ticket and an error, the answer is on its way. */
+/** A name with what is known about it. */
 export interface NamedTicket extends TicketName {
-  /** What the ticket system is called. */
+  /** What its ticket system is called. */
   readonly source: string;
+  /** The first answer has the title. The ticket itself follows, or an error. */
+  readonly place?: TicketPlace;
   readonly issue?: Issue;
   readonly error?: string;
 }
@@ -25,25 +34,30 @@ export interface NamedTicket extends TicketName {
 export class NamedTickets {
   private readonly store = inject(TicketsStore);
   private readonly answers = signal<ReadonlyMap<string, Answer>>(new Map());
-  private readonly asking = new Map<string, Promise<void>>();
+  private readonly asking = new Map<string, { place: Promise<unknown>; issue: Promise<void> }>();
   /** What the search names, whether there is such a ticket or not. */
   readonly names;
   /** A name is gone from here once its ticket system has said that there is no such ticket. */
   readonly all = computed(() =>
-    this.names().flatMap((name): NamedTicket[] => {
+    this.names().flatMap((name, _, { length }): NamedTicket[] => {
       const answer = this.answers().get(name.url);
       // A ticket that was moved has another key now.
-      const issue = this.store.at(name) ?? this.store.known(answer?.ticket ?? '');
+      const issue = this.store.at(name) ?? this.store.known(answer?.place?.id ?? '');
+      const place = issue ?? answer?.place;
       const error = issue ? undefined : answer?.error;
-      if (answer && !issue && !error) return [];
+      if (answer && !place && !error) return [];
       const binding = this.store.bindings().find((b) => b.id === name.account)!;
-      return [{ ...name, source: this.store.sourceName(binding), issue, error }];
+      const source = length > 1 ? this.store.sourceName(binding) : systemName(binding.provider);
+      return [{ ...name, source, place, issue, error }];
     }),
   );
+  /** The tickets that are here by now. */
   readonly issues = computed(() => this.all().flatMap(({ issue }) => issue ?? []));
   readonly failed = computed(() => this.all().filter(({ error }) => error));
-  /** The names that wait for an answer. */
+  /** The names whose ticket is still on its way. */
   readonly open = computed(() => this.all().filter(({ issue, error }) => !issue && !error));
+  /** Those of them that can turn out to be no ticket at all. */
+  readonly sought = computed(() => this.open().filter(({ place }) => !place));
 
   constructor(text: () => string) {
     this.names = computed(() => this.store.names(text()), {
@@ -62,27 +76,41 @@ export class NamedTickets {
 
   /** Asks at once for everything that is unknown, and again for what has failed. */
   async ask() {
+    await Promise.all(this.begin().map(({ issue }) => issue));
+  }
+  /** The same, but it does not wait for more than the places of the tickets. */
+  async locate() {
+    await Promise.all(this.begin().map(({ place }) => place));
+  }
+  private begin() {
     const failed = this.failed().map(({ url }) => url);
     if (failed.length)
       this.answers.update((all) => new Map([...all].filter(([url]) => !failed.includes(url))));
-    await Promise.all(this.open().map((name) => this.askFor(name)));
+    return this.open().map((name) => this.askFor(name));
   }
   private askFor(name: TicketName) {
     const { url, account } = name;
     const asked = this.asking.get(url);
     if (asked) return asked;
     const answered = (answer: Answer) => {
-      this.asking.delete(url);
       if (untracked(this.names).some((n) => n.url === url))
         this.answers.update((all) => new Map(all).set(url, answer));
     };
-    const asking = this.store.find(name).then(
-      (issue) => answered({ ticket: issue?.id }),
-      (e: unknown) => {
+    const read = async () => {
+      let place: TicketPlace | undefined;
+      try {
+        place = await located;
+        answered({ place });
+        if (place) this.store.keep(await this.store.load(place.id));
+      } catch (e) {
         const limited = this.store.bindings().find((b) => b.id === account && b.limited);
-        answered({ error: limited ? limitText(limited) : failure(e) });
-      },
-    );
+        answered({ place, error: limited ? limitText(limited) : failure(e) });
+      } finally {
+        this.asking.delete(url);
+      }
+    };
+    const located = this.store.locate(name);
+    const asking = { issue: read(), place: located.catch(() => undefined) };
     this.asking.set(url, asking);
     return asking;
   }

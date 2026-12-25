@@ -16,7 +16,9 @@ func TestATicketIsFoundByItsAddress(t *testing.T) {
 		{Account: Account{ID: "j2", Host: "second.atlassian.net", Provider: "jira", Scopes: []string{"APP"}}, Principal: "self", Email: "demo@example.org", Token: "sandbox", Containers: map[string]string{"APP": "50"}},
 		{Account: Account{ID: "g", Host: "github.com", Provider: "github", Scopes: []string{"acme/web"}}, Principal: "7", Token: "sandbox", Containers: map[string]string{"acme/web": "20"}},
 	}
-	issue := func(id, project string) string { return `{"id":"` + id + `","fields":{"project":` + project + `}}` }
+	issue := func(id, project string) string {
+		return `{"id":"` + id + `","key":"NOW-` + id + `","fields":{"summary":"Fix it","project":` + project + `}}`
+	}
 	answers := map[string]string{
 		"example.atlassian.net/rest/api/3/issue/APP-9":  issue("70", `{"id":"12","key":"APP"}`),
 		"example.atlassian.net/rest/api/3/issue/APP-10": issue("71", `{"id":"13","key":"OPS"}`),
@@ -67,8 +69,9 @@ func TestATicketIsFoundByItsAddress(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody}, nil
 		}
 		res, err := execute(t, rt, bindings, "issue.resolve", args{"url": c.address})
-		if err != nil || res.View.(map[string]string)["id"] != c.id || (len(asked) == 1) != c.asked {
-			t.Errorf("%s: %v %v, asked %v", c.address, res.View, err, asked)
+		found := res.View.(location)
+		if err != nil || found.ID != c.id || (found.Title == "Fix it") != (c.id != "") || (found.Key == "") != (c.id == "") || (len(asked) == 1) != c.asked {
+			t.Errorf("%s: %v %v, asked %v", c.address, found, err, asked)
 		}
 		account, _, _ := strings.Cut(c.id, ".")
 		if got := AccountAt(c.address, bindings); (got != "") != c.asked || c.id != "" && got != account {

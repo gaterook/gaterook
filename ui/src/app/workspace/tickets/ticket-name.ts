@@ -4,6 +4,7 @@ import type { Binding, Issue } from './tickets-store';
 export interface TicketName {
   /** The account that shows its project or repository. */
   readonly account: string;
+  readonly scope: string;
   readonly key: string;
   readonly url: string;
 }
@@ -46,8 +47,9 @@ export function ticketNames(text: string, bindings: readonly Binding[]): TicketN
     if (host && host !== site.toLowerCase()) return [];
     if (provider === 'jira') {
       const key = address ? keyIn(address) : word.toUpperCase();
-      if (!scopes.includes(JIRA.exec(key)?.[1] ?? '')) return [];
-      return { account, key, url: `https://${site}/browse/${key}` };
+      const scope = JIRA.exec(key)?.[1] ?? '';
+      if (!scopes.includes(scope)) return [];
+      return { account, scope, key, url: `https://${site}/browse/${key}` };
     }
     const [, repository, number] = (address
       ? GITHUB_PATH.exec(address.pathname)
@@ -58,6 +60,7 @@ export function ticketNames(text: string, bindings: readonly Binding[]): TicketN
       )
       .map((scope) => ({
         account,
+        scope,
         key: scope.split('/')[1] + '#' + number,
         url: `https://github.com/${scope}/issues/${number}`,
       }));

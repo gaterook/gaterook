@@ -742,47 +742,57 @@ func AccountAt(raw string, bindings []Binding) string {
 	return account.ID
 }
 
-// resolveURL returns the identifier of the ticket with this address. It is empty if the address leads elsewhere, or if
-// the account has no such ticket there.
-func (c *client) resolveURL(raw string, bindings []Binding) (string, error) {
-	account, scope, name := ticketAt(raw, bindings)
-	if scope == "" {
-		return "", nil
-	}
-	if err := c.bind(account.ID, bindings); err != nil {
-		return "", err
-	}
-	c.scope, c.container = scope, account.Containers[scope]
-	id, err := c.named(name)
-	if err == denied {
-		return "", nil
-	}
-	return id, err
+// location is where a ticket is, and what it is called. A person sees that before the rest of it has been read.
+type location struct {
+	ID    string `json:"id"`
+	Key   string `json:"key"`
+	Title string `json:"title"`
 }
 
-// named returns the identifier of the ticket with this key or number.
-func (c *client) named(name string) (string, error) {
+// locate finds the ticket with this address. The answer is empty if the address leads elsewhere, or if the account has
+// no such ticket there.
+func (c *client) locate(raw string, bindings []Binding) (location, error) {
+	account, scope, name := ticketAt(raw, bindings)
+	if scope == "" {
+		return location{}, nil
+	}
+	if err := c.bind(account.ID, bindings); err != nil {
+		return location{}, err
+	}
+	c.scope, c.container = scope, account.Containers[scope]
+	found, err := c.named(name)
+	if err == denied {
+		return location{}, nil
+	}
+	return found, err
+}
+
+// named finds the ticket with this key or number.
+func (c *client) named(name string) (location, error) {
 	if c.Provider == "github" {
 		var g githubIssue
 		if err := c.call("GET", "/repos/"+c.scope+"/issues/"+name, nil, &g); err != nil {
-			return "", err
+			return location{}, err
 		}
 		i, err := c.github(g, true)
-		return i.ID, err
+		return location{i.ID, i.Key, i.Title}, err
 	}
 	var j struct {
-		ID     string
-		Fields struct{ Project struct{ ID, Key string } }
+		ID, Key string
+		Fields  struct {
+			Summary string
+			Project struct{ ID, Key string }
+		}
 	}
-	if err := c.call("GET", "/rest/api/3/issue/"+name+"?fields=project", nil, &j); err != nil {
-		return "", err
+	if err := c.call("GET", "/rest/api/3/issue/"+name+"?fields=project,summary", nil, &j); err != nil {
+		return location{}, err
 	}
 	// Jira also knows a ticket by the key that it had in an earlier project.
 	project := j.Fields.Project
 	if !number.MatchString(j.ID) || !slices.Contains(c.Scopes, project.Key) || c.Containers[project.Key] != project.ID {
-		return "", denied
+		return location{}, denied
 	}
-	return strings.Join([]string{c.ID, project.ID, j.ID, j.ID}, "."), nil
+	return location{strings.Join([]string{c.ID, project.ID, j.ID, j.ID}, "."), j.Key, j.Fields.Summary}, nil
 }
 
 func (c *client) validText(title, description string) bool {
