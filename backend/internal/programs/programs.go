@@ -93,7 +93,7 @@ func All(ctx context.Context, name string) iter.Seq[Program] {
 				return
 			}
 		}
-		for _, dir := range installed(name) {
+		for _, dir := range Copies(name) {
 			p := own(name, dir)
 			if p.usable(ctx, name) && !yield(p) {
 				return
@@ -116,8 +116,8 @@ func First(ctx context.Context, name string) (Program, error) {
 // Missing is the error of First for a program that is not there.
 func Missing(name string) error { return missing[name] }
 
-// installed lists the folders of GateRook's own copies, the newest first.
-func installed(name string) []string {
+// Copies lists the folders of GateRook's own copies of a program, the newest first.
+func Copies(name string) []string {
 	if Dir == "" {
 		return nil
 	}

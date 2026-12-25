@@ -18,6 +18,7 @@ func TestAccountProfiles(t *testing.T) {
 	same.Account = local.Account
 	unconfirmed, signedOut := App{ID: "cursor", Local: true, Installed: true}, App{ID: "cursor", Local: true, Installed: true, signedOut: true}
 	offline := App{ID: "cursor", Installed: true}
+	unusable := App{ID: "codex", Local: true, Installed: true, RunnerIssue: "protocol"}
 	for _, tc := range []struct {
 		name, binding         string
 		managed, local, extra App
@@ -37,6 +38,9 @@ func TestAccountProfiles(t *testing.T) {
 		{"sign in after the CLI signed out", local.Binding, empty, signedOut, App{}, empty, App{}},
 		{"no CLI account before the first connection", "", empty, unconfirmed, App{}, empty, App{}},
 		{"no CLI account for a workspace connection", managed.Binding, empty, unconfirmed, App{}, empty, App{}},
+		{"no sign-in to a CLI of no use", "", empty, unusable, App{}, unusable, App{}},
+		{"the same for its connected account", local.Binding, empty, unusable, App{}, unusable, App{}},
+		{"an account that works comes first", "", managed, unusable, App{}, managed, App{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := chooseProfiles(tc.binding, tc.managed, tc.local, tc.extra)
@@ -63,9 +67,6 @@ func TestProfileSelectionAndLoginIsolation(t *testing.T) {
 		if !errors.Is(SignIn(t.Context(), id, CLIProfile(base)), unavailable) {
 			t.Fatal("browser login offered for default credentials", id)
 		}
-	}
-	if copilotTarget(privateProfile("copilot", base)) != copilotTarget(privateProfile("copilot", ExtraProfile(base))) {
-		t.Fatal("copilot installation is not shared")
 	}
 	p := providers["cursor"]
 	for _, path := range []string{base, CLIProfile(base), ExtraProfile(base)} {

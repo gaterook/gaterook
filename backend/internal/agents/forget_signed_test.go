@@ -104,7 +104,7 @@ func signedCopilot(t *testing.T, req Request, emit func(Event), model func(body 
 	p := providers["copilot"]
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
-	exe, err := p.resolve(ctx, req.Profile)
+	exe, err := p.resolve(ctx)
 	if supplied := os.Getenv("GATEROOK_TEST_COPILOT"); supplied != "" {
 		exe, err = filepath.EvalSymlinks(supplied)
 	}

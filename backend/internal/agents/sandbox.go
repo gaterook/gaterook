@@ -40,11 +40,13 @@ const toolHost = `(allow process-fork)
 
 var noToolHost = errors.New("This Codex installation has no signed codex-code-mode-host beside codex, so its models cannot use any tool. Install Codex again, then choose Scan again.")
 
+const codexHostName = "codex-code-mode-host"
+
 // codexHost returns the program that runs the scripts. Codex looks for it only in
 // its own folder.
 func codexHost(ctx context.Context, exe string) (string, error) {
-	host := filepath.Join(filepath.Dir(exe), "codex-code-mode-host")
-	if st, err := os.Lstat(host); err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0111 == 0 || !verifiedCode(ctx, host, "codex-code-mode-host", codexTeam) {
+	host := filepath.Join(filepath.Dir(exe), codexHostName)
+	if st, err := os.Lstat(host); err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0111 == 0 || !verifiedCode(ctx, host, codexHostName, codexTeam) {
 		if ctx.Err() != nil {
 			return "", unavailable
 		}

@@ -381,7 +381,7 @@ func signedAntigravity(t *testing.T, req Request, emit func(Event), model func(b
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
 	dir := cmp.Or(req.Profile, temp(t))
-	exe, err := p.resolve(ctx, dir)
+	exe, err := p.resolve(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

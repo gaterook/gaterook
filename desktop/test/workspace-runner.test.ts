@@ -17,12 +17,15 @@ function app(id: string, state: object = {}) {
 }
 function setup(id = 'claude-desktop', state: object = {}) {
   const calls: [string, object][] = [];
+  /** What the core answers before a download is done. */
+  const downloads: boolean[] = [];
   const current = { valid: true, app: app(id, state), result: app(id) as unknown };
   const client = {
     call: async (method: string, input: object) => {
       calls.push([method, input]);
       if (method === 'private.agent.inspect') return current.app;
       if (method === 'agent.connect') return current.result;
+      if (method === 'private.agent.install') return { done: downloads.shift() ?? true };
       return true;
     },
   };
@@ -32,7 +35,7 @@ function setup(id = 'claude-desktop', state: object = {}) {
     method: Parameters<RunnerActions['run']>[0] = 'agent.connect',
     input: Record<string, unknown> = { id },
   ) => runners.run(method, input, client, () => current.valid);
-  return { calls, current, action, runners };
+  return { calls, current, action, runners, downloads };
 }
 
 test('only explicit runner actions require a trusted click; discovery stays automatic and private calls stay hidden', () => {
@@ -293,7 +296,7 @@ test('delayed discovery cannot restore old sign-in state after a successful conn
   assert.deepEqual(calls.at(-1), ['agent.connect', { id, account: 'dev@example.org' }]);
 });
 
-test('opening a verified application and explicitly installing the eligible Copilot package are distinct actions', async () => {
+test('opening a verified application and installing a CLI that the core offers are distinct actions', async () => {
   const open = setup('cursor', { ready: false });
   await open.action('agent.open');
   assert.deepEqual(open.calls, [
@@ -301,19 +304,24 @@ test('opening a verified application and explicitly installing the eligible Copi
     ['private.agent.launch', { id: 'cursor' }],
   ]);
   await assert.rejects(setup('codex').action('agent.open'), /DENIED/);
-  const install = setup('copilot', { ready: false, canInstall: true });
-  await install.action('agent.install');
-  assert.deepEqual(install.calls, [
-    ['private.agent.inspect', { id: 'copilot' }],
-    ['private.agent.install', { id: 'copilot' }],
-  ]);
-  for (const invalid of [
-    setup('copilot'),
-    setup('copilot', { ready: false, version: '1', canInstall: true }),
-    setup('cursor', { ready: false, canInstall: true }),
-  ]) {
-    await assert.rejects(invalid.action('agent.install'), /DENIED/);
+  const build = { version: '1.2.3', source: 'example.org', size: 1 };
+  // Codex needs no desktop app.
+  for (const [id, state] of [
+    ['copilot', { ready: false }],
+    ['cursor', { version: '2' }],
+    ['codex', { ready: false, installed: false }],
+  ] as const) {
+    const install = setup(id, { ...state, install: build });
+    // The download goes on in the core until it says that it is done.
+    install.downloads.push(false, false);
+    assert.equal(await install.action('agent.install'), true);
+    assert.deepEqual(install.calls, [
+      ['private.agent.inspect', { id }],
+      ...Array.from({ length: 3 }, () => ['private.agent.install', { id }]),
+    ]);
   }
+  await assert.rejects(setup('copilot').action('agent.install'), /DENIED/);
+  await assert.rejects(setup('copilot', { id: 'cursor', install: build }).action('agent.install'), /DENIED/);
 });
 
 test('untrusted renderer input, substituted accounts, changed identities and stale windows fail closed', async () => {

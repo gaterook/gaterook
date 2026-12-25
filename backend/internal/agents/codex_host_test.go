@@ -46,6 +46,18 @@ func TestCodexNeedsItsToolHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	refuse("a link to another program")
+
+	profile := filepath.Join(dir, "profile")
+	if err := os.Mkdir(profile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profile, "auth.json"), []byte(`{"tokens":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := inspectCodexProfile(t.Context(), App{ID: "codex", Installed: true}, filepath.Join(dir, "codex"), profile, CachedModels{})
+	if app.Ready || app.CanSignIn || app.RunnerIssue != "protocol" || app.Reason != noToolHost.Error() {
+		t.Fatal("not known as an unusable CLI", app.RunnerIssue, app.Reason)
+	}
 }
 
 // Only the tool host starts, and it stays in the sandbox of Codex.

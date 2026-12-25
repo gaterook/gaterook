@@ -631,11 +631,11 @@
                             @if (appErrors.get(a.id); as message) {
                               <p class="gw-card__description" role="alert">{{ message }}</p>
                             }
-                            @if (a.installed) {
+                            @if (a.installed || a.install) {
                               @if (working && pending?.signIn) {
                                 <p class="gw-card__description" role="status">Follow the steps in your browser.</p>
                               }
-                              @let install = a.id === 'copilot' && a.desktop && a.canInstall && !a.version;
+                              @let install = installLabel(a);
                               @let disconnect = lapsed(a) && !pending?.signIn;
                               @let other = pending?.signIn ? undefined : alternate(a);
                               @if (install || disconnect || other) {
@@ -648,8 +648,9 @@
                                   @if (install) {
                                     <button class="gw-btn gw-btn--sm gw-truncate" [disabled]="!!pending"
                                       [attr.data-agent-id]="a.id" data-agent-action="install"
-                                      title="Install Copilot CLI 1.0.129" aria-label="Install Copilot CLI 1.0.129, 174 MB"
-                                      (click)="manageApp(a, 'install')">{{ pending?.action === 'install' ? 'Installing…' : 'Install CLI 1.0.129 · 174 MB' }}</button>
+                                      [title]="'From ' + a.install!.source + '. GateRook keeps this copy for itself, so updates of your own CLI change nothing here.'"
+                                      [attr.aria-label]="pending?.action === 'install' ? null : install + ' for ' + a.name"
+                                      (click)="manageApp(a, 'install')">{{ pending?.action === 'install' ? 'Installing…' : install }}</button>
                                   }
                                   @if (disconnect) {
                                     <button type="button" class="gw-btn gw-btn--sm" [attr.aria-disabled]="pending ? 'true' : null"
@@ -1248,7 +1249,13 @@
           (grown)="follow()"
         />
       } @else if (questions.length) {
-        <gw-questions [questions]="questions" [busy]="busy" (answer)="answer($event)" (custom)="focus()" />
+        <gw-questions
+          [questions]="questions"
+          [busy]="busy"
+          (answer)="answer($event)"
+          (custom)="focus()"
+          (turned)="toEnd()"
+        />
       } @else if (approval; as q) {
         @defer (on immediate) {
           <gw-approval-request [request]="q" [agent]="agentName(r.agent)" (ready)="follow(); goOn()" />

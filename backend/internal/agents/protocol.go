@@ -43,6 +43,8 @@ type session struct {
 	leave    func()
 }
 
+var otherCodex = errors.New("The managed session requires Codex app-server " + codexVersion + " or later.")
+
 func start(ctx context.Context, exe, dir string) (*session, error) {
 	running, cancel := context.WithCancel(ctx)
 	cmd, err := sandbox(running, exe, dir)
@@ -76,7 +78,7 @@ func connect(cmd *exec.Cmd, cancel context.CancelFunc, dir string) (*session, er
 	version, ok := strings.CutPrefix(name, "gaterook/")
 	if err != nil || result.CodexHome != dir || !ok || !since(version, codexVersion) {
 		s.close()
-		return nil, errors.New("The managed session requires Codex app-server " + codexVersion + " or later.")
+		return nil, otherCodex
 	}
 	s.version = version
 	if err := s.send(fields{"method": "initialized", "params": fields{}}); err != nil {

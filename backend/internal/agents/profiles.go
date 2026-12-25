@@ -49,11 +49,11 @@ func DiscoverApp(ctx context.Context, id, binding string, cache CachedModels, se
 		if app.Binding == binding {
 			cache.AttachACP(&app)
 		}
-		return app
+		return app.withOffer(ctx)
 	}
 	return discoverProfiles(id, base, binding, func(dir string) App {
 		return inspectWithModels(ctx, id, cache, dir)
-	})
+	}).withOffer(ctx)
 }
 
 func SupportsCLIAccount(id string) bool {
@@ -102,6 +102,12 @@ func chooseProfiles(binding string, managed, local, extra App) App {
 		}
 	}
 	if !primary.Ready {
+		// All profiles start the same program, so a sign-in would not help.
+		for _, app := range profiles {
+			if app.RunnerIssue != "" {
+				return app
+			}
+		}
 		// The account of a CLI stays the one of this connection while it cannot
 		// be confirmed, for example without a network. It is not signed out, and
 		// another sign-in would leave its conversations behind.
