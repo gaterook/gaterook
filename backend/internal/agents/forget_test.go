@@ -419,3 +419,79 @@ func TestNothingIsDeletedBeforeItsNamesAreKept(t *testing.T) {
 		}
 	}
 }
+
+// What belongs to a conversation that goes on is never left over, whatever its files are called.
+func TestRecordsWithoutASession(t *testing.T) {
+	for id, lay := range records {
+		first, second := []string{goneChat}, []string{keptChat}
+		if id == "codex" || id == "antigravity" {
+			// The subagents have conversations of their own.
+			first = append(first, goneHelper, goneSecond)
+		}
+		for binding, base := range map[string]string{"": "codex", "cli:": "cli-defaults/codex", "extra:": "additional/codex"} {
+			root := temp(t)
+			dir := privateProfile(id, filepath.Join(root, base))
+			lay(t, dir)
+			// Only the name at the end counts. These have it elsewhere, or one that resembles it.
+			for _, other := range []string{"projects/-" + goneSecond + "-session-" + keptChat, "projects/-session-a" + goneSecond, "session-" + goneSecond + "0", "sessions/2026/12/25/" + goneSecond + "-notes",
+				".cursor/projects/private-tmp-gr-acp-9", ".cursor/acp-sessions/" + strings.ToUpper(goneSecond), ".copilot/session-state/" + goneSecond[:35], ".gemini/antigravity-cli/brain/tempmediaStorage"} {
+				write(t, filepath.Join(dir, other, "a.txt"), "other words")
+			}
+			all := AllRecords(filepath.Join(root, "codex"))
+			if len(all) != 1 || all[0].Agent != id || all[0].Binding != binding {
+				t.Fatal(id, binding, all)
+			}
+			for name, c := range map[string]struct{ sessions, want []string }{
+				"one goes on":       {[]string{"cli:0123:" + keptChat}, first},
+				"the other goes on": {[]string{goneChat}, second},
+				"both go on":        {[]string{keptChat, goneChat}, nil},
+				"none goes on":      {[]string{"", "key:", "key:no-uuid"}, slices.Concat(first, second)},
+			} {
+				got, err := all[0].Except(t.Context(), c.sessions)
+				slices.Sort(got)
+				if want := slices.Sorted(slices.Values(c.want)); err != nil || !slices.Equal(got, want) {
+					t.Errorf("%s, %s: %v instead of %v, %v", id, name, got, want, err)
+				}
+			}
+		}
+	}
+}
+
+// Only its database tells which subagents belong to a conversation that goes on.
+func TestNothingIsLeftOverWhereTheRestIsUnclear(t *testing.T) {
+	for id, name := range map[string]string{"codex": "state_5.sqlite", "antigravity": ".gemini/antigravity-cli/conversation_summaries.db"} {
+		for what, change := range map[string]func(path string){
+			"missing":              func(string) {},
+			"damaged":              func(path string) { write(t, path, "no database, but a file that is long enough for one") },
+			"built in another way": func(path string) { database(t, path, "CREATE TABLE another (id TEXT)") },
+		} {
+			base := filepath.Join(temp(t), "codex")
+			dir := privateProfile(id, base)
+			records[id](t, dir)
+			for _, part := range []string{"", "-wal"} {
+				if err := os.Remove(filepath.Join(dir, name+part)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			change(filepath.Join(dir, name))
+			all := AllRecords(base)
+			if names, err := all[0].Except(t.Context(), []string{keptChat}); err == nil || names != nil {
+				t.Error(id, what, names, err)
+			}
+			// Without such a conversation there is nothing to find out.
+			if names, err := all[0].Except(t.Context(), []string{"0a1b2c3d-9999-4000-8000-000000000000"}); err != nil || len(names) != 4 {
+				t.Error(id, what, names, err)
+			}
+		}
+	}
+	outside, base := temp(t), filepath.Join(temp(t), "codex")
+	records["cursor"](t, outside)
+	if err := os.Symlink(outside, filepath.Join(filepath.Dir(base), "cursor")); err != nil {
+		t.Fatal(err)
+	}
+	if all := AllRecords(base); len(all) != 1 || len(all[0].names) != 0 {
+		t.Error("followed a link to the folder of an app", all)
+	} else if _, err := all[0].Except(t.Context(), nil); err != unavailable {
+		t.Error("says that nothing is left over in a folder that it has not seen", err)
+	}
+}

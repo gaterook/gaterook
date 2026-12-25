@@ -112,15 +112,19 @@ type state struct {
 	Apps    []savedApp `json:",omitempty"`
 	AppsOff bool       `json:",omitempty"`
 	Runs    []run
-	// The worktrees of deleted runs that are still on the disk, and the sessions of those runs
+	// The worktrees of deleted runs that are still on the disk, and the sessions without a run
 	// that an AI app can still have a record of.
 	Discarded []worktree `json:",omitempty"`
 	Recorded  []record   `json:",omitempty"`
+	// Cleared is true once Recorded has got what earlier builds had left. A state that is new has
+	// nothing to do with them.
+	Cleared bool `json:",omitempty"`
 }
 
 func (s *Service) read() (*state, int64, error) {
 	st := &state{Projects: []Project{}, Roots: map[string]folder{}, Trusted: map[string]bool{}, Connected: map[string]bool{}, Bindings: map[string]string{}, Drafts: map[string]draft{}, Assignments: map[string]string{}, Runs: []run{}}
 	n, e := s.DB.Get("state", st)
+	st.Cleared = st.Cleared || n == 0
 	for id := range st.Connected {
 		if st.Bindings[id] == "" {
 			st.Connected[id] = false
@@ -173,6 +177,9 @@ func (s *Service) Recover() error {
 		s.jobs.Go(func() { s.sweep(st.Discarded) })
 	}
 	s.forget(st.Recorded)
+	if !st.Cleared {
+		s.forgetOthers(st)
+	}
 	return nil
 }
 func (s *Service) Wait() { s.tools.end(); s.jobs.Wait() }

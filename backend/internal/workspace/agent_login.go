@@ -113,7 +113,13 @@ func (s *Service) agentModels(ctx context.Context, id string, discover func(cont
 	}
 	// Share a slow runner probe across overlapping requests for this binding.
 	probe, alreadyRunning := s.modelProbes.LoadOrStore(binding, sync.OnceValue(func() agents.App {
-		return discover(ctx, id, binding, s.agentProfile())
+		app := discover(ctx, id, binding, s.agentProfile())
+		if app.Opened != "" {
+			opened := record{id, binding, app.Opened}
+			s.disown(opened)
+			s.forget([]record{opened})
+		}
+		return app
 	}))
 	if !alreadyRunning {
 		defer s.modelProbes.Delete(binding)

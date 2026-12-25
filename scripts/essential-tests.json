@@ -20,6 +20,7 @@
       "TestLocalAuthRejectsSubstitution",
       "TestProviderIdentity",
       "TestADeletedConversationLeavesNoText",
+      "TestRecordsWithoutASession",
       "TestStream"
     ],
     "internal/git": [
@@ -73,6 +74,7 @@
       "TestRunFolderGrantsAndReview",
       "TestReviewedWorkGoesIntoTheChosenBranch",
       "TestDeletedRunLosesNoWorkUnseen",
+      "TestRecordsWithoutARunGoOnce",
       "TestPrivateFoldersStayClosed",
       "TestAChangeOutsideTheRunIsAlwaysAsked",
       "TestACommandOfGitIsAlwaysAsked",
