@@ -69,7 +69,11 @@
             }
             <div id="merge-targets" class="gw-stack">
               @for (repo of destinations(); track repo.id) {
-                <div class="studio-merge-row">
+                <div
+                  class="studio-merge-row"
+                  [attr.data-merge-folder]="repo.id"
+                  [attr.data-merge-target]="repo.target"
+                >
                   <div class="gw-card__heading">
                     <span class="studio-meta gw-text-h3"
                       ><svg class="gw-icon gw-icon--sm" lucideIcon="folder-git-2"></svg
@@ -258,6 +262,7 @@
         class="gw-btn gw-btn--primary"
         [gwBusy]="busy()"
         [disabled]="!busy() && blocked()"
+        [attr.data-merge-run]="step().kind === 'merge' ? run().id : null"
         (click)="apply()"
       >
         {{ label }}

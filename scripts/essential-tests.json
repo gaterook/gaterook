@@ -115,7 +115,7 @@
     ],
     "test/workspace-review-actions.test.ts": [
       "only automatic edits of a known run need consent, and no spelling goes around it",
-      "a local merge names the branch, the repository and the run, with Cancel as the default",
+      "a local merge that nobody confirmed in the window names the branch, the repository and the run",
       "merging a pull request asks about what GitHub has and acts on exactly that",
       "only the question decides about a push, and no spelling goes around it"
     ],

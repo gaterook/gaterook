@@ -457,6 +457,25 @@ describe('RunReviews', () => {
       expect(actions()).toEqual(name === 'merge' ? [] : ['preview api']);
     });
 
+    it('tells the desktop about the merges while the press of the button lasts', async () => {
+      const allow = vi.fn(async (_input: object) => ({ value: true }));
+      window.workspace!['review.allow'] = allow;
+      repos['api'].dirty = false;
+      await reviews.load(run(), true);
+      const merging = reviews.merge(run(), [shown()], '', { api: 'release' });
+      // The press is over as soon as somebody waits for something.
+      expect(allow).toHaveBeenCalledExactlyOnceWith({ id: run().id, targets: { api: 'release' } });
+      expect(actions()).toEqual([]);
+      await merging;
+      expect(actions()).toEqual(['merge api into release']);
+      // Where the desktop has not seen the press, the system asks about the merge itself.
+      allow.mockRejectedValueOnce(new Error('DENIED'));
+      repos['api'].merged = false;
+      await reviews.load(run(), true);
+      await reviews.merge(run(), [shown()], '');
+      expect(actions().at(-1)).toBe('merge api into main');
+    });
+
     it('goes on from a commit that the person made in a terminal', async () => {
       Object.assign(repos['api'], { head: 'theirs', dirty: false });
       const e = await refused(acts['merge']);

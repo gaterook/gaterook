@@ -726,6 +726,13 @@ describe('Finished run', () => {
       fixture.detectChanges();
       expect(trigger.getAttribute('aria-label')).toBe('Merge target for web: develop');
       expect(confirm().textContent?.trim()).toBe('Merge to main and develop');
+      // The desktop takes the press of the button for exactly these merges.
+      expect(confirm().dataset).toMatchObject({ mergeRun: run.id });
+      const named = dialog.querySelectorAll<HTMLElement>('#merge-targets [data-merge-folder]');
+      expect(Array.from(named, (row) => ({ ...row.dataset }))).toEqual([
+        { mergeFolder: 'api', mergeTarget: 'main' },
+        { mergeFolder: 'web', mergeTarget: 'develop' },
+      ]);
       await send();
       expect(reviews.merge).toHaveBeenCalledExactlyOnceWith(run, reviews.rows(), run.title, {
         web: 'develop',
