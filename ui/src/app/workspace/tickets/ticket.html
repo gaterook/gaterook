@@ -308,7 +308,55 @@
                   }
                   @if (files().length) {
                     <h2 class="gw-text-h2">Attachments</h2>
-                    <gw-files [files]="files()" />
+                    <gw-files [files]="files()" [ticketId]="issue()!.id" />
+                  }
+                  @if (issue(); as full) {
+                    @if (full.parent; as parent) {
+                      <h2 class="gw-text-h2">Parent</h2>
+                      <ul class="studio-related" aria-label="Parent work item">
+                        <ng-container *ngTemplateOutlet="linkedRow; context: { $implicit: parent }" />
+                      </ul>
+                    }
+                    @if (full.subtasks?.length) {
+                      <h2 class="gw-text-h2">Child work items</h2>
+                      <ul class="studio-related" aria-label="Child work items">
+                        @for (sub of full.subtasks; track sub.key) {
+                          <ng-container *ngTemplateOutlet="linkedRow; context: { $implicit: sub }" />
+                        }
+                      </ul>
+                    }
+                    @if (full.issueLinks?.length) {
+                      <h2 class="gw-text-h2">Linked work items</h2>
+                      <ul class="studio-related" aria-label="Linked work items">
+                        @for (link of full.issueLinks; track link.key + link.relationship) {
+                          <ng-container *ngTemplateOutlet="linkedRow; context: { $implicit: link }" />
+                        }
+                      </ul>
+                    }
+                    @if (full.webLinks?.length) {
+                      <h2 class="gw-text-h2">Web links</h2>
+                      <ul class="studio-related" aria-label="Web links">
+                        @for (web of full.webLinks; track web.url + web.title) {
+                          @if (safeHref(web.url); as href) {
+                            <li class="studio-related-row">
+                              <svg class="gw-icon gw-icon--sm gw-fg-muted" lucideIcon="link"></svg>
+                              <a
+                                class="studio-related-row__link"
+                                [href]="href"
+                                data-external-link
+                                [title]="href"
+                                (click)="openExternal($event, href)"
+                              >
+                                <span class="studio-related-row__title">{{ web.title }}</span>
+                              </a>
+                              @if (web.relationship) {
+                                <span class="studio-related-row__rel">{{ web.relationship }}</span>
+                              }
+                            </li>
+                          }
+                        }
+                      </ul>
+                    }
                   }
                 } @else if (loading()) {
                   <gw-loading [lines]="3" /><gw-loading [lines]="2" />
@@ -392,6 +440,7 @@
                             } @else {
                               <gw-formatted
                                 [source]="source() || 'jira'"
+                                [ticket]="full.id"
                                 [text]="c.body"
                                 [rich]="c.rich"
                                 [lines]="body"
@@ -479,7 +528,7 @@
             @if (files().length) {
               <section class="gw-section">
                 <h2 class="gw-text-h2">Attachments</h2>
-                <gw-files [files]="files()" />
+                <gw-files [files]="files()" [ticketId]="issue()?.id ?? ''" />
               </section>
             }
             <ng-container
@@ -504,6 +553,7 @@
       <gw-formatted
         part="text"
         [source]="i.source"
+        [ticket]="i.id"
         [text]="i.description || ''"
         [rich]="i.rich"
         [lines]="lines"
@@ -524,6 +574,7 @@
       part="criteria"
       size="gw-text-small"
       [source]="i.source"
+      [ticket]="i.id"
       [text]="i.description || ''"
       [rich]="i.rich"
       [lines]="bullets"
@@ -612,24 +663,76 @@
     </div>
   </div>
 </ng-template>
+<ng-template #linkedRow let-item>
+  <li class="studio-related-row">
+    @if (item.relationship) {
+      <span class="studio-related-row__rel">{{ item.relationship }}</span>
+    } @else {
+      <svg class="gw-icon gw-icon--sm gw-fg-muted" lucideIcon="corner-down-right"></svg>
+    }
+    @if (item.id) {
+      <a class="studio-related-row__link" [href]="'#task/' + encode(item.id) + '/issue'">
+        <span class="studio-related-row__key">{{ item.key }}</span>
+        @if (item.title) {
+          <span class="studio-related-row__title">{{ item.title }}</span>
+        }
+      </a>
+    } @else if (safeHref(item.url); as href) {
+      <a
+        class="studio-related-row__link"
+        [href]="href"
+        data-external-link
+        [title]="href"
+        (click)="openExternal($event, href)"
+      >
+        <span class="studio-related-row__key">{{ item.key }}</span>
+        @if (item.title) {
+          <span class="studio-related-row__title">{{ item.title }}</span>
+        }
+      </a>
+    } @else {
+      <span class="studio-related-row__link">
+        <span class="studio-related-row__key">{{ item.key }}</span>
+        @if (item.title) {
+          <span class="studio-related-row__title">{{ item.title }}</span>
+        }
+      </span>
+    }
+    @if (item.status) {
+      <span
+        [class]="
+          'gw-badge gw-badge--sm gw-badge--' +
+          (item.phase === 'done' ? 'success' : item.phase === 'active' ? 'info' : 'neutral')
+        "
+        >{{ item.status }}</span
+      >
+    }
+  </li>
+</ng-template>
 <ng-template #commentBox let-full>
-  <form class="gw-stack gw-stack--sm" id="comment-form" (ngSubmit)="comment(full)">
+  <form class="gw-stack gw-stack--sm studio-comment-editor" id="comment-form" (ngSubmit)="comment(full)">
     <label for="comment" class="gw-sr-only"
       >{{ draft.editing ? 'Edit comment' : 'Add a comment' }} on {{ full.key }}</label
     >
     @if (draft.editing; as editing) {
-      <textarea
-        class="gw-textarea gw-textarea--wrap"
-        rows="3"
-        id="comment"
+      <div
+        gwTicketText
+        [hostId]="null"
+        inputId="comment"
+        inputName="comment"
+        [rows]="3"
+        [maxLength]="10000"
         required
-        name="comment"
-        aria-describedby="comment-hint"
-        maxlength="10000"
-        [(ngModel)]="editing.text"
-        (keydown)="keydown($event, full)"
+        describedBy="comment-hint"
+        toolbarLabel="Format comment"
+        placeholder="Edit comment…"
+        [attachable]="false"
+        [attachments]="full.files ?? []"
+        [source]="full.source"
         [disabled]="state.busy"
-      ></textarea>
+        [(text)]="editing.text"
+        (editorKeydown)="keydown($event, full)"
+      ></div>
       @if (editing.theirs !== undefined) {
         <details class="studio-disclosure" open>
           <summary>Version in {{ tracker() }}</summary>
@@ -637,19 +740,24 @@
         </details>
       }
     } @else {
-      <textarea
-        class="gw-textarea gw-textarea--wrap"
-        rows="3"
-        id="comment"
+      <div
+        gwTicketText
+        [hostId]="null"
+        inputId="comment"
+        inputName="comment"
+        [rows]="3"
+        [maxLength]="10000"
         required
-        name="comment"
-        aria-describedby="comment-hint"
+        describedBy="comment-hint"
+        toolbarLabel="Format comment"
         [placeholder]="'Add a comment to ' + full.key + '…'"
-        maxlength="10000"
-        [(ngModel)]="draft.comment"
-        (keydown)="keydown($event, full)"
+        [attachable]="false"
+        [attachments]="full.files ?? []"
+        [source]="full.source"
         [disabled]="state.busy"
-      ></textarea>
+        [(text)]="draft.comment"
+        (editorKeydown)="keydown($event, full)"
+      ></div>
     }
     <div class="gw-toolbar">
       <span class="studio-meta gw-text-caption gw-fg-muted" id="comment-hint"

@@ -448,11 +448,21 @@ describe('Direct tracker workflows', () => {
     await f.whenStable();
     await c.destination('WEB');
     f.detectChanges();
-    // Jira gets plain text, so nothing else has an effect there.
+    // Jira supports full rich Markdown formatting converted to ADF, plus file attachments.
     const tools = f.nativeElement.querySelectorAll('.studio-format button');
     expect(Array.from<Element>(tools).map((tool) => tool.getAttribute('aria-label'))).toEqual([
+      'Heading',
+      'Bold',
+      'Italic',
+      'Strikethrough',
+      'Inline code',
+      'Code block',
+      'Quote',
+      'Info panel',
       'Bulleted list',
       'Numbered list',
+      'Task list',
+      'Link',
       'Attach files',
     ]);
     expect(f.nativeElement.querySelector('#value-assignees').textContent).toBe('Automatic');

@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { openLink, TOKEN_PAGE } from '../src/workspace/links.ts';
+import {
+  openExternalLink,
+  openLink,
+  safeDownloadName,
+  TOKEN_PAGE,
+  validateExternalUrl,
+} from '../src/workspace/links.ts';
 
 test('only the page for Atlassian API tokens opens in the browser of the system', async () => {
   const opened: string[] = [];
@@ -39,4 +45,35 @@ test('the form for a Jira token links to exactly this page', () => {
   const form = new URL('../../ui/src/app/workspace/tickets/ticket-settings.html', import.meta.url);
   const links = [...readFileSync(form, 'utf8').matchAll(/href="(https?:[^"]+)"/g)].map(([, url]) => url);
   assert.deepEqual(links, [TOKEN_PAGE]);
+});
+
+test('validated external http and https links open safely while unsafe URLs are rejected', async () => {
+  const opened: string[] = [];
+  const open = openExternalLink(async (address) => opened.push(address));
+  for (const bad of [
+    '',
+    'javascript:alert(1)',
+    'file:///etc/passwd',
+    'data:text/html,hi',
+    'x-apple.systempreferences:',
+    'https://user:pass@example.org/',
+    'https://user@example.org/',
+    'ftp://example.org/file',
+    '/relative/path',
+    123,
+  ]) {
+    assert.equal(validateExternalUrl(bad), null, String(bad));
+    await assert.rejects(() => open(bad), /INVALID_INPUT/);
+  }
+  assert.deepEqual(opened, []);
+  const safe = await open('https://example.atlassian.net/browse/PAY-42');
+  assert.equal(safe, 'https://example.atlassian.net/browse/PAY-42');
+  assert.deepEqual(opened, ['https://example.atlassian.net/browse/PAY-42']);
+});
+
+test('download filenames strip directory traversal and control characters', () => {
+  assert.equal(safeDownloadName('../../etc/passwd'), 'passwd');
+  assert.equal(safeDownloadName('report:2026?.pdf'), 'report_2026_.pdf');
+  assert.equal(safeDownloadName('...'), 'attachment');
+  assert.equal(safeDownloadName(''), 'attachment');
 });

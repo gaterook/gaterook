@@ -32,6 +32,8 @@ import { briefOf, splitTitle } from '../run-view';
 import { TaskRun } from './task-view';
 import { TicketEdit } from './ticket-edit';
 import { TicketForm } from './ticket-form';
+import { TicketText } from './ticket-text';
+import { safeWebHref } from '../transcript';
 import { initials, personTone } from './ticket-icons';
 import { SHARED } from './source-notes';
 import {
@@ -76,6 +78,7 @@ const known = {
     RunState,
     SourceMark,
     TicketForm,
+    TicketText,
   ],
   templateUrl: './ticket.html',
 })
@@ -115,6 +118,8 @@ export class Ticket {
   readonly addProject = output<void>();
 
   readonly initials = initials;
+  readonly encode = encodeURIComponent;
+  readonly safeHref = safeWebHref;
   readonly personTone = personTone;
   readonly agentName = agentName;
 
@@ -404,11 +409,13 @@ export class Ticket {
     const now = issue.comments?.find((c) => c.id === comment.id);
     if (now?.revision === comment.revision) return;
     delete draft.editing;
-    const mine = text !== comment.body && text !== now?.body;
+    const prevText = comment.editable ?? comment.body;
+    const nowText = now ? (now.editable ?? now.body) : undefined;
+    const mine = text !== prevText && text !== nowText;
     if (now)
       draft.editing = mine
-        ? { comment: now, text, theirs: now.body }
-        : { comment: now, text: now.body };
+        ? { comment: now, text, theirs: nowText }
+        : { comment: now, text: nowText! };
     else if (mine) {
       draft.comment = [draft.comment, text].filter((part) => part.trim()).join('\n\n');
       this.store.mark(issue.id, {
@@ -423,9 +430,21 @@ export class Ticket {
     const now = edit.metadata()?.revision;
     if (now && now !== revision && id === this.ticketId()) void this.read();
   }
+  openExternal(event: MouseEvent, raw?: string) {
+    const safe = safeWebHref(raw);
+    if (!safe) return;
+    const local = this.store.resolveLocalUrl(safe);
+    if (local) return;
+    event.preventDefault();
+    void request<{ ticket?: string; opened?: boolean }>('link.open', { url: safe })
+      .then((res) => {
+        if (res?.ticket) location.hash = '#task/' + encodeURIComponent(res.ticket) + '/issue';
+      })
+      .catch(() => {});
+  }
   editComment(i: Issue, c: Comment) {
     if (!c.own) return;
-    this.store.draft(i.id).editing = { comment: c, text: c.body };
+    this.store.draft(i.id).editing = { comment: c, text: c.editable ?? c.body };
     this.focus('#comment');
   }
   closeComment(i: Issue, visit = this.visit) {
@@ -494,7 +513,7 @@ export class Ticket {
     const input = { comment: id, commentRevision: revision, body };
     const same = (now: Issue) => now.comments?.find((c) => c.id === id)?.revision === revision;
     const change = () => this.send(i, 'comment.edit', input, same);
-    if (body !== comment.body) {
+    if (body !== (comment.editable ?? comment.body)) {
       if (!(await this.write(i.id, 'comment', change))) return;
       this.toasts.report('Comment saved');
     }

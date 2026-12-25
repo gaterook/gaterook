@@ -53,6 +53,20 @@ contextBridge.exposeInMainWorld(
           ? ipcRenderer.invoke('workspace:review-allow', input)
           : Promise.resolve({ error: 'DENIED' }),
     ],
+    [
+      'link.open',
+      (input: object) =>
+        clicks.take('link.open', input)
+          ? ipcRenderer.invoke('workspace:link-open', input)
+          : Promise.resolve({ error: 'DENIED' }),
+    ],
+    [
+      'issue.download',
+      (input: object) =>
+        clicks.take('issue.download', input)
+          ? ipcRenderer.invoke('workspace:issue-download', input)
+          : Promise.resolve({ error: 'DENIED' }),
+    ],
     ...rendererMethods.map((method) => [
       method,
       (input: object) => {

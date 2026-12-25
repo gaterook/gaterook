@@ -169,6 +169,66 @@ func (s *Service) ticketPicture(ctx context.Context, ticket, file string) (agent
 	return agents.Picture{Type: f.Type, Data: f.Pasted}, nil
 }
 
+// saveTicketFile streams a verified Jira ticket attachment to a native-dialog chosen destination path.
+func (s *Service) saveTicketFile(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID, File, Path string
+	}
+	if ipc.Decode(raw, &p) != nil || p.ID == "" || p.File == "" || !filepath.IsAbs(p.Path) {
+		return nil, invalid
+	}
+	dir := filepath.Dir(p.Path)
+	dirInfo, err := os.Lstat(dir)
+	if err != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 {
+		return nil, denied
+	}
+	if existing, err := os.Lstat(p.Path); err == nil {
+		if existing.Mode()&os.ModeSymlink != 0 || !existing.Mode().IsRegular() {
+			return nil, denied
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, denied
+	}
+	var list []trackers.Binding
+	if _, err := s.DB.Get("bindings", &list); err != nil {
+		return nil, err
+	}
+	if !trackers.Listed(list, p.ID) {
+		return nil, denied
+	}
+	list, err = s.trackerAccounts(ctx, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	tmp, err := os.CreateTemp(dir, ".gaterook-download-*")
+	if err != nil {
+		return nil, err
+	}
+	tmpPath := tmp.Name()
+	remove := true
+	defer func() {
+		if remove {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	meta, err := trackers.DownloadTo(ctx, list, p.ID, p.File, ticketFileLimit, tmp)
+	if err != nil {
+		return nil, err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(tmpPath, p.Path); err != nil {
+		return nil, err
+	}
+	remove = false
+	return map[string]any{"name": meta.Name, "size": meta.Size}, nil
+}
+
 // showTicketPicture lets the page show a picture of a ticket.
 func (s *Service) showTicketPicture(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {

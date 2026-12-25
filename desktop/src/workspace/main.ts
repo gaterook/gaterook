@@ -40,7 +40,7 @@ import {
   type NewPull,
   MergePermit,
 } from './review-actions.ts';
-import { openLink } from './links.ts';
+import { openExternalLink, openLink, safeDownloadName, validateExternalUrl } from './links.ts';
 import { RunnerActions, selectedApp } from './runner.ts';
 import { TrackerLogins } from './tracker-login.ts';
 import { tokenRequest } from './tracker-token.ts';
@@ -233,6 +233,42 @@ async function launch() {
       if (!fromPage(event)() || !attended() || !input) throw new Error('DENIED');
       merges.grant(input);
       return { value: true };
+    } catch (e) {
+      return failure(e);
+    }
+  });
+  const openInBrowser = openExternalLink((address) => shell.openExternal(address));
+  ipcMain.handle('workspace:link-open', async (event, input: unknown) => {
+    try {
+      if (!fromPage(event)() || !attended() || !input || typeof input !== 'object' || Array.isArray(input))
+        throw new Error('DENIED');
+      const safe = validateExternalUrl((input as Record<string, unknown>)['url']);
+      if (!safe) throw new Error('INVALID_INPUT');
+      try {
+        const resolved = (await core.call('issue.resolve', { url: safe })) as { id?: string } | null;
+        if (resolved?.id) return { value: { ticket: resolved.id } };
+      } catch {
+        // Fall through to opening the validated external link in the system browser.
+      }
+      await openInBrowser(safe);
+      return { value: { opened: true } };
+    } catch (e) {
+      return failure(e);
+    }
+  });
+  ipcMain.handle('workspace:issue-download', async (event, input: unknown) => {
+    try {
+      if (!fromPage(event)() || !attended() || !input || typeof input !== 'object' || Array.isArray(input))
+        throw new Error('DENIED');
+      const { id, file, name } = input as Record<string, unknown>;
+      if (typeof id !== 'string' || !id || typeof file !== 'string' || !/^[1-9][0-9]{0,19}$/.test(file))
+        throw new Error('INVALID_INPUT');
+      const choice = await dialog.showSaveDialog(win, {
+        defaultPath: join(app.getPath('downloads'), safeDownloadName(name)),
+      });
+      if (choice.canceled || !choice.filePath) throw new Error('CANCELLED');
+      if (!fromPage(event)()) throw new Error('DENIED');
+      return { value: await core.call('private.issue.download', { id, file, path: choice.filePath }) };
     } catch (e) {
       return failure(e);
     }

@@ -515,6 +515,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.fillTicket(ctx, b, trackers.Attach)
 	case "issue.picture":
 		return s.showTicketPicture(ctx, b)
+	case "private.issue.download":
+		return s.saveTicketFile(ctx, b)
 	case "issue.draft":
 		return s.draftIssue(ctx, b, agents.Run)
 	case "issue.draft.prepare":

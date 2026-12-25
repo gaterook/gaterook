@@ -125,7 +125,8 @@ export class TicketEdit {
   }
 
   private texts(issue: Issue) {
-    const { text, criteria } = briefOf((issue.description ?? '').replaceAll('\r\n', '\n'));
+    const raw = (issue.editable ?? issue.description ?? '').replaceAll('\r\n', '\n');
+    const { text, criteria } = briefOf(raw);
     return { title: issue.title, text, criteria: criteria.join('\n') };
   }
 
@@ -186,12 +187,12 @@ export class TicketEdit {
   /** Only what the person changed. The title always goes along, because the core requires one. */
   changes(): (Partial<Picks> & { title: string; description?: string }) | undefined {
     const { title, text, criteria, ...picks } = this.values();
-    const { source, description = '' } = this.original();
+    const { source, editable, description = '' } = this.original();
     const change: Partial<Picks> & { description?: string } = Object.fromEntries(
       Object.entries(picks).filter(([key, value]) => !same(value, this.before[key as Key])),
     );
     if (text !== this.before.text || criteria !== this.before.criteria)
-      change.description = described(source, description, text, criteria);
+      change.description = described(source, editable ?? description, text, criteria);
     if (title.trim() === this.before.title && !Object.keys(change).length) return undefined;
     return { title: title.trim(), ...change };
   }

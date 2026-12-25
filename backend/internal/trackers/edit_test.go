@@ -84,23 +84,24 @@ func TestDescriptionShowsItsFormatting(t *testing.T) {
 	}
 	for name, tc := range map[string]struct{ doc, want string }{
 		"nothing":   {"", "null"},
-		"lines":     {line(text) + "," + line() + "," + line(text, `{"type":"hardBreak"}`, `{"type":"mention","attrs":{"text":"@Sam"}}`), "null"},
+		"lines":     {line(text) + "," + line() + "," + line(text, `{"type":"hardBreak"}`, text), "null"},
+		"mention":   {line(text, `{"type":"mention","attrs":{"text":"@Sam"}}`), "[" + tokens("paragraph", text, `{"type":"mention","text":"@Sam"}`) + "]"},
 		"heading":   {with(`{"level":2}`, node("heading", text)), `[{"type":"heading","depth":2,"tokens":[` + text + `]}]`},
 		"marks":     {line(bold, link), "[" + tokens("paragraph", tokens("strong", `{"type":"text","text":"Bold"}`), tokens("em", `{"type":"link","href":"https://example.org/r","tokens":[{"type":"text","text":"report"}]}`)) + "]"},
 		"code":      {line(`{"type":"text","text":"a*b","marks":[{"type":"strong"},{"type":"code"}]}`), "[" + tokens("paragraph", tokens("strong", `{"type":"codespan","text":"a*b"}`)) + "]"},
 		"bad marks": {line(`{"type":"text","text":"Plain","marks":[{"type":"link","attrs":{"href":5}}]}`), "null"},
-		"address":   {line(`{"type":"inlineCard","attrs":{"url":"https://example.org/a"}}`), "[" + tokens("paragraph", `{"type":"link","href":"https://example.org/a","tokens":[{"type":"text","text":"https://example.org/a"}]}`) + "]"},
+		"address":   {line(`{"type":"inlineCard","attrs":{"url":"https://example.org/a"}}`), "[" + tokens("paragraph", `{"type":"inline_card","text":"example.org / a","href":"https://example.org/a"}`) + "]"},
 		"list": {node("bulletList", node("listItem", line(text), with(`{"order":3}`, node("orderedList", node("listItem", line(text), line(text)))))),
 			`[{"type":"list","items":[` + tokens("list_item", tokens("text", text), `{"type":"list","start":3,"ordered":true,"items":[`+tokens("list_item", tokens("text", text), tokens("paragraph", text))+`]}`) + `]}]`},
 		"tasks": {node("taskList", with(`{"state":"DONE"}`, node("taskItem", text)), node("taskList", with(`{"state":"TODO"}`, node("taskItem", text)))),
 			`[{"type":"list","items":[` + tokens("list_item", `{"type":"checkbox","checked":true}`, tokens("text", text), `{"type":"list","items":[`+tokens("list_item", `{"type":"checkbox"}`, tokens("text", text))+`]}`) + `]}]`},
 		"code block": {with(`{"language":"go"}`, node("codeBlock", `{"type":"text","text":"a\n  b"}`)), `[{"type":"code","text":"a\n  b","lang":"go"}]`},
-		"picture":    {node("mediaSingle", `{"type":"media","attrs":{"id":"m","alt":"error.png"}}`, node("caption", text)), "[" + tokens("paragraph", `{"type":"image","text":"error.png"}`) + "," + tokens("paragraph", text) + "]"},
-		"panel":      {node("panel", line(text)) + `,{"type":"rule"}`, "[" + tokens("blockquote", tokens("paragraph", text)) + `,{"type":"hr"}]`},
+		"picture":    {node("mediaSingle", `{"type":"media","attrs":{"id":"m","alt":"error.png"}}`, node("caption", text)), `[{"type":"media_single","tokens":[` + text + `],"items":[{"type":"media","text":"error.png","mediaType":"file"}]}]`},
+		"panel":      {node("panel", line(text)) + `,{"type":"rule"}`, `[{"type":"panel","tone":"info","tokens":[` + tokens("paragraph", text) + `]},{"type":"hr"}]`},
 		"table": {node("table", node("tableRow", node("tableHeader", line(text)), with(`{"colspan":2}`, node("tableHeader", line(text)))), node("tableRow", node("tableHeader", line(text)), node("tableCell", line(text), line(text)), node("tableCell", node("bulletList", node("listItem", line(text)))))),
-			`[{"type":"table","header":[{"tokens":[` + text + `]},{"tokens":[` + text + `]},{}],"rows":[[{"tokens":[` + tokens("strong", text) + `]},{"tokens":[` + text + `,{"type":"br"},` + text + `]},{"tokens":[{"type":"text","text":"- Plain"}]}]]}]`},
+			`[{"type":"table","header":[{"tokens":[` + text + `]},{"colspan":2,"tokens":[` + text + `]}],"rows":[[{"headerCell":true,"tokens":[` + text + `]},{"tokens":[` + tokens("paragraph", text) + `,` + tokens("paragraph", text) + `]},{"tokens":[{"type":"list","items":[` + tokens("list_item", tokens("text", text)) + `]}]}]]}]`},
 		"cells across rows": {node("table", node("tableRow", with(`{"rowspan":2}`, node("tableCell", line(text))), node("tableCell", line(text)))) + `,{"type":"rule"}`,
-			"[" + tokens("paragraph", text, `{"type":"br"}`, text) + `,{"type":"hr"}]`},
+			`[{"type":"table","rows":[[{"rowspan":2,"tokens":[` + text + `]},{"tokens":[` + text + `]}]]},{"type":"hr"}]`},
 	} {
 		var doc adf
 		if err := json.Unmarshal([]byte(node("doc", tc.doc)), &doc); err != nil {
@@ -286,7 +287,7 @@ func (f *jiraSiteFake) RoundTrip(r *http.Request) (*http.Response, error) {
 		return ok(`{"id":"12","key":"APP","name":"Application","issueTypes":[{"id":"5","name":"Task"}],"components":[{"id":"21","name":"Web"}],"versions":[]}`)
 	case "GET /rest/api/3/issue/67":
 		issue := map[string]any{"id": "67", "key": "APP-5", "fields": f.fields}
-		if r.URL.Query().Get("expand") == "names,schema" {
+		if strings.Contains(r.URL.Query().Get("expand"), "names,schema") {
 			issue["names"] = map[string]any{}
 			issue["schema"] = map[string]any{"customfield_42": map[string]string{"custom": "com.pyxis.greenhopper.jira:gh-sprint"}}
 		}
