@@ -488,20 +488,44 @@ func TestACopyAppearsWholeOrNotAtAll(t *testing.T) {
 	}
 }
 
-func TestTheBuildOfThisReleaseComesFirst(t *testing.T) {
+// The download of an AI program can take minutes. Until then git is there, and what
+// it has brought so far stays.
+func TestOneInstallationDoesNotHoldUpAnother(t *testing.T) {
 	computer(t)
-	published(t, "agent", "agent.tgz", "1.2.3", "", tarball(t))
-	for _, version := range []string{"1.1.0", "1.2.3", "1.9.0", "2.0.0"} {
-		if err := os.MkdirAll(filepath.Join(Dir, "agent-"+version), 0700); err != nil {
-			t.Fatal(err)
+	large, small := Download{Version: "1.0.0", parts: []part{kept("large", "right")}}, Download{Version: "2.0.0", parts: []part{kept("small", "right")}}
+	write := func(_ context.Context, dir string) error {
+		name, _, _ := strings.Cut(filepath.Base(dir), "-")
+		return os.WriteFile(filepath.Join(dir, name), []byte("right"), 0700)
+	}
+	begun, goOn := make(chan struct{}), make(chan struct{})
+	var work sync.WaitGroup
+	for range 2 {
+		work.Go(func() {
+			if err := large.Place(t.Context(), "large", func(ctx context.Context, dir string) error {
+				close(begun)
+				<-goOn
+				return write(ctx, dir)
+			}, large.Holds); err != nil {
+				t.Error("the slow one", err)
+			}
+		})
+	}
+	<-begun
+	done := make(chan error, 1)
+	go func() { done <- small.Place(t.Context(), "small", write, small.Holds) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error("the quick one", err)
 		}
+	case <-time.After(5 * time.Second):
+		t.Error("waits for the slow one")
 	}
-	names := []string{}
-	for _, dir := range Copies("agent") {
-		names = append(names, filepath.Base(dir))
-	}
-	if !slices.Equal(names, []string{"agent-1.2.3", "agent-2.0.0", "agent-1.9.0", "agent-1.1.0"}) {
-		t.Error(names)
+	clean()
+	close(goOn)
+	work.Wait()
+	if left, _ := os.ReadDir(Dir); len(left) != 2 || !large.Holds(t.Context(), large.Folder("large")) {
+		t.Error("not both and nothing else", left)
 	}
 }
 

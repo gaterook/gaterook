@@ -110,9 +110,13 @@ var (
 	incompatible = errors.New("INCOMPATIBLE")
 	integrity    = errors.New("INTEGRITY")
 
-	installing sync.Mutex
-	silence                      = time.Minute
-	transport  http.RoundTripper = &http.Transport{DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 65536}
+	// Whoever installs something holds it for reading, and also the lock of that
+	// program. The download of one does not keep another one waiting.
+	installing sync.RWMutex
+	locks      sync.Map
+
+	silence                     = time.Minute
+	transport http.RoundTripper = &http.Transport{DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 65536}
 )
 
 // An installation prepares a copy in a folder with this name. Other tools have
@@ -147,8 +151,11 @@ func (d Download) Folder(name string) string { return filepath.Join(Dir, name+"-
 // empty folder, and check looks at them before anybody can use them. The copy
 // appears whole or not at all, and other programs of this computer stay as they are.
 func (d Download) Place(ctx context.Context, name string, fill func(context.Context, string) error, check func(context.Context, string) bool) error {
-	installing.Lock()
-	defer installing.Unlock()
+	installing.RLock()
+	defer installing.RUnlock()
+	lock, _ := locks.LoadOrStore(name, new(sync.Mutex))
+	lock.(*sync.Mutex).Lock()
+	defer lock.(*sync.Mutex).Unlock()
 	target := d.Folder(name)
 	if check(ctx, target) {
 		return nil
@@ -237,7 +244,7 @@ func Refresh(ctx context.Context) {
 	clean()
 	for _, name := range []string{"git", "gh"} {
 		d, err := Offer(name)
-		copies := installed(name)
+		copies := Copies(name)
 		if err != nil || len(copies) == 0 {
 			continue
 		}
@@ -254,13 +261,13 @@ func Refresh(ctx context.Context) {
 	}
 }
 
-// clean removes what an installation left when GateRook ended during it.
+// clean removes what an installation left when GateRook ended during it. While
+// another one goes on, that waits for the next start.
 func clean() {
-	installing.Lock()
-	defer installing.Unlock()
-	if Dir == "" {
+	if Dir == "" || !installing.TryLock() {
 		return
 	}
+	defer installing.Unlock()
 	left, _ := filepath.Glob(filepath.Join(Dir, stages+"*"))
 	for _, dir := range left {
 		os.RemoveAll(dir)

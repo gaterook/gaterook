@@ -36,13 +36,13 @@ On Apple Silicon, GateRook keeps a copy of its own of each runner, in the versio
 
 - If this very version is on your Mac, GateRook copies it when you connect the app or start GateRook. Nothing is downloaded, and the copy takes no room on the disk until the original changes.
 - Otherwise the app's card in **Settings → AI apps** has **Install CLI** with the version and the size. When another version works already, the button is **Use tested CLI**. GateRook downloads the build from the vendor, compares it with the size and hash that ship with GateRook, checks the vendor's signature and asks Apple about the notarization. It runs no installer and no package script. A copy appears whole or not at all.
-- GateRook always starts its own copy first. The CLI on your Mac stays as it is and is used while there is no copy. A runner that you choose with **Locate** counts before both until the next start.
+- GateRook always starts its own copy first. The CLI on your Mac stays as it is and is used while there is no copy. A runner that you choose with **Locate** counts before both, until the next start or until you install GateRook's copy.
 - Your sign-in does not change. The copy uses the same account as before, and GateRook keeps its conversations and settings apart from those of your CLI, as described [below](#local-accounts-on-macos).
-- A new release of GateRook can bring a later version. If you let GateRook download a runner once, it replaces its copy without asking again.
+- A new release of GateRook can bring a later version. If you let GateRook download a runner once, it replaces its copy without asking again. Until the new copy is there, GateRook uses the CLI on your Mac, and its earlier copy only where there is none.
 
 GateRook accepts every later version of Claude Code, Codex, Antigravity and GitHub Copilot that has the signature of its provider, so you can update them at any time. The scripts of Cursor's CLI have no signature. GateRook therefore works only with the package that was checked for it. A CLI that GateRook starts does not update itself.
 
-Codex calls its tools through a second program, `codex-code-mode-host`, which has to be in the folder of the runner. GateRook's own copy has it. If it is missing beside your Codex, install Codex again and choose **Scan again**.
+Codex calls its tools through a second program, `codex-code-mode-host`, which has to be in the folder of the runner. GateRook's own copy has it. If it is missing beside your Codex, choose **Install CLI** on the card of Codex, or install Codex again and choose **Scan again**.
 
 GateRook checks the signature of a runner before its first use and again when its file changes. This includes the runner inside the Codex application and the tool host. The signature of a desktop application itself is not checked. GateRook only asks macOS to open it, so that check is left to macOS and to you.
 

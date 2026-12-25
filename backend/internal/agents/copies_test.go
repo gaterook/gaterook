@@ -33,28 +33,22 @@ func TestTheOwnCopyIsTheFirstChoice(t *testing.T) {
 			t.Fatal(id, err)
 		}
 		computer := onComputer(id)
-		if len(computer) == 0 || !slices.Equal(candidates(id), computer) {
-			t.Error(id, "without a copy", candidates(id))
-		}
 		old := filepath.Join(programs.Dir, ownPrograms[id].name+"-9999.1.1")
 		for _, dir := range []string{old, d.Folder(ownPrograms[id].name)} {
 			if err := os.MkdirAll(dir, 0700); err != nil {
 				t.Fatal(err)
 			}
 		}
+		// An earlier copy never comes before a program that the developer keeps up to date.
 		list := candidates(id)
-		if len(list) != len(computer)+2 || list[0] != program || !strings.HasPrefix(list[1], old+"/") || !slices.Equal(list[2:], computer) {
-			t.Error(id, "the build of this release does not come first", list)
+		if last := len(computer) + 1; len(computer) == 0 || len(list) <= last || list[0] != program || !slices.Equal(list[1:last], computer) || !strings.HasPrefix(list[last], old+"/") {
+			t.Error(id, "in the wrong order", list)
 		}
-		choice := id + ":executable"
-		if id == "codex" {
-			choice = id
-		}
-		locations.Store(choice, "/chosen")
+		locations.Store(choice(id), "/chosen")
 		if list := candidates(id); !slices.Equal(list, []string{"/chosen"}) {
 			t.Error(id, "the choice of the developer does not count", list)
 		}
-		locations.Delete(choice)
+		locations.Delete(choice(id))
 	}
 }
 
@@ -73,6 +67,8 @@ func TestOnlyAMissingOrOtherProgramIsOffered(t *testing.T) {
 		"another version":             {App{ID: "antigravity", Desktop: true, Version: "1.7.0", Ready: true}, true},
 		"no desktop app":              {App{ID: "cursor", RunnerIssue: "missing"}, false},
 		"no Codex at all":             {App{ID: "codex"}, true},
+		"a Codex of no use":           {App{ID: "codex", Installed: true, RunnerIssue: "protocol", Reason: otherCodex.Error()}, true},
+		"a Codex without a sign-in":   {App{ID: "codex", Installed: true, CanSignIn: true}, false},
 		"this very build":             {App{ID: "cursor", Desktop: true, Version: d.Version, Ready: true}, false},
 		"a version nobody knows":      {App{ID: claudeID, Desktop: true, CanSignIn: true}, false},
 	} {
@@ -80,7 +76,7 @@ func TestOnlyAMissingOrOtherProgramIsOffered(t *testing.T) {
 		if (got.Install != nil) != c.offered {
 			t.Error(title, got.Install)
 		}
-		if missing := c.app.RunnerIssue != "" || c.app.ID == "codex"; c.offered && missing != (got.Reason != "") {
+		if missing := c.app.RunnerIssue != "" || c.app.ID == "codex"; c.offered && missing != strings.Contains(got.Reason, "install the CLI here") {
 			t.Error(title, got.Reason)
 		}
 	}
@@ -124,6 +120,11 @@ func TestKeepTheProgramsOfThisComputer(t *testing.T) {
 		}
 		if err := Keep(t.Context(), id); err != nil || !signed(t.Context(), id, program) {
 			t.Error(id, "stays damaged", err)
+		}
+		// Whoever asks for the tested build wants it in place of a program located before.
+		locations.Store(choice(id), "/chosen")
+		if err := Install(t.Context(), id); err != nil || candidates(id)[0] != program {
+			t.Error(id, "still uses the located program", err)
 		}
 	}
 	entries, err := os.ReadDir(dir)

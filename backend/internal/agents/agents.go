@@ -457,7 +457,9 @@ func inspectCodexProfile(ctx context.Context, app App, exe, profile string, cach
 	}
 	p, err := start(ctx, exe, profile)
 	if err != nil {
-		app.Reason = err.Error()
+		if app.Reason = err.Error(); err == otherCodex || err == noToolHost {
+			app.RunnerIssue = "protocol"
+		}
 		return app
 	}
 	defer p.close()

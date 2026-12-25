@@ -102,6 +102,12 @@ func chooseProfiles(binding string, managed, local, extra App) App {
 		}
 	}
 	if !primary.Ready {
+		// All profiles start the same program, so a sign-in would not help.
+		for _, app := range profiles {
+			if app.RunnerIssue != "" {
+				return app
+			}
+		}
 		// The account of a CLI stays the one of this connection while it cannot
 		// be confirmed, for example without a network. It is not signed out, and
 		// another sign-in would leave its conversations behind.

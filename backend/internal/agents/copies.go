@@ -32,22 +32,30 @@ func build(id string) (d programs.Download, program string, err error) {
 	return d, filepath.Join(d.Folder(k.name), filepath.FromSlash(k.program)), err
 }
 
-// candidates lists where the program of an app can be: at the place that the
-// developer chose, or among the copies of GateRook and then on this computer.
-func candidates(id string) []string {
-	choice := id + ":executable"
+// choice names the program that the developer located by hand.
+func choice(id string) string {
 	if id == "codex" {
-		choice = id
+		return id
 	}
-	if chosen, ok := locations.Load(choice); ok {
+	return id + ":executable"
+}
+
+// candidates lists where the program of an app can be: at the place that the
+// developer chose, or in GateRook's copy and then on this computer. An earlier copy
+// comes last, because it can be older than what this release works with.
+func candidates(id string) []string {
+	if chosen, ok := locations.Load(choice(id)); ok {
 		return []string{chosen.(string)}
 	}
-	k := ownPrograms[id]
 	var list []string
-	for _, dir := range programs.Copies(k.name) {
-		list = append(list, filepath.Join(dir, filepath.FromSlash(k.program)))
+	if _, program, err := build(id); err == nil {
+		list = append(list, program)
 	}
-	return append(list, onComputer(id)...)
+	list = append(list, onComputer(id)...)
+	for _, dir := range programs.Copies(ownPrograms[id].name) {
+		list = append(list, filepath.Join(dir, filepath.FromSlash(ownPrograms[id].program)))
+	}
+	return list
 }
 
 // onComputer lists the places where the installers of the vendors put a program.
@@ -148,7 +156,7 @@ func Keep(ctx context.Context, id string) error {
 	}
 	for _, path := range append(onComputer(id), earlier(id, d.Version)...) {
 		exe, err := filepath.EvalSymlinks(path)
-		if err != nil {
+		if err != nil || !signed(ctx, id, exe) {
 			continue
 		}
 		fill := func(ctx context.Context, dir string) error { return clone(ctx, id, exe, dir) }
@@ -161,6 +169,7 @@ func Keep(ctx context.Context, id string) error {
 }
 
 // Install downloads GateRook's copy of a program after the developer asked for it.
+// It takes the place of a program that the developer located before.
 func Install(ctx context.Context, id string) error {
 	d, program, err := build(id)
 	if err != nil {
@@ -171,6 +180,7 @@ func Install(ctx context.Context, id string) error {
 	if err := d.Place(ctx, ownPrograms[id].name, d.Fetch, check); err != nil {
 		return err
 	}
+	locations.Delete(choice(id))
 	warm(ctx, id, program)
 	return os.WriteFile(agreed(id), nil, 0600)
 }
