@@ -433,12 +433,16 @@ export class Ticket {
   openExternal(event: MouseEvent, raw?: string) {
     const safe = safeWebHref(raw);
     if (!safe) return;
-    const local = this.store.resolveLocalUrl(safe);
-    if (local) return;
     event.preventDefault();
+    const show = (id: string) => (location.hash = '#task/' + encodeURIComponent(id) + '/issue');
+    const known = this.store.local(safe);
+    if (known) {
+      show(known.id);
+      return;
+    }
     void request<{ ticket?: string; opened?: boolean }>('link.open', { url: safe })
       .then((res) => {
-        if (res?.ticket) location.hash = '#task/' + encodeURIComponent(res.ticket) + '/issue';
+        if (res?.ticket) show(res.ticket);
       })
       .catch(() => {});
   }

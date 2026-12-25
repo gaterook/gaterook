@@ -296,6 +296,45 @@ describe('Direct tracker workflows', () => {
     expect(c.groups()[0].rows.map((r) => r.issue.id)).toEqual(['b.2']);
     expect(c.store.issues()).toHaveLength(4);
   });
+  it('shows the ticket that a search names, whatever the filters say and whether a list has it', async () => {
+    const other = { ...issue, id: 'b.1', key: 'api#1', assignees: ['Bob'] };
+    const far = { ...issue, id: 'b.9', key: 'api#9', title: 'An old one', assignees: ['Bob'] };
+    const resolve = vi.fn(async (_input: object): Promise<object> => ({ value: { id: far.id } }));
+    Object.assign(window.workspace!, {
+      'issue.list': async () => ({ value: { issues: [issue, other], partial: false } }),
+      'issue.resolve': resolve,
+      'issue.get': async () => ({ value: far }),
+    });
+    const f = TestBed.createComponent(Tasks);
+    const c = f.componentInstance;
+    await c.store.refresh();
+    const keys = () => c.groups().flatMap((g) => g.rows.map((r) => r.issue.key));
+    const search = (query: string) => {
+      c.view.update({ query });
+      f.detectChanges();
+    };
+    const empty = () => f.nativeElement.querySelector('.gw-empty')?.textContent.trim();
+    c.view.update({ choices: { assignees: ['You'] }, tab: 'Running' });
+    search('api#1');
+    expect(keys()).toEqual(['api#1']);
+    search('api#9');
+    expect(empty()).toMatch(/^Looking for api#9…/);
+    await vi.waitFor(() => expect(keys()).toEqual(['api#9']));
+    f.detectChanges();
+    expect(f.nativeElement.querySelector('.studio-row').textContent).toContain('An old one');
+    expect(c.results().total).toBe(1);
+    expect(c.store.issues()).toHaveLength(2);
+    resolve.mockResolvedValue({ value: { id: '' } });
+    search('api#404');
+    await c.named.ask();
+    f.detectChanges();
+    expect(empty()).toMatch(/^No matching work/);
+    resolve.mockResolvedValue({ error: 'AUTH_REQUIRED' });
+    search('api#405');
+    await c.named.ask();
+    f.detectChanges();
+    expect(empty()).toContain('api#405: Reconnect this account in Settings.');
+  });
   it('paginates filtered rows, keeps the page on refresh and resets on criteria and size changes', async () => {
     const rows = Array.from({ length: 1000 }, (_, index) => ({
       ...issue,

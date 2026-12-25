@@ -382,12 +382,16 @@ function done(issue: Issue, runs: readonly TaskRun[]) {
   return issue.phase === 'done' && !runs.some((r) => unfinished.includes(r.status));
 }
 
-/** `opened` has the run that the person opened last for each ticket. */
+/**
+ * `opened` has the run that the person opened last for each ticket. The tickets in `named` are what the search stands
+ * for, so no filter hides them.
+ */
 export function groupTasks(
-  issues: Issue[],
+  issues: readonly Issue[],
   runs: readonly TaskRun[],
   filter: Filter,
   opened: ReadonlyMap<string, string> = new Map(),
+  named: readonly Issue[] = [],
 ) {
   const planned = new Set<string>();
   const memberships = new Map<string, Sprint>();
@@ -413,6 +417,7 @@ export function groupTasks(
   let needs = 0;
   let total = 0;
   for (const issue of issues) {
+    const exact = named.includes(issue);
     const sprint = memberships.get(issue.id);
     const id = sprint
       ? 'sprint-' + sprint.id
@@ -420,11 +425,13 @@ export function groupTasks(
         ? 'Backlog'
         : 'Without sprints';
     if (
-      (filter.source && issue.source !== filter.source) ||
-      (filter.sprint && id !== filter.sprint)
+      !exact &&
+      ((filter.source && issue.source !== filter.source) ||
+        (filter.sprint && id !== filter.sprint))
     )
       continue;
     if (
+      !exact &&
       !facets.every(
         ([field]) =>
           !filter.choices[field]?.length ||
@@ -435,6 +442,7 @@ export function groupTasks(
     const candidates = byTicket.get(issue.id) ?? [];
     if (
       query &&
+      !exact &&
       ![
         issue.title,
         issue.key,
@@ -456,9 +464,16 @@ export function groupTasks(
     const fallback = issue.phase === 'done' ? 'Done' : 'To do';
     const listed = (status?: string) => listedRun(candidates, opened.get(issue.id), status);
     const finished = filter.tab === 'Done';
-    if (finished && !done(issue, candidates)) continue;
-    const run = finished ? (listed('Merged') ?? listed()) : listed(filter.tab);
-    if (!run && (candidates.length || (filter.tab !== 'All' && filter.tab !== fallback))) continue;
+    if (!exact && finished && !done(issue, candidates)) continue;
+    const run =
+      (finished ? listed('Merged') : listed(filter.tab)) ??
+      (finished || exact ? listed() : undefined);
+    if (
+      !exact &&
+      !run &&
+      (candidates.length || (filter.tab !== 'All' && filter.tab !== fallback))
+    )
+      continue;
     if (!grouped.has(id))
       grouped.set(id, { id, title: sprint?.name || id, sprint, rows: [], active: 0, done: 0 });
     const group = grouped.get(id)!;

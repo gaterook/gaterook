@@ -310,6 +310,53 @@ describe('The window around the pages', () => {
       expect(count()).toBe('No results');
     });
 
+    it('and opens a ticket by its key or address, although no list has it', async () => {
+      let answer!: (reply: Reply) => void;
+      const resolve = vi.fn((_input: object) => new Promise<Reply>((done) => (answer = done)));
+      window.workspace!['issue.resolve'] = resolve;
+      const { field, type, sheet, text, root, settled } = await search();
+      const status = () => sheet.querySelector('[role=status]')!.textContent!.trim();
+      type('pay-7');
+      // The result has its place at once, and it is the one that Enter opens.
+      expect(text('#matches a')).toBe('PAY-7Looking in Jira…');
+      expect(sheet.querySelectorAll('#matches .gw-spinner')).toHaveLength(1);
+      expect(status()).toBe('Looking for PAY-7…');
+      press(field(), 'Enter');
+      press(field(), 'Enter');
+      expect(resolve.mock.calls).toEqual([[{ url: 'https://acme.atlassian.net/browse/PAY-7' }]]);
+      expect(root.dialog).toBe('Search workspace');
+      answer({ value: { id: 'b.7' } });
+      await settled(() => expect(root.id).toBe('b.7'));
+      expect([sheet.open, root.page]).toEqual([false, 'task']);
+      // Now it is known, and stands before the chat that has its key in the title.
+      snapshot = { ...snapshot, runs: [run('r3', { title: 'Why PAY-7 waits' })] };
+      await root.poll();
+      root.open('Search workspace');
+      type('PAY-7');
+      expect(root.results.map(([path, name]) => [path, name])).toEqual([
+        ['task/b.7', 'PAY-7  An older ticket'],
+        ['chat/r3', 'Why PAY-7 waits'],
+      ]);
+      type('https://acme.atlassian.net/browse/PAY-7?focusedCommentId=1');
+      expect(root.results.map((row) => row[1])).toEqual(['PAY-7  An older ticket']);
+      expect(resolve).toHaveBeenCalledOnce();
+    });
+
+    it('and offers no new ticket for the key of one', async () => {
+      const resolve = vi.fn(async (_input: object): Promise<Reply> => ({ value: { id: '' } }));
+      window.workspace!['issue.resolve'] = resolve;
+      const { field, type, text, root, settled } = await search();
+      type('PAY-404');
+      await settled(() => expect(text('dialog[open] .gw-empty__title')).toBe('No matches for “PAY-404”'));
+      resolve.mockResolvedValue({ error: 'AUTH_REQUIRED' });
+      type('PAY-8');
+      await settled(() => expect(text('#matches a')).toBe('PAY-8Reconnect this account in Settings.'));
+      // The next Enter asks again.
+      resolve.mockResolvedValue({ value: { id: 'b.7' } });
+      press(field(), 'Enter');
+      await settled(() => expect(root.id).toBe('b.7'));
+    });
+
     it('and closes with its shortcut or the first Escape', async () => {
       const { field, type, sheet, root, fixture } = await search();
       type('caches');
@@ -343,6 +390,68 @@ describe('The window around the pages', () => {
       // The list has scrolled under a pointer that rests.
       expect(move(5, 40)).toBe(3);
       expect(move(5, 41)).toBe(5);
+    });
+  });
+
+  describe('pasted into an empty message', () => {
+    const write = (root: Workspace, text: string) => {
+      root.draft.text += text;
+      root.edited();
+    };
+    const clipboard = (value: string) => {
+      const event = new Event('paste', { cancelable: true }) as ClipboardEvent;
+      Object.defineProperty(event, 'clipboardData', { value: { getData: () => value } });
+      return event;
+    };
+    const paste = async (value: string) => {
+      const page = await open('#home');
+      const { root, fixture } = page;
+      const event = clipboard(value);
+      root.paste(event);
+      // The browser adds the text to the field afterwards.
+      if (!event.defaultPrevented) write(root, value);
+      fixture.detectChanges();
+      return { ...page, held: event.defaultPrevented };
+    };
+    let answer!: (reply: Reply) => void;
+    beforeEach(() => {
+      window.workspace!['issue.resolve'] = () => new Promise<Reply>((done) => (answer = done));
+    });
+
+    it('the address of a ticket selects it as soon as the ticket is found', async () => {
+      const { root, settled, held } = await paste('https://acme.atlassian.net/browse/PAY-7');
+      expect([held, root.draft.ticket]).toEqual([false, '']);
+      answer({ value: { id: 'b.7' } });
+      await settled(() => expect(root.draft).toMatchObject({ ticket: 'b.7', text: '' }));
+    });
+
+    it('it stays in a message that goes on', async () => {
+      const { root, settled } = await paste('PAY-7');
+      write(root, ' is slow');
+      answer({ value: { id: 'b.7' } });
+      await settled(() => expect(root.draft).toMatchObject({ ticket: 'b.7', text: 'PAY-7 is slow' }));
+    });
+
+    it('it leaves a message alone that the person has gone away from', async () => {
+      const { root, to } = await paste('PAY-7');
+      await to('new');
+      expect(root.draft.text).toBe('PAY-7');
+      answer({ value: { id: 'b.7' } });
+      await vi.waitFor(() => expect(root.tickets.detail('b.7')).toBeTruthy());
+      await new Promise((done) => setTimeout(done));
+      expect(root.draft).toMatchObject({ ticket: '', text: 'PAY-7' });
+    });
+
+    it('it is only a text when there is no such ticket, or when the person has removed it', async () => {
+      const { root } = await paste('PAY-404');
+      answer({ value: { id: '' } });
+      await new Promise((done) => setTimeout(done));
+      expect(root.draft).toMatchObject({ ticket: '', text: 'PAY-404' });
+      root.draft.text = '';
+      root.paste(clipboard('PAY-7'));
+      answer({ value: { id: 'b.7' } });
+      await vi.waitFor(() => expect(root.tickets.detail('b.7')).toBeTruthy());
+      expect(root.draft).toMatchObject({ ticket: '', text: '' });
     });
   });
 

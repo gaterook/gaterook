@@ -285,6 +285,16 @@ func (s *Service) binding(ctx context.Context, method string, raw json.RawMessag
 		if n, e = s.refreshTracker(ctx, list, n, key.ID); e != nil {
 			return nil, e
 		}
+	case "issue.resolve":
+		var address struct{ URL string }
+		if json.Unmarshal(raw, &address) != nil {
+			return nil, invalid
+		}
+		if id := trackers.AccountAt(address.URL, list); id != "" {
+			if n, e = s.refreshTracker(ctx, list, n, id); e != nil {
+				return nil, e
+			}
+		}
 	}
 	res, e := trackers.Execute(ctx, method, raw, list)
 	if e != nil {

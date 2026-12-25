@@ -1,5 +1,6 @@
 import {
   Component,
+  DestroyRef,
   ElementRef,
   OnInit,
   booleanAttribute,
@@ -13,19 +14,10 @@ import { GwIcon } from '../kit/icons';
 import { relevant, type Project } from './model';
 import { SourceMark } from './parts';
 import { plural } from './run-view';
+import { NamedTickets } from './tickets/named-tickets';
 import { SourceNotes } from './tickets/source-notes';
+import { issueURL } from './tickets/ticket-name';
 import { TicketsStore, limitText, type Binding, type Issue } from './tickets/tickets-store';
-
-/** The address of an issue in its tracker, which people paste to find it. */
-export function issueURL(
-  issue: Pick<Issue, 'id' | 'source' | 'scope' | 'key'>,
-  bindings: readonly Binding[],
-) {
-  if (issue.source === 'github')
-    return 'https://github.com/' + issue.scope + '/issues/' + issue.key.split('#').at(-1);
-  const host = bindings.find((b) => issue.id.startsWith(b.id + '.'))?.host;
-  return host ? 'https://' + host + '/browse/' + issue.key : '';
-}
 
 /** The ticket that a text names with its key or its address. */
 export function issueIn(text: string, issues: readonly Issue[], bindings: readonly Binding[]) {
@@ -60,8 +52,11 @@ export class TaskPicker implements OnInit {
   readonly create = output<void>();
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
+  private closed = false;
   protected readonly store = inject(TicketsStore);
   protected readonly query = signal('');
+  /** The tickets that the search names. They come first, also when no list has them. */
+  protected readonly named = new NamedTickets(this.query);
   protected readonly source = signal('');
   protected readonly plural = plural;
   protected readonly limitText = limitText;
@@ -71,7 +66,8 @@ export class TaskPicker implements OnInit {
     ['github', 'GitHub'],
   ] as const;
   private readonly issues = computed(() => {
-    const issues = this.store.issues();
+    const listed = this.store.issues();
+    const issues = [...this.named.issues().filter((i) => !listed.includes(i)), ...listed];
     const assignments = this.assignments();
     return this.unassigned() ? issues.filter((i) => !assignments[i.id]) : issues;
   });
@@ -84,13 +80,16 @@ export class TaskPicker implements OnInit {
     const source = this.both() ? this.source() : '';
     const bindings = this.store.bindings();
     const project = this.projects().find((p) => p.id === this.project());
+    const named = this.named.issues();
     const rank = (i: Issue) => {
+      if (named.includes(i)) return -1;
       const phase = phases.indexOf(i.phase);
       const own = !!project && (this.assignments()[i.id] === project.id || relevant(i, project));
       return (i.phase === 'done' ? 20 : 0) + (own ? 0 : 10) + phase;
     };
     return this.issues()
       .filter((i) => {
+        if (named.includes(i)) return true;
         if (source && i.source !== source) return false;
         const text = [i.key, i.title, i.scope, issueURL(i, bindings)].join(' ').toLowerCase();
         return words.every((word) => text.includes(word));
@@ -102,8 +101,13 @@ export class TaskPicker implements OnInit {
   protected readonly count = computed(() => this.found().length);
   protected readonly rows = computed(() => this.found().slice(0, ROWS));
 
+  constructor() {
+    inject(DestroyRef).onDestroy(() => (this.closed = true));
+  }
   ngOnInit() {
-    this.query.set(issueIn(this.text(), this.issues(), this.store.bindings())?.key ?? '');
+    const words = this.text().split(/\s+/);
+    const known = issueIn(this.text(), this.issues(), this.store.bindings());
+    this.query.set((known ?? words.flatMap((word) => this.store.names(word)).at(0))?.key ?? '');
   }
 
   protected hint(i: Issue) {
@@ -112,11 +116,20 @@ export class TaskPicker implements OnInit {
   protected keydown(e: KeyboardEvent) {
     if (e.key === 'Enter' && !e.isComposing) {
       e.preventDefault();
-      if (this.count() === 1) this.picked.emit(this.rows()[0]);
+      void this.accept();
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       this.items()[0]?.focus();
     }
+  }
+  /** Takes the task that the search names, or the only result. Enter can come before the ticket system has answered. */
+  private async accept() {
+    const query = this.query();
+    if (this.named.open().length || this.named.failed().length) await this.named.ask();
+    if (this.closed || query !== this.query()) return;
+    const [first, second] = this.rows();
+    const named = this.named.issues();
+    if (first && (!second || (named.length === 1 && named[0] === first))) this.picked.emit(first);
   }
   protected move(e: KeyboardEvent) {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;

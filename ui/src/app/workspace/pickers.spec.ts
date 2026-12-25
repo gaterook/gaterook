@@ -5,7 +5,8 @@ import { workspaceIcons } from './icons';
 import type { Branches, Checkout, Project, Run, Selection } from './model';
 import { FolderTrust } from './folder-trust';
 import { RunRepos, type SaveRepos } from './run-repos';
-import { TaskPicker, issueIn, issueURL } from './task-picker';
+import { TaskPicker, issueIn } from './task-picker';
+import { issueURL } from './tickets/ticket-name';
 import { TicketsStore, type Binding, type Issue } from './tickets/tickets-store';
 
 /** The person has decided about every folder before. */
@@ -763,6 +764,7 @@ describe('TaskPicker', () => {
 
   async function show(inputs: Record<string, unknown> = {}) {
     window.workspace = {
+      ...window.workspace,
       'integration.status': async () => ({ value: bindings }),
       'issue.list': async (input) => ({
         value: {
@@ -823,6 +825,42 @@ describe('TaskPicker', () => {
     // Part of a word, or an address on another host, names nothing.
     for (const text of ['', 'pay', 'XPAY-2', 'PAY-22', 'https://example.com/browse/PAY-9'])
       expect(named(text)).toBeUndefined();
+  });
+
+  it('finds a task that no list has by the key in the message, and takes it before the others', async () => {
+    let answer!: (reply: object) => void;
+    const far = issue('PAY-20', { id: 'j.1.20.20', phase: 'done' });
+    window.workspace = {
+      'issue.resolve': () => new Promise((done) => (answer = done)),
+      'issue.get': async () => ({ value: far }),
+    };
+    const { fixture, host, field, keys, search, picked } = await show({
+      text: 'Compare with PAY-20',
+    });
+    const matches = () => host.querySelector('#matches')!.textContent.replace(/\s+/g, ' ').trim();
+    expect([field.value, matches()]).toEqual(['PAY-20', 'PAY-20Looking in Jira…']);
+    press(field, 'Enter');
+    answer({ value: { id: far.id } });
+    await vi.waitFor(() => expect(picked).toHaveBeenCalledExactlyOnceWith(far));
+    // It is before tasks that only have the same beginning, and Enter takes it.
+    search('PAY-2');
+    expect(keys()).toEqual(['PAY-2']);
+    press(field, 'Enter');
+    expect(picked).toHaveBeenCalledTimes(2);
+    search('https://example.atlassian.net/browse/PAY-3');
+    await vi.waitFor(() => expect(answer).toBeTruthy());
+    press(field, 'Enter');
+    answer({ error: 'AUTH_REQUIRED' });
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(matches()).toBe('PAY-3Reconnect this account in Settings.');
+    });
+    press(field, 'Enter');
+    // The window can be closed by the time the answer comes.
+    fixture.destroy();
+    answer({ value: { id: far.id } });
+    await new Promise((done) => setTimeout(done));
+    expect(picked).toHaveBeenCalledTimes(2);
   });
 
   it('moves from the search into the list and back', async () => {

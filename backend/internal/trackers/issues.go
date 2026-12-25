@@ -710,50 +710,79 @@ func (c *client) comments(i *Issue) error {
 	return nil
 }
 
-// resolveURL resolves a Jira issue URL on one of the connected accounts to an authorized GateRook ticket ID.
-func (c *client) resolveURL(rawURL string, bindings []Binding) (string, error) {
-	safe := safeWebURL(rawURL)
-	if safe == "" {
-		return "", nil
-	}
-	u, err := url.Parse(safe)
+// ticketAt finds the ticket that has this address in a chosen project or repository: its account, where it is there,
+// and its key or number. It asks nobody.
+func ticketAt(raw string, bindings []Binding) (account Binding, scope, name string) {
+	u, err := url.Parse(safeWebURL(raw))
 	if err != nil || !strings.EqualFold(u.Scheme, "https") {
-		return "", nil
+		return Binding{}, "", ""
 	}
-	key := jiraKeyFromURL(u)
-	if key == "" {
-		return "", nil
-	}
-	proj, _, ok := strings.Cut(key, "-")
-	if !ok {
-		return "", nil
-	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	for _, b := range bindings {
-		if b.Pending || b.Provider != "jira" || !strings.EqualFold(b.Host, u.Hostname()) {
+		switch {
+		case b.Provider == "jira" && strings.EqualFold(u.Hostname(), b.Host):
+			name = jiraKeyFromURL(u)
+			scope, _, _ = strings.Cut(name, "-")
+		case b.Provider == "github" && strings.EqualFold(u.Hostname(), "github.com") && len(parts) == 4 && parts[2] == "issues" && number.MatchString(parts[3]):
+			scope, name = parts[0]+"/"+parts[1], parts[3]
+		default:
 			continue
 		}
-		if !slices.Contains(b.Scopes, proj) || b.Containers[proj] == "" {
-			continue
+		at := slices.IndexFunc(b.Scopes, func(s string) bool { return strings.EqualFold(s, scope) })
+		if at >= 0 && !b.Pending && b.Containers[b.Scopes[at]] != "" {
+			return b, b.Scopes[at], name
 		}
-		if err := c.bind(b.ID, bindings); err != nil {
-			continue
-		}
-		var j struct {
-			ID     string
-			Key    string
-			Fields struct {
-				Project struct{ ID, Key string }
-			}
-		}
-		if err := c.call("GET", "/rest/api/3/issue/"+key+"?fields=project", nil, &j); err != nil {
-			return "", nil
-		}
-		if number.MatchString(j.ID) && slices.Contains(b.Scopes, j.Fields.Project.Key) && b.Containers[j.Fields.Project.Key] == j.Fields.Project.ID {
-			return strings.Join([]string{b.ID, j.Fields.Project.ID, j.ID, j.ID}, "."), nil
-		}
+	}
+	return Binding{}, "", ""
+}
+
+// AccountAt names the account that a request about this address needs.
+func AccountAt(raw string, bindings []Binding) string {
+	account, _, _ := ticketAt(raw, bindings)
+	return account.ID
+}
+
+// resolveURL returns the identifier of the ticket with this address. It is empty if the address leads elsewhere, or if
+// the account has no such ticket there.
+func (c *client) resolveURL(raw string, bindings []Binding) (string, error) {
+	account, scope, name := ticketAt(raw, bindings)
+	if scope == "" {
 		return "", nil
 	}
-	return "", nil
+	if err := c.bind(account.ID, bindings); err != nil {
+		return "", err
+	}
+	c.scope, c.container = scope, account.Containers[scope]
+	id, err := c.named(name)
+	if err == denied {
+		return "", nil
+	}
+	return id, err
+}
+
+// named returns the identifier of the ticket with this key or number.
+func (c *client) named(name string) (string, error) {
+	if c.Provider == "github" {
+		var g githubIssue
+		if err := c.call("GET", "/repos/"+c.scope+"/issues/"+name, nil, &g); err != nil {
+			return "", err
+		}
+		i, err := c.github(g, true)
+		return i.ID, err
+	}
+	var j struct {
+		ID     string
+		Fields struct{ Project struct{ ID, Key string } }
+	}
+	if err := c.call("GET", "/rest/api/3/issue/"+name+"?fields=project", nil, &j); err != nil {
+		return "", err
+	}
+	// Jira also knows a ticket by the key that it had in an earlier project.
+	project := j.Fields.Project
+	if !number.MatchString(j.ID) || !slices.Contains(c.Scopes, project.Key) || c.Containers[project.Key] != project.ID {
+		return "", denied
+	}
+	return strings.Join([]string{c.ID, project.ID, j.ID, j.ID}, "."), nil
 }
 
 func (c *client) validText(title, description string) bool {

@@ -17,6 +17,7 @@ import type { Project } from '../model';
 import { BusyButton } from '../parts';
 import { placeOf } from '../work/work';
 import { WorkRow } from '../work/work-row';
+import { NamedTickets } from './named-tickets';
 import { SavedFilters } from './saved-filters';
 import { SourceNotes } from './source-notes';
 import { TaskFilter } from './task-filter';
@@ -107,9 +108,14 @@ export class Tasks {
   readonly limitText = limitText;
   readonly tabs = tabs;
   readonly filter = this.view.current;
-  readonly results = computed(() =>
-    groupTasks(this.store.issues(), this.runs(), this.filter(), this.opened()),
-  );
+  /** The tickets that the search names. They are in the results, also when no list has them. */
+  readonly named = new NamedTickets(() => this.filter().query);
+  readonly results = computed(() => {
+    const listed = this.store.issues();
+    const named = this.named.issues();
+    const issues = [...listed, ...named.filter((i) => !listed.includes(i))];
+    return groupTasks(issues, this.runs(), this.filter(), this.opened(), named);
+  });
   readonly page = computed(() => taskPage(this.results(), this.view.page(), this.view.pageSize()));
   readonly groups = computed(() => this.page().groups);
   readonly more = computed(() =>
