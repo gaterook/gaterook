@@ -99,8 +99,8 @@ func (p providerSpec) locate(ctx context.Context, path string) error {
 	return unavailable
 }
 
-func (p providerSpec) resolve(ctx context.Context, dir string) (string, error) {
-	exe, issue := p.findRunner(ctx, dir)
+func (p providerSpec) resolve(ctx context.Context) (string, error) {
+	exe, issue := p.findRunner(ctx)
 	if issue != "" {
 		return "", unavailable
 	}
@@ -109,30 +109,13 @@ func (p providerSpec) resolve(ctx context.Context, dir string) (string, error) {
 
 // Distinguish a missing CLI from a rejected candidate without sending paths
 // or details of the signature checks to the renderer.
-func (p providerSpec) findRunner(ctx context.Context, dir string) (string, string) {
-	home, e := os.UserHomeDir()
-	if e != nil || !filepath.IsAbs(home) || runtime.GOOS != "darwin" {
+func (p providerSpec) findRunner(ctx context.Context) (string, string) {
+	if runtime.GOOS != "darwin" {
 		return "", "unverified"
-	}
-	candidates := []string{filepath.Join(home, ".local", "bin", p.binary), filepath.Join("/opt/homebrew/bin", p.binary), filepath.Join("/usr/local/bin", p.binary)}
-	if p.id == "cursor" {
-		candidates = append(candidates, filepath.Join(home, ".local", "share", "cursor-agent", "versions", p.version, p.binary))
-	}
-	if p.id == "copilot" {
-		candidates = append([]string{copilotTarget(dir)}, candidates...)
-		for _, base := range []string{"/opt/homebrew", "/usr/local", filepath.Join(home, ".local")} {
-			candidates = append(candidates, filepath.Join(base, "lib/node_modules/@github/copilot/node_modules/@github", "copilot-darwin-"+runtime.GOARCH, "copilot"), filepath.Join(base, "lib/node_modules/@github", "copilot-darwin-"+runtime.GOARCH, "copilot"))
-		}
-	}
-	if chosen, ok := locations.Load(p.id + ":executable"); ok {
-		candidates = []string{chosen.(string)}
 	}
 	issue := "missing"
 	seen := map[string]bool{}
-	for _, c := range candidates {
-		if c == "" {
-			continue
-		}
+	for _, c := range candidates(p.id) {
 		if _, err := os.Lstat(c); !os.IsNotExist(err) {
 			issue = "unverified"
 		}
@@ -159,7 +142,8 @@ func (p providerSpec) verifyRunner(ctx context.Context, path string) (string, bo
 		return path, verifiedCode(ctx, path, "copilot", "VEKTX9H2N7")
 	case "cursor":
 		dir := filepath.Dir(path)
-		if filepath.Base(dir) != p.version || filepath.Base(path) != "cursor-agent" || runtime.GOARCH != "arm64" {
+		// The installer of Cursor and GateRook name the folder after the version.
+		if !slices.Contains([]string{p.version, "cursor-" + p.version}, filepath.Base(dir)) || filepath.Base(path) != "cursor-agent" || runtime.GOARCH != "arm64" {
 			return "", false
 		}
 		node := filepath.Join(dir, "node")

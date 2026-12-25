@@ -18,7 +18,7 @@
       "TestClaudeSessionIsolation",
       "TestCLIProfileCredentialIsolation",
       "TestLocalAuthRejectsSubstitution",
-      "TestProviderIdentityAndPinnedDownload",
+      "TestProviderIdentity",
       "TestStream"
     ],
     "internal/git": [
@@ -46,7 +46,8 @@
       "TestApprovalLifecycle"
     ],
     "internal/programs": [
-      "TestOnlyThePublishedArchiveIsInstalled"
+      "TestOnlyThePublishedArchiveIsInstalled",
+      "TestACopyAppearsWholeOrNotAtAll"
     ],
     "internal/store": [
       "TestWriter"

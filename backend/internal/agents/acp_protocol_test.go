@@ -2,12 +2,10 @@ package agents
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -447,7 +445,7 @@ func TestCursorAccountIdentity(t *testing.T) {
 	}
 }
 
-func TestProviderIdentityAndPinnedDownload(t *testing.T) {
+func TestProviderIdentity(t *testing.T) {
 	status := func(value string) (string, error) {
 		msg := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"result":%s}`, value)
 		return parseCopilotStatus([]byte(fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(msg), msg)))
@@ -468,12 +466,6 @@ func TestProviderIdentityAndPinnedDownload(t *testing.T) {
 	}
 	if _, err := parseAccount("antigravity", []byte(`{"email":"one@example.com","account":{"email":"two@example.com"}}`)); err == nil {
 		t.Fatal("conflicting Google identity")
-	}
-	if err := unpackCopilot(bytes.NewReader([]byte("damaged")), io.Discard); err == nil {
-		t.Fatal("tampered archive")
-	}
-	if err := Install(t.Context(), "cursor", temp(t)); !errors.Is(err, invalid) {
-		t.Fatal("wrong runner selected")
 	}
 	req := Request{Agent: "cursor", Profile: "scope", Directories: []string{"one", "two"}}
 	key := sessionKey(req, "member")

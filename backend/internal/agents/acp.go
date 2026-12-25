@@ -417,7 +417,7 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 	if _, _, ok := p.desktop(ctx); !ok {
 		return unavailable
 	}
-	exe, err := p.resolve(ctx, req.Profile)
+	exe, err := p.resolve(ctx)
 	if err != nil {
 		return err
 	}

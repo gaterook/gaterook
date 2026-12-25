@@ -259,7 +259,8 @@ export interface Agent extends ModelCatalog {
   alternate?: Agent;
   desktop?: boolean;
   reconnect?: boolean;
-  canInstall?: boolean;
+  /** The build of the CLI that GateRook can download for itself. */
+  install?: { version: string; source: string; size: number };
   installed: boolean;
   ready: boolean;
   canSignIn: boolean;

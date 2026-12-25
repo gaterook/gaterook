@@ -426,7 +426,7 @@ describe('Workspace', () => {
   it('distinguishes the Copilot desktop app from its CLI and account', async () => {
     const root = await setup();
     const copilot: Agent = { ...claude, id: 'copilot', name: 'GitHub Copilot', runner: 'GitHub Copilot CLI',
-      ready: false, canInstall: true, runnerIssue: 'missing', account: '' };
+      ready: false, runnerIssue: 'missing', account: '' };
     expect(root.appStatus(copilot)).toBe('CLI not found');
     expect(root.primaryAction(copilot)).toBe('locate');
     expect(root.appStatus({ ...copilot, installed: false })).toBe('Not found');
@@ -1623,23 +1623,45 @@ describe('Workspace', () => {
     expect(list.querySelector('[data-agent-action="open"]')).toBeNull();
     expect(list.querySelector('.gw-card__heading .gw-toolbar')).toBeNull();
     expect(list.textContent).not.toContain('Open application');
-    const missing = apps.map((app) =>
-      app.id === 'copilot' ? { ...app, canInstall: true, canSignIn: false } : app,
-    );
+    const build = (version: string, size: number) => ({ version, size, source: 'example.org' });
+    const reason = 'To run tasks, install the CLI here or locate it on this computer.';
+    const missing: Agent[] = apps.map((app) => {
+      const lost = { ...app, canSignIn: false, version: undefined, reason };
+      if (app.id === 'copilot') return { ...lost, install: build('1.0.129', 173_759_084) };
+      if (app.id === 'codex') return { ...lost, installed: false, install: build('0.173.0', 171_353_530) };
+      if (app.id !== 'cursor') return app;
+      return { ...app, version: '2026.12.20-aaaaaaa', install: build('2026.12.15-99da7c2', 169_836_000) };
+    });
     window.workspace!['agent.list'] = async () => ({ value: missing });
     await fixture.componentInstance.scan();
     fixture.detectChanges();
-    const copilot = fixture.nativeElement.querySelector('[data-ai-app="copilot"]');
-    expect(copilot.querySelector('[data-agent-action="install"]')).not.toBeNull();
-    expect(copilot.querySelector('[data-agent-action="open"]')).toBeNull();
+    const button = (id: string) =>
+      fixture.nativeElement.querySelector(`[data-ai-app="${id}"] [data-agent-action="install"]`) as HTMLElement | null;
+    expect(button('copilot')?.textContent).toBe('Install CLI 1.0.129 · 174 MB');
+    // Codex needs no desktop app, and a CLI that works gets the version that GateRook was tried with.
+    expect(button('codex')?.textContent).toBe('Install CLI 0.173.0 · 171 MB');
+    expect(button('codex')?.closest('li')?.textContent).toContain(reason);
+    expect(button('cursor')?.textContent).toBe('Use tested CLI 2026.12.15 · 170 MB');
+    expect(button('cursor')?.title).toMatch(/^From example\.org\./);
+    expect(button('antigravity')).toBeNull();
+    expect(fixture.nativeElement.querySelector('[data-agent-action="open"]')).toBeNull();
   });
   it('installs a runner only by provider ID, without connecting', async () => {
     const root = await setup();
-    const app = { ...claude, id: 'copilot', ready: false, canInstall: true };
+    const app = { ...claude, id: 'copilot', ready: false };
     const install = vi.fn(async (_input: object) => ({ value: true }));
     window.workspace!['agent.install'] = install;
     await root.manageApp(app, 'install');
     expect(install).toHaveBeenCalledWith({ id: 'copilot' });
+    for (const [error, words] of [
+      ['UNAVAILABLE', /did not finish/],
+      ['INTEGRITY', /not what its vendor published/],
+    ] as const) {
+      window.workspace!['agent.install'] = async () => ({ error });
+      await root.manageApp(app, 'install');
+      expect(root.appErrors.get('copilot')).toMatch(words);
+      expect(root.appActions.has('copilot')).toBe(false);
+    }
     expect(root.app?.id).toBe('codex');
     expect(snapshot.connected['copilot']).toBeFalsy();
     expect(send).not.toHaveBeenCalled();

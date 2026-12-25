@@ -178,7 +178,7 @@ func TestCodexVersion(t *testing.T) {
 		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `read -r line; printf '%s\n' "$REPLY_LINE"; exec cat >/dev/null`)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "REPLY_LINE=" + string(reply)}
 		s, err := connect(cmd, cancel, dir)
-		if (err == nil) != (tc.version != "") || err == nil && s.version != tc.version || err != nil && !strings.Contains(err.Error(), "0.173.0 or later") {
+		if (err == nil) != (tc.version != "") || err == nil && s.version != tc.version || err != nil && err != otherCodex {
 			t.Fatal(name, err)
 		}
 		if err == nil {
