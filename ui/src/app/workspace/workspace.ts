@@ -2423,7 +2423,7 @@ export class Workspace {
   created({ issue, another, start, files }: CreatedTicket) {
     const purpose = this.creating?.purpose;
     // Before a run, whose first message takes them along.
-    if (files.length) void this.tickets.attach(issue, files);
+    if (files.length && issue.source === 'jira') void this.tickets.attach(issue, files);
     if (this.page === 'project') this.assign(issue.id, this.id, false);
     if (!another) this.creating = undefined;
     // The words of the message, or of a command in a chat, are in the ticket now.

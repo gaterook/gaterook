@@ -580,7 +580,7 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 		}
 		readRest = s.records.watch(ctx)
 	}
-	err = s.converse(ctx, acpPrompt(prompt, req.Pictures))
+	err = s.converse(ctx, acpPrompt(prompt, s.req.Pictures))
 	readRest()
 	if err != nil {
 		return err

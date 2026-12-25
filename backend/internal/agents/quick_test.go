@@ -118,17 +118,18 @@ func TestASessionWaitsForTheWords(t *testing.T) {
 				`{"method":"turn/completed","params":{"threadId":"` + thread + `","turn":{"id":"turn","status":"completed"}}}`,
 			}, "\n")))}
 			req := Request{Agent: "codex", Once: true, current: func() bool { return !moved }}
-			req.Words = func(context.Context) (string, error) {
+			req.Words = func(context.Context) (string, []Picture, error) {
 				if sent := out.String(); !strings.Contains(sent, "thread/start") || strings.Contains(sent, "turn/start") {
 					t.Error("asked for the words too early or too late", sent)
 				}
 				moved = tc.moved
-				return tc.words, tc.err
+				return tc.words, []Picture{{"image/png", []byte("one")}}, tc.err
 			}
 			told := false
 			err := s.run(t.Context(), req, nil, "key", func(ev Event) { told = told || ev.Kind == "session" })
-			if sent := strings.Contains(out.String(), "Fix the export"); err != tc.want || sent != (tc.want == nil) || told != sent {
-				t.Fatal(err, sent, told)
+			sent, seen := strings.Contains(out.String(), "Fix the export"), strings.Contains(out.String(), "data:image/png;base64,b25l")
+			if err != tc.want || sent != (tc.want == nil) || seen != sent || told != sent {
+				t.Fatal(err, sent, seen, told)
 			}
 		})
 	}

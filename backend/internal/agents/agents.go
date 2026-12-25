@@ -261,9 +261,9 @@ type Request struct {
 	// Quick gives that answer with a small model and little thinking. An app that has
 	// no small model uses its default, or returns ErrNoSmallModel.
 	Quick bool
-	// Words gives the text of a single answer in place of Prompt, once the runner is
-	// ready to take it. The person can still be writing until then.
-	Words func(context.Context) (string, error)
+	// Words gives the text of a single answer in place of Prompt, and its pictures, once
+	// the runner is ready to take them. The person can still be writing until then.
+	Words func(context.Context) (string, []Picture, error)
 }
 
 // offered lists the tools that the turn may call.
@@ -629,7 +629,7 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if _, ok := providers[req.Agent]; !ok && req.Agent != "claude-desktop" && req.Agent != "codex" || req.Agent != "codex" && req.Binding == "" {
 		return unavailable
 	}
-	if req.Words == nil && !validPrompt(req.Prompt) || req.Words != nil && (!req.Once || req.Prompt != "") || emit == nil {
+	if req.Words == nil && !validPrompt(req.Prompt) || req.Words != nil && (!req.Once || req.Prompt != "" || len(req.Pictures) != 0) || emit == nil {
 		return invalid
 	}
 	if req.Quick && (!req.Once || req.Model != "" || req.Effort != "" || req.Fast || req.Ultra) {
@@ -638,7 +638,7 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if req.Model != "" && !validModel(req.Agent, req.Model) {
 		return invalid
 	}
-	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil || req.Computer != nil || req.Trusted != nil || req.Found != nil || len(req.Pictures) != 0) {
+	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil || req.Computer != nil || req.Trusted != nil || req.Found != nil) {
 		return invalid
 	}
 	if req.Effort != "" && !validEffort(req.Effort) || (req.Fast || req.Ultra) && req.Agent != "codex" && req.Agent != claudeID {

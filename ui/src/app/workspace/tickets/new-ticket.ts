@@ -7,6 +7,7 @@ import {
   effect,
   inject,
   input,
+  linkedSignal,
   output,
   signal,
   untracked,
@@ -18,10 +19,10 @@ import { GwDialog } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { request } from '../client';
-import { MOST_FILES } from '../attachments';
+import { MOST_FILES, forMessage } from '../attachments';
 import type { Attachment, Project, Selection } from '../model';
-import { AgentMark, BusyButton, agentName } from '../parts';
-import { REQUEST_LIMIT, TicketDraft, type Proposal } from './ticket-draft';
+import { AgentMark, BusyButton, agentName, meantFor } from '../parts';
+import { REQUEST_LIMIT, TicketDraft, type Proposal, type TicketRequest } from './ticket-draft';
 import { described, noPicks, type Metadata, type Picks } from './ticket-edit';
 import { TicketFields } from './ticket-fields';
 import { TicketFiles } from './ticket-files';
@@ -47,13 +48,13 @@ export interface TicketOrigin {
   readonly purpose: 'list' | 'attach' | 'link';
   /** What the person already wrote about it. */
   readonly text: string;
-  /** The files of that message. They go to the ticket only when the person says so, and never into a draft. */
+  /** The files of that message. They go into a draft and to the ticket only with a press of the person. */
   readonly files: readonly Attachment[];
   /** The connected AI apps with their accounts. */
   readonly apps: readonly { readonly id: string; readonly label: string }[];
   /** The app that writes the ticket, unless the person picks another one. */
   readonly preferred: string;
-  /** It begins at once with the words that are there already. */
+  /** It begins at once with the words that are there already, unless files would go along. */
   readonly drafted?: boolean;
   /** Where the project in front takes its tickets from, as `tracker:scope`. */
   readonly sources: readonly string[];
@@ -65,7 +66,7 @@ export interface CreatedTicket {
   readonly issue: Issue;
   /** The window stays open for the next one. */
   readonly another: boolean;
-  /** What the ticket gets now. */
+  /** What the person added. Jira gets the files, and so does an agent that starts on the ticket. */
   readonly files: readonly Attachment[];
   /** Where the work starts. */
   readonly start?: { readonly project: string; readonly rows: readonly Selection[] };
@@ -101,11 +102,14 @@ const wordsOf = (text: string): Words => {
   return { title, body: all === title ? '' : all };
 };
 const sameWords = (a: Words, b?: Words) => a.title === b?.title && a.body === b.body;
+/** An app can read something of it, and not more than it takes. */
+const readable = ({ text, files }: TicketRequest) =>
+  text.length <= REQUEST_LIMIT && (!!text || forMessage(files).length > 0);
 
 /**
- * Creates a ticket. The form is ready at once, and a title is enough. A connected AI app can write the ticket from the
- * words in it meanwhile, with one question at most. It fills in the same form and never holds it up, and only the
- * buttons of the form create something.
+ * Creates a ticket. The person describes it in a few words and adds files, and a connected AI app writes it, with one
+ * question at most. The result opens in a form. The person can go there at once as well and write the ticket by hand,
+ * or let the app do it from there. Only the buttons of the form create something.
  */
 @Component({
   selector: 'gw-new-ticket',
@@ -129,6 +133,7 @@ const sameWords = (a: Words, b?: Words) => a.title === b?.title && a.body === b.
 export class NewTicket {
   readonly store = inject(TicketsStore);
   private readonly injector = inject(Injector);
+  private readonly owner = inject(DestroyRef);
 
   readonly origin = input.required<TicketOrigin>();
   readonly projects = input<readonly Project[]>([]);
@@ -141,7 +146,30 @@ export class NewTicket {
 
   readonly dialog = viewChild.required(GwDialog);
   readonly editor = viewChild(TicketText);
+  private readonly added = viewChild(TicketFiles);
   private readonly start = viewChild(TicketStart);
+
+  /** The form is on screen. Until then the person tells an app what the ticket is about. */
+  readonly form = linkedSignal(() => {
+    const { apps, text } = this.origin();
+    return !apps.length || text.trim().length > REQUEST_LIMIT;
+  });
+  /** A key that comes right after this change was meant for what was there before. */
+  private readonly meant = meantFor(this.form);
+  /** The person writes this ticket and the next ones by hand. */
+  private manual = false;
+  /** The request can be written before the ticket systems are here. Without any of them it leads nowhere. */
+  protected readonly asks = computed(
+    () => !this.form() && (!!this.binding() || !this.store.ready()),
+  );
+  readonly request = linkedSignal(() => this.origin().text.trim());
+  protected readonly longRequest = computed(() => this.request().trim().length > REQUEST_LIMIT);
+  protected readonly askable = computed(
+    () => !!this.app() && readable({ text: this.request().trim(), files: this.files() }),
+  );
+  /** The request waits for files that were added right before. */
+  private readonly held = signal(false);
+  protected readonly working = computed(() => this.held() || this.draft.busy());
 
   readonly summary = signal('');
   readonly body = signal('');
@@ -177,13 +205,21 @@ export class NewTicket {
     this.draft.busy() || this.waits() ? undefined : this.proposal()?.question,
   );
   readonly answer = signal('');
-  /** The words that the last draft was written from. An answer goes with them. */
-  private request = '';
+  /** What the last draft was written from. An answer goes with it. */
+  private asked: TicketRequest = { text: '', files: [] };
   /** The app that has started early. */
   private early = '';
 
-  /** The files that go to the ticket. */
-  readonly files = signal<readonly Attachment[]>([]);
+  /** The files that go to the app and to the ticket. Those of the message stand here until the form opens. */
+  readonly files = linkedSignal<readonly Attachment[]>(() => {
+    const { purpose, files } = this.origin();
+    return purpose === 'attach' && !untracked(this.form) ? files : [];
+  });
+  /** The names of the files that the app cannot read, or not in one message with the others. */
+  protected readonly unread = computed(() => {
+    const read = forMessage(this.files());
+    return this.files().flatMap((file) => (read.includes(file) ? [] : file.name));
+  });
   /** The files of the message that stay with it. */
   protected readonly local = computed(() =>
     this.origin().files.filter((file) => !this.files().some(({ id }) => id === file.id)),
@@ -238,8 +274,11 @@ export class NewTicket {
     // An app takes seconds to start. That happens while the person writes something that it could work with.
     effect(() => {
       const app = this.app()?.id ?? '';
-      const rough = !!this.body().trim() || this.summary().length >= ROUGH;
-      if (!rough || app === this.early || this.draft.busy() || this.proposal()) return;
+      const rough = this.form()
+        ? !!this.body().trim() || this.summary().length >= ROUGH
+        : this.askable();
+      const written = this.draft.busy() || !!this.proposal();
+      if (!rough || written || app === this.early) return;
       this.early = app;
       if (app) this.draft.prepare(app);
     });
@@ -247,16 +286,63 @@ export class NewTicket {
       this.dialog().open();
       if (!this.store.ready()) void this.store.refresh();
     });
-    inject(DestroyRef).onDestroy(() => this.draft.cancel());
+    this.owner.onDestroy(() => this.stop());
   }
 
   private begin() {
-    const { text, drafted } = this.origin();
-    this.fill(wordsOf(text));
+    // A draft can be faster than the ticket systems.
+    if (this.proposal()) this.focus('#summary');
+    else if (this.form()) this.fillIn();
+    else if (this.origin().drafted && !this.files().length) void this.ask();
+  }
+  /** Lets the app write the ticket from the words and the files. The form opens with the result. */
+  async ask() {
+    if (this.working() || !this.askable()) return;
+    this.early = this.app()!.id;
+    this.notice.set('');
+    this.held.set(true);
+    const added = (await this.added()?.settled()) ?? true;
+    // The person has stopped it or closed the window.
+    if (!this.held()) return;
+    this.held.set(false);
+    if (!added) return;
+    this.fill(wordsOf(this.request()));
+    this.write();
+  }
+  private stop() {
+    this.held.set(false);
+    this.draft.cancel();
+    // The next words start the app again.
+    this.early = '';
+  }
+  /** The button of the request sends or stops. A double click never does both. */
+  protected press({ detail }: MouseEvent) {
+    if (detail > 1) return;
+    if (!this.working()) return void this.ask();
+    this.stop();
+    this.focus('#ticket-request');
+  }
+  /** The person goes on alone, with the same words and files. */
+  async byHand() {
+    this.stop();
+    await this.added()?.settled();
+    if (this.owner.destroyed) return;
+    this.manual = true;
+    this.fillIn();
+  }
+  private fillIn() {
+    this.fill(wordsOf(this.request()));
     this.aim();
-    if (drafted) this.write();
+    this.openForm();
+  }
+  /** The files of the message stay with it from here on, until the person gives them to the ticket. */
+  private openForm() {
+    const { files: own } = this.origin();
+    this.files.update((files) => files.filter(({ id }) => !own.some((file) => file.id === id)));
+    this.form.set(true);
     this.focus('#summary');
   }
+
   private focus(selector: string) {
     afterNextRender(
       () => {
@@ -294,11 +380,15 @@ export class NewTicket {
   protected key(e: Event, send: () => void) {
     if (!(e instanceof KeyboardEvent) || e.isComposing) return;
     e.preventDefault();
-    if (!e.repeat) send();
+    if (!e.repeat && this.meant()) send();
   }
   /** Works from every field. The description keeps Enter for its lines. */
   protected shortcut(e: KeyboardEvent) {
     if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || e.altKey) return;
+    if (!this.form()) {
+      if (!e.shiftKey) this.key(e, () => void this.ask());
+      return;
+    }
     const { purpose, worker } = this.origin();
     if (e.shiftKey && (purpose === 'link' || !worker)) return;
     this.key(e, () => void this.create(e.shiftKey ? 'start' : 'create'));
@@ -321,27 +411,27 @@ export class NewTicket {
   protected pickApp(id: string) {
     this.picked.set(id);
   }
-  /** What the person has written, without the title where the description starts with it. */
-  private get wording() {
+  /** What is in the form for the app. The title is left out where the description starts with it. */
+  private readonly given = computed<TicketRequest>(() => {
     const title = this.summary().trim();
     const body = this.body().trim();
-    return body.startsWith(title.replace(/…$/, ''))
+    const text = body.startsWith(title.replace(/…$/, ''))
       ? body || title
       : [title, body].filter(Boolean).join('\n\n');
-  }
-  protected readonly tooLong = computed(
-    () => this.summary().length + this.body().length > REQUEST_LIMIT,
-  );
-  /** Lets the app write the ticket from the words in the form, or write it again with the answer to its question. */
+    return { text, files: this.files() };
+  });
+  protected readonly tooLong = computed(() => this.given().text.length > REQUEST_LIMIT);
+  protected readonly writable = computed(() => readable(this.given()));
+  /** Lets the app write the ticket from what is in the form, or write it again with the answer to its question. */
   write(answer = '') {
     const app = this.app();
     const question = answer ? this.proposal()?.question : undefined;
-    if (!question) this.request = this.wording;
-    if (!app || !this.request || this.request.length > REQUEST_LIMIT) return;
+    if (!question) this.asked = this.given();
+    if (!app || !readable(this.asked)) return;
     const before = this.words();
     this.early = app.id;
     this.waits.set(false);
-    void this.draft.write(app.id, this.request, question, answer).then((proposal) => {
+    void this.draft.write(app.id, this.asked, question, answer).then((proposal) => {
       if (!proposal) return;
       this.proposal.set(proposal);
       this.answer.set('');
@@ -349,6 +439,7 @@ export class NewTicket {
       if (proposal.question) this.draft.prepare(app.id);
       if (sameWords(this.words(), before)) this.apply();
       else this.waits.set(true);
+      if (!this.form()) this.openForm();
     });
   }
   reply(answer = this.answer().trim()) {
@@ -375,15 +466,16 @@ export class NewTicket {
     const own = this.own();
     this.forget();
     if (own) this.fill(own);
-    if (!this.typed) this.pick({ type: this.kind(this.metadata()) });
     this.focus('#summary');
   }
+  /** Nothing of the last draft stays, and its type does not either. */
   private forget() {
     this.proposal.set(undefined);
     this.own.set(undefined);
     this.filled.set(undefined);
     this.waits.set(false);
     this.answer.set('');
+    if (!this.typed) this.pick({ type: this.kind(this.metadata()) });
   }
   /** Each tracker shows a list of criteria in its own way. */
   private proposed({ description, criteria }: Proposal) {
@@ -512,7 +604,7 @@ export class NewTicket {
       this.store.saved(issue);
       this.store.prefer(id, this.scope());
       const another = this.another && !start;
-      const files = this.selected() === 'jira' ? this.files() : [];
+      const files = this.files();
       if (another) this.again(issue);
       else this.dialog().close('created');
       this.created.emit({
@@ -530,16 +622,20 @@ export class NewTicket {
       this.saving.set(undefined);
     }
   }
+  /** The next ticket begins the way this one did. */
   private again(issue: Issue) {
     this.notice.set('Created ' + issue.key);
     this.forget();
     this.fill({ title: '', body: '' });
+    this.request.set('');
     this.files.set([]);
+    this.early = '';
+    this.form.set(!this.app() || this.manual);
     // The form enables its fields again just after it was drawn.
     afterNextRender(
       () =>
         queueMicrotask(() =>
-          this.dialog().element.querySelector<HTMLInputElement>('#summary')?.focus(),
+          this.dialog().element.querySelector<HTMLElement>('#ticket-request, #summary')?.focus(),
         ),
       { injector: this.injector },
     );

@@ -27,7 +27,94 @@
   </header>
   <div class="gw-dialog__body">
     <div class="studio-form">
-      @if (binding()) {
+      @if (asks()) {
+        <div
+          class="gw-composer"
+          (paste)="attachments.paste($event)"
+          (dragover)="attachments.drag($event)"
+          (drop)="attachments.drop($event)"
+        >
+          <div class="gw-card gw-composer__box">
+            <gw-ticket-files
+              #attachments="gwTicketFiles"
+              class="gw-composer__added"
+              drafting
+              [source]="selected()"
+              [disabled]="working()"
+              [(files)]="files"
+            />
+            <label class="gw-sr-only" for="ticket-request">Describe the task</label>
+            <textarea
+              id="ticket-request"
+              class="gw-composer__input"
+              rows="2"
+              autofocus
+              placeholder="Describe the task in your own words. AI writes the ticket."
+              aria-describedby="ticket-request-keys"
+              [readOnly]="working()"
+              [(ngModel)]="request"
+              (keydown.enter)="key($event, ask.bind(this))"
+            ></textarea>
+            <div class="gw-toolbar">
+              <div class="gw-toolbar__start">
+                <button
+                  type="button"
+                  class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
+                  aria-label="Attach files"
+                  title="Attach files. You can also paste or drop them."
+                  [disabled]="working()"
+                  (click)="attachments.pick()"
+                >
+                  <svg lucideIcon="paperclip" class="gw-icon"></svg>
+                </button>
+                @if (from.apps.length > 1) {
+                  <span class="gw-divider gw-divider--vertical"></span>
+                  <ng-container
+                    *ngTemplateOutlet="appPicker; context: { $implicit: app(), named: true }"
+                  />
+                }
+              </div>
+              <div class="gw-toolbar__end">
+                @if (working()) {
+                  <ng-container *ngTemplateOutlet="progress" />
+                }
+                <button
+                  type="button"
+                  id="ticket-ask"
+                  class="gw-btn gw-btn--icon"
+                  [class.gw-btn--primary]="!working()"
+                  [attr.aria-label]="working() ? 'Stop' : 'Write with AI'"
+                  [title]="working() ? 'Stop' : 'Write with ' + app()?.label + ' (Enter)'"
+                  [disabled]="!working() && !askable()"
+                  (click)="press($event)"
+                >
+                  <svg
+                    [lucideIcon]="working() ? 'circle-stop' : 'arrow-up'"
+                    class="gw-icon gw-icon--lg"
+                  ></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+          <p class="gw-sr-only" id="ticket-request-keys">
+            Enter lets {{ writer() }} write the ticket. Shift+Enter starts a new line.
+          </p>
+        </div>
+        @let names = unread();
+        @if (names.length) {
+          <p class="gw-field__hint">
+            {{ writer() }} can’t read {{ names.join(', ') }}. Only the ticket gets
+            {{ names.length > 1 ? 'them' : 'it' }}.
+          </p>
+        }
+        @if (longRequest()) {
+          <p class="gw-field__error" role="alert">
+            This text is too long for a draft. Use up to 10,000 characters, or create the ticket
+            manually.
+          </p>
+        }
+        <ng-container *ngTemplateOutlet="failure" />
+      } @else if (binding()) {
         <div
           class="studio-ticket"
           (paste)="attachments.paste($event)"
@@ -66,13 +153,13 @@
                 }
               </div>
             </div>
+            <ng-container *ngTemplateOutlet="outcome" />
             <gw-ticket-files
               #attachments="gwTicketFiles"
               [source]="selected()"
               [disabled]="busy"
               [(files)]="files"
             />
-            <ng-container *ngTemplateOutlet="outcome" />
             @if (local().length) {
               <ul class="gw-tag-list" aria-label="Local attachments">
                 @for (file of local(); track file.id) {
@@ -137,7 +224,7 @@
           Ticket systems
         </button>
       }
-      @if (error()) {
+      @if (error() && !asks()) {
         <p role="alert" class="gw-field__error">{{ error() }}</p>
       }
       @if (notice()) {
@@ -146,7 +233,13 @@
     </div>
   </div>
   <footer class="gw-dialog__footer">
-    @if (from.purpose === 'list') {
+    @if (asks()) {
+      <div class="studio-ticket-extra">
+        <button class="gw-btn gw-btn--ghost" type="button" id="ticket-manual" (click)="byHand()">
+          Create manually
+        </button>
+      </div>
+    } @else if (from.purpose === 'list') {
       <div class="studio-ticket-extra">
         <label class="gw-checkbox"
           ><input
@@ -163,7 +256,7 @@
     <button class="gw-btn" type="button" [disabled]="busy" (click)="dialog().close()">
       Cancel
     </button>
-    @if (from.purpose !== 'link') {
+    @if (!asks() && from.purpose !== 'link') {
       <button
         class="gw-btn"
         type="button"
@@ -177,18 +270,20 @@
         Create and start
       </button>
     }
-    <button
-      class="gw-btn gw-btn--primary"
-      type="button"
-      id="ticket-create"
-      aria-keyshortcuts="Meta+Enter Control+Enter"
-      title="Create (⌘↵)"
-      [gwBusy]="saving() === 'create'"
-      [disabled]="saving() === 'start' || (!busy && !ready())"
-      (click)="create()"
-    >
-      Create
-    </button>
+    @if (!asks()) {
+      <button
+        class="gw-btn gw-btn--primary"
+        type="button"
+        id="ticket-create"
+        aria-keyshortcuts="Meta+Enter Control+Enter"
+        title="Create (⌘↵)"
+        [gwBusy]="saving() === 'create'"
+        [disabled]="saving() === 'start' || (!busy && !ready())"
+        (click)="create()"
+      >
+        Create
+      </button>
+    }
   </footer>
 </dialog>
 
@@ -236,13 +331,7 @@
 <ng-template #drafting let-writing>
   <div class="gw-toolbar__end" id="ticket-ai">
     @if (draft.busy()) {
-      <span
-        id="ticket-drafting"
-        class="studio-meta gw-text-small gw-fg-secondary"
-        role="status"
-        [title]="writer() + ' is writing the ticket'"
-        ><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Writing…</span
-      >
+      <ng-container *ngTemplateOutlet="progress" />
       <button
         type="button"
         class="gw-btn gw-btn--sm gw-btn--ghost"
@@ -277,66 +366,88 @@
         id="ticket-write"
         class="gw-btn gw-btn--sm gw-btn--ghost"
         [title]="tooLong() ? 'This text is too long for a draft' : 'Write with ' + writing.label"
-        [disabled]="!!saving() || tooLong() || (!summary().trim() && !body().trim())"
+        [disabled]="!!saving() || !writable()"
         (click)="write(); goOn()"
       >
         <svg lucideIcon="sparkles" class="gw-icon gw-icon--sm"></svg>Write with AI
       </button>
       @if (origin().apps.length > 1) {
-        <div class="gw-menu-host">
-          <button
-            type="button"
-            class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon"
-            aria-haspopup="listbox"
-            [attr.aria-label]="'Drafting agent: ' + writing.label"
-            [title]="'Drafting agent: ' + writing.label"
-            [disabled]="!!saving()"
-            [gwMenuTrigger]="agents"
-          >
-            <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg>
-          </button>
-          <div
-            class="gw-menu gw-menu--wide"
-            id="draft-agent"
-            role="listbox"
-            aria-label="Drafting agent"
-            gwMenu
-            #agents="gwMenu"
-            hidden
-            (picked)="pickApp($event.value)"
-          >
-            @for (a of origin().apps; track a.id) {
-              <button
-                type="button"
-                class="gw-menu__item"
-                tabindex="-1"
-                role="option"
-                [attr.data-value]="a.id"
-                [attr.aria-selected]="a.id === writing.id"
-              >
-                <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg
-                ><gw-agent-mark [agent]="a.id" /><span class="gw-menu__label" [title]="a.label">{{
-                  a.label
-                }}</span>
-              </button>
-            }
-          </div>
-        </div>
+        <ng-container *ngTemplateOutlet="appPicker; context: { $implicit: writing }" />
       }
     }
   </div>
 </ng-template>
-<ng-template #outcome>
-  <p class="gw-sr-only" role="status">{{ waits() ? 'The draft is ready.' : '' }}</p>
+<ng-template #appPicker let-writing let-named="named">
+  <div class="gw-menu-host">
+    <button
+      type="button"
+      class="gw-btn gw-btn--sm gw-btn--ghost"
+      [class.gw-btn--icon]="!named"
+      aria-haspopup="listbox"
+      [attr.aria-label]="'Drafting agent: ' + writing.label"
+      [title]="'Drafting agent: ' + writing.label"
+      [disabled]="!!saving() || working()"
+      [gwMenuTrigger]="agents"
+    >
+      @if (named) {
+        <gw-agent-mark [agent]="writing.id" />
+        {{ writer() }}
+      }
+      <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg>
+    </button>
+    <div
+      class="gw-menu gw-menu--wide"
+      id="draft-agent"
+      role="listbox"
+      aria-label="Drafting agent"
+      gwMenu
+      #agents="gwMenu"
+      hidden
+      (picked)="pickApp($event.value)"
+    >
+      @for (a of origin().apps; track a.id) {
+        <button
+          type="button"
+          class="gw-menu__item"
+          tabindex="-1"
+          role="option"
+          [attr.data-value]="a.id"
+          [attr.aria-selected]="a.id === writing.id"
+        >
+          <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg
+          ><gw-agent-mark [agent]="a.id" /><span class="gw-menu__label" [title]="a.label">{{
+            a.label
+          }}</span>
+        </button>
+      }
+    </div>
+  </div>
+</ng-template>
+<ng-template #progress>
+  <span
+    id="ticket-drafting"
+    class="studio-meta gw-text-small gw-fg-secondary"
+    role="status"
+    [title]="writer() + ' is writing the ticket'"
+    ><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Writing…</span
+  >
+</ng-template>
+<ng-template #failure>
   @if (draft.failed(); as failed) {
     <p class="gw-field__error" role="alert">
       @if (failed === 'disconnected') {
         {{ app()?.label }} is no longer connected. Connect it again in Settings.
+      } @else if (failed === 'files') {
+        A file changed or its access expired. Remove it, then add it again.
       } @else {
         {{ app()?.label }} did not draft this ticket. Your text is unchanged.
       }
     </p>
   }
+</ng-template>
+<ng-template #outcome>
+  <p class="gw-sr-only" role="status">{{ waits() ? 'The draft is ready.' : '' }}</p>
+  <ng-container *ngTemplateOutlet="failure" />
   @if (question(); as asked) {
     <div class="gw-field" id="ticket-question">
       <label class="gw-field__label" for="ticket-answer">{{ asked }}</label>

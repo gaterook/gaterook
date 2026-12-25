@@ -29,8 +29,8 @@ export class FileDrop {
   }
 }
 
-/** The fields that take files: the message box, and the title and the description of a ticket. */
-const TAKES_FILES = 'textarea#prompt, input#summary, textarea#description';
+/** The fields that take files: the message box, the request for a ticket, and the title and the description of one. */
+const TAKES_FILES = 'textarea#prompt, textarea#ticket-request, input#summary, textarea#description';
 
 /**
  * Keeps the files of a genuine paste into one of these fields, on the same terms as a drop. The paste is prevented
