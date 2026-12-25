@@ -64,9 +64,6 @@ func TestProfileSelectionAndLoginIsolation(t *testing.T) {
 			t.Fatal("browser login offered for default credentials", id)
 		}
 	}
-	if copilotTarget(privateProfile("copilot", base)) != copilotTarget(privateProfile("copilot", ExtraProfile(base))) {
-		t.Fatal("copilot installation is not shared")
-	}
 	p := providers["cursor"]
 	for _, path := range []string{base, CLIProfile(base), ExtraProfile(base)} {
 		dir := privateProfile("cursor", path)

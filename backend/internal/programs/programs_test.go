@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // script writes a stand-in that says its version and notes every start.
@@ -221,7 +222,7 @@ func published(t *testing.T, name, file, version, inside string, data []byte) *a
 	hash := sha256.Sum256(data)
 	key := name + "/" + runtime.GOOS + "/" + runtime.GOARCH
 	before, had := downloads[key]
-	downloads[key] = Download{version, "example.org", int64(len(data)), address, hex.EncodeToString(hash[:]), inside}
+	downloads[key] = Download{Version: version, Source: "example.org", Size: int64(len(data)), url: address, hash: hex.EncodeToString(hash[:]), inside: inside}
 	was, served := transport, &atomic.Int32{}
 	transport = answers(func(r *http.Request) (*http.Response, error) {
 		answer := &http.Response{StatusCode: 404, Header: http.Header{}, Body: http.NoBody, Request: r}
@@ -394,5 +395,133 @@ func TestRefreshFollowsTheRelease(t *testing.T) {
 	Refresh(t.Context())
 	if _, err := os.Stat(old); err == nil || served.Load() != 1 {
 		t.Fatal("the old copy stays", served.Load())
+	}
+}
+
+// kept is a published file that GateRook keeps.
+func kept(name, text string) part {
+	hash := sha256.Sum256([]byte(text))
+	return part{name, int64(len(text)), hex.EncodeToString(hash[:])}
+}
+
+func TestOnlyTheListedFilesAreKept(t *testing.T) {
+	const program = "#!/bin/sh\necho agent\n"
+	for name, test := range map[string]struct {
+		file, inside string
+		data         []byte
+	}{
+		"in a folder of an archive": {"agent.tgz", "package", tarball(t,
+			entry{name: "package", kind: tar.TypeDir, mode: 0755}, entry{name: "package/bin/agent", text: program, mode: 0755}, entry{name: "package/README.md", text: "x", mode: 0644}, entry{name: "bin/agent", text: "other", mode: 0755})},
+		"at the top of an archive": {"agent.tar.gz", "", tarball(t, entry{name: "bin/agent", text: program, mode: 0755}, entry{name: "notes", text: "x", mode: 0644})},
+		"in a zip archive":         {"agent.zip", "", zipped(t, map[string]string{"bin/agent": program, "notes": "x"})},
+		"as the download itself":   {"agent", "", []byte(program)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			computer(t)
+			published(t, "agent", test.file, "1.2.3", test.inside, test.data)
+			key := "agent/" + runtime.GOOS + "/" + runtime.GOARCH
+			d := downloads[key]
+			d.parts = []part{kept("bin/agent", program)}
+			downloads[key] = d
+			if err := d.Place(t.Context(), "agent", d.Fetch, d.Holds); err != nil {
+				t.Fatal(err)
+			}
+			folder := filepath.Join(Dir, "agent-1.2.3")
+			got, err := os.ReadFile(filepath.Join(folder, "bin", "agent"))
+			st, e := os.Stat(filepath.Join(folder, "bin", "agent"))
+			if err != nil || e != nil || string(got) != program || st.Mode().Perm() != 0700 {
+				t.Fatal(string(got), st, err, e)
+			}
+			if entries, _ := os.ReadDir(folder); len(entries) != 1 {
+				t.Error("kept more", entries)
+			}
+			if entries, _ := os.ReadDir(Dir); len(entries) != 1 {
+				t.Error("left more", entries)
+			}
+		})
+	}
+}
+
+func TestACopyAppearsWholeOrNotAtAll(t *testing.T) {
+	computer(t)
+	d := Download{Version: "1.2.3", parts: []part{kept("agent", "right"), kept("helper", "too")}}
+	write := func(files map[string]string) func(context.Context, string) error {
+		return func(_ context.Context, dir string) error {
+			for name, text := range files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0700); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	whole := map[string]string{"agent": "right", "helper": "too"}
+	failed := errors.New("failed")
+	for title, fill := range map[string]func(context.Context, string) error{
+		"a part is missing":  write(map[string]string{"agent": "right"}),
+		"a part is another":  write(map[string]string{"agent": "wrong", "helper": "too"}),
+		"a part is longer":   write(map[string]string{"agent": "right", "helper": "too long"}),
+		"nobody can fill it": func(context.Context, string) error { return failed },
+	} {
+		if err := d.Place(t.Context(), "agent", fill, d.Holds); err == nil {
+			t.Error(title)
+		}
+		if left, _ := os.ReadDir(Dir); len(left) != 0 {
+			t.Error(title, "leaves", left)
+		}
+	}
+	if (Download{}).Holds(t.Context(), Dir) {
+		t.Error("a build without a list of files is never whole")
+	}
+	if err := d.Place(t.Context(), "agent", write(whole), d.Holds); err != nil {
+		t.Fatal(err)
+	}
+	never := func(context.Context, string) error { t.Error("fills a copy that is there"); return nil }
+	if err := d.Place(t.Context(), "agent", never, d.Holds); err != nil {
+		t.Error(err)
+	}
+	if err := os.WriteFile(filepath.Join(d.Folder("agent"), "agent"), []byte("wrong"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Place(t.Context(), "agent", write(whole), d.Holds); err != nil || !d.Holds(t.Context(), d.Folder("agent")) {
+		t.Error("a damaged copy stays", err)
+	}
+}
+
+func TestTheBuildOfThisReleaseComesFirst(t *testing.T) {
+	computer(t)
+	published(t, "agent", "agent.tgz", "1.2.3", "", tarball(t))
+	for _, version := range []string{"1.1.0", "1.2.3", "1.9.0", "2.0.0"} {
+		if err := os.MkdirAll(filepath.Join(Dir, "agent-"+version), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := []string{}
+	for _, dir := range Copies("agent") {
+		names = append(names, filepath.Base(dir))
+	}
+	if !slices.Equal(names, []string{"agent-1.2.3", "agent-2.0.0", "agent-1.9.0", "agent-1.1.0"}) {
+		t.Error(names)
+	}
+}
+
+func TestASilentDownloadEnds(t *testing.T) {
+	computer(t)
+	published(t, "git", "git.tar.gz", "2.99.0", "", tarball(t, entry{name: "bin/git", text: says, mode: 0755}))
+	before := silence
+	silence = 50 * time.Millisecond
+	t.Cleanup(func() { silence = before })
+	transport = answers(func(r *http.Request) (*http.Response, error) {
+		from, to := io.Pipe()
+		context.AfterFunc(r.Context(), func() { to.CloseWithError(r.Context().Err()) })
+		go to.Write([]byte("the first bytes"))
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: from, Request: r}, nil
+	})
+	start := time.Now()
+	if err := Install(t.Context(), "git"); !errors.Is(err, unavailable) || time.Since(start) > 5*time.Second {
+		t.Fatal(err, time.Since(start))
+	}
+	if left, _ := os.ReadDir(Dir); len(left) != 0 {
+		t.Error("left", left)
 	}
 }

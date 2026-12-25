@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gaterook/gaterook/backend/internal/disclaim"
+	"github.com/gaterook/gaterook/backend/internal/programs"
 )
 
 type modelCatalog struct {
@@ -37,23 +38,24 @@ type modelCatalog struct {
 type App struct {
 	modelCatalog
 	RunnerIssue string `json:"runnerIssue,omitempty"`
-	CanInstall  bool   `json:"canInstall,omitempty"`
-	Reconnect   bool   `json:"reconnect,omitempty"`
-	Binding     string `json:"-"`
-	Account     string `json:"account,omitempty"`
-	Desktop     bool   `json:"desktop,omitempty"`
-	Runner      string `json:"runner,omitempty"`
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Installed   bool   `json:"installed"`
-	Ready       bool   `json:"ready"`
-	Version     string `json:"version,omitempty"`
-	Reason      string `json:"reason,omitempty"`
-	CanSignIn   bool   `json:"canSignIn"`
-	Connected   bool   `json:"connected,omitempty"`
-	Local       bool   `json:"local,omitempty"`
-	Extra       bool   `json:"extra,omitempty"`
-	Alternate   *App   `json:"alternate,omitempty"`
+	// Install is the build of the program that GateRook can download.
+	Install   *programs.Download `json:"install,omitempty"`
+	Reconnect bool               `json:"reconnect,omitempty"`
+	Binding   string             `json:"-"`
+	Account   string             `json:"account,omitempty"`
+	Desktop   bool               `json:"desktop,omitempty"`
+	Runner    string             `json:"runner,omitempty"`
+	ID        string             `json:"id"`
+	Name      string             `json:"name"`
+	Installed bool               `json:"installed"`
+	Ready     bool               `json:"ready"`
+	Version   string             `json:"version,omitempty"`
+	Reason    string             `json:"reason,omitempty"`
+	CanSignIn bool               `json:"canSignIn"`
+	Connected bool               `json:"connected,omitempty"`
+	Local     bool               `json:"local,omitempty"`
+	Extra     bool               `json:"extra,omitempty"`
+	Alternate *App               `json:"alternate,omitempty"`
 	// signedOut tells a CLI without a sign-in from one that could not be asked.
 	signedOut bool
 	// Identity is the same for every profile that is signed in to the account.
@@ -344,14 +346,7 @@ func verifiedCodex(ctx context.Context) (string, error) {
 	if runtime.GOOS != "darwin" {
 		return "", unavailable
 	}
-	home, e := os.UserHomeDir()
-	if e != nil {
-		return "", unavailable
-	}
-	if selected, ok := locations.Load("codex"); ok {
-		return verifyBinary(ctx, []string{selected.(string)})
-	}
-	return verifyBinary(ctx, []string{filepath.Join(home, ".local", "bin", "codex"), "/Applications/Codex.app/Contents/Resources/codex"})
+	return verifyBinary(ctx, candidates("codex"))
 }
 
 func verifyBinary(ctx context.Context, paths []string) (string, error) {
@@ -398,7 +393,7 @@ func Discover(ctx context.Context, bindings map[string]string, cache map[string]
 }
 
 func InspectApp(ctx context.Context, id string, selected ...string) App {
-	return inspectWithModels(ctx, id, CachedModels{}, selected...)
+	return inspectWithModels(ctx, id, CachedModels{}, selected...).withOffer(ctx)
 }
 
 func inspectWithModels(ctx context.Context, id string, cache CachedModels, selected ...string) App {

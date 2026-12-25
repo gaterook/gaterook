@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,7 +68,7 @@ func TestIsolatedACP(t *testing.T) {
 					t.Fatal("unverified CLI")
 				}
 			} else {
-				exe, err = p.resolve(ctx, dir)
+				exe, err = p.resolve(ctx)
 				if err != nil {
 					t.Fatal("runner unavailable", err)
 				}
@@ -134,7 +133,7 @@ func TestCursorPackageIsKnownUntilItChanges(t *testing.T) {
 		t.Skip("requires the installed Cursor CLI")
 	}
 	p := providers["cursor"]
-	node, err := p.resolve(t.Context(), temp(t))
+	node, err := p.resolve(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,20 +160,5 @@ func TestCursorPackageIsKnownUntilItChanges(t *testing.T) {
 			}
 			t.Log(step.name, time.Since(start).Round(time.Millisecond/10))
 		}
-	}
-}
-
-func TestCopilotArchive(t *testing.T) {
-	path := os.Getenv("GATEROOK_TEST_COPILOT_ARCHIVE")
-	if path == "" {
-		t.Skip("requires pinned npm archive")
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	if err := unpackCopilot(file, io.Discard); err != nil {
-		t.Fatal(err)
 	}
 }

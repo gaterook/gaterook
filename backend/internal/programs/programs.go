@@ -116,6 +116,19 @@ func First(ctx context.Context, name string) (Program, error) {
 // Missing is the error of First for a program that is not there.
 func Missing(name string) error { return missing[name] }
 
+// Copies lists the folders of GateRook's own copies of a program. The build of
+// this release comes first.
+func Copies(name string) []string {
+	list := installed(name)
+	if d, err := Offer(name); err == nil {
+		if i := slices.Index(list, d.Folder(name)); i > 0 {
+			current := list[i]
+			list = slices.Insert(slices.Delete(list, i, i+1), 0, current)
+		}
+	}
+	return list
+}
+
 // installed lists the folders of GateRook's own copies, the newest first.
 func installed(name string) []string {
 	if Dir == "" {

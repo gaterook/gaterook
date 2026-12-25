@@ -138,15 +138,13 @@ export class Core {
             ? 215000 // Three minutes for sign-in and a fresh account check under load.
             : method === 'private.integration.signin'
               ? 200000
-              : method === 'private.agent.install'
-                ? 120000
-                : method === 'issue.draft'
-                  ? 130000 // Two minutes for the app to answer and the time to start it.
-                  : method === 'run.checkouts.set'
-                    ? 120000 // One worktree after the other, and each can have a large repository.
-                    : method === 'pull.create'
-                      ? 200000 // Git has two and a half minutes to push the branch.
-                      : 45000;
+              : method === 'issue.draft'
+                ? 130000 // Two minutes for the app to answer and the time to start it.
+                : method === 'run.checkouts.set'
+                  ? 120000 // One worktree after the other, and each can have a large repository.
+                  : method === 'pull.create'
+                    ? 200000 // Git has two and a half minutes to push the branch.
+                    : 45000;
     this.write({
       id,
       method,

@@ -165,13 +165,25 @@ export class RunnerActions {
         this.active.delete(id);
       }
     }
-    if (id === 'codex') throw new Error('DENIED');
-    const app = identity(await core.call('private.agent.inspect', { id }), id);
+    if (action === 'agent.install') return this.install(id, core, valid);
+    if (action !== 'agent.open' || id === 'codex') throw new Error('DENIED');
+    identity(await core.call('private.agent.inspect', { id }), id);
     if (!valid()) throw new Error('DENIED');
-    if (action === 'agent.open') return core.call('private.agent.launch', { id });
-    if (action !== 'agent.install' || id !== 'copilot' || app.canInstall !== true || app.version || app.ready)
-      throw new Error('DENIED');
-    return core.call('private.agent.install', { id });
+    return core.call('private.agent.launch', { id });
+  }
+
+  /**
+   * Gives GateRook its own copy of a CLI. The button names the version and the size, so its press is the answer. The
+   * core knows the address and the hash, and the download goes on there, so one request never has to wait for all of it.
+   */
+  private async install(id: string, core: CoreClient, valid: () => boolean) {
+    const app = (await core.call('private.agent.inspect', { id })) as Record<string, unknown> | null;
+    if (app?.id !== id || !app.install) throw new Error('DENIED');
+    for (;;) {
+      if (!valid()) throw new Error('DENIED');
+      const { done } = (await core.call('private.agent.install', { id })) as { done: boolean };
+      if (done) return true;
+    }
   }
 
   private async connect(

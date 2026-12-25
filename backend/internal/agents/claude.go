@@ -58,23 +58,12 @@ func verifiedClaudeCLI(ctx context.Context, path string) bool {
 }
 
 func claudeBinary(ctx context.Context) (string, error) {
-	if choice, ok := locations.Load(claudeID + ":executable"); ok {
-		path := choice.(string)
-		if !verifiedClaudeCLI(ctx, path) {
-			return "", unavailable
-		}
-		return path, nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || runtime.GOOS != "darwin" || !filepath.IsAbs(home) {
+	if runtime.GOOS != "darwin" {
 		return "", unavailable
 	}
-	for _, candidate := range []string{filepath.Join(home, ".local", "bin", "claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude"} {
-		path, e := filepath.EvalSymlinks(candidate)
-		if e != nil || !filepath.IsAbs(path) {
-			continue
-		}
-		if verifiedClaudeCLI(ctx, path) {
+	for _, candidate := range candidates(claudeID) {
+		path, err := filepath.EvalSymlinks(candidate)
+		if err == nil && filepath.IsAbs(path) && verifiedClaudeCLI(ctx, path) {
 			return path, nil
 		}
 	}

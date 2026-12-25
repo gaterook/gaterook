@@ -379,13 +379,10 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.program(ctx, m, b)
 	case "private.agent.install":
 		var req struct{ ID string }
-		if ipc.Decode(b, &req) != nil || req.ID != "copilot" {
+		if ipc.Decode(b, &req) != nil || !agents.Supported(req.ID) {
 			return nil, invalid
 		}
-		if agents.Install(ctx, req.ID, s.agentProfile()) != nil {
-			return nil, denied
-		}
-		return true, nil
+		return s.tools.install(ctx, s.Ctx, "agent/"+req.ID, func(ctx context.Context, _ string) error { return agents.Install(ctx, req.ID) })
 	case "private.agent.launch":
 		var req struct{ ID string }
 		if ipc.Decode(b, &req) != nil || !slices.Contains([]string{"claude-desktop", "cursor", "antigravity", "copilot"}, req.ID) {
@@ -479,6 +476,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 				return grai.Connect(ctx, s.Root, s.hub.report)
 			})
 			s.watchLeft()
+			s.jobs.Go(s.refreshAgents)
 			return true, nil
 		case "migration.inspect":
 			return migration.WithResults(s.DB, migration.Inspect(ctx, s.Legacy))
@@ -779,6 +777,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		}
 		if target.Connected {
 			s.rememberModels(target)
+			s.jobs.Go(func() { agents.Keep(s.Ctx, app) })
 		}
 	}
 	return result, nil

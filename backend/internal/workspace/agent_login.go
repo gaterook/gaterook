@@ -40,6 +40,21 @@ func (s *Service) listAgents(ctx context.Context, raw json.RawMessage, startup b
 	return s.applyDiscovery(ctx, apps, startup, before.Bindings)
 }
 
+// refreshAgents brings GateRook's own copies of the connected apps up to date.
+func (s *Service) refreshAgents() {
+	st, _, err := s.read()
+	if err != nil {
+		return
+	}
+	var ids []string
+	for id, connected := range st.Connected {
+		if connected {
+			ids = append(ids, id)
+		}
+	}
+	agents.Refresh(s.Ctx, ids)
+}
+
 func (s *Service) applyDiscovery(ctx context.Context, apps []agents.App, startup bool, checked map[string]string) ([]agents.App, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -62,6 +77,7 @@ func (s *Service) applyDiscovery(ctx context.Context, apps []agents.App, startup
 			if err := s.DB.Put("state", n, st); err != nil {
 				return nil, err
 			}
+			s.jobs.Go(func() { agents.Keep(s.Ctx, app.ID) })
 		}
 		apps[i].Connected = st.Connected[app.ID]
 		if apps[i].Connected && app.Ready && st.Bindings[app.ID] != app.Binding {

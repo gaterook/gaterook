@@ -210,7 +210,7 @@ func (p providerSpec) findApp(ctx context.Context, dir string) (App, string) {
 		_, _, ok := p.desktop(ctx)
 		desktop <- ok
 	}()
-	exe, issue := p.findRunner(ctx, dir)
+	exe, issue := p.findRunner(ctx)
 	if !<-desktop {
 		return app, ""
 	}
@@ -221,7 +221,6 @@ func (p providerSpec) findApp(ctx context.Context, dir string) (App, string) {
 		if issue == "unverified" {
 			app.Reason = "GateRook could not verify the CLI. Locate a signed copy of " + p.needs() + "."
 		}
-		app.CanInstall = p.id == "copilot" && canInstallCopilot(dir)
 		return app, ""
 	}
 	return app, exe

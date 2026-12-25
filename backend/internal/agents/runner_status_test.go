@@ -16,13 +16,13 @@ func TestCopilotRunnerDiscoveryDistinguishesMissingAndUnverified(t *testing.T) {
 	key := provider.id + ":executable"
 	locations.Store(key, path)
 	defer locations.Delete(key)
-	if _, issue := provider.findRunner(t.Context(), t.TempDir()); issue != "missing" {
+	if _, issue := provider.findRunner(t.Context()); issue != "missing" {
 		t.Fatal(issue)
 	}
 	if err := os.WriteFile(path, []byte("untrusted"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, issue := provider.findRunner(t.Context(), t.TempDir()); issue != "unverified" {
+	if _, issue := provider.findRunner(t.Context()); issue != "unverified" {
 		t.Fatal(issue)
 	}
 }

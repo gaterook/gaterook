@@ -22,15 +22,31 @@ GateRook opens the selected desktop app at the start of a new conversation for C
 
 Use **Locate** to select an installed application or compatible runner. A matching filename alone is not enough: an application needs the right bundle identifier, a runner the signature of its provider. For Cursor, select the original `cursor-agent` entry in the supported version's package. GateRook uses its verified interpreter and package directly. A command alias that points to a different product is ineligible.
 
-You can update Claude Code, Codex, Antigravity and GitHub Copilot at any time, and most of them also update themselves when you use them in a terminal. GateRook accepts every later version that has the signature of its provider. A CLI that GateRook starts does not update itself. Cursor is different: the scripts of its CLI have no signature, so GateRook works only with the package that was checked for it.
+### GateRook's own copies
 
-Codex calls its tools through a second program, `codex-code-mode-host`, which has to be in the folder of the runner. If it is missing, install Codex again and choose **Scan again**.
+On Apple Silicon, GateRook keeps a copy of its own of each runner, in the version that it was tried with. A CLI that you use in a terminal updates itself. After that it can talk to GateRook in another way, or the version that GateRook needs is gone: Cursor deletes all but the last versions.
+
+| Runner | Version of the copy | Source | Download |
+| --- | --- | --- | --- |
+| Cursor Agent CLI | 2026.12.15-99da7c2 | `downloads.cursor.com` | 170 MB |
+| Antigravity CLI | 1.5.25 | GitHub releases of `google-antigravity/antigravity-cli` | 91 MB |
+| Claude Code | 2.1.332 | `downloads.claude.ai` | 384 MB |
+| Codex | 0.173.0 | GitHub releases of `openai/codex` | 171 MB |
+| GitHub Copilot CLI | 1.0.129 | npm package `@github/copilot-darwin-arm64` | 174 MB |
+
+- If this very version is on your Mac, GateRook copies it when you connect the app or start GateRook. Nothing is downloaded, and the copy takes no room on the disk until the original changes.
+- Otherwise the app's card in **Settings → AI apps** has **Install CLI** with the version and the size. When another version works already, the button is **Use tested CLI**. GateRook downloads the build from the vendor, compares it with the size and hash that ship with GateRook, checks the vendor's signature and asks Apple about the notarization. It runs no installer and no package script. A copy appears whole or not at all.
+- GateRook always starts its own copy first. The CLI on your Mac stays as it is and is used while there is no copy. A runner that you choose with **Locate** counts before both until the next start.
+- Your sign-in does not change. The copy uses the same account as before, and GateRook keeps its conversations and settings apart from those of your CLI, as described [below](#local-accounts-on-macos).
+- A new release of GateRook can bring a later version. If you let GateRook download a runner once, it replaces its copy without asking again.
+
+GateRook accepts every later version of Claude Code, Codex, Antigravity and GitHub Copilot that has the signature of its provider, so you can update them at any time. The scripts of Cursor's CLI have no signature. GateRook therefore works only with the package that was checked for it. A CLI that GateRook starts does not update itself.
+
+Codex calls its tools through a second program, `codex-code-mode-host`, which has to be in the folder of the runner. GateRook's own copy has it. If it is missing beside your Codex, install Codex again and choose **Scan again**.
 
 GateRook checks the signature of a runner before its first use and again when its file changes. This includes the runner inside the Codex application and the tool host. The signature of a desktop application itself is not checked. GateRook only asks macOS to open it, so that check is left to macOS and to you.
 
 Before and after each tool call GateRook makes sure that the runner still has the same account. It asks the runner at the start of each message, and again when the login on this Mac changes or ends. A message to Codex stops instead. The answer of Cursor, Antigravity and GitHub Copilot comes from their service and counts for five minutes at most. GateRook can miss a change made only at the service, such as a revoked login, for that long.
-
-If GitHub Copilot is installed without its CLI, **Install** is available on Apple Silicon. Choosing **Install** downloads the pinned `@github/copilot-darwin-arm64` package from npm. GateRook verifies the archive and executable hashes, GitHub's code signature and Apple notarization before placing the executable in private workspace storage. It runs no package scripts and leaves the system search path unchanged. A failed download, failed verification or existing destination prevents replacement.
 
 ## Choose a model and effort
 
@@ -256,15 +272,21 @@ cd backend
 go test -race ./internal/agents ./internal/workspace
 ```
 
-For the optional checks below, use a Mac with the applications and compatible runners in the table. Supply a trusted Copilot CLI executable and its original npm archive. The checks use disposable profiles, verify the archive and probe the runner protocols without contacting a model provider or launching a sign-in. The checks of Codex, Claude Code and Antigravity run their turns against a stand-in for the model on the same computer.
+For the optional checks below, use a Mac with the applications and compatible runners in the table. Supply a trusted Copilot CLI executable. The checks use disposable profiles and probe the runner protocols without contacting a model provider or launching a sign-in. The checks of Codex, Claude Code and Antigravity run their turns against a stand-in for the model on the same computer.
 
 ```sh
 GATEROOK_TEST_CODEX=1 \
 GATEROOK_TEST_CLAUDE=1 \
 GATEROOK_TEST_ACP=1 \
 GATEROOK_TEST_COPILOT="/absolute/path/to/copilot" \
-GATEROOK_TEST_COPILOT_ARCHIVE="/absolute/path/to/copilot-darwin-arm64-1.0.129.tgz" \
 go test -race -count=1 -v ./internal/agents
+```
+
+When the version of a copy changes, check both ways to get it. The first command copies the runners of this Mac, and the second one downloads some hundred megabytes from the vendors.
+
+```sh
+GATEROOK_TEST_COPIES=1 go test -v -run 'TestKeep|TestRefreshLeaves' ./internal/agents
+GATEROOK_TEST_DOWNLOADS="cursor,antigravity,claude-desktop,codex,copilot" go test -v -timeout 30m -run TestInstallFromTheVendors ./internal/agents
 ```
 
 A signed-out handshake establishes protocol compatibility and refusal of unauthorized access. Live account selection, inference, conversation resumption and changes to GRAI permissions during active sessions require separate authenticated acceptance tests for each runner.

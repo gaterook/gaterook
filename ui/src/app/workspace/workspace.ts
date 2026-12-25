@@ -828,13 +828,19 @@ export class Workspace {
   }
   /** The account of an app, and what to repair before a run can use it. */
   appDetails(a: Agent) {
-    if (!a.installed) return ['Select a local installation'];
+    if (!a.installed) return [a.install && a.reason ? a.reason : 'Select a local installation'];
     if (a.canSignIn) return ['Sign in to start using this app.'];
     const { account = '', reason = '' } = a;
     const separate = a.extra || this.alternate(a);
     const signedIn = a.local ? 'Signed in locally as ' + account
       : separate ? 'Separate account · ' + account : account + ' account';
     return [a.ready && account ? signedIn : '', reason].filter(Boolean);
+  }
+  /** The button that gives GateRook its own copy of a CLI. A CLI that works already is another version of it. */
+  installLabel({ install, version }: Agent) {
+    if (!install) return '';
+    const size = Math.round(install.size / 1e6) + ' MB';
+    return `${version ? 'Use tested' : 'Install'} CLI ${install.version.split('-')[0]} · ${size}`;
   }
   /** The app that the open window asks about. */
   leaving?: Agent;
@@ -966,6 +972,9 @@ export class Workspace {
           if (code === 'AUTH_REQUIRED') message = `Browser sign-in did not finish. Choose ${retry} to try again.`;
           if (code === 'ACCOUNT_UNVERIFIED') message = 'Sign-in finished, but the account could not be verified. Choose Scan again in AI apps.';
           if (code === 'DENIED') message = `Sign-in was blocked. Return to GateRook and choose ${retry} again.`;
+        } else if (action === 'install' && operation.action !== 'refresh') {
+          message = code === 'INTEGRITY' ? 'The download is not what its vendor published, so nothing of it was kept. Try again later.'
+            : 'The download did not finish. Check your connection and try again.';
         }
         this.appErrors.set(id, message);
       }

@@ -49,11 +49,11 @@ func DiscoverApp(ctx context.Context, id, binding string, cache CachedModels, se
 		if app.Binding == binding {
 			cache.AttachACP(&app)
 		}
-		return app
+		return app.withOffer(ctx)
 	}
 	return discoverProfiles(id, base, binding, func(dir string) App {
 		return inspectWithModels(ctx, id, cache, dir)
-	})
+	}).withOffer(ctx)
 }
 
 func SupportsCLIAccount(id string) bool {
