@@ -18,7 +18,8 @@ import { GwIcon } from '../../kit/icons';
 import { Toasts } from '../../kit/toast';
 import { Origins, folderIcon, type FolderNames } from '../folders';
 import { relevant, type Project, type Run } from '../model';
-import { runPath } from '../run-view';
+import { DeleteRunButton } from '../run-delete';
+import { active, runPath } from '../run-view';
 import { TaskPicker } from '../task-picker';
 import { TicketSettings } from '../tickets/ticket-settings';
 import { SourceNotes } from '../tickets/source-notes';
@@ -54,6 +55,7 @@ interface Row {
 @Component({
   selector: 'div[gwProjectPage]',
   imports: [
+    DeleteRunButton,
     GwDialog,
     GwIcon,
     ProjectSources,
@@ -102,6 +104,7 @@ export class ProjectPage {
     ['jira', 'Jira'],
     ['github', 'GitHub'],
   ] as const;
+  protected readonly active = active;
   protected readonly folderIcon = folderIcon;
   protected readonly versioned = computed(
     () => !this.project().folders.some((id) => this.branchless()[id]),

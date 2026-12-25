@@ -27,6 +27,7 @@ import { AgentMark, BusyButton, Loading, RunState, SourceMark, agentName } from 
 import { Pictures } from '../pictures';
 import { ProjectPicker } from '../project-picker';
 import type { Closing } from '../review-actions';
+import { DeleteRunButton } from '../run-delete';
 import { briefOf, splitTitle } from '../run-view';
 import { TaskRun } from './task-view';
 import { TicketEdit } from './ticket-edit';
@@ -67,6 +68,7 @@ const known = {
     GwIcon,
     AgentMark,
     BusyButton,
+    DeleteRunButton,
     Files,
     Formatted,
     Loading,

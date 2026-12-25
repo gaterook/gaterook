@@ -222,6 +222,34 @@ export async function confirmSettings(
 }
 
 /**
+ * A deleted run cannot come back. The person confirms it with a press in the window that names the run and the work that
+ * is lost with it. The preload tells whether it saw this press. Without one the question comes from here.
+ */
+export async function confirmDeletion(
+  confirm: Confirm,
+  input: Record<string, unknown>,
+  known: ReadonlyMap<string, KnownRun>,
+  pressed: boolean,
+) {
+  const run = described(input, known, ['id', 'revision', 'unsaved']);
+  const { revision, unsaved = false } = input;
+  if (typeof unsaved !== 'boolean') throw new Error('INVALID_INPUT');
+  if (!pressed)
+    await ask(
+      confirm,
+      'Delete this conversation?',
+      [
+        run.title,
+        'It is deleted for good.',
+        ...(run.checkouts?.some((c) => !c.direct) ? ['Its worktrees go with it. Commits stay on their branches.'] : []),
+        ...(unsaved ? ['Work that is not committed is lost.'] : []),
+      ],
+      'Delete',
+    );
+  return { id: run.id, revision, unsaved };
+}
+
+/**
  * The merges that the person has just confirmed in the window of the app. The preload saw the press of the button and
  * what the window named then. Each of them counts once and for a few minutes, because GateRook commits and checks the
  * work first. The next press takes the place of the last one.

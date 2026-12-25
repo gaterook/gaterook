@@ -27,6 +27,7 @@ import { selectProfile } from './profile.ts';
 import { addFolder, GitHubSignIn, installProgram } from './programs.ts';
 import {
   confirmEdits,
+  confirmDeletion,
   confirmMerge,
   confirmNewPull,
   confirmPull,
@@ -195,6 +196,8 @@ async function launch() {
   wc.on('will-attach-webview', (e) => e.preventDefault());
   const fromPage = (event: IpcMainInvokeEvent) => () =>
     !win.isDestroyed() && event.sender === wc && event.senderFrame === wc.mainFrame && isAppPage(wc.getURL());
+  /** A click counts only in the window that the person looks at. */
+  const attended = () => win.isVisible() && win.isFocused() && wc.isFocused();
   const failure = (e: unknown) => ({
     error: e instanceof Error && /^[A-Z_]{3,32}$/.test(e.message) ? e.message : 'UNAVAILABLE',
   });
@@ -227,8 +230,7 @@ async function launch() {
   );
   ipcMain.handle('workspace:review-allow', (event, input: unknown) => {
     try {
-      if (!fromPage(event)() || !win.isVisible() || !win.isFocused() || !wc.isFocused() || !input)
-        throw new Error('DENIED');
+      if (!fromPage(event)() || !attended() || !input) throw new Error('DENIED');
       merges.grant(input);
       return { value: true };
     } catch (e) {
@@ -236,24 +238,24 @@ async function launch() {
     }
   });
   for (const method of rendererMethods) {
-    ipcMain.handle('workspace:' + method, async (event, input: Record<string, unknown>) => {
+    ipcMain.handle('workspace:' + method, async (event, input: Record<string, unknown>, pressed: unknown) => {
       const valid = fromPage(event);
       try {
         if (!valid() || !input || typeof input !== 'object' || Array.isArray(input))
           throw new Error('DENIED');
         if (method === 'agent.list') return { value: await runners.list(input, core, valid) };
         if (isRunnerButton(method)) {
-          if (!win.isVisible() || !win.isFocused() || !wc.isFocused()) throw new Error('DENIED');
+          if (!attended()) throw new Error('DENIED');
           selectedApp(input);
         }
         if (method === 'integration.begin' || method === 'integration.result') {
-          if (!win.isVisible() || !win.isFocused() || !wc.isFocused()) throw new Error('DENIED');
+          if (!attended()) throw new Error('DENIED');
           if (method === 'integration.begin' && Object.hasOwn(input, 'method'))
             return { value: await trackerLogins.begin(input, core, valid, () => controls.revoke()) };
         }
         if (method === 'integration.cancel') return { value: await trackerLogins.cancel(input, core) };
         if (method === 'program.install' || method === 'github.signin') {
-          if (!win.isVisible() || !win.isFocused() || !wc.isFocused()) throw new Error('DENIED');
+          if (!attended()) throw new Error('DENIED');
           if (method === 'program.install')
             return { value: await installProgram(confirm, input, core, valid) };
           const desk = {
@@ -344,7 +346,7 @@ async function launch() {
         if (method === 'repository.trust') {
           const { id, trusted } = input;
           if (typeof id !== 'string' || typeof trusted !== 'boolean') throw new Error('INVALID_INPUT');
-          if (trusted && (!win.isVisible() || !win.isFocused() || !wc.isFocused())) throw new Error('DENIED');
+          if (trusted && !attended()) throw new Error('DENIED');
           // Exact spellings, because the core also reads others that the preload did not look at.
           data = { id, trusted };
         }
@@ -399,6 +401,8 @@ async function launch() {
         if (method === 'run.checkouts.set') data = await confirmRepositories(confirm, input, known, path);
         if (method === 'run.configure') await confirmSettings(confirm, input, known);
         if (method === 'review.execute') data = await confirmMerge(confirm, input, known, merges);
+        if (method === 'run.delete')
+          data = await confirmDeletion(confirm, input, known, pressed === true && attended());
         if (method === 'pull.create') {
           if (!publication || publication.preview !== input['preview']) throw new Error('STALE');
           const { pull } = publication;
@@ -411,6 +415,10 @@ async function launch() {
         const value = await core.call(method, data);
         if (method === 'pull.preview') publication = value as typeof publication;
         if (method === 'workspace.snapshot') known = latest(known, (value as { runs: KnownRun[] }).runs);
+        if (method === 'run.delete') {
+          known.delete(String(input['id']));
+          controls.end(String(input['id']));
+        }
         // The next question has to describe the run as it is from now on.
         if (method === 'run.configure' || method === 'run.checkouts.set')
           known = new Map([...known, ...latest(known, [value as KnownRun])]);

@@ -221,16 +221,54 @@ func create(ctx context.Context, root, base, expectedHead, branch, destination s
 	return result, nil
 }
 
-// Discard takes back a worktree that Prepare has just made, with its branch.
-// Nobody knows its folder yet. Changes in it come from Git, which can call files
-// changed as soon as it has written them, as with other line endings than the
-// repository asks for. A branch that has moved on stays.
-func Discard(ctx context.Context, root, branch, head, worktree string) {
+// Unsaved tells what would be lost with a checkout: the number of files with
+// changes that are not committed, and whether there can be more. That is so with
+// commits on no branch, and with submodules, whose history lies in the worktree.
+func (r Repository) Unsaved(ctx context.Context) (files int, more bool, err error) {
+	list, err := r.command(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=dirty")
+	if err != nil {
+		return 0, false, err
+	}
+	_, e := os.Lstat(filepath.Join(filepath.FromSlash(answer(ctx, r.Root, "rev-parse", "--absolute-git-dir")), "modules"))
+	loose := r.Branch == "" && answer(ctx, r.Root, "for-each-ref", "--count=1", "--contains", r.Head) == ""
+	return strings.Count(list, "\x00"), loose || !os.IsNotExist(e), nil
+}
+
+// Remove takes a worktree off the disk with everything in it, also with changes
+// that only Git sees, such as other line endings. Its branch was made at head and
+// goes along as long as it still is there. A branch that has moved on stays.
+func Remove(ctx context.Context, root, branch, head, worktree string) error {
+	// The folder that the worktree was made from can be gone while its history is
+	// still there, so the worktree itself knows best where that is.
+	common, err := locate(ctx, worktree)
+	if err != nil {
+		common, err = locate(ctx, root)
+	}
+	if e := wipe(worktree); e != nil || err != nil {
+		return e
+	}
 	writers.Lock()
 	defer writers.Unlock()
-	if _, err := command(ctx, root, "worktree", "remove", "--force", "--", worktree); err == nil {
-		command(ctx, root, "update-ref", "-d", "refs/heads/"+branch, head)
+	// The second force is for a worktree that somebody has locked.
+	command(ctx, common, "worktree", "remove", "--force", "--force", "--", worktree)
+	if answer(ctx, common, "rev-parse", "--verify", "refs/heads/"+branch) == head && !checkedOut(ctx, Repository{Root: common, common: common}, branch) {
+		command(ctx, common, "update-ref", "-d", "refs/heads/"+branch, head)
 	}
+	return nil
+}
+
+// wipe also removes what a build has left in folders that it made read-only.
+func wipe(dir string) error {
+	if os.RemoveAll(dir) == nil {
+		return nil
+	}
+	filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err == nil && entry.IsDir() {
+			os.Chmod(path, 0700)
+		}
+		return nil
+	})
+	return os.RemoveAll(dir)
 }
 
 // Settle makes later commands in a new worktree faster. Git reads every file

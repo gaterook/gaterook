@@ -161,6 +161,8 @@
                 <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="stop.emit()">
                   <svg class="gw-icon gw-icon--sm" lucideIcon="square"></svg>Stop
                 </button>
+              } @else if (active) {
+                <button [gwDeleteRun]="active"></button>
               }
               @if (closed()) {
                 <button

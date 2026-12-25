@@ -14,13 +14,18 @@
 <section aria-label="Work">
   <div id="work-list">
     @for (run of rows(); track run.id) {
-      <a
-        gwWorkRow
-        [href]="'#' + path(run)"
-        [run]="run"
-        [status]="run.status"
-        [place]="place(run)"
-      ></a>
+      <div class="studio-entry">
+        <a
+          gwWorkRow
+          [href]="'#' + path(run)"
+          [run]="run"
+          [status]="run.status"
+          [place]="place(run)"
+        ></a>
+        @if (!active(run)) {
+          <button [gwDeleteRun]="run"></button>
+        }
+      </div>
     } @empty {
       <div class="gw-empty gw-empty--compact">
         @if (chats().length) {

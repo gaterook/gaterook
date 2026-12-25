@@ -1,7 +1,8 @@
 import { Component, computed, inject, input, signal } from '@angular/core';
 import { GwIcon } from '../../kit/icons';
 import type { Project, Run } from '../model';
-import { runPath } from '../run-view';
+import { DeleteRunButton } from '../run-delete';
+import { active, runPath } from '../run-view';
 import { TicketsStore } from '../tickets/tickets-store';
 import { placeOfRun, workOf } from './work';
 import { WorkRow } from './work-row';
@@ -12,7 +13,7 @@ const RECENT = 5;
 /** The tickets and chats that the person worked on last, on the start page. */
 @Component({
   selector: 'section[gwRecentWork]',
-  imports: [GwIcon, WorkRow],
+  imports: [DeleteRunButton, GwIcon, WorkRow],
   templateUrl: './recent-work.html',
   host: { class: 'studio-work', 'aria-label': 'Recent work' },
 })
@@ -28,6 +29,7 @@ export class RecentWork {
   private readonly store = inject(TicketsStore);
   protected readonly tabs = ['All', 'Running', 'In review'];
   protected readonly tab = signal('All');
+  protected readonly active = active;
   protected readonly path = runPath;
   protected readonly rows = computed(() => {
     const work = workOf(this.runs(), this.opened(), this.tab(), this.waiting());

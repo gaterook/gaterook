@@ -892,6 +892,8 @@
                         <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="stop()"
                           ><svg lucideIcon="square" class="gw-icon gw-icon--sm"></svg>Stop</button
                         >
+                      } @else {
+                        <button [gwDeleteRun]="r"></button>
                       }
                     </div>
                   </div>
@@ -931,6 +933,9 @@
       />
     }
     <gw-folder-trust />
+    @if (state; as s) {
+      <gw-run-delete [runs]="s.runs" (deleted)="runDeleted($event)" (stale)="poll()" />
+    }
     <dialog
       class="gw-dialog gw-dialog--md"
       [class.gw-command-palette]="dialog === 'Search workspace'"

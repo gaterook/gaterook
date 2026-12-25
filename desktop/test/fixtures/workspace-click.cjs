@@ -42,6 +42,11 @@ async function exercise() {
     mergeCalls.push(input);
     return { value: true };
   });
+  const deletions = [];
+  ipcMain.handle('workspace:run.delete', (event, input, pressed) => {
+    deletions.push([input, pressed]);
+    return { value: pressed };
+  });
   for (const method of ['integration.begin', 'integration.result', 'repository.trust']) {
     ipcMain.handle('workspace:' + method, (event, input) => {
       assert.equal(event.senderFrame, wc.mainFrame);
@@ -82,6 +87,7 @@ async function exercise() {
     <dialog><div id="merge-targets"><p data-merge-folder="orders" data-merge-target="main">main</p>
       <p data-merge-folder="docs" data-merge-target="develop">develop</p></div>
       <button data-merge-run="run">Merge</button></dialog>
+    <dialog><button data-delete-run="run">Delete chat</button></dialog>
     <section id="app-access"><button data-app-answer="run" data-question-id="apps" data-run-id="run">Allow for run</button></section>
     <script nonce="fixture">
       const button=document.querySelector('button');
@@ -138,6 +144,13 @@ async function exercise() {
       let merges={id:'run',targets:{orders:'main',docs:'develop'}};
       merge.onclick=()=>{
         const submit=()=>window.workspace['review.allow'](merges).then(r=>replies.push(r.error??r.value));
+        if(mode==='delayed')setTimeout(submit,0);
+        else { submit();submit(); }
+      };
+      const erase=document.querySelector('[data-delete-run]');
+      let deletion={id:'run',revision:4};
+      erase.onclick=()=>{
+        const submit=()=>window.workspace['run.delete'](deletion).then(r=>replies.push(r.value));
         if(mode==='delayed')setTimeout(submit,0);
         else { submit();submit(); }
       };
@@ -378,6 +391,32 @@ async function exercise() {
     { id: 'run', targets: { orders: 'main', docs: 'develop' } },
     { id: 'run', targets: { docs: 'develop' } },
   ]);
+  // A deletion always reaches the main process, which asks about one without a press.
+  await evaluate("merge.closest('dialog').close(); erase.closest('dialog').showModal(); erase.focus()");
+  await evaluate('replies=[]; erase.click()');
+  await waitFor('replies.length===2');
+  assert.deepEqual(await evaluate('replies'), [false, false], 'no real click');
+  for (const [setup, expected] of [
+    ["deletion={id:'other',revision:4}", [false, false]],
+    ["deletion={id:'run',revision:4,unsaved:true}", [false, false]],
+    ["deletion={id:'run',revision:4}; mode='delayed'", [false]],
+    ["mode='direct'", [false, true]],
+    ["erase.insertAdjacentHTML('beforebegin','<p id=unsaved-work>1 file</p>')", [false, true]],
+    ["deletion={id:'run',revision:4,unsaved:true}", [false, true]],
+  ]) {
+    await evaluate('replies=[];' + setup);
+    space();
+    await waitFor('replies.length===' + expected.length);
+    assert.deepEqual(await evaluate('replies.sort()'), expected, setup);
+  }
+  assert.deepEqual(
+    deletions.filter(([, pressed]) => pressed).map(([input]) => input),
+    [
+      { id: 'run', revision: 4 },
+      { id: 'run', revision: 4 },
+      { id: 'run', revision: 4, unsaved: true },
+    ],
+  );
   assert.deepEqual(browserCalls, [
     ['excludeSite', { profile: 'example', domain: 'mail.example' }],
     ['profiles', {}],

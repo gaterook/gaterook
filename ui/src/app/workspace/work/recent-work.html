@@ -20,14 +20,19 @@
 </div>
 <div id="work-list" role="tabpanel" aria-label="Work items">
   @for (row of rows(); track row.id) {
-    <a
-      gwWorkRow
-      [href]="'#' + path(row.run)"
-      [issue]="row.issue"
-      [run]="row.run"
-      [status]="row.run.status"
-      [place]="row.place"
-    ></a>
+    <div class="studio-entry">
+      <a
+        gwWorkRow
+        [href]="'#' + path(row.run)"
+        [issue]="row.issue"
+        [run]="row.run"
+        [status]="row.run.status"
+        [place]="row.place"
+      ></a>
+      @if (!row.run.ticket && !active(row.run)) {
+        <button [gwDeleteRun]="row.run"></button>
+      }
+    </div>
   } @empty {
     <div class="gw-empty gw-empty--compact">
       @if (tab() === 'All') {

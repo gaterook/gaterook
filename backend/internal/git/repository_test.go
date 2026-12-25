@@ -79,7 +79,7 @@ func TestIsolationAndReview(t *testing.T) {
 	}
 }
 
-func TestDiscardTakesBackAWorktreeButNoCommit(t *testing.T) {
+func TestRemoveTakesAWorktreeButNoCommit(t *testing.T) {
 	gittest.Full(t)
 	root, head, run := sample(t)
 	dest := filepath.Join(filepath.Dir(root), "run")
@@ -89,7 +89,9 @@ func TestDiscardTakesBackAWorktreeButNoCommit(t *testing.T) {
 			t.Fatal(err)
 		}
 		use()
-		Discard(t.Context(), root, "update/test", head, dest)
+		if err := Remove(t.Context(), root, "update/test", head, dest); err != nil {
+			t.Fatal(err)
+		}
 		_, err := os.Lstat(dest)
 		return !os.IsNotExist(err), run("branch", "--format=%(refname:short)")
 	}
@@ -127,6 +129,147 @@ func TestDiscardTakesBackAWorktreeButNoCommit(t *testing.T) {
 	if kept || branches != "main" {
 		t.Fatal("left a worktree that Git calls changed", kept, branches)
 	}
+}
+
+// A deleted run leaves nothing behind, whatever has happened to its worktree since.
+func TestRemoveCopesWithWhatIsLeft(t *testing.T) {
+	gittest.Full(t)
+	root, head, run := sample(t)
+	parent := filepath.Dir(root)
+	dest := filepath.Join(parent, "run")
+	for title, spoil := range map[string]func(){
+		"read-only folders of a build": func() {
+			sealed := filepath.Join(dest, "cache", "module")
+			if err := os.MkdirAll(sealed, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(sealed, "file"), nil, 0400); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(sealed, 0500); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a locked worktree": func() { run("worktree", "lock", dest) },
+		"no folder": func() {
+			if err := os.RemoveAll(dest); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		if _, err := Prepare(t.Context(), root, "main", head, "update/test", dest); err != nil {
+			t.Fatal(title, err)
+		}
+		spoil()
+		if err := Remove(t.Context(), root, "update/test", head, dest); err != nil {
+			t.Error(title, err)
+		}
+		if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+			t.Error(title, "leaves the folder", err)
+		}
+		if list, branches := run("worktree", "list", "--porcelain"), run("branch", "--format=%(refname:short)"); strings.Count(list, "worktree ") != 1 || branches != "main" {
+			t.Error(title, "leaves a record", list, branches)
+		}
+	}
+	// The branch is open in another folder by now.
+	if _, err := Prepare(t.Context(), root, "main", head, "update/test", dest); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(parent, "other")
+	run("worktree", "add", "--force", other, "update/test")
+	if err := Remove(t.Context(), root, "update/test", head, dest); err != nil || run("branch", "--format=%(refname:short)") != "main\nupdate/test" {
+		t.Error("took the branch of another folder", err)
+	}
+	// The worktree was made from a folder that is gone, and then the whole repository is.
+	if _, err := Prepare(t.Context(), other, "main", head, "update/later", dest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(other); err != nil {
+		t.Fatal(err)
+	}
+	if err := Remove(t.Context(), other, "update/later", head, dest); err != nil || strings.Contains(run("branch"), "later") {
+		t.Error("a folder that is gone hides its repository", err)
+	}
+	if _, err := Prepare(t.Context(), root, "main", head, "update/last", dest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := Remove(t.Context(), root, "update/last", head, dest); err != nil {
+		t.Error("needs a repository that is gone", err)
+	}
+	if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+		t.Error("leaves the folder of a repository that is gone", err)
+	}
+}
+
+func TestUnsavedWork(t *testing.T) {
+	gittest.Full(t)
+	root, head, _ := sample(t)
+	dest := filepath.Join(filepath.Dir(root), "run")
+	if _, err := Prepare(t.Context(), root, "main", head, "update/test", dest); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) {
+		t.Helper()
+		if _, err := command(t.Context(), dest, args...); err != nil {
+			t.Fatal(args, err)
+		}
+	}
+	write := func(name string) {
+		t.Helper()
+		path := filepath.Join(dest, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(title string, files int, more bool) {
+		t.Helper()
+		r, err := Inspect(t.Context(), dest)
+		if err != nil {
+			t.Fatal(title, err)
+		}
+		if n, m, err := r.Unsaved(t.Context()); err != nil || n != files || m != more {
+			t.Error(title, n, m, err)
+		}
+	}
+	expect("a new worktree", 0, false)
+	write("one")
+	write("folder/two")
+	write("folder/three")
+	expect("new files, also in a new folder", 3, false)
+	run("add", "one")
+	run("commit", "-m", "one")
+	expect("one is on the branch", 2, false)
+	run("add", ".")
+	run("commit", "-m", "all")
+	expect("everything is on the branch", 0, false)
+	run("mv", "one", "four")
+	expect("a file with another name", 2, false)
+	run("commit", "-m", "name")
+	write(".gitignore")
+	if err := os.WriteFile(filepath.Join(dest, ".gitignore"), []byte("build/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("add", ".gitignore")
+	run("commit", "-m", "ignore")
+	write("build/output")
+	expect("what the repository ignores", 0, false)
+	run("switch", "--detach")
+	expect("a commit that the branch has", 0, false)
+	run("commit", "--allow-empty", "-m", "loose")
+	expect("a commit on no branch", 0, true)
+	run("tag", "kept")
+	expect("a commit with a name", 0, false)
+	modules := filepath.Join(root, ".git", "worktrees", "run", "modules")
+	if err := os.Mkdir(modules, 0700); err != nil {
+		t.Fatal(err)
+	}
+	expect("a submodule", 0, true)
 }
 
 // Git trusts the recorded state of a file only when its index is newer.

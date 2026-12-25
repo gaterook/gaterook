@@ -1,0 +1,53 @@
+<dialog
+  gwDialog
+  class="gw-dialog gw-dialog--md"
+  id="run-delete"
+  aria-labelledby="run-delete-title"
+  aria-describedby="run-delete-text"
+  (closed)="closed()"
+>
+  <header class="gw-dialog__header">
+    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
+      ><svg class="gw-icon" lucideIcon="trash"></svg
+    ></span>
+    <h2 class="gw-dialog__title" id="run-delete-title">Delete {{ kind() }}?</h2>
+    <button
+      type="button"
+      class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close"
+      aria-label="Close"
+      (click)="close()"
+    >
+      <svg class="gw-icon" lucideIcon="x"></svg>
+    </button>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      <p class="gw-wrap-anywhere" id="run-delete-text">{{ text() }}</p>
+      @if (losses()?.length) {
+        <div class="gw-stack gw-stack--sm" id="unsaved-work" role="alert">
+          @for (loss of losses(); track $index) {
+            <p class="studio-meta gw-text-small gw-fg-danger">
+              <svg class="gw-icon gw-icon--sm" lucideIcon="triangle-alert"></svg>{{ lossOf(loss) }}
+            </p>
+          }
+        </div>
+      }
+      @if (error()) {
+        <p class="gw-field__error" role="alert">{{ error() }}</p>
+      }
+    </div>
+  </div>
+  <footer class="gw-dialog__footer">
+    <button type="button" class="gw-btn" autofocus (click)="close()">Cancel</button
+    ><button
+      type="button"
+      class="gw-btn gw-btn--danger"
+      [attr.data-delete-run]="run()?.id"
+      [gwBusy]="busy()"
+      [disabled]="!losses()"
+      (click)="delete($event)"
+    >
+      Delete {{ kind() }}
+    </button>
+  </footer>
+</dialog>

@@ -331,9 +331,11 @@ describe('A run under test', { timeout: 20_000 }, () => {
     expect(page.mains()).toEqual(['Merge to…']);
     await vi.waitFor(() => expect(announce).toHaveBeenLastCalledWith('Dev test passed.'));
     expect(document.activeElement).toBe(page.named('Test again'));
-    // The conversation keeps the result when a later test replaces the card.
-    expect(page.host.querySelector('#thread')!.textContent).toContain(
-      'Tested on Dev · 3 of 3 checks passed',
+    // The conversation keeps the result when a later test replaces the card. Its code loads apart from the page.
+    await page.settled(() =>
+      expect(page.host.querySelector('#thread')!.textContent).toContain(
+        'Tested on Dev · 3 of 3 checks passed',
+      ),
     );
     expect(page.root.draft.text).toBe('Not sent yet');
     expect(page.toasts()).toEqual([]);

@@ -948,5 +948,12 @@ export function installBrowser(
     backstage?.destroy();
     void vault.flush().catch(() => undefined);
   });
-  return { revoke };
+  return {
+    revoke,
+    /** Closes the tabs of a run that is gone. */
+    end: (id: string) => {
+      const run = runs.get(id);
+      if (run) end(run);
+    },
+  };
 }

@@ -27,6 +27,8 @@ export class RunnerClick {
     choice?: string;
     /** The branch that the window named for each repository of a merge. */
     targets?: Record<string, string>;
+    /** The window named the work that is lost with a deleted run. */
+    unsaved?: boolean;
   };
   capture(event: MouseEvent) {
     this.pending = undefined;
@@ -36,7 +38,7 @@ export class RunnerClick {
     if (!(button instanceof HTMLButtonElement) || button.disabled || !button.isConnected) return;
     const { agentAction, agentId, trackerAction, trackerProvider, trackerId, excludeSite, allowSite, runId } =
       button.dataset;
-    const { web, importProfile, trustFolder, appAnswer, questionId, mergeRun } = button.dataset;
+    const { web, importProfile, trustFolder, appAnswer, questionId, mergeRun, deleteRun } = button.dataset;
     if (mergeRun) {
       // The window names each repository with its branch, so the click counts for exactly these. The second click of
       // a double click still belongs to what opened the window.
@@ -46,6 +48,12 @@ export class RunnerClick {
       );
       if (event.detail < 2 && rows?.length === Object.keys(targets).length && rows.length)
         this.pending = { event, method: 'review.allow', id: mergeRun, targets };
+      return;
+    }
+    if (deleteRun) {
+      const question = button.closest('dialog[open]');
+      if (question && event.detail < 2)
+        this.pending = { event, method: 'run.delete', id: deleteRun, unsaved: !!question.querySelector('#unsaved-work') };
       return;
     }
     if (appAnswer) {
@@ -126,6 +134,7 @@ export class RunnerClick {
       const named = Object.entries(args['targets'] ?? {});
       return named.length > 0 && named.every(([folder, target]) => !!target && shown.get(folder) === target);
     }
+    if (method === 'run.delete') return args['unsaved'] !== true || !!p.unsaved;
     if (method !== 'integration.result') return true;
     const scopes = args['scopes'];
     return (

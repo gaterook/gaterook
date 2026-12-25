@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { workspaceIcons } from '../icons';
 import type { Run } from '../model';
+import { RunRemoval } from '../run-delete';
 import { TicketsStore } from '../tickets/tickets-store';
 import { Chats } from './chats';
 import { RecentWork } from './recent-work';
@@ -73,6 +74,31 @@ describe('Lists of work', () => {
     fixture.componentRef.setInput('runs', []);
     fixture.detectChanges();
     expect(host.querySelector('.gw-empty a')?.getAttribute('href')).toBe('#new');
+  });
+  it('offers to delete a chat, but neither one at work nor a ticket', () => {
+    const list = [
+      run('a', 1),
+      run('works', 2, { status: 'Running' }),
+      run('asks', 3, { status: 'Needs you' }),
+      run('PAY-1', 4, { ticket: 'b.PAY-1', title: 'PAY-1 · Ticket' }),
+    ];
+    for (const page of [Chats, RecentWork]) {
+      const fixture = TestBed.createComponent<Chats | RecentWork>(page);
+      fixture.componentRef.setInput('runs', list);
+      fixture.detectChanges();
+      const buttons = Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLButtonElement>(
+          '.studio-entry > button',
+        ),
+      );
+      expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual([
+        'Delete chat Chat a',
+      ]);
+      const removal = TestBed.inject(RunRemoval);
+      removal.run.set('');
+      buttons[0].click();
+      expect(removal.run()).toBe('a');
+    }
   });
   it('shows five entries of recent work and all of them with a status', () => {
     const fixture = TestBed.createComponent(RecentWork);
