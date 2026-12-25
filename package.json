@@ -28,8 +28,8 @@
     "inspect:v3": "cd backend && go run ./cmd/gaterook-inspect"
   },
   "overrides": {
-    "vite": "^8.3.5",
-    "minimatch@>=7.0.0 <11.0.1": "11.0.5"
+    "vite": "^8.3.8",
+    "minimatch@>=7.0.0 <11.0.10": "11.0.13"
   },
   "devDependencies": {
     "esbuild": "0.28.2",
