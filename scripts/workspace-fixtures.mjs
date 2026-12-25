@@ -287,6 +287,15 @@ const views = {
     opens: "dialog[open] [role=option]",
     type: "refund",
   },
+  // The key of a ticket that no list has, while the ticket system is asked for it.
+  "search-lookup-populated": {
+    route: "home",
+    query: "find=loading",
+    ready: ".studio-row",
+    click: "#workspace-search",
+    opens: "dialog[open] [role=option]",
+    type: "PAY-188",
+  },
   "notifications-populated": {
     route: "home",
     query: "",
@@ -1302,6 +1311,7 @@ function install({
     "issue.list": async ({ id }) => ({
       value: { issues: rows.filter((i) => i.source === id), partial: false },
     }),
+    "issue.resolve": () => new Promise(() => {}),
     "issue.get": ({ id }) =>
       waiting
         ? new Promise(() => {})

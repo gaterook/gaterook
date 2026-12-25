@@ -189,6 +189,7 @@ const fullIssue: Issue = {
       url: 'https://docs.example.org/runbook',
       relationship: 'links to',
     },
+    { id: '2', title: 'The other ticket', url: 'https://example.atlassian.net/browse/PAY-9' },
   ],
   comments: [
     {
@@ -311,6 +312,14 @@ describe('Full Jira website content', () => {
     expect(
       host.querySelector('ul[aria-label="Web links"] a[data-external-link][href="https://docs.example.org/runbook"]'),
     ).not.toBeNull();
+    // A web link can lead to a ticket that is known here. Its page opens, and the browser stays closed.
+    openLink.mockClear();
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    host
+      .querySelector('ul[aria-label="Web links"] a[href="https://example.atlassian.net/browse/PAY-9"]')!
+      .dispatchEvent(click);
+    expect([click.defaultPrevented, location.hash]).toEqual([true, '#task/j.1.70.70/issue']);
+    expect(openLink).not.toHaveBeenCalled();
   });
 
   it('loads editable Markdown and offers rich formatting and media insertion for Jira descriptions and comments', async () => {

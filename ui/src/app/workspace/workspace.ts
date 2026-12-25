@@ -10,6 +10,7 @@ import {
   ElementRef,
   inject,
   Injector,
+  signal,
   untracked,
   viewChild,
 } from '@angular/core';
@@ -25,7 +26,9 @@ import { ThemeService, GwThemeControl } from '../kit/theme';
 import { GwToasts, Toasts } from '../kit/toast';
 import { cursorModelLabel, cursorModelOption } from '../pages/task/cursor-model';
 import { GwModelPicker } from '../pages/task/model-picker';
+import { NamedTickets } from './tickets/named-tickets';
 import { NewTicket, type CreatedTicket, type TicketOrigin } from './tickets/new-ticket';
+import type { TicketName } from './tickets/ticket-name';
 import type { UsualProject } from './tickets/ticket-start';
 import { initials } from './tickets/ticket-icons';
 import { Tasks, Ticket, TicketSettings, TicketsStore, systemName, type Issue } from './tickets/tickets';
@@ -68,7 +71,7 @@ import {
   workTitle,
   type ChangedFile,
 } from './run-view';
-import { TaskPicker, issueURL } from './task-picker';
+import { TaskPicker } from './task-picker';
 import { testEnd, testOf } from './test-state';
 import { WorkspaceUpgrade } from './upgrade';
 import { answering, sharesOf } from './usage/usage';
@@ -174,6 +177,8 @@ const SEARCH = 'Search workspace';
 /** The results of the search that open the window for a new ticket, empty or with the words of the search. */
 const NEW_TASK = 'new-task';
 const TASK_OF_WORDS = 'new-task/words';
+/** The result for a ticket that the search names and no list has, before the ticket system has answered. */
+const LOOKUP = 'lookup/';
 /** The permission modes, each with what it lets the agent do. */
 const permissions = [
   ['manual', 'Manual', 'You approve every edit and each change with git or gh.'],
@@ -336,7 +341,14 @@ export class Workspace {
   /** The conversation could not be read and there is no earlier copy. */
   threadFailed = '';
   dialog = '';
-  query = '';
+  private readonly words = signal('');
+  /** What the person types into the search field of a window. */
+  get query() {
+    return this.words();
+  }
+  set query(words: string) {
+    this.words.set(words);
+  }
   index = 0;
   /** Where the pointer last was over the results of the search. */
   private pointer = '';
@@ -2028,19 +2040,41 @@ export class Workspace {
     if (project) return folders[project.folders[0]] ?? '';
     return issue.source === 'github' ? (issue.scope.split('/').at(-1) ?? '') : this.scopeName(issue);
   }
-  /** What the person sees of a place is what the search looks at. */
+  /** The tickets that the search names with a key or an address. */
+  readonly named = new NamedTickets(() => {
+    const words = this.words();
+    return this.dialog === SEARCH ? words : '';
+  });
+  /** What the person sees of a place is what the search looks at. A ticket that it names comes first. */
   get results() {
     const query = this.query.trim().toLowerCase();
-    if (!query) return this.places;
-    const found = this.places.filter(([, name, , hint]) =>
-      `${name} ${hint}`.replace(/\s+/g, ' ').toLowerCase().includes(query),
+    const { places, named } = this;
+    if (!query) return places;
+    const first = named.all().map(({ issue, key, url, source, error }) => {
+      if (!issue) return [LOOKUP + url, key, error ? 'triangle-alert' : '', error ?? `Looking in ${source}…`] as const;
+      const path = TASK + encodeURIComponent(issue.id);
+      const place = [path, issue.key + '  ' + issue.title, 'square-check', this.repositoryOf(issue, new Map())] as const;
+      return places.find((p) => p[0] === path) ?? place;
+    });
+    const found = places.filter(
+      ([path, name, , hint]) =>
+        `${name} ${hint}`.replace(/\s+/g, ' ').toLowerCase().includes(query) && !first.some((p) => p[0] === path),
     );
-    if (found.length || !this.tickets.bindings().length) return found;
+    if (first.length || found.length || named.names().length || !this.tickets.bindings().length)
+      return [...first, ...found];
     // What nobody has written down yet can become a task at once.
     return [[TASK_OF_WORDS, `Create task “${this.query.trim()}”`, 'ticket-plus', 'New task'] as const];
   }
-  choose(path: string) {
+  async choose(path: string) {
     const { query } = this;
+    if (path.startsWith(LOOKUP)) {
+      // Enter can come before the answer.
+      const url = path.slice(LOOKUP.length);
+      await this.named.ask();
+      const issue = this.named.all().find((name) => name.url === url)?.issue;
+      if (!issue || this.dialog !== SEARCH || this.query !== query) return;
+      path = TASK + encodeURIComponent(issue.id);
+    }
     this.close();
     if (path === NEW_TASK) this.quickTicket();
     else if (path === TASK_OF_WORDS) this.quickTicket(query.trim());
@@ -2067,7 +2101,7 @@ export class Workspace {
     }
     if (e.key === 'Enter' && this.results[this.index]) {
       e.preventDefault();
-      this.choose(this.results[this.index][0]);
+      void this.choose(this.results[this.index][0]);
     }
   }
   key(e: KeyboardEvent) {
@@ -2478,13 +2512,23 @@ export class Workspace {
     }
     if (this.run || this.draftID !== 'launch') return;
     const value = e.clipboardData?.getData('text/plain').trim() ?? '';
-    const matches = this.tickets
-      .issues()
-      .filter((i) => value === i.key || (value && value === issueURL(i, this.tickets.bindings())));
-    if (matches.length === 1) {
+    const names = this.tickets.names(value);
+    const known = names.flatMap((name) => this.tickets.at(name) ?? []);
+    if (known.length === 1) {
       e.preventDefault();
-      this.selectIssue(matches[0]);
-    }
+      this.selectIssue(known[0]);
+    } else if (!known.length && names.length === 1) void this.takeNamed(names[0], value);
+  }
+  /** Finds a ticket that no list has. Until then, and if there is none, its name is a part of the message. */
+  private async takeNamed(name: TicketName, pasted: string) {
+    const { path } = this;
+    const issue = await this.tickets.find(name).catch(() => undefined);
+    const { draft } = this;
+    // A message has its ticket only on the page where the person chose it.
+    if (!issue || this.path !== path || this.busy || draft.ticket || !draft.text.includes(pasted)) return;
+    if (draft.text.trim() === pasted) draft.text = '';
+    this.selectIssue(issue);
+    this.change.markForCheck();
   }
   /** The pasted files that are on their way into a message, and whether they got there. */
   private readonly pasting = new Map<string, Promise<boolean>>();

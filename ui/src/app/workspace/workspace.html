@@ -992,8 +992,10 @@
                 (mousemove)="point($event, $index)"
                 (mousedown)="$event.preventDefault()"
                 (click)="$event.preventDefault(); choose(row[0])"
-                ><svg [lucideIcon]="row[2]" class="gw-icon gw-menu__icon"></svg
-                ><span class="gw-menu__label">{{ row[1] }}</span
+                >@if (row[2]) {<svg [lucideIcon]="row[2]" class="gw-icon gw-menu__icon"></svg>} @else {<span
+                  class="gw-spinner gw-menu__icon"
+                  aria-hidden="true"
+                ></span>}<span class="gw-menu__label">{{ row[1] }}</span
                 ><span class="gw-menu__hint">{{ row[3] }}</span></a
               >
             }
@@ -1008,11 +1010,13 @@
         <p class="gw-sr-only" role="status">{{
           !query.trim()
             ? ''
-            : found[0]?.[0] === taskOfWords
-              ? 'No results. Enter creates a task.'
-              : found.length
-                ? plural(found.length, 'result')
-                : 'No results'
+            : named.open().length
+              ? 'Looking for ' + named.open()[0].key + '…'
+              : found[0]?.[0] === taskOfWords
+                ? 'No results. Enter creates a task.'
+                : found.length
+                  ? plural(found.length, 'result')
+                  : 'No results'
         }}</p>
       } @else {
         <header class="gw-dialog__header">

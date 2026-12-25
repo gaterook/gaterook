@@ -5,6 +5,7 @@ import { Toasts } from '../../kit/toast';
 import { codeOf, request } from '../client';
 import type { Attachment } from '../model';
 import type { Metadata, TicketEdit } from './ticket-edit';
+import { issueURL, ticketNames, type TicketName } from './ticket-name';
 
 export type Provider = 'jira' | 'github';
 export const providers = [
@@ -827,38 +828,38 @@ export class TicketsStore {
     return name === 'You' ? this.me() || name : name;
   }
 
-  /** Finds a locally loaded authorized Jira ticket matching a Jira issue URL. */
-  resolveLocalUrl(rawUrl: string): string | undefined {
-    let parsed: URL;
-    try {
-      parsed = new URL(rawUrl);
-    } catch {
-      return undefined;
-    }
-    if (parsed.protocol !== 'https:' || !parsed.hostname) return undefined;
-    let key = parsed.searchParams.get('selectedIssue') ?? '';
-    if (!/^[A-Z][A-Z0-9_]{1,63}-[1-9][0-9]{0,19}$/.test(key)) {
-      const parts = parsed.pathname.split('/').filter(Boolean);
-      key = '';
-      for (let i = 0; i + 1 < parts.length; i++) {
-        if ((parts[i] === 'browse' || parts[i] === 'issues') && /^[A-Z][A-Z0-9_]{1,63}-[1-9][0-9]{0,19}$/.test(parts[i + 1])) {
-          key = parts[i + 1];
-          break;
-        }
-      }
-    }
-    if (!key) return undefined;
-    const host = parsed.hostname.toLowerCase();
-    const binding = this.bindings().find(
-      (b) => !b.pending && b.provider === 'jira' && b.host.toLowerCase() === host && !this.denied().includes(b.id),
+  /** What a text names with a key or an address, in the projects and repositories that this computer may show. */
+  names(text: string) {
+    const bindings = this.bindings().filter((b) => !this.denied().includes(b.id));
+    return ticketNames(text, bindings);
+  }
+  /** The ticket with this name, if a list or an earlier visit has it. */
+  at({ account, url }: TicketName) {
+    const bindings = this.bindings();
+    const named = (i: Issue) => i.id.startsWith(account + '.') && issueURL(i, bindings) === url;
+    return (
+      this.issues().find(named) ??
+      [...this.opened().values()].find((i) => named(i) && this.visible(i))
     );
-    if (!binding) return undefined;
-    const prefix = binding.id + '.';
-    for (const issue of this.opened().values()) {
-      if (issue.id.startsWith(prefix) && issue.key === key && this.visible(issue)) return issue.id;
+  }
+  /** The ticket that an address leads to, if it is known. */
+  local(url: string) {
+    return this.names(url)
+      .map((name) => this.at(name))
+      .find((issue) => !!issue);
+  }
+  /** Asks the ticket system for the ticket with this name. There is none when nothing comes back. */
+  async find({ url }: TicketName): Promise<Issue | undefined> {
+    try {
+      const { id } = await request<{ id: string }>('issue.resolve', { url });
+      if (!id) return undefined;
+      const issue = await this.load(id);
+      this.keep(issue);
+      return issue;
+    } catch (e) {
+      if (hasError(e, 'RATE_LIMITED')) await this.check();
+      throw e;
     }
-    const listed = this.issues().find((i) => i.id.startsWith(prefix) && i.key === key && this.visible(i));
-    return listed?.id;
   }
 
   draft(id: string) {

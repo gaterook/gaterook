@@ -197,8 +197,8 @@ export class MessageText {
   protected localHref(raw?: string) {
     const safe = this.safeHref(raw);
     if (!safe) return null;
-    const id = this.tickets.resolveLocalUrl(safe);
-    return id ? '#task/' + encodeURIComponent(id) + '/issue' : null;
+    const ticket = this.tickets.local(safe);
+    return ticket ? '#task/' + encodeURIComponent(ticket.id) + '/issue' : null;
   }
 
   protected openLink(event: MouseEvent, raw?: string) {

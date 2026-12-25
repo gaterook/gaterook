@@ -50,6 +50,22 @@
   aria-label="Matching tasks"
   (keydown)="move($event)"
 >
+  @for (name of named.open(); track name.url) {
+    <div class="gw-menu__item" aria-disabled="true">
+      <span class="gw-spinner gw-menu__icon" aria-hidden="true"></span
+      ><span class="gw-menu__label"
+        >{{ name.key }}<span class="gw-menu__hint">Looking in {{ name.source }}…</span></span
+      >
+    </div>
+  }
+  @for (name of named.failed(); track name.url) {
+    <div class="gw-menu__item" role="status">
+      <svg class="gw-icon gw-menu__icon" lucideIcon="triangle-alert"></svg
+      ><span class="gw-menu__label"
+        >{{ name.key }}<span class="gw-menu__hint">{{ name.error }}</span></span
+      >
+    </div>
+  }
   @for (i of rows(); track i.id) {
     <button
       type="button"
@@ -65,13 +81,15 @@
       }
     </button>
   } @empty {
-    <p class="gw-text-small gw-fg-muted">
-      {{
-        store.busy()
-          ? 'Loading tasks…'
-          : 'No matching tasks. Try another search or create a ticket.'
-      }}
-    </p>
+    @if (!named.open().length && !named.failed().length) {
+      <p class="gw-text-small gw-fg-muted">
+        {{
+          store.busy()
+            ? 'Loading tasks…'
+            : 'No matching tasks. Try another search or create a ticket.'
+        }}
+      </p>
+    }
   }
   @if (count() > rows().length) {
     <p class="gw-menu__note">Showing the first {{ rows().length }}. Search to narrow the list.</p>

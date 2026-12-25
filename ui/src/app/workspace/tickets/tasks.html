@@ -303,19 +303,24 @@
           <div class="gw-empty gw-empty--compact">
             <p class="gw-empty__title" role="status">
               {{
-                store.busy()
-                  ? 'Loading tasks…'
-                  : store.warnings().length && !store.issues().length
-                    ? 'Tasks unavailable'
-                    : onlyMine()
-                      ? more().length
-                        ? 'No tasks assigned to you in the loaded results'
-                        : 'No tasks assigned to you'
-                      : filtered()
-                        ? 'No matching work'
-                        : 'No tickets yet'
+                named.open().length
+                  ? 'Looking for ' + named.open()[0].key + '…'
+                  : store.busy()
+                    ? 'Loading tasks…'
+                    : store.warnings().length && !store.issues().length
+                      ? 'Tasks unavailable'
+                      : onlyMine()
+                        ? more().length
+                          ? 'No tasks assigned to you in the loaded results'
+                          : 'No tasks assigned to you'
+                        : filtered()
+                          ? 'No matching work'
+                          : 'No tickets yet'
               }}
             </p>
+            @if (named.failed().at(0); as name) {
+              <p class="gw-empty__text">{{ name.key }}: {{ name.error }}</p>
+            }
             @if (filtered()) {
               <button type="button" class="gw-btn gw-btn--sm" (click)="clear()">
                 {{ onlyMine() ? 'Show all tasks' : 'Clear filters' }}
