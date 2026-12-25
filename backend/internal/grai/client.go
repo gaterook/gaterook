@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/appversion"
+	"github.com/gaterook/gaterook/backend/internal/disclaim"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 	"github.com/gaterook/gaterook/backend/internal/upgrade"
 )
@@ -88,8 +89,10 @@ func status(ctx context.Context, profile string) Status {
 	return Status{State: "ready", Version: p.version, Count: len(list), Message: "Enabled services are available through GRAI on default."}
 }
 
+// cli prepares a call of GRAI. Its daemon goes on after GateRook and starts MCP servers
+// of others, so none of them gets the permissions that macOS gave GateRook.
 func cli(ctx context.Context, exe, home string, args ...string) *exec.Cmd {
-	c := exec.CommandContext(ctx, exe, args...)
+	c := disclaim.Command(ctx, exe, args...)
 	c.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
 	c.Dir = home
 	c.WaitDelay = time.Second

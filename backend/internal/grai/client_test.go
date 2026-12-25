@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -160,6 +162,34 @@ func TestSubagentsCallSideBySide(t *testing.T) {
 			}
 		}
 	})
+}
+
+// GRAI starts MCP servers of others, and macOS would count them as a part of GateRook.
+func TestCLIAnswersForItself(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
+	home := t.TempDir()
+	exe := filepath.Join(home, "grai")
+	if err := os.WriteFile(exe, []byte(`#!/usr/bin/python3 -I
+import ctypes, json, os, sys
+own = ctypes.CDLL(None).responsibility_get_pid_responsible_for_pid(os.getpid()) == os.getpid()
+print(json.dumps({"Own": own, "Args": sys.argv[1:], "Home": os.environ["HOME"], "Folder": os.getcwd()}))
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var said struct {
+		Own          bool
+		Args         []string
+		Home, Folder string
+	}
+	if !readCLI(cli(t.Context(), exe, home, "status", "--json"), &said) {
+		t.Fatal("no answer")
+	}
+	folder, err := filepath.EvalSymlinks(home)
+	if err != nil || !said.Own || !slices.Equal(said.Args, []string{"status", "--json"}) || said.Home != home || said.Folder != folder {
+		t.Fatal(said, err)
+	}
 }
 
 func TestLiveReadOnlyProbe(t *testing.T) {

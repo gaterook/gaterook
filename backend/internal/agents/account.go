@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gaterook/gaterook/backend/internal/disclaim"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
@@ -109,12 +110,13 @@ func (p providerSpec) signIn(ctx context.Context, dir string) error {
 		return unavailable
 	}
 	// Only this explicit, native-confirmed operation can invoke a browser.
-	// Provider-owned sign-in never inherits the developer's shell or tokens.
+	// Provider-owned sign-in never inherits the developer's shell or tokens,
+	// nor the permissions of GateRook: it runs outside of the sandbox.
 	if !p.currentExecutable(ctx, exe) || safeACPProfile(dir) != nil || p.id == "copilot" && keepCopilotLogin(dir) != nil {
 		return unavailable
 	}
 	args, env := p.prepare(exe, dir, p.login)
-	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd := disclaim.Command(ctx, exe, args...)
 	cmd.Dir = dir
 	cmd.Env = append([]string{"PATH=/usr/bin:/bin", "HOME=" + dir, "XDG_CONFIG_HOME=" + dir + "/config", "XDG_CACHE_HOME=" + dir + "/cache", "XDG_DATA_HOME=" + dir + "/data"}, env...)
 	if p.id == "antigravity" {

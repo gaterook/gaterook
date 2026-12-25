@@ -194,7 +194,9 @@ func (p *Program) usable(ctx context.Context, name string) bool {
 }
 
 // Command prepares a call. The program learns where the person's folder is and
-// where to look for others, and nothing else from GateRook's own process.
+// where to look for others, and nothing else from GateRook's own process. It keeps
+// what macOS allows GateRook, because a project can lie in a folder that macOS
+// protects. So no call may start a program that a project names.
 func (p Program) Command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, p.Path, args...)
 	home, _ := os.UserHomeDir()

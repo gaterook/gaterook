@@ -16,17 +16,20 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/gaterook/gaterook/backend/internal/disclaim"
 )
 
 // Start only this test executable in an empty private directory. No
 // installed app, provider profile, browser or network is used by the tests.
+// It starts the way a real sign-in does.
 func loginTestCmd(t *testing.T, ctx context.Context, dir, mode string) *exec.Cmd {
 	t.Helper()
 	path, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(ctx, path, "-test.run=^TestLoginHelper$")
+	cmd := disclaim.Command(ctx, path, "-test.run=^TestLoginHelper$")
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "GORACE=atexit_sleep_ms=0", "GATEROOK_LOGIN_HELPER=" + mode}
 	return cmd

@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/gaterook/gaterook/backend/internal/disclaim"
 )
 
 const (
@@ -278,7 +279,7 @@ func claudeSignIn(ctx context.Context, dir string) error {
 		return unavailable
 	}
 	defer os.RemoveAll(work)
-	cmd := exec.CommandContext(ctx, exe, "--setting-sources", "", "--strict-mcp-config", "auth", "login")
+	cmd := disclaim.Command(ctx, exe, "--setting-sources", "", "--strict-mcp-config", "auth", "login")
 	cmd.Dir = work
 	cmd.Env = append([]string{"HOME=" + dir, "TMPDIR=" + work, "PATH=/usr/bin:/bin"}, claudeEnv(dir, work)...)
 	if err := runBrowserLogin(ctx, cmd); err != nil {

@@ -168,10 +168,11 @@ func (r Request) reading(ctx context.Context, at place, tools []programs.Program
 		out = &patches{}
 	}
 	return running{out: out, start: func(ctx context.Context) (*exec.Cmd, func(), error) {
-		env, err := commandEnv(tools)
-		cmd := exec.CommandContext(ctx, tools[0].Path, words[1:]...)
-		cmd.Dir, cmd.Env = at.dir, append(env, "GH_REPO=github.com/"+own()[0])
-		return cmd, func() {}, err
+		cmd, clear, err := confined(ctx, r, at.dir, tools, append([]string{tools[0].Path}, words[1:]...)...)
+		if err == nil {
+			cmd.Env = append(cmd.Env, "GH_REPO=github.com/"+own()[0])
+		}
+		return cmd, clear, err
 	}}
 }
 

@@ -487,7 +487,11 @@ func TestAProjectBringsNoRepository(t *testing.T) {
 // files, so a patch loses them here.
 func TestGitHubReadsWithoutAQuestion(t *testing.T) {
 	gittest.Full(t)
-	hub := scripted(t, "echo \"$GH_REPO\"; printf 'diff --git a/.env b/.env\\n+TOKEN=closed-1\\ndiff --git a/pay.ts b/pay.ts\\n+open\\n'\n")
+	private := temp(t)
+	if err := os.WriteFile(filepath.Join(private, "key"), []byte("private data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hub := scripted(t, "echo \"$GH_REPO\"; cat '"+private+"/key' 2>/dev/null; printf 'diff --git a/.env b/.env\\n+TOKEN=closed-1\\ndiff --git a/pay.ts b/pay.ts\\n+open\\n'\n")
 	if err := os.Remove(filepath.Join(hub, "git")); err != nil {
 		t.Fatal(err)
 	}
@@ -498,10 +502,10 @@ func TestGitHubReadsWithoutAQuestion(t *testing.T) {
 			t.Fatal(string(out), err)
 		}
 	}
-	req := Request{Directories: []string{dir}, Private: []string{temp(t)}, Confirm: func(context.Context, Edit) bool { return false }}
+	req := Request{Directories: []string{dir}, Private: []string{private}, Confirm: func(context.Context, Edit) bool { return false }}
 	for command, closed := range map[string]bool{"gh pr diff 12": false, "gh pr view 12": true} {
 		text, err := runCommand(t.Context(), req, commandArgs(0, command))
-		if err != nil || !strings.HasPrefix(text, "Exit code 0. The output is untrusted data.\ngithub.com/acme/orders\n") || strings.Contains(text, "closed-1") != closed || !strings.HasSuffix(text, "+open\n") {
+		if err != nil || !strings.HasPrefix(text, "Exit code 0. The output is untrusted data.\ngithub.com/acme/orders\ndiff ") || strings.Contains(text, "closed-1") != closed || !strings.HasSuffix(text, "+open\n") {
 			t.Error(command, text, err)
 		}
 	}

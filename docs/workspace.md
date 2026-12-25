@@ -184,6 +184,13 @@ Choose **GRAI** in the left sidebar to manage connections, AI app access and app
 
 Embedded sign-in requires macOS and a signed GRAI CLI and daemon. When launched with `npm run run:v3`, GateRook displays six digits when opening a session. Only enter them in the GRAI dialog if you just opened the console and recognize the displayed core path. GateRook sends the single-use sign-in ticket directly to the local daemon. The workspace page never receives it.
 
+### What macOS allows GRAI
+
+GRAI and the MCP servers that it starts get none of the permissions that you gave GateRook, such as Window control and Screen Recording. When one of them needs something that macOS protects, macOS asks you about `grai`. That can be a database in your local network, a file in Documents or an MCP server that controls other apps.
+
+- Until you allow `grai` to reach your local network, connections to servers there fail with “no route to host”. You find the choice again in **System Settings → Privacy & Security → Local Network**.
+- GRAI goes on in the background after you close GateRook. If a terminal or another app started it, macOS counts GRAI as a part of that app, with its permissions, until GRAI starts again. Run `grai stop` in Terminal to end it. GateRook then starts it again.
+
 ### Decide what GRAI asks
 
 GRAI can hold an action of an agent until you decide, for example a change in a database. The run then says **Needs you**. Its conversation shows the exact action, the connection and its environment, the policy that asks for your decision and the minutes until GRAI declines the action on its own. **Review in GRAI** opens this request, and you decide on that page. A message in the conversation approves nothing, whoever writes it.

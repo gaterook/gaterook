@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -17,6 +16,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/gaterook/gaterook/backend/internal/disclaim"
 )
 
 type modelCatalog struct {
@@ -615,7 +616,7 @@ func signIn(ctx context.Context, id string, selected ...string) error {
 	if err = checkProfile(dir); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, exe, "login", "-c", `cli_auth_credentials_store="file"`)
+	cmd := disclaim.Command(ctx, exe, "login", "-c", `cli_auth_credentials_store="file"`)
 	cmd.Env = []string{"HOME=" + dir, "CODEX_HOME=" + dir, "PATH=/usr/bin:/bin"}
 	cmd.Dir = dir
 	return runBrowserLogin(ctx, cmd)
