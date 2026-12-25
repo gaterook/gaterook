@@ -362,6 +362,9 @@ func TestSignedAntigravityAsksTheDeveloper(t *testing.T) {
 			}
 			body, _ := io.ReadAll(r.Body)
 			say := fields{"text": "Going on."}
+			if bytes.Contains(body, []byte(`"ask_question"`)) && !bytes.Contains(body, []byte(`"name":"mcp_gaterook_list_connections"`)) {
+				t.Error("the model does not know the tools of GateRook")
+			}
 			if i := bytes.Index(body, []byte(`"functionResponse"`)); i >= 0 {
 				heard <- string(body[i:])
 			} else if bytes.Contains(body, []byte(`"ask_question"`)) {

@@ -301,6 +301,11 @@ func (s *acpSession) open(ctx context.Context, dir, endpoint, resume string) (ac
 		servers = append(servers, fields{"name": "gaterook", "type": "http", "url": endpoint, "headers": []fields{}})
 	}
 	params := fields{"cwd": dir, "mcpServers": servers}
+	if endpoint != "" && s.spec.id == "antigravity" {
+		// From 1.6 on its model gets only the names of tools, unless a client asks for
+		// their descriptions as well.
+		params["_meta"] = fields{"antigravity": fields{"eagerMcpServers": []string{"gaterook"}}}
+	}
 	if resume != "" {
 		if !acpSessionID.MatchString(resume) {
 			return state, invalid
