@@ -15,6 +15,21 @@ const views = {
     tab: "issue",
     ready: "#comments-heading",
   },
+  // A ticket with everything that the editor of Jira makes, and with a comment in every format of this app's own editor.
+  "ticket-content-populated": {
+    task: "WEB-97",
+    tab: "issue",
+    query: "description=jira",
+    ready: ".studio-media-group img",
+    height: 3000,
+  },
+  "ticket-comment-populated": {
+    task: "WEB-97",
+    tab: "issue",
+    query: "comment=formatted",
+    ready: ".studio-comment img",
+    height: 1800,
+  },
   // Nobody writes the ticket here without an AI app, so the window starts with its form.
   "new-ticket-populated": {
     route: "tasks",
@@ -352,6 +367,8 @@ const views = {
   },
 };
 export const populatedRoutes = Object.keys(views);
+/** A long page needs a high window to show all of it. */
+export const heightOf = (route) => views[route]?.height ?? 848;
 
 const samplePicture = {
   type: "image/png",
@@ -432,6 +449,7 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
     chats,
     ticketPhase,
     pullTargets,
+    outside,
   } = window.gwStudioData;
   const sprints = window.gwTaskWorkspaceSprints;
   const now = Date.now();
@@ -543,11 +561,25 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
           ["Closed", "done"],
         ]
     ).map(([name, phase], n) => ({ id: String(n + 1), name, phase }));
+  const phaseOf = ({ status }) => {
+    const phase = ticketPhase(status);
+    return phase === "pending" ? "todo" : phase;
+  };
+  // Only a ticket from a project of the connection has an id.
+  const linked = ({ key, relationship }) => {
+    const known = issues.find((issue) => issue.key === key);
+    const issue = known ?? outside.find((other) => other.key === key);
+    return {
+      ...(known ? { id: "jira." + key } : {}),
+      ...{ key, relationship, title: issue.title, status: issue.status, phase: phaseOf(issue) },
+      url: "https://acme.atlassian.net/browse/" + key,
+    };
+  };
   const rows = issues.map((i) => {
     const source = i.tracker.toLowerCase();
     const id = source + "." + i.key;
     const sprint = sprints[i.sprint];
-    const phase = ticketPhase(i.status);
+    const { parent, children, links, pages } = i.related;
     const project =
       projects.find((p) => p.folders[0] === folder(i.repo)) ??
       projects.find((p) => p.sources.includes("jira:" + i.key.split("-")[0]));
@@ -565,7 +597,7 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       project: i.project,
       description: i.description.join("\n") + criteria,
       status: i.status,
-      phase: phase === "pending" ? "todo" : phase,
+      phase: phaseOf(i),
       type: i.type,
       priority: i.priority,
       due: i.due,
@@ -589,6 +621,10 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
             },
           ]
         : [],
+      parent: parent && linked({ key: parent, relationship: "Parent" }),
+      subtasks: children.map((key) => linked({ key })),
+      issueLinks: links.map(linked),
+      webLinks: pages,
       transitions: moves(source).filter(({ name }) => name !== i.status),
       comments: i.comments.map((comment, n) => ({
         id: String(n + 1),
@@ -885,6 +921,7 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
 
 function install({
   samplePicture,
+  pictures,
   bindings,
   pulls,
   proposal,
@@ -1220,7 +1257,7 @@ function install({
       },
     }),
     "context.picture": ok(samplePicture),
-    "issue.picture": ok(samplePicture),
+    "issue.picture": async ({ file }) => ({ value: pictures[file] ?? samplePicture }),
     "issue.attach": ok([]),
     "draft.save": async ({ revision = 0 }) => ({ value: revision + 1 }),
     "issue.workProject.set": async ({ ticket, project }) => {
@@ -1414,6 +1451,103 @@ function install({
   };
 }
 
+/** The texts and files of a ticket as the core sends them. The kit keeps its texts as HTML, and its pictures are on the page. */
+async function contentOf(key) {
+  const { attachments = [], descriptionHtml, criteria, comments } = window.gwStudioData.issues.find((i) => i.key === key);
+  const files = attachments.map((name) => ({
+    ...{ id: name, name, size: 20_000 },
+    type: name.endsWith(".png") ? "image/png" : "text/csv",
+  }));
+  const text = (words) => ({ type: "text", text: words });
+  const marks = { b: "strong", i: "em", s: "del", u: "underline", sub: "sub", sup: "sup" };
+  const inside = (node) => Array.from(node.childNodes, part);
+  // Whole lines have a paragraph around their words. A cell and an item of a list have none.
+  const blocks = (nodes) => {
+    const tokens = nodes.map(part);
+    return tokens.some(({ type }) => ["paragraph", "heading", "list", "code"].includes(type)) ? tokens : [{ type: "paragraph", tokens }];
+  };
+  const item = (tokens) => ({ type: "list_item", tokens: [{ type: "text", tokens }] });
+  function media({ dataset, src, alt }) {
+    if (!dataset.file) return { type: "media", mediaType: "external", href: src, text: alt };
+    const { id, name, size, type } = files.find((file) => file.name === dataset.file);
+    return { type: "media", file: id, title: name, text: name, mediaType: type, size };
+  }
+  const cell = (node) => ({
+    ...{ tokens: inside(node), colspan: node.colSpan, rowspan: node.rowSpan },
+    headerCell: node.localName === "th" && !node.closest("thead"),
+  });
+  function task(node) {
+    const [box, state] = /^\[([ x])\] /.exec(node.textContent) ?? [];
+    if (!box) return item(inside(node));
+    node.firstChild.data = node.firstChild.data.slice(box.length);
+    const { tokens } = item(inside(node));
+    return { type: "list_item", tokens: [{ type: "checkbox", checked: state === "x" }, ...tokens] };
+  }
+  const shapes = {
+    p: (node) =>
+      node.firstChild.dataset?.file
+        ? { type: "media_single", items: [media(node.firstChild)] }
+        : { type: "paragraph", align: node.dataset.align, tokens: inside(node) },
+    h3: (node) => ({ type: "heading", depth: 3, align: node.dataset.align, tokens: inside(node) }),
+    hr: () => ({ type: "hr" }),
+    pre: (node) => ({ type: "code", text: node.textContent }),
+    code: (node) => ({ type: "codespan", text: node.textContent }),
+    time: (node) => ({ type: "date", text: node.textContent }),
+    mark: (node) => ({ type: "mark", tone: node.dataset.tone, tokens: inside(node) }),
+    blockquote: (node) => ({ type: "blockquote", tokens: blocks([...node.childNodes]) }),
+    aside: (node) => ({ type: "panel", tone: node.dataset.tone ?? "info", tokens: blocks([...node.childNodes]) }),
+    ol: (node) => ({ type: "list", ordered: true, start: 1, items: Array.from(node.children, task) }),
+    ul: (node) =>
+      "decisions" in node.dataset
+        ? { type: "decision_list", items: Array.from(node.children, (li) => ({ tokens: inside(li) })) }
+        : { type: "list", items: Array.from(node.children, task) },
+    a: (node) =>
+      "card" in node.dataset
+        ? { type: "inline_card", href: node.href, text: node.textContent }
+        : { type: "link", href: node.href, tokens: inside(node) },
+    span: (node) => {
+      const { mention, status, tone } = node.dataset;
+      if (mention !== undefined) return { type: "mention", text: node.textContent };
+      return status === undefined ? { type: "color", tone, tokens: inside(node) } : { type: "status", tone, text: node.textContent };
+    },
+    details: ({ firstChild, childNodes }) => ({ type: "expand", title: firstChild.textContent, tokens: blocks([...childNodes].slice(1)) }),
+    section: (node) => ({ type: "layout", items: Array.from(node.children, (column) => ({ tokens: blocks([...column.childNodes]) })) }),
+    table: ({ tHead, tBodies }) => ({
+      type: "table",
+      header: Array.from(tHead.rows[0].cells, cell),
+      rows: Array.from(tBodies[0].rows, (row) => Array.from(row.cells, cell)),
+    }),
+    figure: (node) => {
+      const caption = node.querySelector("figcaption");
+      const items = [...node.children].filter((child) => child !== caption);
+      if (items[0].href) return { type: "card", href: items[0].href, title: items[0].textContent };
+      return { type: items[1] ? "media_group" : "media_single", items: items.map(media), tokens: caption ? inside(caption) : [] };
+    },
+  };
+  function part(node) {
+    const { nodeType, data, localName: name } = node;
+    if (nodeType === Node.TEXT_NODE) return text(data);
+    return marks[name] ? { type: marks[name], tokens: inside(node) } : shapes[name](node);
+  }
+  const rich = (html) => html && inside(Object.assign(document.createElement("template"), { innerHTML: html }).content);
+  const pictures = {};
+  for (const image of document.querySelectorAll("#issue-panel [data-picture] img")) {
+    const bytes = new Uint8Array(await (await fetch(image.src)).arrayBuffer());
+    const data = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
+    pictures[image.parentElement.dataset.picture] = { type: "image/svg+xml", size: bytes.length, data };
+  }
+  return {
+    files,
+    pictures,
+    rich: descriptionHtml && [
+      ...rich(descriptionHtml),
+      { type: "heading", depth: 2, tokens: [text("Acceptance criteria")] },
+      { type: "list", items: criteria.map((line) => item([text(line)])) },
+    ],
+    comments: comments.map(({ html }) => rich(html)),
+  };
+}
+
 /** The window that the kit shows, with its picture as text. */
 async function windowOf() {
   const image = document.querySelector(".studio-app-picture img");
@@ -1476,6 +1610,12 @@ export async function openPopulated(
       ...runs.filter(first),
     ];
   }
+  const content = view.tab && (await reference.evaluate(contentOf, view.task));
+  if (content) {
+    const row = data.rows.find(({ key }) => key === view.task);
+    Object.assign(row, { files: content.files, rich: content.rich });
+    content.comments.forEach((rich, n) => Object.assign(row.comments[n], { rich }));
+  }
   const waiting = route === "ticket-loading-populated";
   // The kit opens the first run of a task and the app the latest one.
   const ticket = "jira." + view.task;
@@ -1489,6 +1629,7 @@ export async function openPopulated(
   await app.addInitScript(install, {
     ...data,
     samplePicture,
+    pictures: content?.pictures ?? {},
     connected,
     sample: view.sample,
     waiting,
