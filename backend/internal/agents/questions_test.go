@@ -378,7 +378,7 @@ func signedAntigravity(t *testing.T, req Request, emit func(Event), model func(b
 		t.Skip("requires the signed Antigravity CLI")
 	}
 	p := providers["antigravity"]
-	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second+longCall)
 	defer cancel()
 	dir := cmp.Or(req.Profile, temp(t))
 	exe, err := p.resolve(ctx)
@@ -421,7 +421,7 @@ func signedAntigravity(t *testing.T, req Request, emit func(Event), model func(b
 		t.Fatal(err)
 	}
 	defer s.close()
-	s.req, s.emit = req, emit
+	s.req, s.emit, s.bridge = req, emit, b
 	if _, err := s.open(ctx, work, front.URL+b.path, req.Session); err != nil {
 		t.Fatal(err)
 	}

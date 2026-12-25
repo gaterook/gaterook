@@ -134,7 +134,7 @@ func signedCodexTurn(ctx context.Context, t *testing.T, req Request, emit func(E
 	if os.Getenv("GATEROOK_TEST_CODEX") != "1" {
 		t.Skip("requires a signed local Codex installation")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second+longCall)
 	t.Cleanup(cancel)
 	exe, err := verifiedCodex(ctx)
 	if err != nil {

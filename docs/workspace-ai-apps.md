@@ -144,6 +144,7 @@ An agent that needs a decision asks in a card at the end of the conversation. Th
 - Select a suggested answer to send it. To answer in your own words, choose **Write my own answer** and use the message box.
 - Several questions come one after the other, and the card says which one you see. A suggested answer leads to the next question. After your own words, or when a question takes several answers, select **Next**. **Back** returns to an earlier question and keeps your answers. **Send answers** after the last question sends them all.
 - **Choose all that apply** marks a question that takes several answers. What you write yourself is added to them.
+- A question waits for you as long as the agent's turn goes on, also for hours. The same counts for a change, a command and the use of an app that need your approval. Most AI apps give up on a tool after one to three minutes, so GateRook makes each of them wait in its own way.
 
 | App | How it asks |
 | --- | --- |
@@ -285,6 +286,17 @@ GATEROOK_TEST_CLAUDE=1 \
 GATEROOK_TEST_ACP=1 \
 GATEROOK_TEST_COPILOT="/absolute/path/to/copilot" \
 go test -race -count=1 -v ./internal/agents
+```
+
+A new version of an app can also give up sooner on a tool that takes long. This runs one call of seven minutes in each of them except Cursor:
+
+```sh
+GATEROOK_TEST_WAIT=7m \
+GATEROOK_TEST_CODEX=1 \
+GATEROOK_TEST_CLAUDE=1 \
+GATEROOK_TEST_ACP=1 \
+GATEROOK_TEST_COPILOT="/absolute/path/to/copilot" \
+go test -v -run TestSignedAppsWaitForALongCall ./internal/agents
 ```
 
 When the version of a copy changes, check both ways to get it. The first command copies the runners of this Mac, and the second one downloads some hundred megabytes from the vendors.

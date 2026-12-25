@@ -146,7 +146,7 @@ func signedClaude(t *testing.T, profile string, req Request, model http.HandlerF
 	if os.Getenv("GATEROOK_TEST_CLAUDE") != "1" {
 		t.Skip("requires a signed Claude Code installation")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second+longCall)
 	t.Cleanup(cancel)
 	exe, err := claudeBinary(ctx)
 	if err != nil {
