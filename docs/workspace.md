@@ -101,7 +101,8 @@ A deleted run cannot come back. Its conversation, its unsent message and its wor
 
 - The ticket, a pull request on GitHub and files in original folders.
 - Branches with commits. A branch that nobody has committed to goes with its worktree.
-- What the AI app keeps about the conversation in its own history, and requests that wait in GRAI.
+- What the AI app has recorded of the conversation. These files are in the folder that GateRook has for this app, and no page shows them.
+- Requests that wait in GRAI.
 
 GateRook commits the work of an agent only when you merge it or create a pull request. The window therefore names the files that are not committed, and other work that is on no branch, before you delete them. Files that Git ignores, such as builds, are not named. The core looks once more before it deletes anything and refuses if there is new work that you have not seen. It takes the worktrees off the disk in the background. After an interruption it goes on at the next start.
 
