@@ -169,7 +169,54 @@ func (s *Service) sweep(list []worktree) {
 	}
 }
 
-// forget has the AI apps' records of deleted runs taken off the disk. A part of that waits for
+// edit changes the state.
+func (s *Service) edit(change func(st *state)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, n, err := s.read()
+	if err != nil {
+		return err
+	}
+	change(st)
+	return s.DB.Put("state", n, st)
+}
+
+// forgetOthers has the records go that belong to no run. Earlier builds left those of deleted
+// runs, of sessions that a run had left, and of ticket drafts. It looks for them before any app
+// starts, so it never finds a session that is too new to be in the state.
+func (s *Service) forgetOthers(st *state) {
+	known := slices.Clone(st.Recorded)
+	for i := range st.Runs {
+		known = append(known, st.Runs[i].records()...)
+	}
+	sessions := make([]string, len(known))
+	for i, r := range known {
+		sessions[i] = r.Session
+	}
+	all := agents.AllRecords(s.agentProfile())
+	s.jobs.Go(func() {
+		var list []record
+		cleared := true
+		for _, r := range all {
+			names, err := r.Except(s.Ctx, sessions)
+			cleared = cleared && err == nil
+			for _, name := range names {
+				list = append(list, record{r.Agent, r.Binding, name})
+			}
+		}
+		if s.edit(func(st *state) { st.Recorded, st.Cleared = append(st.Recorded, list...), cleared }) == nil {
+			s.forget(list)
+		}
+	})
+}
+
+// disown writes down a session that no run will ever have. An app records it all the same, and
+// GateRook can end before it has deleted that.
+func (s *Service) disown(r record) {
+	s.edit(func(st *state) { st.Recorded = append(st.Recorded, r) })
+}
+
+// forget has the AI apps' records of these sessions taken off the disk. A part of that waits for
 // an app that works on another conversation, so nobody waits for it either. What is still there
 // when GateRook ends goes at the next start.
 func (s *Service) forget(list []record) {
@@ -179,27 +226,17 @@ func (s *Service) forget(list []record) {
 		sessions[account] = append(sessions[account], r.Session)
 	}
 	for account, own := range sessions {
-		edit := func(change func(st *state)) error {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			st, n, err := s.read()
-			if err != nil {
-				return err
-			}
-			change(st)
-			return s.DB.Put("state", n, st)
-		}
 		s.jobs.Go(func() {
 			err := agents.Forget(s.Ctx, account.Agent, agents.ProfileForBinding(s.agentProfile(), account.Binding), own, func(names []string) error {
 				own = append(own, names...)
-				return edit(func(st *state) {
+				return s.edit(func(st *state) {
 					for _, name := range names {
 						st.Recorded = append(st.Recorded, record{account.Agent, account.Binding, name})
 					}
 				})
 			})
 			if err == nil {
-				edit(func(st *state) {
+				s.edit(func(st *state) {
 					st.Recorded = slices.DeleteFunc(st.Recorded, func(r record) bool {
 						return r.Agent == account.Agent && r.Binding == account.Binding && slices.Contains(own, r.Session)
 					})

@@ -273,10 +273,14 @@ type draftReply struct {
 	err  error
 }
 
-func askApp(ctx context.Context, req agents.Request, run draftRun) (reply draftReply) {
+func (s *Service) askApp(ctx context.Context, req agents.Request, run draftRun) (reply draftReply) {
 	var text strings.Builder
+	var opened []record
 	reply.err = run(ctx, req, func(ev agents.Event) {
 		switch ev.Kind {
+		case "opened":
+			opened = []record{{req.Agent, req.Binding, ev.Session}}
+			s.disown(opened[0])
 		case "session":
 			reply.sent = true
 		case "message", "delta":
@@ -285,6 +289,7 @@ func askApp(ctx context.Context, req agents.Request, run draftRun) (reply draftR
 			}
 		}
 	})
+	s.forget(opened)
 	reply.text = text.String()
 	return reply
 }
@@ -343,7 +348,7 @@ func (s *Service) prepareDraft(raw json.RawMessage, run draftRun) (any, error) {
 	}
 	s.jobs.Go(func() {
 		defer stop()
-		next.reply <- askApp(ctx, req, run)
+		next.reply <- s.askApp(ctx, req, run)
 		s.drafts.ended(next)
 	})
 	return true, nil
@@ -422,14 +427,14 @@ func (s *Service) draftIssue(ctx context.Context, raw json.RawMessage, run draft
 	if !reply.sent && !errors.Is(reply.err, agents.ErrNoSmallModel) && ctx.Err() == nil {
 		// No session waited, or it ended before it took the words.
 		to.Quick = true
-		reply = askApp(ctx, to, run)
+		reply = s.askApp(ctx, to, run)
 	}
 	draft, ok := reply.draft(req.Question != "")
 	if !ok && ctx.Err() == nil && (reply.sent || errors.Is(reply.err, agents.ErrNoSmallModel)) {
 		// The account may not use the small model, or that wrote no ticket. The default
 		// model takes longer.
 		to.Quick = false
-		draft, ok = askApp(ctx, to, run).draft(req.Question != "")
+		draft, ok = s.askApp(ctx, to, run).draft(req.Question != "")
 	}
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return nil, ctx.Err()

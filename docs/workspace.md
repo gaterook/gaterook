@@ -73,22 +73,24 @@ A task opens at once with what the task list already knows. The description, com
 
 ### Finish the work of a run
 
-When the agent has finished, the conversation shows **Review changes** and one main button. The button takes the work to its next stage:
+When the agent has finished, the conversation shows one main button. It takes the work to its next stage:
 
 | The work | Main button |
 | --- | --- |
-| Has no pull request yet | **Create PR** |
+| Is not merged and has no pull request yet | **Merge to…**, with **Create PR** beside it |
 | Is in an open pull request | **Merge PR** |
 | Has changes that the open pull request lacks | **Update PR** |
 | Waits for something on GitHub | **View PR** |
 | Is in several repositories, and some have a pull request | **Pull requests**, which opens **Changes** |
 | Is in a repository that left the run | **Manage repos** |
-| Cannot go to GitHub, because its origin is somewhere else or nobody is signed in | **Merge to…** |
+| Is merged on this computer, and GitHub does not have it yet | **Create PR** |
 | Is merged everywhere | **Move ticket to Done** or **Close issue** |
 
 The line below the button says what is missing, for example a running check, an approving review or a conflict. GateRook asks GitHub again while checks run. It offers no merge that only an administrator could force.
 
-**More** has the other ways to go on. **Code review** drafts a request for the agent. **Merge to…** uses a local branch in place of the pull request. **Connect GitHub** appears while nobody is signed in who can open pull requests.
+**Merge to…** brings the work into a branch on this computer, without a pull request. **Create PR** is missing for work that cannot go to GitHub, because its origin is somewhere else or nobody is signed in.
+
+**More** has the other ways to go on. **Review changes** opens all changes, and **Code review** drafts a request for the agent. While a pull request is open, **Merge to…** is here too. **Connect GitHub** appears while nobody is signed in who can open pull requests.
 
 A run becomes **Merged** once all of its work has arrived. For a repository on GitHub this means that its pull request was merged with the newest commit of the run, in GateRook or on GitHub. After **Merge to…** it is enough that you push the branch that took the work. Without a sign-in to GitHub, the local merge is enough.
 
@@ -108,6 +110,8 @@ A deleted run cannot come back. Its conversation, its unsent message and its wor
 GateRook commits the work of an agent only when you merge it or create a pull request. The window therefore names the files that are not committed, and other work that is on no branch, before you delete them. Files that Git ignores, such as builds, are not named. The core looks once more before it deletes anything and refuses if there is new work that you have not seen. It takes the worktrees and the records of the AI apps off the disk in the background. After an interruption it goes on at the next start.
 
 While the same app works on another conversation, a part of this has to wait: rows in a database and entries in a list that the app keeps for all its conversations. They can hold text of the deleted one until that work has ended.
+
+Earlier builds left records that belong to no run: of runs that you deleted, of apps that a run no longer used and of [ticket drafts](workspace-ai-apps.md#draft-a-ticket). The first start of a newer build deletes them once.
 
 One press on the button confirms the deletion if the window of GateRook is in front. Otherwise the system asks.
 

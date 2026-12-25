@@ -60,6 +60,8 @@ type App struct {
 	signedOut bool
 	// Identity is the same for every profile that is signed in to the account.
 	Identity string `json:"-"`
+	// Opened is the session that the choices of models came with. The app keeps a record of it.
+	Opened string `json:"-"`
 }
 
 // Offers reports whether the app lists a model with these settings. An empty

@@ -37,7 +37,7 @@ func TestPreferencesAreSeparateAndChecked(t *testing.T) {
 		`{"id":"recent"}`, `{"id":"recent","value":null}`, `{"id":"recent","value":"r1"}`,
 		`{"id":"recent","value":[1]}`, `{"id":"recent","value":[null]}`, `{"id":"recent","value":[""]}`,
 		`{"id":"recent","value":["r1","r1"]}`, `{"id":"recent","value":[{"id":"r1","title":"Pay"}]}`,
-		`{"id":"recent","value":["1","2","3","4","5","6","7"]}`,
+		`{"id":"recent","value":["1","2","3","4","5","6","7","8","9","10","11","12","13"]}`,
 		`{"id":"recent","value":["` + strings.Repeat("a", 181) + `"]}`,
 		`{"id":"newTicket"}`, `{"id":"newTicket","value":null}`, `{"id":"newTicket","value":["j","PAY"]}`,
 		`{"id":"newTicket","value":{"account":"j","scope":"PAY","title":"Refund"}}`, `{"id":"newTicket","value":{"account":1}}`,
@@ -52,6 +52,7 @@ func TestPreferencesAreSeparateAndChecked(t *testing.T) {
 	}
 	for _, body := range []string{
 		`{"id":"filters","value":[{"name":"Team"}]}`, `{"id":"tasksMine","value":true}`, `{"id":"tasksMine","value":false}`,
+		`{"id":"recent","value":["1","2","3","4","5","6","7","8","9","10","11","12"]}`,
 		`{"id":"recent","value":[]}`, `{"id":"recent","value":["task/b.1","r1"]}`,
 		`{"id":"newTicket","value":{"account":"j","scope":""}}`, `{"id":"newTicket","value":{"account":"j","scope":"PAY"}}`,
 	} {
@@ -392,6 +393,38 @@ func TestModelRefreshRequiresTheSameConnectedAccount(t *testing.T) {
 	})
 	if err != stale || len(app.Models) > 0 {
 		t.Fatal("released choices after an account switch")
+	}
+	// The app records the session that the choices came with, although nobody says anything there.
+	r, file := kept(t, s, id, "active", 1)
+	connect("active")
+	read := func(life context.Context) {
+		t.Helper()
+		s.Ctx = life
+		if _, err := s.agentModels(ctx, id, func(ctx context.Context, provider, binding string, profile ...string) agents.App {
+			app := probe(ctx, provider, binding, profile...)
+			app.Opened = strings.TrimPrefix(r.Session, r.Binding)
+			return app
+		}); err != nil {
+			t.Fatal(err)
+		}
+		s.Wait()
+	}
+	if read(ctx); !gone(t, file) {
+		t.Fatal("left the record of a session")
+	}
+	// GateRook ends at this moment, and the next start goes on.
+	kept(t, s, id, "active", 1)
+	ended, end := context.WithCancel(ctx)
+	end()
+	if read(ended); gone(t, file) {
+		t.Fatal("this was not interrupted")
+	}
+	s.Ctx = ctx
+	if err := s.Recover(); err != nil {
+		t.Fatal(err)
+	}
+	if s.Wait(); !gone(t, file) {
+		t.Fatal("left the record of a session after an interruption")
 	}
 }
 

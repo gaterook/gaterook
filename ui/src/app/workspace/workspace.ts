@@ -167,6 +167,8 @@ const TASK = 'task/';
 const THREADS = 12;
 /** The sidebar lists this many tasks and chats under Recent. */
 const RECENT = 6;
+/** It remembers more of them, so that an earlier one takes the place of a deleted chat. */
+const REMEMBERED = 2 * RECENT;
 /** The search is the one window that says nothing about an error, and the one that its own shortcut closes. */
 const SEARCH = 'Search workspace';
 /** The results of the search that open the window for a new ticket, empty or with the words of the search. */
@@ -1409,7 +1411,7 @@ export class Workspace {
       const saved = await request<unknown>('preferences.get', { id: 'recent' });
       if (!Array.isArray(saved)) return;
       const ids = saved.filter((id): id is string => typeof id === 'string' && !!id);
-      this.history = [...new Set([...this.history, ...ids])].slice(0, RECENT);
+      this.history = [...new Set([...this.history, ...ids])].slice(0, REMEMBERED);
       if (this.tickets.ready() && !this.tickets.busy()) this.recallTasks();
       this.change.markForCheck();
     } catch {
@@ -1418,7 +1420,7 @@ export class Workspace {
   }
   /** The lists leave out older tasks, so those under Recent come one by one. */
   private recallTasks() {
-    for (const entry of this.history) {
+    for (const entry of this.history.slice(0, RECENT)) {
       const ticket = entry.startsWith(TASK) ? entry.slice(TASK.length) : '';
       if (!ticket || this.recalling.has(ticket) || this.known(ticket) || !this.tickets.binding(ticket)) continue;
       this.recalling.add(ticket);
@@ -1426,7 +1428,9 @@ export class Workspace {
     }
   }
   private remember(entry: string) {
-    const next = [entry, ...this.history.filter((id) => id !== entry)].slice(0, RECENT);
+    this.keepRecent([entry, ...this.history.filter((id) => id !== entry)].slice(0, REMEMBERED));
+  }
+  private keepRecent(next: string[]) {
     if (next.length === this.history.length && next.every((id, i) => id === this.history[i])) return;
     this.history = next;
     this.recalled = this.recalled
@@ -2151,6 +2155,8 @@ export class Workspace {
     const open = this.run?.id === run.id;
     if (this.state) this.state = { ...this.state, runs: this.state.runs.filter(({ id }) => id !== run.id) };
     for (const kept of [this.threads, this.drafts, this.dirtyDrafts, this.attachments, this.setups]) kept.delete(run.id);
+    this.keepRecent(this.history.filter((id) => id !== run.id));
+    this.recallTasks();
     if (open) {
       // Nothing is at its address anymore, so the way back does not lead there.
       history.replaceState(history.state, '', run.ticket ? '#' + TASK + encodeURIComponent(run.ticket) : '#chats');

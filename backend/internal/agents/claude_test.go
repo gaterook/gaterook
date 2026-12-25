@@ -143,6 +143,9 @@ func signedClaudeTurn(t *testing.T, profile string, req Request, emit func(Event
 }
 func signedClaude(t *testing.T, profile string, req Request, model http.HandlerFunc) (*claudeStream, Request) {
 	t.Helper()
+	if os.Getenv("GATEROOK_TEST_CLAUDE") != "1" {
+		t.Skip("requires a signed Claude Code installation")
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	t.Cleanup(cancel)
 	exe, err := claudeBinary(ctx)
@@ -171,8 +174,11 @@ func signedClaude(t *testing.T, profile string, req Request, model http.HandlerF
 		b.ServeHTTP(w, r)
 	}))
 	t.Cleanup(front.Close)
-	port := front.Listener.Addr().(*net.TCPAddr).Port
-	cmd, err := claudeCommand(ctx, exe, profile, temp(t), front.URL+b.path, port, req, existing(filepath.Join(profile, "session-"+req.Session)))
+	port, endpoint := front.Listener.Addr().(*net.TCPAddr).Port, front.URL+b.path
+	if req.Once {
+		endpoint = ""
+	}
+	cmd, err := claudeCommand(ctx, exe, profile, temp(t), endpoint, port, req, existing(filepath.Join(profile, "session-"+req.Session)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,8 +191,10 @@ func signedClaude(t *testing.T, profile string, req Request, model http.HandlerF
 	if _, err = p.initialize(); err != nil {
 		t.Fatal(err)
 	}
-	if err = p.bridge(ctx, front.URL+b.path); err != nil {
-		t.Fatal(err)
+	if endpoint != "" {
+		if err = p.bridge(ctx, endpoint); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return p, req
 }

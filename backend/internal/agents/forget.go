@@ -26,18 +26,21 @@ import (
 // carry the identifier of the conversation in their name. The others are here. The app keeps
 // them for all conversations together.
 var recorded = map[string]struct {
+	// Where every conversation has a file or folder with its name.
+	names []string
 	// Databases with rows about every conversation.
 	databases string
 	// Files that name a conversation only inside: notes and logs of a process that served it
 	// alone, and lists of all conversations, which the app makes again from what is left.
 	notes []string
 }{
-	"codex":   {databases: "*.sqlite"},
-	claudeID:  {notes: []string{"sessions/*.json"}},
-	"cursor":  {},
-	"copilot": {databases: ".copilot/*.db", notes: []string{".copilot/logs/*.log"}},
-	"antigravity": {databases: ".gemini/antigravity-cli/*.db", notes: []string{".gemini/antigravity-cli/log/*.log",
-		".gemini/antigravity-cli/jetbox_summaries_proto.pb*", ".gemini/antigravity-cli/cache/*.json*"}},
+	"codex":   {names: []string{"sessions/*/*/*/*", "archived_sessions/*"}, databases: "*.sqlite"},
+	claudeID:  {names: []string{"projects/*", "session-*"}, notes: []string{"sessions/*.json"}},
+	"cursor":  {names: []string{".cursor/acp-sessions/*"}},
+	"copilot": {names: []string{".copilot/session-state/*"}, databases: ".copilot/*.db", notes: []string{".copilot/logs/*.log"}},
+	"antigravity": {names: []string{".gemini/antigravity-cli/brain/*", ".gemini/antigravity-cli/conversations/*"},
+		databases: ".gemini/antigravity-cli/*.db", notes: []string{".gemini/antigravity-cli/log/*.log",
+			".gemini/antigravity-cli/jetbox_summaries_proto.pb*", ".gemini/antigravity-cli/cache/*.json*"}},
 }
 
 // inUse has a lock for each folder. The processes of an app share it, and a deletion of what
@@ -60,11 +63,99 @@ func enter(dir string) (leave func()) {
 type appFolder struct {
 	id, dir string
 	root    *os.Root
+	// In a strict folder it is an error if a database is missing or cannot be read. Otherwise
+	// that says nothing.
+	strict bool
 }
+
+// openFolder opens the folder that GateRook has for an app. Before the first use there is none.
+func openFolder(id, profile string) (f appFolder, err error) {
+	f = appFolder{id: id, dir: privateProfile(id, profile)}
+	real, err := filepath.EvalSymlinks(f.dir)
+	if os.IsNotExist(err) {
+		return f, err
+	}
+	if err == nil && real == f.dir {
+		if f.root, err = os.OpenRoot(f.dir); err == nil {
+			return f, nil
+		}
+	}
+	return f, unavailable
+}
+
+const sessionName = `[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`
 
 // recordName is a session, or what belongs to one of Cursor: the folder of a turn, by its name
 // and by the hash of its path. Nothing else is ever looked for.
-var recordName = regexp.MustCompile(`^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|gr-acp-[0-9]+|[0-9a-f]{32})$`)
+var recordName = regexp.MustCompile(`^(?:` + sessionName + `|gr-acp-[0-9]+|[0-9a-f]{32})$`)
+
+// sessionFile finds the session at the end of a file name. In front there can be the path of a
+// folder, which can have an identifier of its own.
+var sessionFile = regexp.MustCompile(`(?:^|[^0-9A-Za-z])(` + sessionName + `)(?:\..*)?$`)
+
+// recordsOf returns the names of the sessions without the account that stands before them.
+func recordsOf(sessions []string) (names []string) {
+	for _, session := range sessions {
+		if name := session[strings.LastIndexByte(session, ':')+1:]; recordName.MatchString(name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// Records are the conversations in one folder of an app. Those of subagents count where the app
+// keeps them in the same way.
+type Records struct {
+	Agent, Binding string
+	profile        string
+	names          []string
+}
+
+// AllRecords lists what is in the folders of all apps now. It reads only the names of files, so
+// a caller can wait for it.
+func AllRecords(base string) (all []Records) {
+	for id, places := range recorded {
+		for _, binding := range []string{"", localBinding, extraBinding} {
+			r := Records{Agent: id, Binding: binding, profile: ProfileForBinding(base, binding)}
+			f, err := openFolder(id, r.profile)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err == nil {
+				for _, pattern := range places.names {
+					files, _ := fs.Glob(f.root.FS(), pattern)
+					for _, file := range files {
+						if found := sessionFile.FindStringSubmatch(filepath.Base(file)); found != nil && !slices.Contains(r.names, found[1]) {
+							r.names = append(r.names, found[1])
+						}
+					}
+				}
+				f.root.Close()
+			}
+			all = append(all, r)
+		}
+	}
+	return all
+}
+
+// Except returns the names of those that are none of the sessions and belong to none of them.
+// It fails if it cannot find out what belongs to a session.
+func (r Records) Except(ctx context.Context, sessions []string) ([]string, error) {
+	f, err := openFolder(r.Agent, r.profile)
+	if err != nil {
+		return nil, err
+	}
+	defer f.root.Close()
+	own := slices.DeleteFunc(recordsOf(sessions), func(name string) bool { return !slices.Contains(r.names, name) })
+	// What belongs to a session of Cursor is not listed here. It goes only with that session.
+	if r.Agent != "cursor" {
+		f.strict = true
+		if own, err = f.related(ctx, own); err != nil {
+			return nil, err
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(r.names), func(name string) bool { return slices.Contains(own, name) }), nil
+}
 
 // Forget deletes what an app has recorded of these sessions and of the subagents that worked in
 // them. The app does not have to be installed or signed in any more. What is gone already is no
@@ -77,29 +168,18 @@ var recordName = regexp.MustCompile(`^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]
 // when none of its processes is in the folder, because each of them uses it, and writes down
 // again what it remembers. Forget waits for that.
 func Forget(ctx context.Context, id, profile string, sessions []string, found func(names []string) error) error {
-	var names []string
-	for _, session := range sessions {
-		if name := session[strings.LastIndexByte(session, ':')+1:]; recordName.MatchString(name) {
-			names = append(names, name)
-		}
-	}
+	names := recordsOf(sessions)
 	if len(names) == 0 || !Supported(id) || ctx.Err() != nil {
 		return ctx.Err()
 	}
-	dir := privateProfile(id, profile)
-	real, err := filepath.EvalSymlinks(dir)
+	f, err := openFolder(id, profile)
 	if os.IsNotExist(err) {
 		return nil
 	}
-	if err != nil || real != dir {
-		return unavailable
-	}
-	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return unavailable
+		return err
 	}
-	defer root.Close()
-	f := appFolder{id, dir, root}
+	defer f.root.Close()
 	known := len(names)
 	if names, err = f.related(ctx, names); err != nil {
 		return err
@@ -112,7 +192,7 @@ func Forget(ctx context.Context, id, profile string, sessions []string, found fu
 	if id == "codex" {
 		f.askCodex(ctx, names)
 	}
-	lock := folderLock(dir)
+	lock := folderLock(f.dir)
 	for waited := false; !lock.TryLock(); waited = true {
 		if !waited {
 			f.dropFiles(names)
@@ -306,17 +386,22 @@ func (f appFolder) open(file, mode string) (*sql.DB, error) {
 	return db, err
 }
 
-// query reads one column in each database of a pattern. It fails only if another attempt can
-// succeed. A database that is damaged or built in another way says no more the next time.
+// query reads one column in each database of a pattern. Unless the folder is strict, it fails only
+// if another attempt can succeed. A database that is damaged or built in another way says no more
+// the next time.
 func (f appFolder) query(ctx context.Context, pattern string, take func(string), query string, args ...any) error {
-	for _, file := range f.files(pattern) {
+	files := f.files(pattern)
+	if f.strict && len(files) == 0 {
+		return unavailable
+	}
+	for _, file := range files {
 		db, err := f.open(file, "ro")
 		if err == nil {
 			err = each(ctx, db, take, query, args...)
 			db.Close()
 		}
 		var failure *sqlite.Error
-		if err != nil && (ctx.Err() != nil || errors.As(err, &failure) && failure.Code()&0xff == sqlite3.SQLITE_BUSY) {
+		if err != nil && (f.strict || ctx.Err() != nil || errors.As(err, &failure) && failure.Code()&0xff == sqlite3.SQLITE_BUSY) {
 			return err
 		}
 	}
