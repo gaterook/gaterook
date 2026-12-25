@@ -38,6 +38,7 @@ describe('Questions', () => {
     const { fixture, host, answer, custom, button } = show([retry]);
     expect(host.querySelector('h2')?.textContent?.trim()).toBe('How many retries should we allow?');
     expect(host.textContent).toContain('Three cover a brief interruption.');
+    expect(host.textContent).not.toMatch(/Question 1|Back|Next/);
     const five = button('5 retries');
     expect(five.textContent).toContain('Send answer 5 retries');
     expect(five.textContent).not.toContain('(Recommended)');
@@ -75,47 +76,113 @@ describe('Questions', () => {
     expect(press('ArrowUp', { metaKey: true })).toBe(false);
   });
 
-  it('collects an answer to every question before it sends any', () => {
-    const { fixture, host, answer, button } = show([
+  /** A set of questions on the screen, with the ways through it. */
+  function ask(questions: Question[]) {
+    const shown = show(questions);
+    const { fixture, host, button } = shown;
+    const turned = vi.fn();
+    fixture.componentInstance.turned.subscribe(turned);
+    const own = () => host.querySelector('input')!;
+    return {
+      ...shown,
+      turned,
+      own,
+      write(text: string) {
+        own().value = text;
+        own().dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+      },
+      enter() {
+        own().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+        fixture.detectChanges();
+      },
+      press(name: string, detail = 1) {
+        button(name).dispatchEvent(new MouseEvent('click', { bubbles: true, detail }));
+        fixture.detectChanges();
+      },
+      /** The one question on the screen, with its number. */
+      question() {
+        const titles = host.querySelectorAll('h2');
+        expect(titles).toHaveLength(1);
+        const number = host.querySelector('#' + titles[0].getAttribute('aria-describedby'))!;
+        return `${number.textContent!.trim()}: ${titles[0].textContent!.trim()}`;
+      },
+    };
+  }
+  const alert: Question = { id: 'ask-2', title: 'Who should get the alert?', options: [] };
+
+  it('asks several questions one at a time and sends all answers after the last one', () => {
+    const { fixture, host, answer, turned, button, own, write, press, question } = ask([
       retry,
-      { id: 'ask-2', title: 'Who should get the alert?', options: [] },
+      alert,
     ]);
-    expect(host.querySelectorAll('h2')).toHaveLength(2);
+    const [first, second] = [
+      'Question 1 of 2: How many retries should we allow?',
+      'Question 2 of 2: Who should get the alert?',
+    ];
+    expect(question()).toBe(first);
+    expect(button('Back')).toBeUndefined();
+    expect(button('Send answers')).toBeUndefined();
+    expect(button('Next').disabled).toBe(true);
+    // A suggested answer leads to the next question, and the keyboard goes along.
+    press('3 retries');
+    expect(question()).toBe(second);
+    expect(document.activeElement).toBe(host.querySelector('h2'));
+    expect(turned).toHaveBeenCalledOnce();
+    expect(button('Next')).toBeUndefined();
     expect(button('Send answers').disabled).toBe(true);
-    button('3 retries').click();
-    fixture.detectChanges();
+    write('The payments team');
+    // The way back keeps the answers. Own words take the place of the suggested one.
+    press('Back');
+    expect(question()).toBe(first);
     expect(button('3 retries').getAttribute('aria-pressed')).toBe('true');
-    expect(answer).not.toHaveBeenCalled();
-    const [own, team] = Array.from(host.querySelectorAll('input'));
-    // A suggested answer is marked in the list and does not fill the field.
-    expect(own.value).toBe('');
-    team.value = 'The payments team';
-    team.dispatchEvent(new Event('input'));
-    own.value = 'Until it works';
-    own.dispatchEvent(new Event('input'));
-    fixture.detectChanges();
+    expect(own().value).toBe('');
+    write('Until it works');
     expect(button('3 retries').getAttribute('aria-pressed')).toBe('false');
-    button('Send answers').click();
+    // The same questions keep their place and their answers when they are read again.
+    fixture.componentRef.setInput('questions', [{ ...retry }, { ...alert }]);
+    fixture.detectChanges();
+    expect(own().value).toBe('Until it works');
+    press('Next');
+    expect(own().value).toBe('The payments team');
+    expect(answer).not.toHaveBeenCalled();
+    press('Send answers');
     expect(answer).toHaveBeenCalledExactlyOnceWith({
       'ask-1': 'Until it works',
       'ask-2': 'The payments team',
     });
-    // The same questions keep their answers when they are read again.
-    fixture.componentRef.setInput('questions', [
-      { ...retry },
-      { id: 'ask-2', title: 'Who should get the alert?', options: [] },
-    ]);
-    fixture.detectChanges();
-    expect(own.value).toBe('Until it works');
-    expect(button('Send answers').disabled).toBe(false);
-    // New questions start empty.
+    // New questions start empty, with the first one.
     fixture.componentRef.setInput('questions', [
       { ...retry, id: 'ask-3' },
-      { id: 'ask-4', title: 'Anything else?', options: [] },
+      { ...alert, id: 'ask-4' },
     ]);
     fixture.detectChanges();
-    expect(host.querySelector('input')?.value).toBe('');
-    expect(button('Send answers').disabled).toBe(true);
+    expect(question()).toBe(first);
+    expect(own().value).toBe('');
+    expect(button('Next').disabled).toBe(true);
+  });
+
+  it('does not answer the next question with the second click of a double click', () => {
+    const { answer, button, press, question } = ask([
+      retry,
+      { ...retry, id: 'ask-2', title: 'And at night?' },
+    ]);
+    press('3 retries');
+    press('3 retries', 2);
+    expect(question()).toBe('Question 2 of 2: And at night?');
+    expect(button('3 retries').getAttribute('aria-pressed')).toBe('false');
+    // The last answer waits for the button.
+    press('5 retries');
+    expect(answer).not.toHaveBeenCalled();
+    press('Back');
+    press('Next');
+    press('Send answers', 2);
+    expect(answer).not.toHaveBeenCalled();
+    press('Send answers');
+    expect(answer).toHaveBeenCalledExactlyOnceWith({
+      'ask-1': '3 retries',
+      'ask-2': '5 retries (Recommended)',
+    });
   });
 
   it('takes several answers to a question, together with own words', () => {
@@ -165,29 +232,28 @@ describe('Questions', () => {
   });
 
   it('keeps a choice of one apart from own words while they are typed', () => {
-    const { fixture, host, answer, button } = show([
+    const { answer, own, write, enter, press, question } = ask([
       { id: 'ask-1', title: 'Which one?', options: ['Red', 'Blue'] },
       { id: 'ask-2', title: 'Why?', options: [] },
     ]);
-    const [own, why] = Array.from(host.querySelectorAll('input'));
-    const write = (input: HTMLInputElement, text: string) => {
-      input.value = text;
-      input.dispatchEvent(new Event('input'));
-      fixture.detectChanges();
-      return input.value;
-    };
     // The words can pass through the text of an option on their way.
-    expect(['Red', 'Red wine'].map((text) => write(own, text))).toEqual(['Red', 'Red wine']);
-    write(why, 'It is darker');
-    button('Blue').click();
-    fixture.detectChanges();
-    expect(own.value).toBe('');
-    button('Send answers').click();
+    for (const text of ['Red', 'Red wine']) {
+      write(text);
+      expect(own().value).toBe(text);
+    }
+    enter();
+    expect(question()).toBe('Question 2 of 2: Why?');
+    // Without an answer, Enter does nothing.
+    enter();
+    expect(answer).not.toHaveBeenCalled();
+    write('It is darker');
+    press('Back');
+    press('Blue');
+    press('Back');
+    expect(own().value).toBe('');
+    press('Next');
+    enter();
     expect(answer).toHaveBeenCalledExactlyOnceWith({ 'ask-1': 'Blue', 'ask-2': 'It is darker' });
-    const groups = Array.from(host.querySelectorAll('[role=group]'), (group) =>
-      host.querySelector('#' + group.getAttribute('aria-labelledby'))!.textContent!.trim(),
-    );
-    expect(groups).toEqual(['Which one?', 'Why?']);
   });
 
   it('shows an explanation that the agent wrote into the answer', () => {
