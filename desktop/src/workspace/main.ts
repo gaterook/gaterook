@@ -63,8 +63,10 @@ const refused = [
 sanitizeEnvironment(process.env);
 if (refused.length) process.exit(REFUSED_EXIT_CODE);
 const launchDir = process.env['GW_DEV_LAUNCH_DIR'];
+const devHome = process.env['GW_DEV_HOME'];
 delete process.env['GW_DEV_LAUNCH_DIR'];
 delete process.env['GW_DEV_LAUNCH_CWD'];
+delete process.env['GW_DEV_HOME'];
 if (
   process.platform === 'darwin' &&
   !app.isPackaged &&
@@ -81,7 +83,7 @@ if (
   });
   watchDevLauncher(process.stdin, () => app.quit());
 }
-const home = selectProfile(app, __dirname, homedir());
+const home = selectProfile(app, __dirname, homedir(), devHome);
 mkdirSync(home, { recursive: true, mode: 0o700 });
 if (realpathSync(home) !== home) throw new Error('Invalid workspace location');
 if (app.isPackaged) {
@@ -466,8 +468,12 @@ async function launch() {
   }
   await win.loadURL(APP_URL);
 }
-if (!app.requestSingleInstanceLock()) app.quit();
-else {
+if (!app.requestSingleInstanceLock()) {
+  // No window opens, so the terminal says why.
+  if (!app.isPackaged)
+    console.error('GateRook already runs with the profile ' + home + '. Another copy needs its own: npm start -- --home <folder>');
+  app.quit();
+} else {
   app.on('before-quit', () => core.stop());
   app.on('window-all-closed', () => app.quit());
   app

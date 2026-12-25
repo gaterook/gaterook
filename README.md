@@ -27,7 +27,7 @@ npm run build
 npm start
 ```
 
-The development build keeps its profile in `desktop/.dev/workspace-dev`, apart from an installed GateRook and its data. Rebuild after source changes with `npm run build`. The [workspace guide](docs/workspace.md) describes the first start, tasks and reviews.
+The development build keeps its profile in `desktop/.dev/workspace-dev`, apart from an installed GateRook and its data. Rebuild after source changes with `npm run build`. To run a second copy beside the first one, give it [a profile of its own](docs/workspace.md#run-a-second-copy). The [workspace guide](docs/workspace.md) describes the first start, tasks and reviews.
 
 Run the tests of the most important functions before a build or a merge:
 
