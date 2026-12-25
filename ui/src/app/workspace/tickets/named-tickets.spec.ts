@@ -41,7 +41,12 @@ describe('A key or an address', () => {
 
   it('names a ticket of the chosen projects and repositories', () => {
     expect(ticketNames(' pay-9 ', bindings)).toEqual([
-      { account: 'acme', key: 'PAY-9', url: 'https://acme.atlassian.net/browse/PAY-9' },
+      {
+        account: 'acme',
+        scope: 'PAY',
+        key: 'PAY-9',
+        url: 'https://acme.atlassian.net/browse/PAY-9',
+      },
     ]);
     for (const text of [
       'https://acme.atlassian.net/browse/PAY-9',
@@ -51,7 +56,12 @@ describe('A key or an address', () => {
     ])
       expect(urls(text)).toEqual(['https://acme.atlassian.net/browse/PAY-9']);
     expect(ticketNames('api#7', bindings)).toEqual([
-      { account: 'git', key: 'API#7', url: 'https://github.com/acme/API/issues/7' },
+      {
+        account: 'git',
+        scope: 'acme/API',
+        key: 'API#7',
+        url: 'https://github.com/acme/API/issues/7',
+      },
     ]);
     expect(urls('acme/web#7')).toEqual(['https://github.com/acme/web/issues/7']);
     expect(urls('https://github.com/Acme/web/issues/7/')).toEqual([
@@ -130,7 +140,8 @@ describe('The tickets that a search names', () => {
     const seen = () => named.all().map(({ key, issue: found, error }) => [key, found?.id, error]);
     return { named, type, seen };
   }
-  const found = () => resolve.mockResolvedValue({ value: { id: 'acme.1.9' } });
+  const place = { id: 'acme.1.9', key: 'PAY-9', title: 'Task PAY-9' };
+  const found = () => resolve.mockResolvedValue({ value: place });
 
   it('are asked for once the person stops typing, unless a list has them', async () => {
     found();
@@ -148,6 +159,26 @@ describe('The tickets that a search names', () => {
     type('PAY-9');
     expect(seen()).toEqual([['PAY-9', 'acme.1.9', undefined]]);
     expect(resolve).toHaveBeenCalledOnce();
+  });
+
+  it('show their titles before they have been read', async () => {
+    let answer!: (reply: object) => void;
+    get.mockReturnValueOnce(new Promise((done) => (answer = done)));
+    found();
+    const { named } = search('PAY-9');
+    const state = () => [named.sought().length, named.open().length, named.all()[0].place?.title];
+    expect([state(), named.all()[0].source]).toEqual([[1, 1, undefined], 'Jira']);
+    await named.locate();
+    expect(state()).toEqual([0, 1, 'Task PAY-9']);
+    const read = named.ask();
+    answer({ error: 'UNAVAILABLE' });
+    await read;
+    // The place stays, so its page can open and say the same.
+    expect(state()).toEqual([0, 0, 'Task PAY-9']);
+    expect(named.failed()[0].error).toContain('Check the application and connection');
+    await named.ask();
+    expect([named.failed().length, named.issues()[0].id]).toEqual([0, 'acme.1.9']);
+    expect(get).toHaveBeenCalledTimes(2);
   });
 
   it('are not there when the ticket system does not have them', async () => {

@@ -2050,11 +2050,14 @@ export class Workspace {
     const query = this.query.trim().toLowerCase();
     const { places, named } = this;
     if (!query) return places;
-    const first = named.all().map(({ issue, key, url, source, error }) => {
-      if (!issue) return [LOOKUP + url, key, error ? 'triangle-alert' : '', error ?? `Looking in ${source}…`] as const;
-      const path = TASK + encodeURIComponent(issue.id);
-      const place = [path, issue.key + '  ' + issue.title, 'square-check', this.repositoryOf(issue, new Map())] as const;
-      return places.find((p) => p[0] === path) ?? place;
+    const first = named.all().map(({ issue, place, key, url, account, scope, source, error }) => {
+      if (!place) return [LOOKUP + url, key, error ? 'triangle-alert' : '', error ?? `Looking in ${source}…`] as const;
+      const path = TASK + encodeURIComponent(place.id);
+      const names = this.tickets.bindings().find((b) => b.id === account)?.scopeNames;
+      const hint = issue ? this.repositoryOf(issue, new Map()) : (names?.[scope] ?? scope.split('/').at(-1)!);
+      return (
+        places.find((p) => p[0] === path) ?? ([path, place.key + '  ' + place.title, 'square-check', hint] as const)
+      );
     });
     const found = places.filter(
       ([path, name, , hint]) =>
@@ -2070,10 +2073,10 @@ export class Workspace {
     if (path.startsWith(LOOKUP)) {
       // Enter can come before the answer.
       const url = path.slice(LOOKUP.length);
-      await this.named.ask();
-      const issue = this.named.all().find((name) => name.url === url)?.issue;
-      if (!issue || this.dialog !== SEARCH || this.query !== query) return;
-      path = TASK + encodeURIComponent(issue.id);
+      await this.named.locate();
+      const place = this.named.all().find((name) => name.url === url)?.place;
+      if (!place || this.dialog !== SEARCH || this.query !== query) return;
+      path = TASK + encodeURIComponent(place.id);
     }
     this.close();
     if (path === NEW_TASK) this.quickTicket();
@@ -2522,7 +2525,9 @@ export class Workspace {
   /** Finds a ticket that no list has. Until then, and if there is none, its name is a part of the message. */
   private async takeNamed(name: TicketName, pasted: string) {
     const { path } = this;
-    const issue = await this.tickets.find(name).catch(() => undefined);
+    const place = await this.tickets.locate(name).catch(() => undefined);
+    if (place) await this.readTicket(place.id);
+    const issue = this.tickets.known(place?.id ?? '');
     const { draft } = this;
     // A message has its ticket only on the page where the person chose it.
     if (!issue || this.path !== path || this.busy || draft.ticket || !draft.text.includes(pasted)) return;

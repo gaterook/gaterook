@@ -178,11 +178,11 @@ func TestJiraRelationsWebLinksMediaRedirectAndResolve(t *testing.T) {
 
 	// issue.resolve resolves authorized Jira URLs and ignores unauthorized or external ones.
 	resolved, err := execute(t, rt, bindings, "issue.resolve", args{"url": "https://example.atlassian.net/browse/APP-9"})
-	if err != nil || resolved.View.(map[string]string)["id"] != "j.12.70.70" {
+	if err != nil || resolved.View.(location).ID != "j.12.70.70" {
 		t.Fatalf("resolve authorized failed: %+v %v", resolved.View, err)
 	}
 	unauth, err := execute(t, rt, bindings, "issue.resolve", args{"url": "https://example.atlassian.net/browse/SEC-1"})
-	if err != nil || unauth.View.(map[string]string)["id"] != "" {
+	if err != nil || unauth.View.(location).ID != "" {
 		t.Fatalf("unauthorized project resolved: %+v %v", unauth.View, err)
 	}
 

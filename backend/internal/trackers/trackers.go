@@ -469,8 +469,8 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 		if decode(raw, &req) != nil || req.URL == "" {
 			return Result{}, invalid
 		}
-		id, e := c.resolveURL(req.URL, bindings)
-		return Result{bindings, map[string]string{"id": id}}, e
+		view, e := c.locate(req.URL, bindings)
+		return Result{bindings, view}, e
 	case "issue.list":
 		var list struct{ ID, Cursor, Since string }
 		if decode(raw, &list) != nil || len(list.Cursor) > 64 || list.Cursor != "" && list.Since != "" {

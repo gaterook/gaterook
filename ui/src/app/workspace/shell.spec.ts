@@ -314,6 +314,8 @@ describe('The window around the pages', () => {
       let answer!: (reply: Reply) => void;
       const resolve = vi.fn((_input: object) => new Promise<Reply>((done) => (answer = done)));
       window.workspace!['issue.resolve'] = resolve;
+      let ticket!: (reply: Reply) => void;
+      read.mockReturnValueOnce(new Promise((done) => (ticket = done)));
       const { field, type, sheet, text, root, settled } = await search();
       const status = () => sheet.querySelector('[role=status]')!.textContent!.trim();
       type('pay-7');
@@ -325,9 +327,13 @@ describe('The window around the pages', () => {
       press(field(), 'Enter');
       expect(resolve.mock.calls).toEqual([[{ url: 'https://acme.atlassian.net/browse/PAY-7' }]]);
       expect(root.dialog).toBe('Search workspace');
-      answer({ value: { id: 'b.7' } });
+      answer({ value: { id: 'b.7', key: 'PAY-7', title: 'An older ticket' } });
+      // The page opens before the rest of the ticket is here.
       await settled(() => expect(root.id).toBe('b.7'));
       expect([sheet.open, root.page]).toEqual([false, 'task']);
+      ticket({ value: older });
+      await settled(() => expect(root.tickets.detail('b.7')).toBeTruthy());
+      expect(read).toHaveBeenCalledOnce();
       // Now it is known, and stands before the chat that has its key in the title.
       snapshot = { ...snapshot, runs: [run('r3', { title: 'Why PAY-7 waits' })] };
       await root.poll();
@@ -352,9 +358,21 @@ describe('The window around the pages', () => {
       type('PAY-8');
       await settled(() => expect(text('#matches a')).toBe('PAY-8Reconnect this account in Settings.'));
       // The next Enter asks again.
-      resolve.mockResolvedValue({ value: { id: 'b.7' } });
+      resolve.mockResolvedValue({ value: { id: 'b.7', key: 'PAY-7', title: 'An older ticket' } });
       press(field(), 'Enter');
       await settled(() => expect(root.id).toBe('b.7'));
+    });
+
+    it('and shows the title of a ticket before the rest of it is here', async () => {
+      window.workspace!['issue.resolve'] = async () => ({
+        value: { id: 'b.7', key: 'PAY-7', title: 'An older ticket' },
+      });
+      read.mockReturnValueOnce(new Promise(() => {}));
+      const { type, sheet, text, settled } = await search();
+      type('PAY-7');
+      await settled(() => expect(text('#matches a')).toBe('PAY-7 An older ticketPAY'));
+      expect(sheet.querySelector('#matches .gw-spinner')).toBeNull();
+      expect(sheet.querySelector('[role=status]')!.textContent!.trim()).toBe('1 result');
     });
 
     it('and closes with its shortcut or the first Escape', async () => {
@@ -421,14 +439,14 @@ describe('The window around the pages', () => {
     it('the address of a ticket selects it as soon as the ticket is found', async () => {
       const { root, settled, held } = await paste('https://acme.atlassian.net/browse/PAY-7');
       expect([held, root.draft.ticket]).toEqual([false, '']);
-      answer({ value: { id: 'b.7' } });
+      answer({ value: { id: 'b.7', key: 'PAY-7', title: 'An older ticket' } });
       await settled(() => expect(root.draft).toMatchObject({ ticket: 'b.7', text: '' }));
     });
 
     it('it stays in a message that goes on', async () => {
       const { root, settled } = await paste('PAY-7');
       write(root, ' is slow');
-      answer({ value: { id: 'b.7' } });
+      answer({ value: { id: 'b.7', key: 'PAY-7', title: 'An older ticket' } });
       await settled(() => expect(root.draft).toMatchObject({ ticket: 'b.7', text: 'PAY-7 is slow' }));
     });
 
@@ -436,7 +454,7 @@ describe('The window around the pages', () => {
       const { root, to } = await paste('PAY-7');
       await to('new');
       expect(root.draft.text).toBe('PAY-7');
-      answer({ value: { id: 'b.7' } });
+      answer({ value: { id: 'b.7', key: 'PAY-7', title: 'An older ticket' } });
       await vi.waitFor(() => expect(root.tickets.detail('b.7')).toBeTruthy());
       await new Promise((done) => setTimeout(done));
       expect(root.draft).toMatchObject({ ticket: '', text: 'PAY-7' });
@@ -449,7 +467,7 @@ describe('The window around the pages', () => {
       expect(root.draft).toMatchObject({ ticket: '', text: 'PAY-404' });
       root.draft.text = '';
       root.paste(clipboard('PAY-7'));
-      answer({ value: { id: 'b.7' } });
+      answer({ value: { id: 'b.7', key: 'PAY-7', title: 'An older ticket' } });
       await vi.waitFor(() => expect(root.tickets.detail('b.7')).toBeTruthy());
       expect(root.draft).toMatchObject({ ticket: '', text: '' });
     });

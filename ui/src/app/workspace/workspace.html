@@ -1010,8 +1010,8 @@
         <p class="gw-sr-only" role="status">{{
           !query.trim()
             ? ''
-            : named.open().length
-              ? 'Looking for ' + named.open()[0].key + '…'
+            : named.sought().length
+              ? 'Looking for ' + named.sought()[0].key + '…'
               : found[0]?.[0] === taskOfWords
                 ? 'No results. Enter creates a task.'
                 : found.length
