@@ -112,6 +112,31 @@ struct ComputerChecks {
         precondition(record(name: String(repeating: "a", count: 300))!.name.count == 81)
         // Nobody signed this program itself, so it can't pass for an app of a known developer.
         precondition(Apps(parent: getppid()).record(NSRunningApplication.current) == nil)
+
+        // An installed release, two builds of the developer and this app itself can all have the same name.
+        let release = record("org.example.shop", path: "/Applications/Shop.app", signer: "TEAM:one", name: "Shop")!
+        let copy = record("org.example.shop.dev", path: "/Users/example/new/Shop.app", name: "Shop")!
+        let old = record("org.example.shop.dev", path: "/Users/example/old/Shop.app", name: "Shop")!
+        func found(_ fitting: [AppRecord?], own: String? = nil) -> String {
+            let match = Match.among(fitting, own: own)
+            precondition(match.app == nil || match.choices.isEmpty && !match.closed && !match.own)
+            return match.app?.path ?? ([match.own ? "own" : "", match.closed ? "closed" : ""] + match.choices.map(\.path)).filter { !$0.isEmpty }.joined(separator: " ")
+        }
+        precondition(found([release]) == release.path && found([nil, release, release]) == release.path && found([nil]) == "closed" && found([]) == "")
+        // Nobody is asked about one of several apps, because it could be the wrong one.
+        precondition(found([release, copy]) == release.path + " " + copy.path && found([copy, old]) == copy.path + " " + old.path)
+        // The name of this app means another copy of it. One that only has the same name is no answer.
+        precondition(found([], own: copy.bundleId) == "own" && found([copy], own: copy.bundleId) == copy.path)
+        precondition(found([release], own: copy.bundleId) == "own " + release.path && found([nil], own: copy.bundleId) == "own")
+        precondition(found([release, copy], own: copy.bundleId) == "own " + release.path + " " + copy.path)
+        precondition(Match.among((0..<20).map { record("org.example.shop", path: "/Users/example/\($0)/Shop.app") }).choices.count == 8)
+
+        precondition(Apps.labels([("Shop", release.path, false), ("Notes", "/Applications/Notes.app", false), ("Shop", copy.path, true)])
+            == ["Notes", "Shop (/Applications/Shop.app)"])
+        precondition(Apps.labels([("Shop", release.path, false), ("Shop", copy.path, false), ("Shop", copy.path, false)])
+            == ["Shop (/Applications/Shop.app)", "Shop (/Users/example/new/Shop.app)"])
+        precondition(Apps.labels([("Shop", copy.path, false), ("Shop", copy.path, true)]) == ["Shop (/Users/example/new/Shop.app)"])
+        precondition(Apps.labels([("Shop", release.path, false), ("Shop", release.path, false)]) == ["Shop"])
     }
 
     // MARK: Requests

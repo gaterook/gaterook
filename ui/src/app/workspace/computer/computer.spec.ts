@@ -68,7 +68,7 @@ describe('Apps that agents use', () => {
       const { text, el, button } = await ask([
         editor,
         { name: 'Terminal', level: 'click', kind: 'commands' },
-        { name: 'Viewer <b>', level: 'view', path: '/Users/example/Viewer.app' },
+        { name: 'Viewer <b>', level: 'view', unsigned: true, path: '/Users/example/Viewer.app' },
       ]);
       expect(text()).toContain('Allow Codex to use 3 apps?');
       expect(text()).toContain('Codex: “I check the report.”');
@@ -81,6 +81,12 @@ describe('Apps that agents use', () => {
       expect(el.id).toBe('app-access');
       expect({ ...button('Always allow').dataset }).toEqual({ appAnswer: 'always', questionId: 'apps', runId: 'run' });
       expect({ ...button('Allow for run').dataset }).toEqual({ appAnswer: 'run', questionId: 'apps', runId: 'run' });
+    });
+
+    it('shows which of several apps with one name it is', async () => {
+      const { text } = await ask([{ ...editor, name: 'GateRook', path: '/Applications/GateRook.app' }]);
+      expect(text()).toContain('GateRook Can look, click and type /Applications/GateRook.app');
+      expect(text()).not.toContain('No known developer');
     });
 
     it('takes no press that was meant for what was there before', async () => {

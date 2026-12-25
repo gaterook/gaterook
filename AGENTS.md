@@ -75,6 +75,8 @@ Only the tests of the most important functions are on by default. `npm test` run
 - At most ten listed tests start Git. A new test that starts Git calls `gittest.Full(t)`, so that only `npm run test:git` and the list run it.
 - Run one full test run at a time on a computer.
 
+An agent that works in GateRook cannot use the window of that GateRook. To test the application itself, ask the person to start a second copy with `npm start -- --home desktop/.dev/workspace-dev-2`, then request that app. It runs the last build, so check first that this build contains the work.
+
 For UI changes, also run `npm run build -w ui`. For documentation, check local links, English-only prose, file selection, ignore behavior, and `git diff --check`. Report checks actually completed and any limitations; a local build is not proof of a signed installer or published release.
 
 For macOS packaging or updater changes, preserve the canonical `afterPack` hook: it creates update metadata and makes packaged resources owner-writable before signing. Keep license notices, file contents, executable bits, and symbolic links intact. Run `npm test -w desktop` and `node desktop/scripts/verify-mac-update-permissions.mjs /path/to/GateRook.app` against the packaged app and a fresh extraction of its final updater ZIP. Every real file and directory needs the owner-write mode bit; a privileged process's ability to write is not sufficient. A permission-check failure blocks acceptance of that artifact. Successful signing or notarization does not prove that Squirrel can install it. Diagnose failures after restart using Squirrel's log, `~/Library/Caches/<application ID>.ShipIt/ShipIt_stderr.log`.

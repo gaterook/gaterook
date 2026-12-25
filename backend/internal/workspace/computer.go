@@ -51,6 +51,8 @@ type computerApp struct {
 	Kind     string `json:"kind,omitempty"`
 	Signed   bool   `json:"signed,omitempty"`
 	Running  bool   `json:"running,omitempty"`
+	// Twin is for an app that shared its name with another one when the developer was asked.
+	Twin bool `json:"twin,omitempty"`
 }
 
 // savedApp is one that the developer allowed for good, to one account of one AI app.
@@ -70,10 +72,18 @@ type computerCommand struct {
 	done      chan computerResult
 	stopped   chan struct{}
 }
+
+// computerFound is what a name means on this computer.
 type computerFound struct {
-	App     *computerApp `json:"app"`
-	Closed  bool         `json:"closed"`
-	Similar []string     `json:"similar"`
+	App *computerApp `json:"app"`
+	// Twin tells that another app that runs has the same name.
+	Twin   bool `json:"twin"`
+	Closed bool `json:"closed"`
+	// Own tells that the name fits the GateRook in which the run works.
+	Own bool `json:"own"`
+	// Choices are the apps that the name can mean.
+	Choices []computerApp `json:"choices"`
+	Similar []string      `json:"similar"`
 }
 type computerResult struct {
 	agents.BrowserResult
@@ -208,6 +218,40 @@ func appNames(list []computerApp) string {
 	return strings.Join(names, ", ")
 }
 
+// labels names apps with their place where the name alone does not tell which one is meant.
+func labels(list ...computerApp) []string {
+	names := make([]string, len(list))
+	for i, a := range list {
+		names[i] = a.Name
+		if a.Twin || slices.ContainsFunc(list, func(b computerApp) bool { return b.Name == a.Name && b.Key != a.Key }) {
+			names[i] += " (" + a.Path + ")"
+		}
+	}
+	return names
+}
+
+// words tells the agent why a name leads to no app, and how it can go on.
+func (f computerFound) words(name string) string {
+	places := make([]string, len(f.Choices))
+	for i, a := range f.Choices {
+		places[i] = a.Path + map[bool]string{true: " (running)", false: " (not running)"}[a.Running]
+	}
+	list := strings.Join(places, ", ")
+	switch {
+	case f.Own && list != "":
+		return fmt.Sprintf("%q is the GateRook that you work in, and no agent can use it. Other apps have this name too: %s. If you need one of them, ask again with its path.", name, list)
+	case f.Own:
+		return fmt.Sprintf("%q is the GateRook that you work in, and no agent can use it. No other copy of it is running. If you need one, ask the developer to start it.", name)
+	case list != "":
+		return fmt.Sprintf("%q can mean several apps: %s. Ask again with the path of the one that you need.", name, list)
+	case f.Closed:
+		return fmt.Sprintf("%q can't be used by any agent.", name)
+	case len(f.Similar) > 0:
+		return fmt.Sprintf("%q is not on this computer. Did you mean %s?", name, strings.Join(f.Similar, ", "))
+	}
+	return fmt.Sprintf("%q is not on this computer.", name)
+}
+
 // pick finds the app that an action is for.
 func (g *computerRun) pick(st *state, r *run, name string) (computerApp, error) {
 	list := g.allowed(st, r)
@@ -221,7 +265,7 @@ func (g *computerRun) pick(st *state, r *run, name string) (computerApp, error) 
 		if len(list) == 1 {
 			return list[0], nil
 		}
-		return computerApp{}, errors.New("Say which app you mean. Allowed here: " + appNames(list) + ".")
+		return computerApp{}, errors.New("Say which app you mean. Allowed here: " + strings.Join(labels(list...), ", ") + ".")
 	}
 	name = strings.TrimSpace(name)
 	var found []computerApp
@@ -232,7 +276,7 @@ func (g *computerRun) pick(st *state, r *run, name string) (computerApp, error) 
 	}
 	switch len(found) {
 	case 0:
-		return computerApp{}, fmt.Errorf("%q is not allowed in this run. Ask for it with action request. Allowed here: %s.", agents.OneLine(name, 80), appNames(list))
+		return computerApp{}, fmt.Errorf("%q is not allowed in this run. Ask for it with action request. Allowed here: %s.", agents.OneLine(name, 80), strings.Join(labels(list...), ", "))
 	case 1:
 		return found[0], nil
 	}
@@ -356,8 +400,10 @@ func (s *Service) computerCall(ctx context.Context, method string, raw []byte) (
 // valid checks the shape of an answer on its own, whatever the helper of the desktop read.
 func (r computerResult) valid(c *computerCommand) bool {
 	if len(r.Text) > maxSiteText || len(r.refusal) > maxSiteText || !utf8.ValidString(r.Text) || !utf8.ValidString(r.refusal) || len(r.names) > 200 ||
-		slices.ContainsFunc(r.names, func(name string) bool { return name == "" || len(name) > 400 }) ||
-		slices.ContainsFunc(r.found, func(f computerFound) bool { return f.App != nil && !f.App.valid() || len(f.Similar) > 8 }) {
+		slices.ContainsFunc(r.names, func(name string) bool { return name == "" || len(name) > 1600 }) ||
+		slices.ContainsFunc(r.found, func(f computerFound) bool {
+			return f.App != nil && !f.App.valid() || len(f.Similar) > 8 || len(f.Choices) > 8 || slices.ContainsFunc(f.Choices, func(a computerApp) bool { return !a.valid() })
+		}) {
 		return false
 	}
 	if r.refusal != "" {
@@ -579,8 +625,9 @@ func (s *Service) listApps(job, ctx context.Context, own *run, t *turn, action a
 		return "", computerEnded
 	}
 	lines := []string{}
-	for _, a := range s.computerAccess(st, r).allowed(st, r) {
-		lines = append(lines, "- "+a.Name+": "+levelWords[a.Level])
+	allowed := s.computerAccess(st, r).allowed(st, r)
+	for i, name := range labels(allowed...) {
+		lines = append(lines, "- "+name+": "+levelWords[allowed[i].Level])
 	}
 	text := "No app is allowed here yet."
 	if len(lines) > 0 {
@@ -605,11 +652,12 @@ func (s *Service) requestApps(job, ctx context.Context, own *run, t *turn, actio
 	if len(wanted) == 0 {
 		return strings.Join(lines, "\n"), nil
 	}
-	names := appNames(wanted)
-	q := agents.Question{ID: "apps", Title: "Use " + names + " on this computer?", Options: []string{denyApps, allowRun}, Reason: agents.OneLine(action.Reason, 300), By: action.By}
-	for _, a := range wanted {
-		row := agents.AppRequest{Name: a.Name, BundleID: a.BundleID, Level: a.Level, Kind: a.Kind, Running: a.Running}
-		if !a.Signed {
+	named := labels(wanted...)
+	names := strings.Join(named, ", ")
+	q := agents.Question{ID: "apps", Title: "Use " + appNames(wanted) + " on this computer?", Options: []string{denyApps, allowRun}, Reason: agents.OneLine(action.Reason, 300), By: action.By}
+	for i, a := range wanted {
+		row := agents.AppRequest{Name: a.Name, BundleID: a.BundleID, Level: a.Level, Kind: a.Kind, Running: a.Running, Unsigned: !a.Signed}
+		if !a.Signed || named[i] != a.Name {
 			row.Path = a.Path
 		}
 		q.Apps = append(q.Apps, row)
@@ -628,8 +676,8 @@ func (s *Service) requestApps(job, ctx context.Context, own *run, t *turn, actio
 	if choice != allowRun && choice != allowAlways {
 		return strings.Join(append(lines, "The developer did not allow "+names+". Go on without, or ask them what to do. Do not ask for the same app again unless they bring it up."), "\n"), nil
 	}
-	for _, a := range wanted {
-		lines = append(lines, a.Name+" is allowed now: "+levelWords[a.Level]+"."+map[bool]string{false: " It is not running yet. Start it with open."}[a.Running])
+	for i, a := range wanted {
+		lines = append(lines, named[i]+" is allowed now: "+levelWords[a.Level]+"."+map[bool]string{false: " It is not running yet. Start it with open."}[a.Running])
 	}
 	return strings.Join(lines, "\n"), nil
 }
@@ -647,23 +695,18 @@ func (s *Service) sortApps(job context.Context, own *run, t *turn, names []strin
 	for i, found := range list {
 		name := agents.OneLine(names[i], 80)
 		if found.App == nil {
-			line := fmt.Sprintf("%q is not on this computer.", name)
-			if found.Closed {
-				line = fmt.Sprintf("%q can't be used by any agent.", name)
-			} else if len(found.Similar) > 0 {
-				line += " Did you mean " + strings.Join(found.Similar, ", ") + "?"
-			}
-			lines = append(lines, line)
+			lines = append(lines, found.words(name))
 			continue
 		}
 		app := *found.App
+		app.Twin = found.Twin
 		is := func(a computerApp) bool { return a.Key == app.Key }
 		// With another level the developer has not decided about it yet.
 		if at := slices.IndexFunc(allowed, is); at >= 0 && allowed[at].Level == app.Level {
-			lines = append(lines, app.Name+" is allowed already.")
+			lines = append(lines, labels(app)[0]+" is allowed already.")
 			moved = g.follow(st, app) || moved
 		} else if t.refused[app.Key] {
-			lines = append(lines, "The developer did not allow "+app.Name+". Do not ask again unless they bring it up.")
+			lines = append(lines, "The developer did not allow "+labels(app)[0]+". Do not ask again unless they bring it up.")
 		} else if !slices.ContainsFunc(wanted, is) {
 			wanted = append(wanted, app)
 		}

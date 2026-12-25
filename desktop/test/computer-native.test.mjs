@@ -33,6 +33,8 @@ test('the helper keeps to the levels of apps and speaks the format of the deskto
     assert.deepEqual([terminal.app.level, terminal.app.kind], ['click', 'commands']);
     assert.deepEqual([passwords.app, passwords.closed], [null, true]);
     assert.deepEqual([none.app, none.closed, unknown.app, unknown.closed], [null, false, null, false]);
+    // The core takes no answer without these.
+    for (const { twin, own, choices } of found) assert.deepEqual([typeof twin, own, choices], ['boolean', false, []]);
     assert((await helper.call('apps')).names.every(name => typeof name === 'string' && name));
 
     // An app that has another signer than the allowed one is not running as far as the helper is concerned. While the

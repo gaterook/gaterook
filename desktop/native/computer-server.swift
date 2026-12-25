@@ -103,8 +103,9 @@ final class Server: @unchecked Sendable {
         case "apps": return (["names": apps.names()], nil)
         case "resolve":
             return (["found": try (call.names ?? []).prefix(12).map { name -> [String: Any] in
-                let (app, closed, similar) = apps.resolve(name)
-                return ["app": try app.map(record) ?? NSNull(), "closed": closed, "similar": similar]
+                let match = apps.resolve(name)
+                return ["app": try match.app.map(record) ?? NSNull(), "twin": match.twin, "closed": match.closed, "own": match.own,
+                        "choices": try match.choices.map(record), "similar": match.similar]
             }], nil)
         case "unwatch": return ([:], nil)
         default: break
