@@ -13,11 +13,14 @@ export const openLink =
     return { action: 'deny' } as const;
   };
 
+/** The longest address of a link. No text in Jira has room for a longer one. */
+const LONGEST = 32768;
+
 /** Accepts only absolute HTTP or HTTPS URLs without embedded credentials. */
 export function validateExternalUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 4096 || !/^https?:\/\//i.test(trimmed)) return null;
+  if (!trimmed || trimmed.length > LONGEST || !/^https?:\/\//i.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
     if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) return null;

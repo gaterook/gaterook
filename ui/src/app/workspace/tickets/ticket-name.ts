@@ -34,6 +34,13 @@ function keyIn({ pathname, searchParams }: URL) {
   );
 }
 
+/** The key of the ticket that an address of a connected Jira site leads to. */
+export function keyAt(href: string, bindings: readonly Binding[]) {
+  const url = new URL(href);
+  const known = bindings.some((b) => b.provider === 'jira' && b.host.toLowerCase() === url.host);
+  return known ? keyIn(url) : '';
+}
+
 /**
  * The tickets that a text stands for with a key or an address and nothing else. They are in the chosen projects and
  * repositories. Two accounts can have a project with the same key.

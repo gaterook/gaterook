@@ -22,10 +22,13 @@ var (
 	htmlAttachNam = regexp.MustCompile(`(?:data-attachment-name|alt|title)=["']([^"']+)["']`)
 )
 
+// longestAddress is the longest address of a link. No text in Jira has room for a longer one.
+const longestAddress = 32768
+
 // safeWebURL accepts only absolute HTTP or HTTPS URLs without embedded credentials.
 func safeWebURL(raw string) string {
 	raw = strings.TrimSpace(raw)
-	if raw == "" || len(raw) > 4096 {
+	if raw == "" || len(raw) > longestAddress {
 		return ""
 	}
 	u, err := url.Parse(raw)

@@ -47,6 +47,7 @@ import { Questions } from './questions';
 import { Transcript } from './transcript';
 import { GraiConsole } from './grai-console';
 import { ApprovalRequestCard } from './approval-request';
+import { Linked } from './address-link';
 import { Formatted } from './formatted';
 import { AgentMark, Loading, RunState, SourceMark, agentName } from './parts';
 import { ProjectPicker, UNDECIDED } from './project-picker';
@@ -206,6 +207,7 @@ interface Setup {
     AppWindow,
     DiffStats,
     Formatted,
+    Linked,
     GwMenu,
     GwMenuTrigger,
     GwModelPicker,

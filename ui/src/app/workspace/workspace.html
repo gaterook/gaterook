@@ -1568,12 +1568,13 @@
                   part="text"
                   size=""
                   [source]="detail.source"
+                  [ticket]="detail.id"
                   [text]="detail.description || ''"
                   [rich]="detail.rich"
                   [lines]="words"
                 />
                 <ng-template #words
-                  ><p class="studio-copy">{{ brief.text || 'No description yet.' }}</p></ng-template
+                  ><p class="studio-copy"><gw-linked [text]="brief.text || 'No description yet.'" /></p></ng-template
                 >
                 @if (brief.criteria.length) {
                   <p class="gw-text-h3">Acceptance criteria</p>
@@ -1581,6 +1582,7 @@
                     part="criteria"
                     size="gw-text-small"
                     [source]="detail.source"
+                    [ticket]="detail.id"
                     [text]="detail.description || ''"
                     [rich]="detail.rich"
                     [lines]="bullets"
@@ -1588,7 +1590,7 @@
                   <ng-template #bullets
                     ><ul class="studio-bullets gw-text-small">
                       @for (item of brief.criteria; track $index) {
-                        <li>{{ item }}</li>
+                        <li><gw-linked [text]="item" /></li>
                       }
                     </ul></ng-template
                   >

@@ -13,6 +13,8 @@ import { Lexer, type Token } from 'marked';
 import { GwCodeBlock } from '../code/code-block';
 import { GwIcon } from '../kit/icons';
 import { Toasts } from '../kit/toast';
+import { isAddress, safeWebHref, textParts } from './address';
+import { Address, AddressLink } from './address-link';
 import { request } from './client';
 import { fileIcon } from './file-view';
 import type { Thread } from './model';
@@ -26,7 +28,7 @@ import {
   type Viewing,
 } from './pictures';
 import { ACCEPTANCE, briefOf, conversation } from './run-view';
-import { TicketsStore, failure, hasError } from './tickets/tickets-store';
+import { failure, hasError } from './tickets/tickets-store';
 
 /** Uses the lexer only. Every token maps to a template, and raw HTML stays text. */
 function markdown(text: string): readonly Token[] {
@@ -40,21 +42,6 @@ function markdown(text: string): readonly Token[] {
 const inner = (token: Token): readonly Token[] => ('tokens' in token ? (token.tokens ?? []) : []);
 const words = (token: Token): string =>
   inner(token).map(words).join('') || ('text' in token ? token.text : '');
-
-/** Accepts only absolute HTTP or HTTPS URLs without credentials. */
-export function safeWebHref(raw?: string): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 4096 || !/^https?:\/\//i.test(trimmed)) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) return null;
-    if (parsed.username || parsed.password) return null;
-    return parsed.href;
-  } catch {
-    return null;
-  }
-}
 
 /** A picture in an answer. Its words stand in for it when it can't be shown. */
 interface Named extends Picture {
@@ -104,23 +91,43 @@ function withPictures(tokens: readonly Token[], find: Finder): Token[] {
       gap.push(token);
       continue;
     } else {
-      list.push(...gap, nested(token, find));
+      list.push(...gap, within(token, (parts) => withPictures(parts, find)));
       row = undefined;
     }
     gap = [];
   }
   return list;
 }
-function nested(token: Token, find: Finder): Token {
+/** Changes the parts of a token: its words, the items of a list and the cells of a table. */
+function within(token: Token, change: (parts: readonly Token[]) => Token[]): Token {
   const into = <T extends object>(part: T): T =>
-    'tokens' in part ? { ...part, tokens: withPictures(part.tokens as Token[], find) } : part;
-  if (token.type === 'list') return { ...token, items: token.items.map(into) } as Token;
-  if (token.type !== 'table') return into(token);
+    'tokens' in part ? { ...part, tokens: change(part.tokens as Token[]) } : part;
+  type Parts = { items?: object[]; header?: object[]; rows?: object[][] };
+  const { items, header, rows } = token as Parts;
   return {
-    ...token,
-    header: token.header.map(into),
-    rows: token.rows.map((r: object[]) => r.map(into)),
+    ...into(token),
+    ...(items && { items: items.map(into) }),
+    ...(header && { header: header.map(into) }),
+    ...(rows && { rows: rows.map((row) => row.map(into)) }),
   } as Token;
+}
+
+const textToken = (text: string): Token => ({ type: 'text', raw: text, text });
+/** Jira names only the links that somebody has made. Every other address in its text becomes one here. */
+function withLinks(tokens: readonly Token[]): Token[] {
+  return tokens.flatMap((token) => {
+    // A picture in a link leads where the link leads.
+    if (token.type === 'link')
+      return within(token, (parts) =>
+        parts.map((part) => (part.type === 'image' ? textToken(part.text || 'Picture') : part)),
+      );
+    if (token.type !== 'text' || inner(token).length) return within(token, withLinks);
+    // An empty task of a list has no words.
+    return textParts(token.text ?? '').map(({ text, href }): Token => {
+      const part = textToken(text);
+      return href ? { ...part, type: 'link', href, tokens: [part] } : part;
+    });
+  });
 }
 
 const BLOCK_TYPES = new Set([
@@ -148,14 +155,21 @@ const BLOCK_TYPES = new Set([
  */
 @Component({
   selector: 'gw-message-text',
-  imports: [GwCodeBlock, GwIcon, NgTemplateOutlet, PictureTile, PictureViewer],
+  imports: [
+    Address,
+    AddressLink,
+    GwCodeBlock,
+    GwIcon,
+    NgTemplateOutlet,
+    PictureTile,
+    PictureViewer,
+  ],
   templateUrl: './message-text.html',
   // The text keeps its own line breaks and spaces, so the template must not add any.
   preserveWhitespaces: false,
 })
 export class MessageText {
   private readonly pictures = inject(Pictures);
-  private readonly tickets = inject(TicketsStore);
   private readonly toasts = inject(Toasts);
 
   /** Markdown, or a text that has its tokens already. */
@@ -176,7 +190,8 @@ export class MessageText {
   protected readonly tokens = computed(() => {
     const text = this.text();
     const tokens = typeof text === 'string' ? markdown(text) : text;
-    return this.run() ? withPictures(tokens, (token) => this.picture(token)) : tokens;
+    if (this.run()) return withPictures(tokens, (token) => this.picture(token));
+    return this.ticket() ? withLinks(tokens) : tokens;
   });
 
   private picture(token: Token): Named | undefined {
@@ -193,25 +208,7 @@ export class MessageText {
   protected safeHref(raw?: string) {
     return this.ticket() ? safeWebHref(raw) : null;
   }
-
-  protected localHref(raw?: string) {
-    const safe = this.safeHref(raw);
-    if (!safe) return null;
-    const ticket = this.tickets.local(safe);
-    return ticket ? '#task/' + encodeURIComponent(ticket.id) + '/issue' : null;
-  }
-
-  protected openLink(event: MouseEvent, raw?: string) {
-    if (this.localHref(raw)) return;
-    event.preventDefault();
-    const safe = this.safeHref(raw);
-    if (!safe) return;
-    void request<{ ticket?: string; opened?: boolean }>('link.open', { url: safe })
-      .then((res) => {
-        if (res?.ticket) location.hash = '#task/' + encodeURIComponent(res.ticket) + '/issue';
-      })
-      .catch(() => {});
-  }
+  protected readonly isAddress = (token: Token) => isAddress(words(token));
 
   protected ticketPicture(fileId?: string, mediaType?: string, size?: number) {
     const ticket = this.ticket();

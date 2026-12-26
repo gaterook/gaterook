@@ -641,7 +641,7 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
         id: String(n + 1),
         revision: posted(comment.time),
         author: comment.mine ? "You" : comment.author,
-        body: comment.text,
+        body: comment.text ?? "",
         own: !!comment.mine,
         edited: false,
       })),
