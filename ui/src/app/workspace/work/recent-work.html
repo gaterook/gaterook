@@ -23,14 +23,14 @@
     <div class="studio-entry">
       <a
         gwWorkRow
-        [href]="'#' + path(row.run)"
+        [href]="'#' + row.path"
         [issue]="row.issue"
         [run]="row.run"
-        [status]="row.run.status"
+        [status]="row.status"
         [place]="row.place"
       ></a>
-      @if (!row.run.ticket && !active(row.run)) {
-        <button [gwDeleteRun]="row.run"></button>
+      @if (row.deletable; as chat) {
+        <button [gwDeleteRun]="chat"></button>
       }
     </div>
   } @empty {
