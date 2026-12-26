@@ -154,6 +154,9 @@ type turn struct {
 	pictures []agents.Picture
 	// The apps that the developer did not allow in this turn.
 	refused map[string]bool
+	// How the window asks about a change that the agent begins on the page of GateRook.
+	job context.Context
+	ask asker
 }
 
 func (t *turn) nudge() {
@@ -794,7 +797,11 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		if r.Agent == "codex" {
 			req.Browser = s.browser(ctx, r.ID, t)
 		}
-		req.Sites = s.useSites(ctx, r, t)
+		page := ask
+		if test != nil && test.Environment == onProduction {
+			page = nil
+		}
+		req.Sites = s.useSites(ctx, r, t, page)
 		if usesApps && s.appsOn() {
 			req.Computer = s.useComputer(ctx, r, t, ask)
 		}

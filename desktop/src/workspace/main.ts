@@ -143,7 +143,8 @@ async function launch() {
   // Only the unlocked desktop starts local discovery. Hub availability
   // must not delay the workspace or any tracker and coding app workflows.
   void core.call('private.services.start', {}).catch(() => {});
-  protocol.handle('app', (req) => serveUi(join(__dirname, 'ui'), routeAppUrl(new URL(req.url))));
+  const serve = (address: string) => serveUi(join(__dirname, 'ui'), routeAppUrl(new URL(address)));
+  protocol.handle('app', (req) => serve(req.url));
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
   const win = new BrowserWindow({
@@ -211,7 +212,9 @@ async function launch() {
   let known = new Map<string, KnownRun>();
   let publication: { preview: string; pull: NewPull } | undefined;
   const merges = new MergePermit();
-  const controls = installBrowser(win, home, (id) => known.has(id), core);
+  // An agent can test a development build in a page of its own, which has only the rights that OwnPage names.
+  const pages = app.isPackaged ? undefined : { build: BUILD, preload: join(__dirname, 'preload.cjs'), serve };
+  const controls = installBrowser(win, home, (id) => known.has(id), core, pages);
   installGrai(win, core);
   installComputer(win, core, (id) => known.has(id), {
     off: !!forAgents,
@@ -269,6 +272,8 @@ async function launch() {
   });
   const openInBrowser = openExternalLink(openOutside);
   ipcMain.handle('workspace:link-open', async (event, input: unknown) => {
+    const page = controls.page(event);
+    if (page) return page('link.open', input);
     try {
       if (!fromPage(event)() || !used() || !input || typeof input !== 'object' || Array.isArray(input))
         throw new Error('DENIED');
@@ -287,6 +292,8 @@ async function launch() {
     }
   });
   ipcMain.handle('workspace:issue-download', async (event, input: unknown) => {
+    const page = controls.page(event);
+    if (page) return page('issue.download', input);
     try {
       if (!fromPage(event)() || !used() || !input || typeof input !== 'object' || Array.isArray(input))
         throw new Error('DENIED');
@@ -305,6 +312,8 @@ async function launch() {
   });
   for (const method of rendererMethods) {
     ipcMain.handle('workspace:' + method, async (event, input: Record<string, unknown>, pressed: unknown) => {
+      const page = controls.page(event);
+      if (page) return page(method, input);
       const valid = fromPage(event);
       try {
         if (!valid() || !input || typeof input !== 'object' || Array.isArray(input))

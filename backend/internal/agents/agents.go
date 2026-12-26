@@ -90,6 +90,8 @@ type Question struct {
 	// answer to it, from a click of the developer.
 	Apps   []AppRequest `json:"apps,omitempty"`
 	Reason string       `json:"reason,omitempty"`
+	// What GateRook itself adds to the question.
+	Note string `json:"note,omitempty"`
 	// Set in the first question when the agent asks without waiting for the answers. The
 	// conversation keeps this text of all the questions if the turn ends before one comes.
 	Unanswered string `json:"-"`

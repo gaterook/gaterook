@@ -71,6 +71,8 @@
   "private.issue.download": "write",
   "private.migration.transfer": "write",
   "private.migration.verify": "write",
+  "private.page.ask": "write",
+  "private.page.wait": "read",
   "private.program.install": "write",
   "private.program.offer": "read",
   "private.repository.path": "read",

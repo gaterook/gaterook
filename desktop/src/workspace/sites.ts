@@ -38,6 +38,8 @@ export class SiteDesk {
   private readonly working = new Map<string, AbortController>();
   private version = 0;
   private watching = false;
+  /** Whether agents can ask for a page of GateRook now. Without such pages the core is asked only while there is a grant. */
+  private page?: () => boolean;
   private asked?: Question;
   /** The question whose approval is on its way to the core. */
   private answering?: Question;
@@ -50,6 +52,13 @@ export class SiteDesk {
     this.core = core;
     this.perform = perform;
     this.ended = ended;
+  }
+
+  /** From now on agents can ask for a page of GateRook at any time. The function ends that with the window. */
+  offer(page: () => boolean): () => void {
+    this.page = page;
+    void this.watch();
+    return () => (this.page = undefined);
   }
 
   of(run: string): readonly string[] {
@@ -134,13 +143,13 @@ export class SiteDesk {
     for (const [run, origins] of before) if (origins.some((site) => !this.of(run).includes(site))) this.ended(run);
   }
 
-  /** One open question to the core while there is a grant. Its answers bring actions and what has ended. */
+  /** One open question to the core while there is a grant or an offer. Its answers bring actions and what has ended. */
   private async watch(): Promise<void> {
     if (this.watching) return;
     this.watching = true;
-    for (let failures = 0; this.grants.size; ) {
+    for (let failures = 0; this.grants.size || this.page; ) {
       try {
-        const news = (await this.core.call('private.sites.next', { version: this.version })) as News;
+        const news = (await this.core.call('private.sites.next', { version: this.version, page: !!this.page?.() })) as News;
         failures = 0;
         if (news.version >= this.version) {
           this.version = news.version;
@@ -150,8 +159,8 @@ export class SiteDesk {
         for (const command of news.commands) void this.work(command);
       } catch {
         // Without the core nobody can say who may still act.
-        if (++failures < 3) await pause(300);
-        else for (const run of [...this.grants.keys()]) this.revoke(run);
+        if (++failures > 2) for (const run of [...this.grants.keys()]) this.revoke(run);
+        if (failures < 3 || this.page) await pause(failures < 3 ? 300 : 5000);
       }
     }
     for (const work of this.working.values()) work.abort('Access to this site ended.');

@@ -3,13 +3,15 @@
 import type { WebContents } from 'electron';
 import type { RunBrowserLoad } from '../main/run-browser-load.ts';
 import { ToolError } from '../main/run-browser-cdp.ts';
-import { originOf, shown, SiteTab, type SiteTabOptions } from './site-tab.ts';
+import { originOf, OWN_SITE, shown, SiteTab, type SiteTabOptions } from './site-tab.ts';
 import type { SiteCommand, SiteResult } from './sites.ts';
 
 export type AgentTab = {
   readonly id: string;
   readonly view: { readonly webContents: WebContents };
   readonly load: RunBrowserLoad;
+  /** Set for a page of this GateRook: the commit that it was built from. No other site opens in such a tab. */
+  readonly build?: string;
   /** The page crashed. */
   failed: boolean;
   /** The person is selecting an element of this page now. */
@@ -27,13 +29,17 @@ export type AgentTab = {
   /** Why the page did not go where the action would have led it. */
   refused?: string;
   busy?: Promise<unknown>;
+  /** Ends once the person is asked about what the last action has begun. The core can need a moment for the question. */
+  asking?: Promise<unknown>;
 };
 export type AgentRun = { readonly tabs: ReadonlyMap<string, AgentTab>; readonly current: string; used?: string };
 export type AgentBrowser = {
   run: (id: string) => AgentRun | undefined;
+  /** Opens a browser without tabs for a run that has none. */
+  start: (id: string) => AgentRun | undefined;
   allowed: (run: string) => readonly string[];
-  /** A new tab behind the one that the person sees. None if the run has too many. */
-  add: (run: string) => AgentTab | undefined;
+  /** A new tab for this site behind the one that the person sees. None if the run has too many. */
+  add: (run: string, site: string) => AgentTab | undefined;
   close: (run: string, tab: AgentTab) => void;
   /** Keeps a tab drawn that the person does not see. */
   place: (tab: AgentTab) => void;
@@ -46,6 +52,10 @@ export type AgentBrowser = {
  */
 export const leads = (tab: AgentTab): boolean =>
   !!tab.interrupt || ((tab.led ?? 0) > (tab.touched ?? 0) && Date.now() - tab.led! < 5000);
+
+/** The title of a page. That of GateRook itself ends with the commit, which tells an agent what runs. */
+export const titleOf = ({ view, build }: AgentTab): string =>
+  [view.webContents.getTitle().slice(0, 100), build].filter(Boolean).join(' · ');
 
 /** Keeps what the page did for the agent. */
 export function note(tab: AgentTab, text: string): void {
@@ -98,7 +108,8 @@ export class SiteAgent {
 
   async perform(command: SiteCommand, signal: AbortSignal): Promise<SiteResult> {
     try {
-      const run = this.browser.run(command.run);
+      const own = command.action === 'open' && originOf(command.url ?? '') === OWN_SITE;
+      const run = this.browser.run(command.run) ?? (own ? this.browser.start(command.run) : undefined);
       if (!run) throw refuse('The browser of this run is closed. Ask the developer to open the page and allow it again.');
       if (command.action === 'tabs') return this.list(command.run, run);
       const result =
@@ -131,7 +142,7 @@ export class SiteAgent {
     const lines = tabs.map(
       (tab) =>
         `- ${tab.id}${tab.id === run.current ? ' (the developer sees this one)' : ''}: ` +
-        `${JSON.stringify(tab.view.webContents.getTitle().slice(0, 100))} ${shown(tab.view.webContents.getURL())}`,
+        `${JSON.stringify(titleOf(tab))} ${shown(tab.view.webContents.getURL())}`,
     );
     return {
       text: bounded(
@@ -162,9 +173,14 @@ export class SiteAgent {
 
   private async open(command: SiteCommand, run: AgentRun, signal: AbortSignal): Promise<SiteResult> {
     const url = command.url ?? '';
-    if (!this.browser.allowed(command.run).includes(originOf(url))) throw refuse('This is another site. ' + notAllowed);
+    const to = originOf(url);
+    if (!this.browser.allowed(command.run).includes(to)) throw refuse('This is another site. ' + notAllowed);
     const named = command.tab ? this.choose(command, run) : undefined;
-    const tab = named ?? this.browser.add(command.run);
+    if (named && (named.build !== undefined) !== (to === OWN_SITE))
+      throw refuse('Pages of GateRook and other sites never share a tab. Use open without tab.');
+    // One page of GateRook is enough for an agent, and each one keeps asking the core for news.
+    const kept = named ?? (to === OWN_SITE ? [...run.tabs.values()].find(({ build }) => build !== undefined) : undefined);
+    const tab = kept ?? this.browser.add(command.run, to);
     if (!tab) throw refuse('This run has the most tabs that it can have. Give the tab to use.');
     try {
       return await this.use(command, run, tab, signal, async () => {
@@ -189,7 +205,7 @@ export class SiteAgent {
       });
     } catch (error) {
       // The person may have started to use it.
-      if (!named && run.current !== tab.id && !tab.touched) this.browser.close(command.run, tab);
+      if (!kept && run.current !== tab.id && !tab.touched) this.browser.close(command.run, tab);
       throw error;
     }
   }
@@ -259,6 +275,7 @@ export class SiteAgent {
       const result = await (site ? site.during(stop, () => action(site, tab)) : action(undefined, tab));
       if (!reading) {
         await pause(150); // What a click starts comes a moment later.
+        await tab.asking;
         await this.settled(contents, stop);
       }
       // The page may have gone somewhere else in the meantime. Then nothing of it leaves.
@@ -275,7 +292,7 @@ export class SiteAgent {
           result.text,
           ...news(tab),
           this.missing(tab) ||
-            `The tab ${tab.id} shows ${JSON.stringify(contents.getTitle().slice(0, 100))} ${shown(contents.getURL())}` +
+            `The tab ${tab.id} shows ${JSON.stringify(titleOf(tab))} ${shown(contents.getURL())}` +
               (status ? ` (HTTP ${status})` : '') +
               (contents.isLoadingMainFrame() ? ', still loading' : ''),
         ].join('\n'),

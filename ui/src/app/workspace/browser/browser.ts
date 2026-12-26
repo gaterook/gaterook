@@ -191,9 +191,15 @@ export class AccessBanner implements OnChanges {
   }
 }
 
+/** The site of a page of GateRook itself, which an agent can have for a test of GateRook. */
+const OWN_SITE = 'app://gw';
+const siteName = (site: string) => (site === OWN_SITE ? 'this GateRook' : site);
+
 interface Page {
   current: string;
-  tabs: { id: string; title: string }[];
+  tabs: { id: string; title: string; own?: boolean }[];
+  /** The page on screen is one of GateRook itself. */
+  own?: boolean;
   address: string;
   back: boolean;
   forward: boolean;
@@ -255,7 +261,7 @@ export class WebPeek {
     let page: { host: string; title: string } | undefined;
     try {
       const s = await browser<Partial<Page>>('status', { runId: this.runId() });
-      const host = s.address && new URL(s.address).host;
+      const host = s.own ? 'GateRook' : s.address && new URL(s.address).host;
       const title = s.tabs?.find((t) => t.id === s.current)?.title;
       if (host) page = { host, title: s.failed ? 'Page unavailable' : title || host };
     } catch {
@@ -336,9 +342,10 @@ export class WorkspaceBrowser {
   private asking = 0;
   readonly name = computed(() => agentName(this.agent()));
   readonly origin = computed(() => {
-    const address = this.state()?.address;
-    return address ? new URL(address).origin : '';
+    const { address, own } = this.state() ?? {};
+    return own ? OWN_SITE : address ? new URL(address).origin : '';
   });
+  protected readonly siteName = siteName;
   readonly allowed = computed(() => !!this.state()?.sites?.includes(this.origin()));
   private readonly announcer = inject(Announcer);
   private readonly injector = inject(Injector);
@@ -421,7 +428,8 @@ export class WorkspaceBrowser {
       this.lost = false;
       const address = this.address().nativeElement;
       const changed = this.state()?.current !== page.current;
-      if (changed || document.activeElement !== address || name === 'open') address.value = page.address;
+      if (changed || document.activeElement !== address || name === 'open')
+        address.value = page.own ? 'GateRook' : page.address;
       this.state.set(page);
       if (changed)
         requestAnimationFrame(() => {
@@ -505,7 +513,7 @@ export class WorkspaceBrowser {
     this.announcer.announce(
       sites.includes(origin)
         ? `${this.name()} can use ${origin} for this run.`
-        : `${this.name()} can no longer use ${origin}.`,
+        : `${this.name()} can no longer use ${siteName(origin)}.`,
     );
     if (this.origin() !== origin) return;
     afterNextRender(() => this.pane.querySelector<HTMLElement>('#web-site-access')?.focus({ preventScroll: true }), {

@@ -311,6 +311,13 @@ describe('Questions', () => {
     expect(answer.mock.calls).toEqual([[{ 'consent-1': 'Deny' }], [{ 'consent-1': 'Approve' }]]);
   });
 
+  it('tells what GateRook adds to a question apart from the words of the agent', () => {
+    const note = 'The agent can change this ticket later in this run without asking again.';
+    const { host } = show([{ id: 'consent-1', title: 'Create a ticket in GR?\nCheck links\n\nSee <b>there</b>', options: ['Deny', 'Approve'], note }]);
+    expect(host.querySelector('.gw-card__heading')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Create a ticket in GR? ' + note);
+    expect(host.querySelector('.studio-copy')?.textContent).toBe('Check links\n\nSee <b>there</b>');
+  });
+
   it('names the subagent that asks', () => {
     const { fixture, host } = show([retry]);
     expect(host.textContent).not.toMatch(/subagent/i);

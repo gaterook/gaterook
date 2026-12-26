@@ -35,9 +35,13 @@ type DomNode = {
   frameId?: string;
 };
 
+/** The site of the pages of GateRook itself. */
+export const OWN_SITE = 'app://gw';
+
 /** The origin as the browser compares it. Another port, scheme or name is another site. */
 export const originOf = (url: string): string => {
   const parsed = URL.parse(url);
+  if (parsed?.protocol === 'app:' && parsed.host === 'gw') return OWN_SITE;
   return parsed && ['http:', 'https:'].includes(parsed.protocol) ? parsed.origin : '';
 };
 
@@ -62,6 +66,8 @@ function random(part: string): boolean {
 export function shown(address: string): string {
   const url = URL.parse(address.slice(0, 4000));
   if (!url) return '';
+  // Pages of GateRook have no secrets in their address, and an agent finds its way by it.
+  if (originOf(address) === OWN_SITE) return (OWN_SITE + url.pathname + url.hash).slice(0, 2000);
   const rest = (url.pathname + url.search + url.hash)
     .replace(/([^/?#&=]*)=([^&#]*)/g, (pair, name: string, value: string) =>
       value.length > 24 || (value.length > 3 && SECRET.test(name)) ? name + '=…' : pair,

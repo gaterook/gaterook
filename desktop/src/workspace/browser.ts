@@ -1,6 +1,7 @@
 // User-driven browser and personal access. No page, agent, task tool or GRAI process receives
 // a reference to the workspace bridge, the sign-in store or a native helper. An agent acts only through
-// SiteAgent, on sites that the person allowed for the run.
+// SiteAgent, on sites that the person allowed for the run. A page of GateRook itself has a bridge of its own there,
+// with the rights that OwnPage gives it.
 import {
   app,
   BrowserWindow,
@@ -14,6 +15,7 @@ import {
   shell,
   WebContentsView,
   type IpcMainEvent,
+  type IpcMainInvokeEvent,
   type Session,
   type Rectangle,
 } from 'electron';
@@ -21,15 +23,17 @@ import { ToolError } from '../main/run-browser-cdp.ts';
 import type { Core } from './core.ts';
 import { PersonalAccess, personalActions } from './access.ts';
 import { activeReview, applySiteRules, canExcludeDomain, canExcludeSite, type SiteReview } from './browser-review.ts';
+import { openExternalLink } from './links.ts';
+import { OwnPage } from './own-page.ts';
 import { mayConfigure, runOnPage } from './run-route.ts';
-import { leads, notAllowed, note, SiteAgent, touch, type AgentTab } from './site-agent.ts';
-import { cover, originOf, shown, type Box, type Size } from './site-tab.ts';
+import { leads, notAllowed, note, SiteAgent, titleOf, touch, type AgentTab } from './site-agent.ts';
+import { cover, originOf, OWN_SITE, shown, type Box, type Size } from './site-tab.ts';
 import { SiteDesk } from './sites.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { isAppPage } from '../main/app-protocol.ts';
+import { APP_URL, isAppPage } from '../main/app-protocol.ts';
 import { writeFileAtomic } from '../main/atomic-file.ts';
 import { findSources, normalizeDomain, underDomain } from '../main/browser-cookies.ts';
 import { browserKeys } from '../main/browser-keys.ts';
@@ -62,6 +66,15 @@ type Run = {
   current: string;
   used?: string;
   ready: Promise<void>;
+  /** The pages of GateRook itself. They share nothing with the other sites of the run. */
+  own?: { session: Session; page: OwnPage };
+};
+/** How a development build shows itself to the agents that test it. */
+export type OwnPages = {
+  /** The commit that it was built from. */
+  build: string;
+  preload: string;
+  serve: (address: string) => Promise<Response>;
 };
 type Input = Record<string, unknown>;
 const channel = 'workspace:browser';
@@ -179,6 +192,7 @@ export function installBrowser(
   home: string,
   hasRun: (id: string) => boolean,
   core?: Pick<Core, 'call'>,
+  pages?: OwnPages,
 ) {
   const workspace = win.webContents;
   const dir = join(home, 'workspace', 'browser');
@@ -296,10 +310,12 @@ export function installBrowser(
   }
   const agent: SiteAgent = new SiteAgent({
     run: (id) => (enabled && hasRun(id) ? runs.get(id) : undefined),
+    // The agent can ask for GateRook before the person has opened a browser in this run.
+    start: (id) => (enabled && hasRun(id) && runs.size < 16 ? create(id, false) : undefined),
     allowed: (id) => sites?.of(id) ?? [],
-    add: (id) => {
+    add: (id, site) => {
       const run = runs.get(id);
-      return run && run.tabs.size < 8 ? add(run, true) : undefined;
+      return run && run.tabs.size < 8 ? add(run, true, site === OWN_SITE) : undefined;
     },
     close: (id, tab) => {
       const run = runs.get(id);
@@ -311,10 +327,17 @@ export function installBrowser(
   });
   const sites: SiteDesk | undefined =
     core && new SiteDesk(core, (command, signal) => agent.perform(command, signal), leave);
+  const withdrawn = pages && sites?.offer(() => enabled);
   /** Takes the tabs of a run away from its agent, as far as their sites are no longer allowed. */
   function leave(id: string) {
-    for (const tab of runs.get(id)?.tabs.values() ?? []) {
-      if (sites?.of(id).includes(originOf(tab.view.webContents.getURL()))) continue;
+    const run = runs.get(id);
+    for (const tab of run?.tabs.values() ?? []) {
+      if (sites?.of(id).includes(tab.build === undefined ? originOf(tab.view.webContents.getURL()) : OWN_SITE)) continue;
+      // The person has GateRook itself, and this page can do less.
+      if (tab.build !== undefined) {
+        close(run!, tab);
+        continue;
+      }
       agent.release(tab, 'Access to this site ended.');
       unpark(tab);
     }
@@ -359,6 +382,10 @@ export function installBrowser(
     run.tabs.delete(tab.id);
     if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close({ waitForBeforeUnload: false });
     if (tab.id === run.current) run.current = [...run.tabs.keys()].at(-1) ?? '';
+    if (tab.build !== undefined && ![...run.tabs.values()].some((t) => t.build !== undefined)) {
+      void run.own?.session.clearStorageData().catch(() => undefined);
+      run.own = undefined;
+    }
     if (!run.tabs.size) {
       if (owner(run.id)) revoke();
       runs.delete(run.id);
@@ -372,12 +399,37 @@ export function installBrowser(
     for (const tab of run.tabs.values()) close(run, tab);
   };
 
-  function add(run: Run, behind = false) {
-    required(run.tabs.size < 8);
+  /** What the pages of GateRook itself have in a run. Only the files of the interface load there. */
+  function ownPages(run: Run) {
+    const jar = session.fromPartition('gaterook-' + randomUUID(), { cache: false });
+    jar.setPermissionRequestHandler((_wc, _p, answer) => answer(false));
+    jar.setPermissionCheckHandler(() => false);
+    jar.setDevicePermissionHandler(() => false);
+    jar.on('will-download', (e) => e.preventDefault());
+    jar.webRequest.onBeforeRequest(({ url }, reply) => reply({ cancel: !isAppPage(url) }));
+    jar.protocol.handle('app', (request) => pages!.serve(request.url));
+    const openInBrowser = openExternalLink((address) => shell.openExternal(address));
+    const page = new OwnPage({
+      core: core!,
+      run: run.id,
+      allowed: () => !!sites?.of(run.id).includes(OWN_SITE),
+      open: async (tab, address) => {
+        if (leads(tab) || !win.isFocused()) return false;
+        await openInBrowser(address);
+        return true;
+      },
+    });
+    return { session: jar, page };
+  }
+
+  function add(run: Run, behind = false, own = false) {
+    required(run.tabs.size < 8 && (!own || (pages && core)));
     if (!behind) hide();
+    if (own) run.own ??= ownPages(run);
     const view = new WebContentsView({
       webPreferences: {
-        session: run.session,
+        session: own ? run.own!.session : run.session,
+        ...(own ? { preload: pages!.preload } : {}),
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
@@ -393,9 +445,9 @@ export function installBrowser(
       },
     });
     const wc = view.webContents;
-    const tab: Tab = { id: randomUUID(), view, load: new RunBrowserLoad(wc), failed: false, notes: [] };
+    const tab: Tab = { id: randomUUID(), view, load: new RunBrowserLoad(wc), failed: false, notes: [], ...(own ? { build: pages!.build } : {}) };
     run.tabs.set(tab.id, tab);
-    if (!behind) run.current = tab.id;
+    if (!behind || !run.current) run.current = tab.id;
     wc.on('login', (event, _details, _authInfo, reply) => {
       event.preventDefault();
       reply();
@@ -406,7 +458,8 @@ export function installBrowser(
     // It opens as a tab of this run, without a way back to the page that asked for it.
     let used = 0;
     wc.setWindowOpenHandler(({ url, disposition, postBody }) => {
-      if (leads(tab)) {
+      if (own) note(tab, `The page tried to open a new window: ${shown(url)}.`);
+      else if (leads(tab)) {
         // A frame of another site can ask for one too. Its address stays out, like the rest of it.
         const own = sites?.of(run.id).includes(originOf(url));
         const where = own ? `: ${shown(url)}. Use open if you need this address.` : ' of another site.';
@@ -427,7 +480,9 @@ export function installBrowser(
     wc.on('will-attach-webview', (e) => e.preventDefault());
     // While the agent leads a tab, the page goes only where the agent may go. Otherwise it stays as it is.
     const follow = (e: { url: string; isMainFrame: boolean; preventDefault: () => void }) => {
-      if (!siteOf(e.url)) e.preventDefault();
+      if (own) {
+        if (!isAppPage(e.url)) e.preventDefault();
+      } else if (!siteOf(e.url)) e.preventDefault();
       else if (e.isMainFrame && leads(tab) && !sites?.of(run.id).includes(originOf(e.url))) {
         tab.refused = `The page tried to open ${originOf(e.url)}. ${notAllowed}`;
         e.preventDefault();
@@ -474,7 +529,7 @@ export function installBrowser(
     return tab;
   }
 
-  function create(id: string): Run {
+  function create(id: string, blank = true): Run {
     required(enabled && runs.size < 16 && hasRun(id));
     const jar = session.fromPartition('workspace-' + randomUUID(), { cache: false });
     const run: Run = { id, session: jar, tabs: new Map(), current: '', ready: Promise.resolve() };
@@ -547,7 +602,7 @@ export function installBrowser(
         }
       reply({ requestHeaders: headers });
     });
-    add(run);
+    if (blank) add(run);
     run.ready = (async () => {
       exclusions = (await vault.state()).excluded;
       if (runs.get(id) !== run) return;
@@ -673,9 +728,11 @@ export function installBrowser(
     if (action === 'open') {
       const url = typeof data['url'] === 'string' ? typedAddress(data['url']) : null;
       if (!url || new URL(url).search || new URL(url).hash) throw new Error('ADDRESS');
-      tab.load.error = undefined;
-      void tab.load.open(url).catch(() => undefined);
-      if (tab === visible) wc.focus();
+      // A page of GateRook itself stays what it is.
+      const target = tab.build === undefined ? tab : add(run);
+      target.load.error = undefined;
+      void target.load.open(url).catch(() => undefined);
+      if (target === visible) wc.focus();
     }
     if (action === 'end') {
       await confirm(
@@ -708,7 +765,8 @@ export function installBrowser(
                 .trim()
                 .slice(0, 90);
               tab.selected = { token, label };
-              tab.mention = '[' + label + ' · ref ' + token + ' in browser tab ' + tab.id + ' · ' + siteOf(url) + ']';
+              const site = tab.build === undefined ? siteOf(url) : OWN_SITE;
+              tab.mention = '[' + label + ' · ref ' + token + ' in browser tab ' + tab.id + ' · ' + site + ']';
             }
           })
           .catch(() => undefined)
@@ -727,9 +785,11 @@ export function installBrowser(
       sites: [...(sites?.of(id) ?? [])],
       tabs: [...run.tabs.values()].map((t) => ({
         id: t.id,
-        title: t.view.webContents.getTitle().slice(0, 100) || 'New tab',
+        title: titleOf(t) || 'New tab',
+        ...(t.build === undefined ? {} : { own: true }),
       })),
-      address: address(active.load.waitingUrl ?? page.getURL()),
+      own: active.build !== undefined,
+      address: active.build === undefined ? address(active.load.waitingUrl ?? page.getURL()) : APP_URL,
       failed: active.failed || !!active.load.error,
       loading: page.isLoadingMainFrame(),
       back: page.navigationHistory.canGoBack(),
@@ -939,6 +999,7 @@ export function installBrowser(
   });
   win.on('closed', () => {
     revoke();
+    withdrawn?.();
     powerMonitor.off('lock-screen', revoke);
     powerMonitor.off('suspend', revoke);
     ipcMain.removeHandler(channel);
@@ -950,6 +1011,17 @@ export function installBrowser(
   });
   return {
     revoke,
+    /** How a page of GateRook that an agent tests gets its answers. Nothing if somebody else asks. */
+    page: ({ sender, senderFrame }: IpcMainInvokeEvent) => {
+      for (const run of runs.values())
+        for (const tab of run.tabs.values())
+          if (tab.build !== undefined && tab.view.webContents === sender)
+            return async (method: string, input: unknown) =>
+              run.own && senderFrame === sender.mainFrame && isAppPage(sender.getURL())
+                ? run.own.page.answer(tab, method, input)
+                : { error: 'DENIED' };
+      return;
+    },
     /** Closes the tabs of a run that is gone. */
     end: (id: string) => {
       const run = runs.get(id);

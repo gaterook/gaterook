@@ -101,6 +101,18 @@ describe('Apps that agents use', () => {
       expect(text()).not.toContain('/Users/example');
     });
 
+    it('says what an agent can do on the page of this GateRook, which needs nothing of macOS', async () => {
+      permissions = { control: false, screen: false };
+      const { text, button, draw } = await ask([{ name: 'GateRook', level: 'full', page: true }], { options: ['Deny', 'Allow for run'] });
+      await draw(800);
+      expect(text()).toContain('Allow Codex to use this GateRook?');
+      expect(text()).toContain('It opens in Browser with your accounts, tasks and chats. This window stays yours');
+      expect(text()).toContain('Codex asks before it changes a ticket. It can’t send messages, answer, merge, delete or change settings');
+      expect(text()).toContain('Codex and its model provider see what is on this page.');
+      expect(text()).not.toMatch(/macOS|Can look, click and type|Always allow/);
+      expect({ ...button('Allow for run').dataset }).toEqual({ appAnswer: 'run', questionId: 'apps', runId: 'run' });
+    });
+
     it('takes no press that was meant for what was there before', async () => {
       const { button, draw, answered } = await ask([editor]);
       expect(calls('question')).toEqual([{ runId: 'run', question: 'apps' }]);

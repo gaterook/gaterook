@@ -84,6 +84,8 @@
       "TestAppsNeedTheDecisionOfTheDeveloper",
       "TestSiteNeedsApprovalOfTheExactOrigin",
       "TestSiteAccessBelongsToOneRun",
+      "TestThePageOfGateRookNeedsTheDeveloper",
+      "TestTheDeveloperDecidesAboutTicketsOnThePage",
       "TestQueueDispatchAndInterruption",
       "TestDraftOwnershipAndRestart",
       "TestTranscriptKeepsTheDevelopersWords"
@@ -114,6 +116,10 @@
     "test/workspace-computer.test.ts": [
       "what ends in the core ends here at once: the action, the window and its picture",
       "a decision counts only once the question was on the screen, and ending the access starts here"
+    ],
+    "test/workspace-own-page.test.ts": [
+      "an agent only reads on the page of GateRook, and everything else is refused",
+      "the person agrees to each change of a ticket, but not to those of one that the agent has created"
     ],
     "test/workspace-programs.test.ts": [
       "a download needs an answer that names its version, size and source"

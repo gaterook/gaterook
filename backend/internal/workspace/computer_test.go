@@ -245,8 +245,8 @@ func TestAppsWithOneNameAreToldApart(t *testing.T) {
 			return a.Text
 		}
 		// The developer is asked about an app only once it is clear which one the agent means.
-		want := `"GateRook" is the GateRook that you work in, and no agent can use it. Other apps have this name too: /Applications/GateRook.app (running), /Users/example/build/GateRook.app (running). If you need one of them, ask again with its path.
-"org.example.own" is the GateRook that you work in, and no agent can use it. No other copy of it is running. If you need one, ask the developer to start it.
+		want := `"GateRook" is the GateRook that you work in, and no agent can use its window. Other apps have this name too: /Applications/GateRook.app (running), /Users/example/build/GateRook.app (running). If you need one of them, ask again with its path.
+"org.example.own" is the GateRook that you work in, and no agent can use its window. No other copy of it is running. If you need one, ask the developer to start it.
 "Shop" can mean several apps: /Applications/GateRook.app (running), /Users/example/build/GateRook.app (not running). Ask again with the path of the one that you need.`
 		if got := request("GateRook", "org.example.own", "Shop"); got != want {
 			t.Error(got)
