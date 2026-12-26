@@ -238,6 +238,9 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 	if len(files) != 0 {
 		instructions += PictureGuide
 	}
+	if req.guided() {
+		instructions += PlanGuide + NextGuide
+	}
 	// Resumed threads retain their original dynamic tool schemas.
 	if req.Sites != nil {
 		instructions += SiteGuide + " If workspace_browser is missing in this thread, ask the developer to start a new run."
@@ -692,7 +695,7 @@ func (s *session) answer(ctx context.Context, req Request, files roots, f frame,
 }
 
 // offer names the tools beside those of GRAI and of the folders that a turn has.
-type offer struct{ personal, sites, computer, commands, trusted, reports bool }
+type offer struct{ personal, sites, computer, commands, trusted, reports, plan, next bool }
 
 func tools(count int, has offer) []fields {
 	var result []fields
@@ -728,6 +731,12 @@ func tools(count int, has offer) []fields {
 	}
 	if has.reports {
 		reportTool(add)
+	}
+	if has.plan {
+		planTool(add)
+	}
+	if has.next {
+		nextTool(add)
 	}
 	if has.personal {
 		add("workspace_user_tab", "Use only a personal tab the developer shared with this run. For open_link supply a ref from links.", fields{"action": fields{"type": "string", "enum": tabActions}, "ref": text}, "action")
@@ -796,6 +805,10 @@ func invokeTool(ctx context.Context, req Request, files roots, tool string, args
 		err = readsOnly
 	} else if tool == ReportTool {
 		text, err = passFinding(req, args)
+	} else if tool == PlanTool {
+		text, err = keepPlan(req, args)
+	} else if tool == NextTool {
+		text, err = offerNext(req, args)
 	} else if tool == AskTool {
 		text, err = askDeveloper(ctx, req, args)
 	} else if tool == SiteTool {

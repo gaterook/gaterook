@@ -818,6 +818,48 @@ func TestRunRecordsPlanAndWords(t *testing.T) {
 	}
 }
 
+func TestNextStepsFollowTheLastAnswer(t *testing.T) {
+	afterWork(t, "In review", func(d *desk) {
+		offered := func() []agents.NextStep {
+			d.Helper()
+			v, err := d.s.Handle(d.Context(), "run.items", []byte(`{"id":"run"}`))
+			if err != nil {
+				d.Fatal(err)
+			}
+			return v.(map[string]any)["next"].([]agents.NextStep)
+		}
+		steps := []agents.NextStep{{Label: "Run the window tests"}, {Label: "Look at the sidebar", Detail: "Opens the app"}}
+		if err := d.do("run.send", command{Text: "Shorten the list", DraftID: "run", DraftRevision: 3}); err != nil {
+			d.Fatal(err)
+		}
+		req := d.begun()
+		if req.Suggest == nil || req.Suggest(steps) != nil || offered() != nil {
+			d.Fatal("offered while the agent works", offered())
+		}
+		d.finish()
+		if d.expect("In review", ""); !slices.Equal(offered(), steps) {
+			d.Fatal(offered())
+		}
+		// A test asks for no work, so the steps still follow the last answer.
+		req, ids := d.check(onDev, "The list is short")
+		if req.Suggest != nil || offered() != nil {
+			d.Fatal("a test offers steps")
+		}
+		d.report(req, ids[0], true, "It is there.")
+		d.report(req, ids[1], true, "Five rows.")
+		d.finish()
+		if !slices.Equal(offered(), steps) {
+			d.Fatal("the test took the steps", offered())
+		}
+		d.send(steps[0].Label, false)
+		d.begun()
+		d.finish()
+		if d.expect("In review", ""); offered() != nil {
+			d.Fatal("the steps of an earlier turn", offered())
+		}
+	})
+}
+
 func TestRunKeepsWhatTheAgentDidAboveItsNextText(t *testing.T) {
 	at := time.Date(2026, 12, 22, 9, 30, 0, 0, time.UTC)
 	r := &run{summary: summary{Agent: "codex", Checkouts: []checkout{{Name: "web"}, {Name: "api"}}}, Messages: []message{{Role: "You", Text: "Fix it"}}}

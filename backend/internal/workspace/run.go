@@ -115,7 +115,9 @@ type run struct {
 	Session, Directory, Root, Folder, BaseSHA string
 	Messages                                  []message
 	Plan                                      []agents.PlanStep
-	Subagents                                 []agents.Subagent
+	// What the agent offered as next steps, and after which message of the developer.
+	Offered   offered `json:",omitzero"`
+	Subagents []agents.Subagent
 	// When the run began to need the developer.
 	Waiting time.Time `json:",omitzero"`
 	// Repositories that the developer took out of the run.
@@ -621,6 +623,21 @@ func (r *run) waits() *wait {
 	return w
 }
 
+// offered has the next steps of one turn. Any later message of the developer makes them old.
+type offered struct {
+	Round int
+	Steps []agents.NextStep
+}
+
+// offers returns the next steps of the agent while they still follow its last answer. After
+// a merge the work is over.
+func (r *run) offers() []agents.NextStep {
+	if r.Status != "In review" || r.Offered.Round != r.rounds() || len(r.Queued) > 0 || r.testing() != nil {
+		return nil
+	}
+	return r.Offered.Steps
+}
+
 // record applies one event of the conversation to the stored run.
 func (r *run) record(ev agents.Event, at time.Time) {
 	switch ev.Kind {
@@ -808,6 +825,12 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			req.Computer = s.useComputer(ctx, r, t, ask)
 		}
 		req.Trusted = s.useTrusted(ctx, r, t)
+		if test == nil {
+			req.Suggest = func(steps []agents.NextStep) error {
+				edit(func(entry *run) { entry.Offered = offered{Round: entry.rounds(), Steps: steps} })
+				return ctx.Err()
+			}
+		}
 		if test != nil {
 			own, id := r, test.ID
 			req.Found = func(f agents.Finding) (string, error) { return s.found(ctx, &own, t, id, f) }

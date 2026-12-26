@@ -559,6 +559,9 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 	if len(req.Directories) != 0 {
 		guide += PictureGuide
 	}
+	if req.guided() {
+		guide += PlanGuide + NextGuide
+	}
 	if req.Sites != nil {
 		guide += SiteGuide
 	}
