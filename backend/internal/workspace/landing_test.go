@@ -204,10 +204,17 @@ func TestNobodyWaitsForTheGitHubCLI(t *testing.T) {
 	}
 }
 
-// Where GitHub takes part, work in a branch on this computer has not arrived.
-func TestALocalMergeWaitsForGitHub(t *testing.T) {
+// A merge into a branch on this computer ends the run. That GitHub lacks it is said beside it.
+func TestALocalMergeEndsTheRun(t *testing.T) {
 	p := publishedRun(t)
 	mergeApp(t, p.s, p.run.ID, "antigravity")
+	is := func(name, status string, done, unpushed bool) {
+		t.Helper()
+		p.is(name, status, false, done)
+		if row := p.shown(); row.Unpushed != unpushed {
+			t.Fatal(name, "unpushed", row.Unpushed)
+		}
+	}
 	merge := func(target string) {
 		t.Helper()
 		if _, err := p.act("review.execute", map[string]any{"target": target}); err != nil {
@@ -215,24 +222,53 @@ func TestALocalMergeWaitsForGitHub(t *testing.T) {
 		}
 	}
 	merge("main")
-	p.is("a local merge", "In review", false, false)
+	is("a local merge", "Merged", true, true)
 	// This is what a push of the branch leaves behind.
 	p.Git(p.root, "update-ref", "refs/remotes/origin/main", "main")
-	p.is("a push of main", "Merged", false, true)
+	is("a push of main", "Merged", true, false)
 
 	p.commit("more")
 	merge("main")
-	p.is("a merge after the push", "In review", false, false)
-	// Without an account a merge on this computer is all there is.
+	is("a merge after the push", "Merged", true, true)
+	// Without an account nobody asks what GitHub has.
 	p.signIn("")
-	if row := p.shown(); row.GitHub || !row.Done || stored(t, p.s, p.run.ID).Status != "Merged" {
+	if row := p.shown(); row.GitHub || row.Unpushed || !row.Done || stored(t, p.s, p.run.ID).Status != "Merged" {
 		t.Fatal("signed out", row)
 	}
-	// A new account does not open the run again. Its next work does.
-	p.signIn("octo-dev")
-	p.is("signed in later", "Merged", false, false)
-	p.commit("last")
-	p.is("new work", "In review", false, false)
+}
+
+// The agent or the developer can merge the work without the button of the app.
+func TestAMergeInATerminalEndsTheRun(t *testing.T) {
+	p := publishedRun(t)
+	branch, worktree := p.run.Checkouts[0].Branch, p.run.directories()[0]
+	p.is("before", "In review", false, false)
+	p.Git(p.root, "merge", "--no-ff", "-m", "by hand", branch)
+	p.is("a merge by hand", "Merged", false, true)
+	if c := stored(t, p.s, p.run.ID).Checkouts[0]; !c.Merged || !c.held() {
+		t.Fatal("the run did not learn it", c)
+	}
+	// Files that nobody has committed are work that the merge does not have.
+	if err := os.WriteFile(filepath.Join(worktree, "later.txt"), []byte("later"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if row := p.shown(); row.Done {
+		t.Fatal("later work counts as merged", row)
+	}
+}
+
+// An agent that merges can leave the worktree on the merge, without the branch of the run.
+func TestAMovedWorktreeTellsWhereItsWorkWent(t *testing.T) {
+	p := publishedRun(t)
+	branch, worktree := p.run.Checkouts[0].Branch, p.run.directories()[0]
+	p.Git(worktree, "checkout", "-q", "--detach")
+	if _, err := p.s.review(t.Context(), "review.diff", []byte(`{"id":"`+p.run.ID+`"}`)); err == nil {
+		t.Fatal("work that is nowhere else must not count as merged")
+	}
+	p.Git(p.root, "merge", "--no-ff", "-m", "by the agent", branch)
+	p.Git(worktree, "checkout", "-q", "--detach", "main")
+	if row := p.shown(); !row.Done || !row.Merged || stored(t, p.s, p.run.ID).Status != "Merged" {
+		t.Fatal("the merge was not found", row)
+	}
 }
 
 func TestAnAccountOfTheSettingsCounts(t *testing.T) {

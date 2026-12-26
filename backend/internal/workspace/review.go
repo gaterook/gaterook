@@ -30,7 +30,11 @@ type reviewed struct {
 	// An account can open pull requests of this repository on GitHub.
 	GitHub bool `json:"github,omitempty"`
 	// Merges have all of this work, so nothing is left to do with it.
-	Done  bool `json:"done,omitempty"`
+	Done bool `json:"done,omitempty"`
+	// A branch on this computer has the work, and GitHub does not have it yet.
+	Unpushed bool `json:"unpushed,omitempty"`
+	// Somebody merged the work without the button of the app. The run learns it here.
+	found bool
 	base  string
 	grant grant
 	diff  git.Diff
@@ -76,8 +80,8 @@ func (g grant) part(ctx context.Context, c checkout, repo git.Repository) (base 
 	return base, false, err
 }
 
-// inspect also finds out whether GitHub takes part. Then a merge into a local
-// branch is not the end of the work: others get it with a push or a pull request.
+// inspect also finds out whether GitHub takes part. A merge into a branch on this
+// computer ends the work. That GitHub does not have it yet is only said beside it.
 func (s *Service) inspect(ctx context.Context, st *state, r *run, folder string) (reviewSet, error) {
 	return s.inspectFor(ctx, st, r, folder, sync.OnceValue(func() bool { return github.HasAccount(ctx) }))
 }
@@ -99,7 +103,7 @@ func (s *Service) inspectFor(ctx context.Context, st *state, r *run, folder stri
 			jobs.Go(func() {
 				if scope, err := git.GitHubScope(ctx, row.grant.Root); err == nil {
 					row.GitHub = slices.ContainsFunc(bindings, func(b trackers.Binding) bool { return b.Publishes(scope) }) || signedIn()
-					row.Done = row.arrived(ctx)
+					row.Unpushed = row.waits(ctx)
 				}
 			})
 		}
@@ -108,14 +112,21 @@ func (s *Service) inspectFor(ctx context.Context, st *state, r *run, folder stri
 	return set, nil
 }
 
-// arrived tells whether merges have all the work of a repository. Without an
-// account for GitHub a merge on this computer is as far as it goes.
-func (v reviewed) arrived(ctx context.Context) bool {
+// waits tells whether only this computer has the merged work of a repository.
+func (v reviewed) waits(ctx context.Context) bool {
 	if v.Landed || !v.Merged || !v.GitHub {
-		return v.Landed || v.Merged
+		return false
 	}
 	pushed := git.Fetched(ctx, v.grant.Root, cmp.Or(v.Into, v.Base))
-	return git.Holds(ctx, v.grant.Root, pushed, v.Head)
+	return !git.Holds(ctx, v.grant.Root, pushed, v.Head)
+}
+
+// foundIn tells whether the branch that the run started from has all of its commits,
+// although no merge of the app brought them there. The agent or the developer can
+// have merged them in a terminal. A run without a commit of its own has nothing to find.
+func (g grant) foundIn(ctx context.Context, c checkout, head string) bool {
+	return !c.Merged && !c.Direct && head != "" && head != g.BaseSHA &&
+		git.Holds(ctx, g.Root, git.Tip(ctx, g.Root, c.Base), head)
 }
 
 // A displayed patch authorizes only the selected repository. A test is about the
@@ -136,7 +147,10 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 		diff   git.Diff
 		base   string
 		merged bool
-		err    error
+		found  bool
+		// The newest commit of a run whose worktree has gone on to another branch.
+		moved string
+		err   error
 	}
 	found := make([]part, 0, len(r.Checkouts)+len(r.Removed))
 	for i, c := range r.Checkouts {
@@ -166,10 +180,20 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 			if v.repo, v.err = git.Inspect(ctx, v.grant.Directory); v.err != nil {
 				return
 			}
+			if v.repo.Branch != v.checkout.Branch && !v.repo.Dirty {
+				// The branch of the run still tells where its work went.
+				tip := git.Tip(ctx, v.grant.Root, v.checkout.Branch)
+				if v.checkout.held() && tip == v.grant.Merged || v.grant.foundIn(ctx, v.checkout, tip) {
+					v.moved, v.merged, v.found = tip, true, !v.checkout.Merged
+					return
+				}
+			}
 			if v.base, v.merged, v.err = v.grant.part(ctx, v.checkout, v.repo); v.err != nil {
 				return
 			}
-			v.diff, v.err = v.repo.Changes(ctx, v.base)
+			if v.diff, v.err = v.repo.Changes(ctx, v.base); v.err == nil && !v.repo.Dirty && v.grant.foundIn(ctx, v.checkout, v.repo.Head) {
+				v.merged, v.found = true, true
+			}
 		})
 	}
 	jobs.Wait()
@@ -192,6 +216,20 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 			set.rows = append(set.rows, reviewed{checkout: c, grant: g})
 			continue
 		}
+		if v.moved != "" {
+			// Its worktree shows other work now, so there are no changes to read here.
+			set.merged = true
+			if away {
+				continue
+			}
+			c.Merged = true
+			fmt.Fprintf(hash, "moved/%q/%q/%s\n", c.ID, c.Branch, v.moved)
+			if c.ID == folder {
+				set.selected = len(set.rows)
+			}
+			set.rows = append(set.rows, reviewed{checkout: c, Head: v.moved, Done: true, grant: g, base: g.BaseSHA, found: v.found})
+			continue
+		}
 		if v.err != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
 			if !away {
 				return set, stale
@@ -208,6 +246,8 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 		}
 		if !v.merged {
 			c.Merged, c.Into = false, ""
+		} else if v.found {
+			c.Merged, c.Into = true, ""
 		}
 		fmt.Fprintf(hash, "%q/%q/%q/%t/%s/%s/%s\n", c.ID, c.Base, c.Branch, c.Direct, g.Identity, base, d.Digest)
 		if c.ID == folder {
@@ -215,7 +255,7 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 			set.diff = d
 			set.localDigest = d.Digest
 		}
-		set.rows = append(set.rows, reviewed{checkout: c, Head: repo.Head, Dirty: repo.Dirty, Changed: d.Patch != "", Removed: away, Landed: landed, Done: v.merged || landed, base: base, grant: g, diff: d})
+		set.rows = append(set.rows, reviewed{checkout: c, Head: repo.Head, Dirty: repo.Dirty, Changed: d.Patch != "", Removed: away, Landed: landed, Done: v.merged || landed, base: base, grant: g, diff: d, found: v.found})
 	}
 	if set.selected < 0 {
 		return set, denied
@@ -288,10 +328,28 @@ func (r *run) merged() bool {
 // end back: only new work of the agent or another repository does. The caller has
 // the lock and knows that the changes are current.
 func (s *Service) conclude(st *state, n int64, r *run, set reviewSet) {
+	learned := set.teach(r)
 	if r.Status == "In review" && set.status() == "Merged" {
-		r.Status = "Merged"
+		r.Status, learned = "Merged", true
+	}
+	if learned {
 		_ = s.DB.Put("state", n, st)
 	}
+}
+
+// teach notes the merges that somebody made without the app, as a merge of the app does.
+// Later work of the run is then reviewed on its own.
+func (set reviewSet) teach(r *run) (learned bool) {
+	for _, v := range set.rows {
+		i := slices.IndexFunc(r.Checkouts, func(c checkout) bool { return c.ID == v.ID })
+		if !v.found || i < 0 || i >= len(r.Grants) || r.Checkouts[i].Merged {
+			continue
+		}
+		r.Checkouts[i].Merged, r.Checkouts[i].Into = true, ""
+		r.Grants[i].From, r.Grants[i].Merged = v.base, v.Head
+		learned = true
+	}
+	return learned
 }
 
 // outcome is the status after a turn. One that changes nothing leaves the work
@@ -446,7 +504,7 @@ func (s *Service) applyReview(ctx context.Context, m string, p reviewRequest, ow
 			c.Merged, c.Into = true, p.Target
 			g.From, g.Merged = row.base, row.Head
 			row.checkout = *c
-			row.Done = row.arrived(ctx)
+			row.Done, row.Unpushed = true, row.waits(ctx)
 		}
 	}
 	if e != nil {
