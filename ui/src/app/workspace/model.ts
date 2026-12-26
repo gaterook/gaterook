@@ -235,9 +235,19 @@ export interface Snapshot {
   accounts?: Account[];
   migration: Migration;
 }
+export const MODEL_TTL_MS = 60 * 60_000;
+
+export function modelAge(app: ModelCatalog) {
+  const now = Date.now();
+  const age = now - (app.modelsCheckedAt ?? now);
+  return age >= 0 ? age : Infinity;
+}
+
 /** The models that an account offers. */
 export interface ModelCatalog {
   models?: string[];
+  /** Latest small models, in the order used for automatic ticket drafting. */
+  draftModels?: readonly { readonly id: string; readonly label: string }[];
   modelsCheckedAt?: number;
   modelLabels?: Record<string, string>;
   efforts?: string[];

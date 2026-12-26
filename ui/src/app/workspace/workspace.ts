@@ -89,6 +89,8 @@ import { waitingOf } from './work/work';
 import {
   blank,
   navigation,
+  modelAge,
+  MODEL_TTL_MS,
   nextMatch,
   relevant,
   settings,
@@ -118,7 +120,6 @@ const titles: Readonly<Record<string, string>> = {
 const NO_EFFORTS: readonly string[] = [];
 const NO_FOLDERS: readonly string[] = [];
 const NO_MODELS: readonly AgentModelOption[] = [];
-const MODEL_TTL_MS = 60 * 60_000;
 const MODEL_REFRESH_AFTER_MS = MODEL_TTL_MS - 5 * 60_000;
 /** What a plan has left is asked for again after this time, when the person comes back to it. */
 const USAGE_TTL_MS = 10 * 60_000;
@@ -132,15 +133,9 @@ const outcomes: Readonly<Record<string, string>> = {
   expired: 'The request expired.',
 };
 
-function modelAge(app: Agent) {
-  const now = Date.now();
-  const age = now - (app.modelsCheckedAt ?? now);
-  return age >= 0 ? age : Infinity;
-}
-
 function catalogOf(app: Agent): ModelCatalog {
-  const { models, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels } = app;
-  return { models, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels };
+  const { models, draftModels, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels } = app;
+  return { models, draftModels, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels };
 }
 
 function withCatalogTime(app: Agent) {
@@ -645,8 +640,8 @@ export class Workspace {
     this.prefetchedModels.add(app);
     void this.refreshModels();
   }
-  async refreshModels() {
-    const app = this.app;
+  async refreshModels(agent?: string) {
+    const app = agent ? this.available.find((a) => a.id === agent) : this.app;
     if (!app || this.modelsLoading(app)) return;
     if (app.models?.length && modelAge(app) < MODEL_REFRESH_AFTER_MS) return;
     this.refreshingModels.add(app);
@@ -677,7 +672,7 @@ export class Workspace {
   private invalidateModels(app: Agent) {
     if (this.app === app) this.error = 'Check the account and reconnect the app in Settings.';
     this.apps = this.apps.map(a => a === app
-      ? { ...a, reconnect: true, models: [], modelLabels: {}, efforts: [], modelEfforts: {} }
+      ? { ...a, reconnect: true, models: [], draftModels: [], modelLabels: {}, efforts: [], modelEfforts: {} }
       : a);
   }
   private async scanApps() {

@@ -140,7 +140,7 @@ type claudeStream struct {
 // A resumed session keeps its last model until one is named, but not its effort.
 func (r Request) claudeModel(resume bool) []string {
 	if r.Quick {
-		return []string{"--model", claudeSmall, "--effort", "low"}
+		return []string{"--model", cmp.Or(r.Model, claudeSmall), "--effort", "low"}
 	}
 	var args []string
 	if r.Model != "" {
@@ -831,8 +831,10 @@ func claudeRun(ctx context.Context, req Request, emit func(Event)) error {
 	}
 	app := App{ID: claudeID}
 	info.populateModels(&app)
-	if req.Quick && !slices.Contains(app.Models, claudeSmall) {
-		return ErrNoSmallModel
+	if req.Quick {
+		if _, err := app.quickModel(claudeID, cmp.Or(req.Model, claudeSmall)); err != nil {
+			return err
+		}
 	}
 	if !app.Offers(req.Model, req.Effort, req.Fast, req.Ultra) || req.Ultra && !info.applied.Ultracode {
 		return invalid

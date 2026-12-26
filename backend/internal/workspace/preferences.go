@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 
+	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
@@ -14,6 +15,10 @@ var preferences = map[string]func(json.RawMessage) bool{
 	"tasksMine": func(value json.RawMessage) bool { return string(value) == "true" || string(value) == "false" },
 	"recent":    recent,
 	"newTicket": newTicket,
+	"ticketDrafter": func(value json.RawMessage) bool {
+		var choice draftChoice
+		return ipc.Decode(value, &choice) == nil && agents.ValidDraftModel(choice.Agent, choice.Model)
+	},
 }
 
 // newTicket checks where the next new ticket starts: an account and one of its projects or repositories. The window

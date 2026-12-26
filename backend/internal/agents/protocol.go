@@ -273,8 +273,16 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 		params["dynamicTools"] = req.offered(len(files))
 	}
 	model := req.Model
-	if app := (App{ID: "codex"}); req.Quick && s.models(&app) == nil {
-		model = app.small()
+	if req.Quick {
+		app := App{ID: "codex"}
+		if err := s.models(&app); err != nil && model != "" {
+			return ErrNoSmallModel
+		}
+		var err error
+		model, err = app.quickModel(app.ID, model)
+		if err != nil {
+			return err
+		}
 		req.Effort = light(app.ModelEfforts[cmp.Or(model, app.DefaultModel)])
 	}
 	if model == "" && req.Session != "" {
