@@ -288,15 +288,15 @@ GATEROOK_TEST_COPILOT="/absolute/path/to/copilot" \
 go test -race -count=1 -v ./internal/agents
 ```
 
-A new version of an app can also give up sooner on a tool that takes long. This runs one call of seven minutes in each of them except Cursor:
+A new version of an app can also give up sooner on a tool that takes long. This runs one call of 35 minutes in each of them except Cursor. A shorter one can miss a limit, because an app can have a second one of half an hour:
 
 ```sh
-GATEROOK_TEST_WAIT=7m \
+GATEROOK_TEST_WAIT=35m \
 GATEROOK_TEST_CODEX=1 \
 GATEROOK_TEST_CLAUDE=1 \
 GATEROOK_TEST_ACP=1 \
 GATEROOK_TEST_COPILOT="/absolute/path/to/copilot" \
-go test -v -run TestSignedAppsWaitForALongCall ./internal/agents
+go test -v -timeout 50m -run TestSignedAppsWaitForALongCall ./internal/agents
 ```
 
 When the version of a copy changes, check both ways to get it. The first command copies the runners of this Mac, and the second one downloads some hundred megabytes from the vendors.
