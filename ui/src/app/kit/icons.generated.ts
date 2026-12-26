@@ -51,6 +51,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"circle-dashed","size":24,"node":[["path",{"d":"M10.1 2.182a10 10 0 0 1 3.8 0","key":"5ilxe3"}],["path",{"d":"M13.9 21.818a10 10 0 0 1-3.8 0","key":"11zvb9"}],["path",{"d":"M17.609 3.721a10 10 0 0 1 2.69 2.7","key":"1iw5b2"}],["path",{"d":"M2.182 13.9a10 10 0 0 1 0-3.8","key":"c0bmvh"}],["path",{"d":"M20.279 17.609a10 10 0 0 1-2.7 2.69","key":"1ruxm7"}],["path",{"d":"M21.818 10.1a10 10 0 0 1 0 3.8","key":"qkgqxc"}],["path",{"d":"M3.721 6.391a10 10 0 0 1 2.7-2.69","key":"1mcia2"}],["path",{"d":"M6.391 20.279a10 10 0 0 1-2.69-2.7","key":"1fvljs"}]]},
   // LucideCircleDot
   {"name":"circle-dot","size":24,"node":[["circle",{"cx":"12","cy":"12","r":"1","key":"41hilf"}],["circle",{"cx":"12","cy":"12","r":"10","key":"1mglay"}]]},
+  // LucideCircleDotDashed
+  {"name":"circle-dot-dashed","size":24,"node":[["path",{"d":"M10.1 2.18a9.93 9.93 0 0 1 3.8 0","key":"1qdqn0"}],["path",{"d":"M17.6 3.71a9.95 9.95 0 0 1 2.69 2.7","key":"1bq7p6"}],["path",{"d":"M21.82 10.1a9.93 9.93 0 0 1 0 3.8","key":"1rlaqf"}],["path",{"d":"M20.29 17.6a9.95 9.95 0 0 1-2.7 2.69","key":"1xk03u"}],["path",{"d":"M13.9 21.82a9.94 9.94 0 0 1-3.8 0","key":"l7re25"}],["path",{"d":"M6.4 20.29a9.95 9.95 0 0 1-2.69-2.7","key":"1v18p6"}],["path",{"d":"M2.18 13.9a9.93 9.93 0 0 1 0-3.8","key":"xdo6bj"}],["path",{"d":"M3.71 6.4a9.95 9.95 0 0 1 2.7-2.69","key":"1jjmaz"}],["circle",{"cx":"12","cy":"12","r":"1","key":"41hilf"}]]},
   // LucideCirclePause
   {"name":"circle-pause","size":24,"node":[["circle",{"cx":"12","cy":"12","r":"10","key":"1mglay"}],["line",{"x1":"10","x2":"10","y1":"15","y2":"9","key":"c1nkhi"}],["line",{"x1":"14","x2":"14","y1":"15","y2":"9","key":"h65svq"}]],"aliases":["pause-circle"]},
   // LucideCircleQuestionMark
@@ -99,6 +101,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"folder-plus","size":24,"node":[["path",{"d":"M12 10v6","key":"1bos4e"}],["path",{"d":"M9 13h6","key":"1uhe8q"}],["path",{"d":"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z","key":"1kt360"}]]},
   // LucideFunnel
   {"name":"funnel","size":24,"node":[["path",{"d":"M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z","key":"sc7q7i"}]],"aliases":["filter"]},
+  // LucideGauge
+  {"name":"gauge","size":24,"node":[["path",{"d":"m12 14 4-4","key":"9kzdfg"}],["path",{"d":"M3.34 19a10 10 0 1 1 17.32 0","key":"19p75a"}]]},
   // LucideGitBranch
   {"name":"git-branch","size":24,"node":[["path",{"d":"M15 6a9 9 0 0 0-9 9V3","key":"1cii5b"}],["circle",{"cx":"18","cy":"6","r":"3","key":"1h7g24"}],["circle",{"cx":"6","cy":"18","r":"3","key":"fqmcym"}]]},
   // LucideGitBranchPlus
@@ -209,6 +213,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"triangle-alert","size":24,"node":[["path",{"d":"m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3","key":"wmoenq"}],["path",{"d":"M12 9v4","key":"juzpu7"}],["path",{"d":"M12 17h.01","key":"p32p05"}]],"aliases":["alert-triangle"]},
   // LucideUnplug
   {"name":"unplug","size":24,"node":[["path",{"d":"m19 5 3-3","key":"yk6iyv"}],["path",{"d":"m2 22 3-3","key":"19mgm9"}],["path",{"d":"M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z","key":"goz73y"}],["path",{"d":"M7.5 13.5 10 11","key":"7xgeeb"}],["path",{"d":"M10.5 16.5 13 14","key":"10btkg"}],["path",{"d":"m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z","key":"1snsnr"}]]},
+  // LucideUpload
+  {"name":"upload","size":24,"node":[["path",{"d":"M12 3v12","key":"1x0j5s"}],["path",{"d":"m17 8-5-5-5 5","key":"7q97r8"}],["path",{"d":"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4","key":"ih7n3h"}]]},
   // LucideUserRound
   {"name":"user-round","size":24,"node":[["circle",{"cx":"12","cy":"8","r":"5","key":"1hypcn"}],["path",{"d":"M20 21a8 8 0 0 0-16 0","key":"rfgkzh"}]],"aliases":["user-2"]},
   // LucideUsersRound

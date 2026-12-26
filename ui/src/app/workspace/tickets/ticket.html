@@ -58,9 +58,15 @@
           } @else if (loading()) {
             <gw-loading width="calc(3 * var(--gw-space-10))" />
           }
+          @if (key()) {
+            <ol gwStageStepper [stage]="stage()" [name]="key()"></ol>
+          }
           @if (i) {
             @let options = statuses(i);
-            <div class="gw-menu-host">
+            <span class="gw-divider gw-divider--vertical"></span>
+            <div class="studio-meta gw-text-small gw-fg-muted studio-tracker">
+              {{ tracker() }}
+              <div class="gw-menu-host">
               <button
                 type="button"
                 class="gw-btn gw-btn--ghost gw-btn--sm"
@@ -105,6 +111,7 @@
                 }
               </div>
             </div>
+            </div>
             <span class="gw-sr-only" aria-live="polite">{{ state.pending || i.status }}</span>
           }
           @if (reading && !gone()) {
@@ -119,8 +126,7 @@
               (create)="addProject.emit()"
             />
           }
-          @if (active) {
-            <span class="gw-divider gw-divider--vertical"></span>
+          @if (active && !reading && ['Needs you', 'Failed', 'Interrupted', 'Stopped'].includes(active.status)) {
             <gw-run-state [status]="active.status" />
           }
           <div class="gw-toolbar__end">
@@ -155,11 +161,17 @@
                 </button>
               }
             } @else {
-              @if (active?.status === 'Running' || active?.status === 'Needs you') {
-                <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="stop.emit()">
-                  <svg class="gw-icon gw-icon--sm" lucideIcon="square"></svg>Stop
+              @if (active?.status === 'Needs you') {
+                <button
+                  type="button"
+                  class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
+                  title="Stop"
+                  aria-label="Stop"
+                  (click)="stop.emit()"
+                >
+                  <svg class="gw-icon gw-icon--sm" lucideIcon="square"></svg>
                 </button>
-              } @else if (active) {
+              } @else if (active && active.status !== 'Running') {
                 <button [gwDeleteRun]="active"></button>
               }
               @if (closed()) {

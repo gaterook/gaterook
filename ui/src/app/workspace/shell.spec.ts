@@ -258,24 +258,16 @@ describe('The window around the pages', () => {
       expect(snapshot.runs.map(({ id }) => id)).toEqual(['r2']);
     });
 
-    it('an earlier task is back under Recent', async () => {
-      const tasks = ['b.1', 'b.2', 'b.3', 'b.4', 'b.5', 'b.6'].map((id) => 'task/' + id);
-      recent = { value: tasks };
-      read.mockImplementation(async (input) => ({ value: { ...older, ...input } }));
-      const { host, settled, deletes } = await visit('#chat/r1');
-      const shown = () =>
-        Array.from(host.querySelectorAll('#recent a'), (a) => a.getAttribute('href')!.slice(1));
-      await settled(() => expect(shown()).toEqual(['chat/r1', ...tasks.slice(0, 5)]));
-      await deletes('.studio-heading');
-      await settled(() => expect(shown()).toEqual(tasks));
-      await settled(() => expect(save).toHaveBeenLastCalledWith({ id: 'recent', value: tasks }));
-    });
-
     it('while its agent works there is only Stop', async () => {
       snapshot.runs = [run('r1', { status: 'Running' })];
-      const { host, text } = await visit('#chat/r1');
-      expect(text('.studio-heading .gw-toolbar__end')).toMatch(/Stop$/);
+      const { root, host, text, settled } = await visit('#chat/r1');
+      expect(text('#agent-working button')).toBe('Stop');
       expect(host.querySelector('[title^=Delete]')).toBeNull();
+      // The bar is not there while the agent waits for an answer.
+      snapshot.runs = [run('r1', { status: 'Needs you', revision: 2 })];
+      await root.poll();
+      await settled(() => expect(host.querySelector('.studio-heading [aria-label=Stop]')).not.toBeNull());
+      expect(host.querySelector('[title^=Delete], #agent-working')).toBeNull();
     });
   });
 
@@ -327,6 +319,28 @@ describe('The window around the pages', () => {
       expect(field().getAttribute('aria-activedescendant')).toBeNull();
       expect(text('dialog[open] .gw-empty__title')).toBe('No matches for “nowhere”');
       expect(count()).toBe('No results');
+    });
+
+    it('from the work that the person has begun, each with its stage', async () => {
+      const standing = { files: 2, added: 9, removed: 1 };
+      snapshot.runs = [
+        run('r1', { title: 'Compare two caches' }),
+        run('r2', { ticket: 'b.7', title: 'PAY-7 · An older ticket', status: 'In review', standing }),
+        run('r3', { title: 'Why is the build slow?', status: 'Running', asked: '2026-01-03T00:00:00Z' }),
+      ];
+      read.mockResolvedValue({ value: { ...older, status: 'In progress', phase: 'active' } });
+      const { root, type } = await search();
+      const rows = () => root.results.map(([path, name, , hint]) => [path, name, hint]);
+      expect(rows().slice(0, 3)).toEqual([
+        ['chat/r3', 'Why is the build slow?', 'In progress'],
+        ['task/b.7', 'PAY-7  An older ticket', 'In review'],
+        ['new', 'New chat', ''],
+      ]);
+      // Nothing stands there twice, and what is done stays below.
+      type('older ticket');
+      expect(rows()).toHaveLength(1);
+      type('two caches');
+      expect(rows()).toEqual([['chat/r1', 'Compare two caches', '']]);
     });
 
     it('and opens a ticket by its key or address, although no list has it', async () => {
@@ -532,6 +546,22 @@ describe('The window around the pages', () => {
     expect(root.error).toBe('Not sent.');
   });
 
+  it('leads with a key to the search of the page, or else to the one in the sidebar', async () => {
+    const { get, to } = await open('#chats');
+    const slash = (at: Element = document.body) => {
+      const event = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true });
+      at.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(slash()).toBe(true);
+    expect(document.activeElement).toBe(get('main #query'));
+    // In a text it is a character like any other.
+    expect(slash(document.activeElement!)).toBe(false);
+    await to('home');
+    expect(slash()).toBe(true);
+    expect(document.activeElement).toBe(get('#find-task'));
+  });
+
   it('leads from Settings back to a conversation, and only to the one before', async () => {
     const { get, to } = await open('#chat/r1');
     const back = () => get<HTMLAnchorElement>('main a[href^="#chat/"], main a[href="#home"]');
@@ -542,46 +572,6 @@ describe('The window around the pages', () => {
     await to('tasks');
     await to('settings/apps');
     expect(back()).toBeNull();
-  });
-
-  describe('keeps under Recent', () => {
-    const shown = (host: HTMLElement) =>
-      Array.from(
-        host.querySelectorAll('#gw-sidebar a[href^="#chat/"], #gw-sidebar a[href^="#task/"]'),
-        (a) => a.getAttribute('href'),
-      );
-
-    it('what was open before a restart, with tickets that the lists leave out', async () => {
-      recent = { value: ['r2', 'task/b.7', 'task/x.1', 'gone', 'r1'] };
-      const { host, settled, to } = await open();
-      await settled(() => expect(shown(host)).toEqual(['#chat/r2', '#task/b.7', '#chat/r1']));
-      expect(host.querySelector('#gw-sidebar a[href="#task/b.7"]')!.textContent).toContain(
-        'An older ticket',
-      );
-      // A ticket of a connection that is gone is not asked for.
-      expect(read).toHaveBeenCalledExactlyOnceWith({ id: 'b.7' });
-      expect(save).not.toHaveBeenCalled();
-      await to('chat/r1');
-      const value = ['r1', 'r2', 'task/b.7', 'task/x.1', 'gone'];
-      await settled(() => expect(save).toHaveBeenCalledExactlyOnceWith({ id: 'recent', value }));
-      await to('chats');
-      await to('chat/r1');
-      expect(save).toHaveBeenCalledOnce();
-    });
-
-    it('what the person opens now when nothing was kept', async () => {
-      recent = { error: 'INTEGRITY' };
-      save.mockResolvedValueOnce({ error: 'BUSY' });
-      const { root, host, settled, to } = await open('#chat/r2');
-      // The other chats follow.
-      await settled(() => expect(shown(host)).toEqual(['#chat/r2', '#chat/r1']));
-      await to('chat/r1');
-      await settled(() =>
-        expect(save).toHaveBeenLastCalledWith({ id: 'recent', value: ['r1', 'r2'] }),
-      );
-      expect(shown(host)).toEqual(['#chat/r1', '#chat/r2']);
-      expect(root.error).toBe('');
-    });
   });
 
   describe('starts a chat', () => {

@@ -333,7 +333,7 @@ describe('Changes of a ticket', () => {
     await go('j.1');
     show('In review');
     const { closing } = f.componentInstance;
-    await settled(() => expect(closing()?.label).toBe('Move ticket to Done'));
+    await settled(() => expect(closing()?.label).toBe('Move PAY-1 to Done'));
     get.mockClear();
     // The pull request of the run has closed the ticket.
     now['j.1'] = ticket('1', { status: 'Done', phase: 'done', transitions: [], revision: 'r2' });

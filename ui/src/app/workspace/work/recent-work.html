@@ -1,5 +1,5 @@
 <div class="studio-filters">
-  <div class="studio-tabs gw-tabs__list" role="tablist" aria-label="Agent status">
+  <div class="studio-tabs gw-tabs__list" role="tablist" aria-label="Stage">
     @for (name of tabs; track name) {
       <button
         type="button"
@@ -11,6 +11,11 @@
         (click)="tab.set(name)"
       >
         {{ name === 'All' ? 'Recent work' : name }}
+        @if (counts()[name]; as count) {
+          <span class="gw-tabs__count"
+            >{{ count }}<span class="gw-sr-only"> {{ count === 1 ? 'task' : 'tasks' }}</span></span
+          >
+        }
       </button>
     }
   </div>
@@ -26,9 +31,9 @@
         [href]="'#' + row.path"
         [issue]="row.issue"
         [run]="row.run"
-        [status]="row.status"
         [place]="row.place"
       ></a>
+      <span gwRowAction [issue]="row.issue" [run]="row.run"></span>
       @if (row.deletable; as chat) {
         <button [gwDeleteRun]="chat"></button>
       }
@@ -39,10 +44,7 @@
         <p class="gw-empty__title">{{ waiting().length ? 'No other work' : 'No recent work' }}</p>
         <p>Chats and tasks you start will appear here.</p>
       } @else {
-        <p class="gw-empty__title">No matching work</p>
-        <button type="button" class="gw-btn gw-btn--sm" (click)="tab.set('All')">
-          Clear filters
-        </button>
+        <p class="gw-empty__title">{{ nothing[tab()] }}</p>
       }
     </div>
   }

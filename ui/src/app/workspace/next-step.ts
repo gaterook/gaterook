@@ -20,7 +20,7 @@ export type Stage =
   | 'view'
   /** Several repositories, each with its own state. */
   | 'several'
-  /** The agent merges the work into a branch on this computer. Without an account for GitHub it ends there. */
+  /** The agent merges the work into a branch on this computer. */
   | 'local'
   | 'merged';
 
@@ -45,6 +45,8 @@ export interface NextStep {
   readonly back: readonly string[];
   /** The repositories whose work a branch on this computer can take, as another way to go on. */
   readonly merges: readonly RepoChanges[];
+  /** The branches that have taken the work of a repository. */
+  readonly into: readonly string[];
 }
 type Reviews = Pick<RunReviews, 'repos' | 'unread' | 'pull' | 'pullNumber' | 'failure'>;
 
@@ -146,6 +148,8 @@ function stageOf(run: Run, state: State, failed: (repo: RepoChanges) => boolean)
   const { works, left, counted, opened, gone, unread, direct } = state;
   if (!left.length) {
     if (unread.length) return 'away';
+    // Nothing is left to show once the branch of the run has moved on with the merge.
+    if (!works.length && !direct && run.status === 'Merged') return 'merged';
     return works.length && !direct ? 'merged' : 'none';
   }
   const possible = left.some(({ number, repo }) => number || repo.github);
@@ -230,5 +234,9 @@ export function nextStep(run: Run, reviews: Reviews): NextStep {
     note: noteOf(run, stage, state),
     back: [...gone, ...unread],
     merges: works.filter(({ repo, landed }) => !landed && mergeable(repo)).map(({ repo }) => repo),
+    into: works.flatMap(({ repo, pull, landed, done }) => {
+      if (landed) return pull?.base ?? repo.base;
+      return done || repo.merged ? (repo.into ?? repo.base) : [];
+    }),
   };
 }

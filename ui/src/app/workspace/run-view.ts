@@ -47,6 +47,8 @@ export interface RepoChanges {
   readonly github?: boolean;
   /** Merges have all of this work. */
   readonly done?: boolean;
+  /** A branch on this computer has the work, and GitHub does not. */
+  readonly unpushed?: boolean;
   readonly dirty: boolean;
   readonly digest: string;
   readonly truncated: boolean;
@@ -254,6 +256,7 @@ export function repoChanges(reviews: readonly Review[], folders: readonly string
       landed: row.landed,
       github: row.github,
       done: row.done,
+      unpushed: row.unpushed,
       dirty: row.dirty,
       digest: review.diff.digest,
       truncated: review.diff.truncated,

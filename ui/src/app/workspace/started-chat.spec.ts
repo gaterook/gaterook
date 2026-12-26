@@ -664,8 +664,8 @@ describe('A started chat', () => {
 
     it('says so at the end of the conversation until the agent ends or asks', async () => {
       const { root, host, settled, get, text } = await open();
-      await settled(() => expect(text(line)).toBe('Codex is working…'));
-      expect(get(line).getAttribute('role')).toBe('status');
+      const says = line + ' [role="status"]';
+      await settled(() => expect(text(says)).toBe('Codex is working'));
       expect(get(line).querySelector('.gw-spinner')).toBeTruthy();
       const transcript = get('gw-transcript');
       const { DOCUMENT_POSITION_FOLLOWING: after } = Node;
@@ -682,7 +682,12 @@ describe('A started chat', () => {
       report({ next: nextMessage });
       await root.poll();
       await settled(() => expect(root.run?.next?.agent).toBe('claude-desktop'));
-      expect(text(line)).toBe('Codex is working…');
+      expect(text(says)).toBe('Codex is working');
+      // The plan of the agent says how far it is.
+      report({ steps: { done: 1, total: 4, now: 'Read the failing test' } });
+      await root.poll();
+      await settled(() => expect(text(says)).toBe('Codex is working · step 2 of 4'));
+      expect(text(line)).toContain('Read the failing test');
     });
 
     it('offers Stop in place of Send until the person writes something', async () => {

@@ -1,0 +1,227 @@
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { workspaceIcons } from '../icons';
+import type { Run } from '../model';
+import { TicketsStore, type Binding, type Issue } from '../tickets/tickets-store';
+import { StageList } from './stage-list';
+
+const jira = {
+  ...{ id: 'j', provider: 'jira', host: 'acme.atlassian.net', account: 'Alex', scopes: ['PAY'] },
+  ...{ checked: 'today', pending: false },
+} as unknown as Binding;
+const issue = (n: number, over: Partial<Issue> = {}): Issue => ({
+  ...{ id: 'j.' + n, source: 'jira', scope: 'PAY', key: 'PAY-' + n, title: 'Task ' + n, type: 'Task' },
+  ...{ status: 'To Do', phase: 'todo', revision: `2026-01-01T00:${String(n).padStart(2, '0')}:00Z` },
+  ...over,
+});
+const work = { files: 1, added: 2, removed: 1 };
+/** A run of a ticket. The person asked for it at this minute. */
+const run = (n: number, status: string, minute = n, over: Partial<Run> = {}) =>
+  ({
+    ...{ id: 'r' + n, title: `PAY-${n} · Task ${n}`, ticket: 'j.' + n, linked: '', project: '', agent: 'codex' },
+    ...{ status, revision: 1, repository: '', updated: '2026-01-01T00:59:00Z' },
+    asked: `2026-01-01T00:${String(minute).padStart(2, '0')}:00Z`,
+    ...(status === 'In review' ? { standing: work } : {}),
+    ...over,
+  }) as Run;
+
+describe('The list of work in the sidebar', () => {
+  let fixture: ComponentFixture<StageList>;
+  let host: HTMLElement;
+  let issues: Issue[];
+  const get = vi.fn(async (input: object): Promise<{ value?: Issue; error?: string }> => ({
+    value: issue(Number((input as { id: string }).id.slice(2)), { status: 'In Progress', phase: 'active' }),
+  }));
+  const finish = vi.fn();
+
+  const words = (at?: Element | null) => at?.textContent?.trim().replace(/\s+/g, ' ');
+  /** Each group with the keys of its rows. */
+  const groups = () =>
+    Array.from(host.querySelectorAll('.studio-stage'), (group) => [
+      group.getAttribute('aria-label'),
+      Array.from(group.querySelectorAll<HTMLElement>('.studio-task'), (row) => row.dataset['key']),
+    ]);
+  const row = (key: string) => host.querySelector<HTMLAnchorElement>(`[data-key="${key}"]`)!;
+  const field = () => host.querySelector<HTMLInputElement>('#find-task')!;
+  const press = (name: string) => {
+    const button = Array.from(host.querySelectorAll('button')).find((b) => (b.ariaLabel ?? words(b)!).startsWith(name))!;
+    button.click();
+    fixture.detectChanges();
+    return button;
+  };
+  const set = (inputs: Record<string, unknown>) => {
+    for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
+    fixture.detectChanges();
+  };
+  const type = (query: string) => {
+    field().value = query;
+    field().dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+  };
+  const key = (at: Element, name: string) => {
+    const event = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true });
+    at.dispatchEvent(event);
+    fixture.detectChanges();
+    return event.defaultPrevented;
+  };
+  async function show(inputs: Record<string, unknown> = {}) {
+    fixture = TestBed.createComponent(StageList);
+    host = fixture.nativeElement;
+    document.body.append(host);
+    fixture.componentInstance.finish.subscribe(finish);
+    set({ runs: [], ...inputs });
+    await TestBed.inject(TicketsStore).refresh();
+    fixture.detectChanges();
+  }
+
+  beforeEach(() => {
+    issues = [];
+    window.workspace = {
+      'integration.status': async () => ({ value: [jira] }),
+      'issue.list': async () => ({ value: { issues, partial: false } }),
+      'issue.get': get,
+    };
+    TestBed.configureTestingModule({ providers: [workspaceIcons()] });
+  });
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    document.body.replaceChildren();
+    delete window.workspace;
+    get.mockClear();
+    finish.mockClear();
+  });
+
+  it('puts the work into its stages, with what waits for the person first', async () => {
+    issues = [
+      ...[1, 2, 3, 4, 5].map((n) => issue(n, { status: 'In Progress', phase: 'active' })),
+      issue(6),
+      issue(7, { status: 'In Progress', phase: 'active', assignees: ['You'] }),
+      issue(8, { status: 'In Progress', phase: 'active', assignees: ['Priya Nair'] }),
+      issue(9, { status: 'Done', phase: 'done' }),
+    ];
+    const runs = [
+      run(1, 'In review'),
+      run(2, 'Running', 2, { steps: { done: 2, total: 4, now: 'Run the tests' } }),
+      run(3, 'Needs you', 3, { waits: { since: '', question: 'How many retries?' } }),
+      run(4, 'Merged', 4, { standing: { ...work, files: 0, into: ['main'] } }),
+      run(5, 'Running'),
+      run(0, 'In review', 9, { id: 'chat', ticket: '', title: 'Compare two caches', standing: undefined }),
+    ];
+    await show({ runs });
+    // No backlog, no archive, no work of somebody else, and no chat that has its answer.
+    expect(groups()).toEqual([
+      ['Needs you', ['PAY-3']],
+      ['In progress', ['PAY-5', 'PAY-2', 'PAY-7']],
+      ['In review', ['PAY-1']],
+      ['Merged', []],
+    ]);
+    expect(row('PAY-2').hash).toBe('#task/j.2/r2');
+    expect(row('PAY-7').hash).toBe('#task/j.7');
+    expect(words(row('PAY-3'))).toBe('Needs you Task 3 PAY-3 How many retries?');
+    expect(words(row('PAY-2'))).toContain('Step 3 of 4');
+    expect(row('PAY-2').querySelector('.gw-spinner')).not.toBeNull();
+    expect(words(row('PAY-1'))).toContain('+2−1');
+    // Merged work folds into one line. A press shows it, and another one closes its tickets.
+    expect(press('Merged').getAttribute('aria-expanded')).toBe('true');
+    expect(groups().at(-1)).toEqual(['Merged', ['PAY-4']]);
+    press('Move PAY-4 to Done');
+    expect(finish).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ key: 'PAY-4' })]);
+  });
+
+  it('shows the newest rows of a long group, and all that waits for the person', async () => {
+    issues = Array.from({ length: 20 }, (_, n) => issue(n, { phase: 'active', status: 'In Progress' }));
+    const runs = issues.map((_, n) => run(n, n < 12 ? 'In review' : 'Needs you', n));
+    await show({ runs });
+    const review = () => groups().find(([name]) => name === 'In review')![1];
+    expect(groups()[0][1]).toHaveLength(8);
+    expect(review()).toEqual(['PAY-11', 'PAY-10', 'PAY-9', 'PAY-8', 'PAY-7']);
+    // So many rows take one line each, and the tip has the key.
+    expect(row('PAY-11').title).toBe('PAY-11 · Task 11');
+    expect(words(row('PAY-11'))).not.toContain('PAY-11');
+    press('Show 7 more');
+    expect(review()).toHaveLength(12);
+    press('Show fewer');
+    expect(review()).toHaveLength(5);
+    // The open task is always there: beyond the newest rows, in a folded group and in one that is left out.
+    set({ current: 'j.0' });
+    expect(review()).toEqual(['PAY-11', 'PAY-10', 'PAY-9', 'PAY-8', 'PAY-7', 'PAY-0']);
+    expect(row('PAY-0').getAttribute('aria-current')).toBe('page');
+    press('In review');
+    expect(review()).toEqual(['PAY-0']);
+  });
+
+  it('shows the open task also when its stage has no place here', async () => {
+    issues = [issue(1), issue(2, { status: 'Done', phase: 'done' })];
+    await show({ current: 'j.1' });
+    expect(groups()).toEqual([['To do', ['PAY-1']]]);
+    set({ current: 'j.2' });
+    expect(groups()).toEqual([['Done', ['PAY-2']]]);
+    set({ current: '' });
+    expect(words(host.querySelector('#stages'))).toBe('No work in progress');
+  });
+
+  it('finds every task and chat, and goes on with the keyboard', async () => {
+    issues = [issue(1, { title: 'Retry refunds' }), issue(2, { title: 'Refund report', status: 'Done', phase: 'done' }), issue(3)];
+    const runs = [
+      run(0, 'In review', 9, { id: 'chat', ticket: '', title: 'Find gaps in refund tests', standing: undefined }),
+      run(3, 'Running'),
+    ];
+    await show({ runs });
+    const before = groups();
+    type('refund');
+    expect(groups()).toEqual([
+      ['To do', ['PAY-1']],
+      ['Done', ['chat', 'PAY-2']],
+    ]);
+    expect(host.querySelector('[data-stage], .gw-counter')).toBeNull();
+    expect(key(field(), 'ArrowDown')).toBe(true);
+    expect(document.activeElement).toBe(row('PAY-1'));
+    key(row('PAY-1'), 'ArrowDown');
+    expect(document.activeElement).toBe(row('chat'));
+    key(row('chat'), 'ArrowUp');
+    key(row('PAY-1'), 'ArrowUp');
+    expect(document.activeElement).toBe(field());
+    const opened = vi.fn((event: Event) => event.preventDefault());
+    row('PAY-1').addEventListener('click', opened);
+    key(field(), 'Enter');
+    expect(opened).toHaveBeenCalledOnce();
+    type('no such task');
+    expect(words(host.querySelector('#stages'))).toBe('No matches');
+    // Escape brings the work back. An empty field leaves the key to the window around it.
+    expect(key(field(), 'Escape')).toBe(true);
+    expect([field().value, groups()]).toEqual(['', before]);
+    expect(key(field(), 'Escape')).toBe(false);
+    expect(key(field(), 'Enter')).toBe(false);
+  });
+
+  it('finds the ticket that a key names, also when no list has it', async () => {
+    issues = [issue(1), issue(18)];
+    await show();
+    type('pay-1');
+    expect(groups()).toEqual([['To do', ['PAY-1']]]);
+  });
+
+  it('asks for tickets that the lists leave out, one after the other', async () => {
+    issues = [issue(1, { status: 'In Progress', phase: 'active' })];
+    // Without its ticket nobody can tell whether merged work is over.
+    const merged = { standing: { ...work, files: 0, into: ['main'] } };
+    const runs = [run(1, 'In review'), run(2, 'Merged', 2, merged), run(3, 'Merged', 3, merged), run(4, 'In review', 4, { ticket: 'gone.4' })];
+    let open = () => {};
+    get.mockImplementationOnce(async () => {
+      await new Promise<void>((done) => (open = done));
+      return { value: issue(3, { status: 'Done', phase: 'done' }) };
+    });
+    await show({ runs });
+    expect(groups()).toEqual([['In review', ['PAY-4', 'PAY-1']]]);
+    await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
+    open();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(groups().at(-1)).toEqual(['Merged', []]);
+    });
+    // The connection of the last one is gone, so nobody asks for it. One closed ticket is over.
+    expect(get.mock.calls.map(([input]) => input)).toEqual([{ id: 'j.3' }, { id: 'j.2' }]);
+    expect(words(host.querySelector('[data-stage=Merged] .gw-counter'))).toBe('1');
+  });
+});

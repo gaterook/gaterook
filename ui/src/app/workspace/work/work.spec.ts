@@ -169,17 +169,16 @@ describe('A list of work', () => {
     const ticket = list[1];
     expect([ticket.run.id, ticket.updated]).toEqual(['first', Date.parse(at(30))]);
   });
-  it('shows the opened run of a ticket, and another one that has the wanted status', () => {
-    const runs = [
-      run('one', { ticket: 'b.PAY-1', status: 'Needs you' }),
-      run('two', { ticket: 'b.PAY-1' }),
-    ];
-    const shown = (opened: [string, string][], status?: string) =>
-      workOf(runs, new Map(opened), status).map((entry) => entry.run.id);
-    expect(shown([])).toEqual(['two']);
-    expect(shown([['b.PAY-1', 'one']])).toEqual(['one']);
-    expect(shown([], 'Needs you')).toEqual(['one']);
-    expect(shown([], 'Running')).toEqual([]);
+  it('shows the run that waits, then the one at work, then the one opened last', () => {
+    const ticket = 'b.PAY-1';
+    const runs = [run('one', { ticket }), run('two', { ticket })];
+    const shown = (list: Run[], opened?: string) =>
+      workOf(list, new Map(opened ? [[ticket, opened]] : [])).map((entry) => entry.run.id);
+    expect(shown(runs)).toEqual(['two']);
+    expect(shown(runs, 'one')).toEqual(['one']);
+    const busy = [...runs, run('three', { ticket, status: 'Running' })];
+    expect(shown(busy, 'one')).toEqual(['three']);
+    expect(shown([...busy, run('four', { ticket, status: 'Needs you' })], 'one')).toEqual(['four']);
   });
   it('has each ticket and chat that waits for the person once, the longest wait first', () => {
     const waiting = (id: string, minute: number, over: Partial<Run> = {}) =>
@@ -223,12 +222,28 @@ describe('A list of work', () => {
       run('works', { ticket: 'b.PAY-2', status: 'Running' }),
       ask('lost', { ticket: 'x.OPS-1' }),
     ];
-    const shown = (opened: [string, string][], status = 'All') =>
-      workOf(runs, new Map(opened), status, [one, two]).map((entry) => entry.run.id);
-    expect(shown([['b.PAY-2', 'two']])).toEqual(['works', 'lost']);
-    // The run that the person opened last stays the one of the row.
-    expect(shown([['b.PAY-2', 'stopped']])).toEqual(['stopped', 'lost']);
-    expect(shown([], 'Running')).toEqual(['works']);
+    const shown = (opened: [string, string][]) =>
+      workOf(runs, new Map(opened), [one, two]).map((entry) => entry.run.id);
+    expect(shown([])).toEqual(['works', 'lost']);
+    // The run that the person opened last does not hide the one at work.
+    expect(shown([['b.PAY-2', 'stopped']])).toEqual(['works', 'lost']);
+  });
+  it('has work that ended without a result and work whose test failed among what waits', () => {
+    const failed = { files: 1, added: 1, removed: 0, failed: true };
+    const ids = (list: readonly Run[]) => list.map((r) => r.id);
+    const runs = [
+      run('broken', { ticket: 'b.PAY-1', status: 'Failed', updated: at(1) }),
+      run('cut', { status: 'Interrupted', updated: at(2) }),
+      run('tested', { ticket: 'b.PAY-2', status: 'In review', standing: failed, updated: at(3) }),
+      run('stopped', { ticket: 'b.PAY-3', status: 'Stopped', updated: at(4) }),
+      // Another run has finished the task that this one could not.
+      run('done', { ticket: 'b.PAY-4', status: 'In review', updated: at(5) }),
+      run('late', { ticket: 'b.PAY-4', status: 'Failed', updated: at(6) }),
+    ];
+    expect(ids(waitingOf(runs))).toEqual(['broken', 'cut', 'tested']);
+    // Nobody waits for a ticket that is closed.
+    const closed = (id: string) => (id === 'b.PAY-1' ? issue('PAY-1', { phase: 'done' }) : undefined);
+    expect(ids(waitingOf(runs, closed))).toEqual(['cut', 'tested']);
   });
   it('says where the work belongs', () => {
     const projects = [

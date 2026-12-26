@@ -31,6 +31,8 @@ import { ProjectPicker } from '../project-picker';
 import type { Closing } from '../review-actions';
 import { DeleteRunButton } from '../run-delete';
 import { briefOf, splitTitle } from '../run-view';
+import { StageStepper } from '../work/stage-parts';
+import { present, stageOf } from '../work/stages';
 import { TaskRun } from './task-view';
 import { TicketEdit } from './ticket-edit';
 import { TicketForm } from './ticket-form';
@@ -42,6 +44,7 @@ import {
   Comment,
   Issue,
   TicketsStore,
+  ending,
   failure,
   grantOf,
   hasError,
@@ -82,6 +85,7 @@ const known = {
     ProjectPicker,
     RunState,
     SourceMark,
+    StageStepper,
     TicketForm,
     TicketText,
   ],
@@ -163,6 +167,8 @@ export class Ticket {
     return this.store.issues().find((i) => i.id === this.ticketId()) ?? full;
   });
   readonly run = computed(() => this.runs().find((r) => r.id === this.view()));
+  /** Where the task stands, by all of its runs. */
+  readonly stage = computed(() => stageOf(present(this.runs(), this.view()), this.head()));
   readonly source = computed(
     () =>
       this.head()?.source ??
@@ -210,10 +216,11 @@ export class Ticket {
     const issue = this.issue();
     const { busy, unknown } = this.change();
     if (!issue || !this.fresh() || unknown || issue.phase === 'done') return undefined;
-    const [done, ...others] = (issue.transitions ?? []).filter((t) => t.phase === 'done');
-    if (!done || others.length) return undefined;
+    const done = ending(issue);
+    if (!done) return undefined;
     return {
-      label: issue.source === 'github' ? 'Close issue' : 'Move ticket to ' + done.name,
+      label: issue.source === 'github' ? 'Close ' + issue.key : `Move ${issue.key} to ${done.name}`,
+      still: `${this.tracker()} still says ${issue.status}`,
       busy,
       run: () => this.transition(issue, done.id),
     };

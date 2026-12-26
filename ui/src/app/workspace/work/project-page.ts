@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   Component,
   ElementRef,
@@ -18,6 +19,7 @@ import { GwIcon } from '../../kit/icons';
 import { Toasts } from '../../kit/toast';
 import { Origins, folderIcon, type FolderNames } from '../folders';
 import { relevant, type Project, type Run } from '../model';
+import { BusyButton } from '../parts';
 import { DeleteRunButton } from '../run-delete';
 import { active, runPath } from '../run-view';
 import { TaskPicker } from '../task-picker';
@@ -33,6 +35,8 @@ import {
 import { ProjectSources } from './project-sources';
 import { githubSummary, jiraSummary, repositoriesOf } from './sources';
 import { found, placeOfRun, wordsOf, workOf, type Place } from './work';
+import { RowAction } from './row-action';
+import { groupOf, groups, type Group } from './stages';
 import { WorkRow } from './work-row';
 import { WorkSearch } from './work-search';
 
@@ -46,7 +50,7 @@ interface Row {
   readonly path: string;
   readonly issue?: Issue;
   readonly run?: Run;
-  readonly status: string;
+  readonly group: Group;
   readonly place: Place;
   readonly updated: number;
 }
@@ -55,10 +59,13 @@ interface Row {
 @Component({
   selector: 'div[gwProjectPage]',
   imports: [
+    BusyButton,
     DeleteRunButton,
     GwDialog,
     GwIcon,
+    NgTemplateOutlet,
     ProjectSources,
+    RowAction,
     SourceNotes,
     TaskPicker,
     TicketSettings,
@@ -162,7 +169,7 @@ export class ProjectPage {
       path: run ? runPath(run) : 'task/' + encodeURIComponent(id),
       issue,
       run,
-      status: run?.status ?? (issue?.phase === 'done' ? 'Done' : 'To do'),
+      group: groupOf(run, issue),
       place: scope ? { text: scope, title: scope } : placeOfRun(run!, undefined, this.projects()),
       updated: Math.max(entry?.updated ?? 0, run ? 0 : Date.parse(issue!.revision) || 0),
     };
@@ -202,16 +209,42 @@ export class ProjectPage {
       if (kind !== ALL && kind !== name) return false;
       return found(this.query(), [this.project().name, ...wordsOf(run, issue, place.text)]);
     };
+    const tasks = own.filter(fits);
     return [
-      { title: 'Project tasks', hint: '', rows: own.filter(fits) },
+      {
+        title: 'Project tasks',
+        hint: '',
+        rows: tasks,
+        // Its tasks stand by stage, as in the list of tasks.
+        stages: groups.flatMap((stage) => {
+          const rows = tasks.filter(({ group }) => group === stage);
+          return rows.length ? { stage, rows } : [];
+        }),
+      },
       {
         title: 'Suggested tasks',
         hint: 'From your sources. Add a task or start a run to keep it here.',
         rows: suggested.filter(fits),
+        stages: [],
       },
-      { title: CHATS, hint: '', rows: chats.filter(fits) },
+      { title: CHATS, hint: '', rows: chats.filter(fits), stages: [] },
     ].filter(({ rows }) => rows.length);
   });
+  /** The stages whose rows the person has put away. */
+  protected readonly folded = linkedSignal<string, ReadonlySet<Group>>({
+    source: this.id,
+    computation: () => new Set(),
+  });
+  protected fold(stage: Group) {
+    this.folded.update((all) => {
+      const next = new Set(all);
+      if (!next.delete(stage)) next.add(stage);
+      return next;
+    });
+  }
+  protected finish(rows: readonly Row[]) {
+    void this.store.finish(rows.flatMap(({ issue }) => issue ?? []));
+  }
   /** The lists are still on their way, so an empty page would say too much. */
   protected readonly loading = computed(
     () => !this.store.error() && (!this.store.ready() || this.store.busy()),
