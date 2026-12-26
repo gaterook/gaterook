@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Announcer } from '../kit/announcer';
 import { Toasts } from '../kit/toast';
 import { workspaceIcons } from './icons';
@@ -1674,7 +1674,7 @@ describe('Workspace', () => {
     expect(root.draft.text).toBe('Check this change');
     expect(send).not.toHaveBeenCalled();
   });
-  it('sends a message at once and only once, with a ticket system and without the hub', async () => {
+  it('waits for a deliberate tracking choice and sends once even when the hub is offline', async () => {
     const root = await setup();
     root.tickets.bindings.set([
       {
@@ -1688,6 +1688,9 @@ describe('Workspace', () => {
       },
     ]);
     root.append('Review my branch');
+    await root.send();
+    expect(root.choosing).toBe(true);
+    expect(send).not.toHaveBeenCalled();
     await Promise.all([root.send(), root.send()]);
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][0]).toMatchObject({
@@ -1698,6 +1701,14 @@ describe('Workspace', () => {
       checkouts: [],
     });
     expect(send.mock.calls[0][0]).not.toHaveProperty('queue');
+    expect(root.choosing).toBe(false);
+    // Without a ticket system there is nothing to choose.
+    history.replaceState(null, '', '#new');
+    root.route();
+    root.tickets.bindings.set([]);
+    root.append('Review it again');
+    await root.send();
+    expect(send).toHaveBeenCalledTimes(2);
   });
   describe('with a new ticket', () => {
     const issue: Issue = {
@@ -1735,6 +1746,119 @@ describe('Workspace', () => {
       history.replaceState(null, '', '#' + page);
       root.route();
     }
+    describe('asks before the first message of a chat', () => {
+      async function ask(text = 'Retry the webhooks') {
+        const fixture = TestBed.createComponent(Workspace);
+        const root = fixture.componentInstance;
+        const host = fixture.nativeElement as HTMLElement;
+        document.body.append(host);
+        onTestFinished(() => host.remove());
+        await vi.waitFor(() => expect(root.tickets.bindings()).toHaveLength(1));
+        await vi.waitFor(() => expect(root.app?.id).toBe('codex'));
+        root.append(text);
+        await root.branches;
+        fixture.detectChanges();
+        const get = (selector: string) => host.querySelector<HTMLElement>(selector);
+        const press = (key: string, from = document.activeElement!) => {
+          from.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+          fixture.detectChanges();
+        };
+        const answers = () => Array.from(host.querySelectorAll<HTMLElement>('#launch-choice button'));
+        const named = (name: string) => answers().find((b) => b.textContent!.trim() === name)!;
+        press('Enter', get('#prompt')!);
+        expect(answers().map((b) => b.textContent!.trim())).toEqual([
+          'Create ticket', 'Link ticket', 'Continue without a ticket',
+        ]);
+        expect(document.activeElement).toBe(get('#continue'));
+        return { root, fixture, get, press, answers, named };
+      }
+      it('and leads through the answers and back to the text with the keyboard', async () => {
+        const { root, fixture, get, press, answers, named } = await ask();
+        // Nothing else on the page sends the message or leads to a ticket meanwhile.
+        expect(get('#send, .studio-scope [data-action]')).toBeNull();
+        expect(root.contextLink).toBe('');
+        press('ArrowRight');
+        expect(document.activeElement).toBe(named('Create ticket'));
+        press('ArrowLeft');
+        press('ArrowLeft');
+        expect(document.activeElement).toBe(named('Link ticket'));
+        press('Escape');
+        expect(answers()).toEqual([]);
+        await vi.waitFor(() => expect(document.activeElement).toBe(get('#prompt')));
+        expect(root.draft.text).toBe('Retry the webhooks');
+        // The next Enter asks again, and the rest of a double click on Send leaves the question open.
+        press('Enter');
+        const back = get('[aria-label="Back to editing (Esc)"]')!;
+        const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true, detail: 2 });
+        back.dispatchEvent(down);
+        back.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+        fixture.detectChanges();
+        expect(answers()).toHaveLength(3);
+        // The focus stays where another Enter goes on.
+        expect(down.defaultPrevented).toBe(true);
+        back.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+        fixture.detectChanges();
+        expect(answers()).toEqual([]);
+        expect(send).not.toHaveBeenCalled();
+      });
+      it('and sends these words without a ticket, also when they ask for one', async () => {
+        const { root, fixture, get } = await ask();
+        root.draft.text = 'Create a ticket: retry the webhooks';
+        fixture.detectChanges();
+        get('#continue')!.click();
+        await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+        expect(send.mock.calls[0][0]).toMatchObject({ text: 'Create a ticket: retry the webhooks', ticket: '' });
+        expect(root.creating).toBeUndefined();
+      });
+      it('and links a ticket to the words, which wait for the start', async () => {
+        const { root, fixture, get, answers, named } = await ask();
+        named('Link ticket').click();
+        fixture.detectChanges();
+        expect(root.dialog).toBe('Link a ticket');
+        // Without a ticket the question stays.
+        root.close();
+        fixture.detectChanges();
+        expect(answers()).toHaveLength(3);
+        root.selectIssue(reply as Issue);
+        root.change.markForCheck();
+        fixture.detectChanges();
+        expect(answers()).toEqual([]);
+        expect(get('#send')?.getAttribute('aria-label')).toBe('Start agent');
+        expect(root.draft).toMatchObject({ ticket: issue.id, text: 'Retry the webhooks' });
+        expect(send).not.toHaveBeenCalled();
+      });
+      it('and keeps the question for a person who closes the window that a command opens', async () => {
+        const { root, fixture, get, press, answers } = await ask();
+        press('Escape');
+        await vi.waitFor(() => expect(document.activeElement).toBe(get('#prompt')));
+        root.draft.text = 'Create a ticket: retry the webhooks';
+        root.change.markForCheck();
+        fixture.detectChanges();
+        get('#send')!.focus();
+        get('#send')!.click();
+        await vi.waitFor(() => expect(get('gw-new-ticket dialog')).not.toBeNull());
+        expect(root.creating).toMatchObject({ purpose: 'attach', text: 'retry the webhooks' });
+        expect(answers()).toHaveLength(3);
+        root.creating = undefined;
+        get('#continue')!.click();
+        await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+        expect(send.mock.calls[0][0]).toMatchObject({ text: 'Create a ticket: retry the webhooks', ticket: '' });
+      });
+      it('and again on another page or for another text', async () => {
+        const { root, fixture, press, answers, get } = await ask();
+        visit(root, 'new');
+        fixture.detectChanges();
+        expect(answers()).toEqual([]);
+        expect(root.draft.text).toBe('Retry the webhooks');
+        press('Enter', get('#prompt')!);
+        expect(answers()).toHaveLength(3);
+        const text = get('#prompt') as HTMLTextAreaElement;
+        text.value = '';
+        text.dispatchEvent(new Event('input', { bubbles: true }));
+        fixture.detectChanges();
+        expect(answers()).toEqual([]);
+      });
+    });
     it('shows unsent words only to the window that opens next to them', async () => {
       const root = await ready('Private words');
       root.files = [{ id: 'f1', name: 'trace.txt', size: 1 }];
@@ -1834,7 +1958,7 @@ describe('Workspace', () => {
         return fixture.nativeElement.querySelector('.studio-scope').textContent;
       };
       expect(scope()).toContain('Select task');
-      expect(root.sendLabel).toBe('Send message');
+      expect(root.sendLabel).toBe('Choose how to start');
       answer([]);
       await vi.waitFor(() => expect(scope()).toContain('Connect a ticket system'));
       expect(scope()).not.toContain('Select task');
@@ -1876,9 +2000,12 @@ describe('Workspace', () => {
     });
     it('takes the words of the message into the ticket and waits with it', async () => {
       const root = await ready('Look at this first');
+      await root.send();
+      expect(root.choosing).toBe(true);
       root.newTicket();
       root.created({ issue: reply as Issue, files: [], another: false });
       expect(root.creating).toBeUndefined();
+      expect(root.choosing).toBe(false);
       expect(root.draft).toMatchObject({ ticket: issue.id, text: '', project: 'api' });
       expect(send).not.toHaveBeenCalled();
     });
@@ -1949,6 +2076,7 @@ describe('Workspace', () => {
       await root.send();
       expect(root.creating).toMatchObject({ purpose: 'attach', text: '' });
       root.creating = undefined;
+      expect(root.choosing).toBe(true);
       await root.send();
       expect(send.mock.calls[0][0]).toMatchObject({ text: 'Create a ticket', ticket: '' });
     });
@@ -2064,13 +2192,15 @@ describe('Workspace', () => {
       await root.send();
       expect(root.creating).toMatchObject({ text: 'retry the webhooks at night' });
     });
-    it('creates a task from what a search did not find', async () => {
+    it('creates a ticket from what a search did not find', async () => {
       const root = await ready();
       root.open('Search workspace');
-      root.query = 'new task';
-      expect(root.results.map(([, name]) => name)).toEqual(['New task']);
+      for (const words of ['new ticket', 'create a task']) {
+        root.query = words;
+        expect(root.results.map(([, name]) => name)).toEqual(['New ticket']);
+      }
       root.query = ' retry the webhooks ';
-      expect(root.results).toEqual([['new-task/words', 'Create task “retry the webhooks”', 'ticket-plus', 'New task']]);
+      expect(root.results).toEqual([['new-ticket/words', 'Create ticket “retry the webhooks”', 'ticket-plus', 'New ticket']]);
       root.choose(root.results[0][0]);
       expect(root.dialog).toBe('');
       expect(root.creating).toMatchObject({ purpose: 'list', text: 'retry the webhooks', drafted: false });

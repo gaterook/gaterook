@@ -182,7 +182,7 @@
     "src/app/workspace/workspace.spec.ts": [
       "requires a verified desktop and a current runner account before a conversation",
       "keeps earlier chats on their original account after a switch",
-      "sends a message at once and only once, with a ticket system and without the hub",
+      "waits for a deliberate tracking choice and sends once even when the hub is offline",
       "keeps a single unsent draft across Home and New chat",
       "starts the work with the ticket alone, in the chosen project",
       "blocks stale saves and preserves the user input",
