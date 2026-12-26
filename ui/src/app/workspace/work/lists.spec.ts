@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { workspaceIcons } from '../icons';
 import type { Run } from '../model';
 import { RunRemoval } from '../run-delete';
-import { TicketsStore } from '../tickets/tickets-store';
+import { type Issue, TicketsStore } from '../tickets/tickets-store';
 import { Chats } from './chats';
 import { RecentWork } from './recent-work';
 
@@ -100,6 +100,44 @@ describe('Lists of work', () => {
       expect(removal.run()).toBe('a');
     }
   });
+  it('lists unstarted, closed and merged tickets in their task tabs', () => {
+    const issue = (key: string, phase: Issue['phase'] = 'todo'): Issue => ({
+      id: 'b.' + key,
+      source: 'jira',
+      scope: 'PAY',
+      key,
+      title: key,
+      status: phase === 'done' ? 'Closed' : 'Open',
+      type: 'Task',
+      phase,
+      revision: '2026-01-01T00:00:00Z',
+    });
+    vi.spyOn(TestBed.inject(TicketsStore), 'issues').mockReturnValue([
+      issue('PAY-1'),
+      issue('PAY-2', 'done'),
+      issue('PAY-3'),
+      issue('PAY-4', 'done'),
+    ]);
+    const fixture = TestBed.createComponent(RecentWork);
+    const host: HTMLElement = fixture.nativeElement;
+    fixture.componentRef.setInput('runs', [
+      run('merged', 1, { ticket: 'b.PAY-3', status: 'Merged' }),
+      run('busy', 2, { ticket: 'b.PAY-4', status: 'Running' }),
+      run('chat', 3),
+    ]);
+    fixture.detectChanges();
+    const select = (name: string) => {
+      Array.from(host.querySelectorAll<HTMLElement>('[role=tab]'))
+        .find((tab) => tab.textContent.trim() === name)!
+        .click();
+      fixture.detectChanges();
+      return Array.from(host.querySelectorAll('.studio-row'), (row) => row.getAttribute('href'));
+    };
+    expect(select('To do')).toEqual(['#task/b.PAY-1']);
+    expect(select('Done')).toEqual(['#task/b.PAY-2', '#task/b.PAY-3/merged']);
+    expect(select('Running')).toEqual(['#task/b.PAY-4/busy']);
+  });
+
   it('shows five entries of recent work and all of them with a status', () => {
     const fixture = TestBed.createComponent(RecentWork);
     const host: HTMLElement = fixture.nativeElement;

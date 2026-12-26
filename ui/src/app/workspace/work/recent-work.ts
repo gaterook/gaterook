@@ -3,8 +3,9 @@ import { GwIcon } from '../../kit/icons';
 import type { Project, Run } from '../model';
 import { DeleteRunButton } from '../run-delete';
 import { active, runPath } from '../run-view';
+import { empty, groupTasks } from '../tickets/task-view';
 import { TicketsStore } from '../tickets/tickets-store';
-import { placeOfRun, workOf } from './work';
+import { placeOf, placeOfRun, workOf } from './work';
 import { WorkRow } from './work-row';
 
 /** The tab for recent work shows this many rows. The others show everything that matches. */
@@ -27,15 +28,36 @@ export class RecentWork {
   readonly assignments = input<Readonly<Record<string, string>>>({});
 
   private readonly store = inject(TicketsStore);
-  protected readonly tabs = ['All', 'Running', 'In review'];
+  protected readonly tabs = ['All', 'To do', 'Running', 'In review', 'Done'];
   protected readonly tab = signal('All');
-  protected readonly active = active;
-  protected readonly path = runPath;
   protected readonly rows = computed(() => {
-    const work = workOf(this.runs(), this.opened(), this.tab(), this.waiting());
-    return (this.tab() === 'All' ? work.slice(0, RECENT) : work).map(({ id, run }) => {
+    const tab = this.tab();
+    if (tab === 'To do' || tab === 'Done') {
+      const { groups } = groupTasks(this.store.issues(), this.runs(), { ...empty(), tab }, this.opened());
+      return groups.flatMap((group) =>
+        group.rows.map(({ issue, run, status }) => ({
+          id: issue.id,
+          issue,
+          run,
+          status,
+          path: run ? runPath(run) : 'task/' + encodeURIComponent(issue.id),
+          place: placeOf(issue, this.projects(), this.assignments()[issue.id]),
+          deletable: undefined,
+        })),
+      );
+    }
+    const work = workOf(this.runs(), this.opened(), tab, this.waiting());
+    return (tab === 'All' ? work.slice(0, RECENT) : work).map(({ id, run }) => {
       const issue = this.store.known(run.ticket);
-      return { id, run, issue, place: placeOfRun(run, issue, this.projects(), this.assignments()) };
+      return {
+        id,
+        run,
+        issue,
+        status: run.status,
+        path: runPath(run),
+        place: placeOfRun(run, issue, this.projects(), this.assignments()),
+        deletable: !run.ticket && !active(run) ? run : undefined,
+      };
     });
   });
 }
