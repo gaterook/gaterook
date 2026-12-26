@@ -9,6 +9,7 @@ import {
   untracked,
 } from '@angular/core';
 import { GwIcon } from '../kit/icons';
+import { Linked } from './address-link';
 import { folderIcon } from './folders';
 import { Formatted } from './formatted';
 import type { PlanStep, Run, Subagent } from './model';
@@ -32,7 +33,7 @@ export interface RunRepository {
 /** What a run works on, what it plans, who helps it, what it changed and where. */
 @Component({
   selector: 'aside[gwRunDetails]',
-  imports: [Formatted, GwIcon, Loading, RemedyButton, RunChanges, RunSubagents, SourceMark],
+  imports: [Formatted, GwIcon, Linked, Loading, RemedyButton, RunChanges, RunSubagents, SourceMark],
   templateUrl: './run-details.html',
   host: { class: 'studio-details', id: 'details', 'aria-label': 'Run details' },
 })

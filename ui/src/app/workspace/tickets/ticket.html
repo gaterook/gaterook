@@ -37,25 +37,23 @@
         </div>
         <div class="gw-toolbar">
           @if (key()) {
-            @if (reading) {
-              <span class="studio-meta gw-text-small gw-mono">
-                @if (source(); as from) {
-                  <gw-source-mark [source]="from" />
-                }
-                {{ key() }}</span
-              >
-            } @else {
+            @if (!reading) {
               <button
                 type="button"
                 class="gw-btn gw-btn--sm"
                 title="View issue and comments"
                 (click)="open.emit('issue')"
               >
-                @if (source(); as from) {
-                  <gw-source-mark [source]="from" />
-                }
-                {{ key() }}
+                <ng-container *ngTemplateOutlet="named" />
               </button>
+            } @else if (address(); as href) {
+              <gw-address-link look="studio-meta gw-text-small gw-mono" [href]="href">
+                <ng-container *ngTemplateOutlet="named" />
+              </gw-address-link>
+            } @else {
+              <span class="studio-meta gw-text-small gw-mono">
+                <ng-container *ngTemplateOutlet="named" />
+              </span>
             }
           } @else if (loading()) {
             <gw-loading width="calc(3 * var(--gw-space-10))" />
@@ -340,15 +338,15 @@
                           @if (safeHref(web.url); as href) {
                             <li class="studio-related-row">
                               <svg class="gw-icon gw-icon--sm gw-fg-muted" lucideIcon="link"></svg>
-                              <a
-                                class="studio-related-row__link"
-                                [href]="href"
-                                data-external-link
-                                [title]="href"
-                                (click)="openExternal($event, href)"
-                              >
-                                <span class="studio-related-row__title">{{ web.title }}</span>
-                              </a>
+                              <gw-address-link look="studio-related-row__link" [href]="href">
+                                <span class="studio-related-row__title">
+                                  @if (isAddress(web.title)) {
+                                    <gw-address [href]="href" />
+                                  } @else {
+                                    {{ web.title }}
+                                  }
+                                </span>
+                              </gw-address-link>
                               @if (web.relationship) {
                                 <span class="studio-related-row__rel">{{ web.relationship }}</span>
                               }
@@ -547,6 +545,12 @@
   <ng-container *ngTemplateOutlet="(!reading && side()) || null" />
 </div>
 
+<ng-template #named>
+  @if (source(); as from) {
+    <gw-source-mark [source]="from" />
+  }
+  {{ key() }}
+</ng-template>
 <ng-template #text>
   @if (issue(); as i) {
     @if (brief().text || (i.rich && !brief().criteria.length)) {
@@ -565,7 +569,7 @@
 </ng-template>
 <ng-template #lines>
   @for (line of brief().text.split('\n'); track $index) {
-    <p class="gw-text-body-read">{{ line }}</p>
+    <p class="gw-text-body-read"><gw-linked [text]="line" /></p>
   }
 </ng-template>
 <ng-template #criteria>
@@ -584,12 +588,12 @@
 <ng-template #bullets>
   <ul class="studio-bullets gw-text-small">
     @for (item of brief().criteria; track $index) {
-      <li>{{ item }}</li>
+      <li><gw-linked [text]="item" /></li>
     }
   </ul>
 </ng-template>
 <ng-template #body let-text>
-  <p class="studio-copy gw-text-body-read">{{ text }}</p>
+  <p class="studio-copy gw-text-body-read"><gw-linked [text]="text" /></p>
 </ng-template>
 <ng-template #problem>
   <div class="gw-alert gw-alert--danger" role="alert">
@@ -678,18 +682,12 @@
         }
       </a>
     } @else if (safeHref(item.url); as href) {
-      <a
-        class="studio-related-row__link"
-        [href]="href"
-        data-external-link
-        [title]="href"
-        (click)="openExternal($event, href)"
-      >
+      <gw-address-link look="studio-related-row__link" [href]="href">
         <span class="studio-related-row__key">{{ item.key }}</span>
         @if (item.title) {
           <span class="studio-related-row__title">{{ item.title }}</span>
         }
-      </a>
+      </gw-address-link>
     } @else {
       <span class="studio-related-row__link">
         <span class="studio-related-row__key">{{ item.key }}</span>

@@ -19,6 +19,8 @@ import { FormsModule } from '@angular/forms';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { Toasts } from '../../kit/toast';
+import { isAddress, safeWebHref } from '../address';
+import { Address, AddressLink, Linked } from '../address-link';
 import { request } from '../client';
 import { Files } from '../files';
 import { Formatted } from '../formatted';
@@ -33,8 +35,8 @@ import { TaskRun } from './task-view';
 import { TicketEdit } from './ticket-edit';
 import { TicketForm } from './ticket-form';
 import { TicketText } from './ticket-text';
-import { safeWebHref } from '../transcript';
 import { initials, personTone } from './ticket-icons';
+import { issueURL } from './ticket-name';
 import { SHARED } from './source-notes';
 import {
   Comment,
@@ -68,11 +70,14 @@ const known = {
     GwMenu,
     GwMenuTrigger,
     GwIcon,
+    Address,
+    AddressLink,
     AgentMark,
     BusyButton,
     DeleteRunButton,
     Files,
     Formatted,
+    Linked,
     Loading,
     ProjectPicker,
     RunState,
@@ -120,6 +125,7 @@ export class Ticket {
   readonly initials = initials;
   readonly encode = encodeURIComponent;
   readonly safeHref = safeWebHref;
+  readonly isAddress = isAddress;
   readonly personTone = personTone;
   readonly agentName = agentName;
 
@@ -171,6 +177,11 @@ export class Ticket {
     splitTitle((this.run() ?? this.runs()[0])?.title ?? ''),
   );
   readonly key = computed(() => this.head()?.key || this.started().key);
+  /** Where the ticket is in its tracker, for other people. */
+  readonly address = computed(() => {
+    const issue = this.head();
+    return issue ? issueURL(issue, this.store.bindings()) : '';
+  });
   readonly title = computed(() => this.head()?.title || this.started().title);
   readonly wait = computed(
     () =>
@@ -429,22 +440,6 @@ export class Ticket {
     const { id, revision } = edit.original();
     const now = edit.metadata()?.revision;
     if (now && now !== revision && id === this.ticketId()) void this.read();
-  }
-  openExternal(event: MouseEvent, raw?: string) {
-    const safe = safeWebHref(raw);
-    if (!safe) return;
-    event.preventDefault();
-    const show = (id: string) => (location.hash = '#task/' + encodeURIComponent(id) + '/issue');
-    const known = this.store.local(safe);
-    if (known) {
-      show(known.id);
-      return;
-    }
-    void request<{ ticket?: string; opened?: boolean }>('link.open', { url: safe })
-      .then((res) => {
-        if (res?.ticket) show(res.ticket);
-      })
-      .catch(() => {});
   }
   editComment(i: Issue, c: Comment) {
     if (!c.own) return;

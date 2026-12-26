@@ -33,6 +33,7 @@
         <gw-formatted
           part="text"
           [source]="i.source"
+          [ticket]="i.id"
           [text]="i.description || ''"
           [rich]="i.rich"
           [lines]="lines"
@@ -47,6 +48,7 @@
             part="criteria"
             size="gw-text-small"
             [source]="i.source"
+            [ticket]="i.id"
             [text]="i.description || ''"
             [rich]="i.rich"
             [lines]="bullets"
@@ -216,13 +218,13 @@
 
 <ng-template #lines>
   @for (line of brief().text.split('\n'); track $index) {
-    <p class="gw-text-body-read">{{ line }}</p>
+    <p class="gw-text-body-read"><gw-linked [text]="line" /></p>
   }
 </ng-template>
 <ng-template #bullets>
   <ul class="studio-bullets gw-text-small">
     @for (item of brief().criteria; track $index) {
-      <li>{{ item }}</li>
+      <li><gw-linked [text]="item" /></li>
     }
   </ul>
 </ng-template>

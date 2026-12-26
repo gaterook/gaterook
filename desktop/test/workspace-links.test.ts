@@ -60,6 +60,7 @@ test('validated external http and https links open safely while unsafe URLs are 
     'https://user@example.org/',
     'ftp://example.org/file',
     '/relative/path',
+    'https://example.org/' + 'a'.repeat(32768),
     123,
   ]) {
     assert.equal(validateExternalUrl(bad), null, String(bad));
@@ -68,7 +69,10 @@ test('validated external http and https links open safely while unsafe URLs are 
   assert.deepEqual(opened, []);
   const safe = await open('https://example.atlassian.net/browse/PAY-42');
   assert.equal(safe, 'https://example.atlassian.net/browse/PAY-42');
-  assert.deepEqual(opened, ['https://example.atlassian.net/browse/PAY-42']);
+  // The address of a search can be thousands of signs long.
+  const search = 'https://example.org/lab?query=' + '%22a%20OR%20b%22'.repeat(500);
+  assert.equal(await open(search), search);
+  assert.deepEqual(opened, ['https://example.atlassian.net/browse/PAY-42', search]);
 });
 
 test('download filenames strip directory traversal and control characters', () => {

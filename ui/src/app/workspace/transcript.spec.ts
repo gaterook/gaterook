@@ -240,6 +240,7 @@ describe('Formatted', () => {
         [source]="source"
         [text]="text"
         [rich]="rich"
+        [ticket]="ticket"
         [part]="part"
         [lines]="lines"
       /><ng-template #lines let-text
@@ -250,6 +251,7 @@ describe('Formatted', () => {
     source: 'jira' | 'github' = 'github';
     text = '';
     rich?: Token[];
+    ticket = '';
     part: 'all' | 'text' | 'criteria' = 'text';
   }
   beforeEach(() => {
@@ -324,6 +326,21 @@ describe('Formatted', () => {
     const text = 'Read it\n\nAcceptance criteria\n• Shows it\n• Stays short';
     expect(await show({ text, part: 'criteria' })).toBeNull();
     expect(await show({ text: text + ' and `fast`', part: 'criteria' })).not.toBeNull();
+  });
+
+  it('opens the links of a ticket and leaves the pictures of other sites alone', async () => {
+    const long = 'https://example.org/questions?from=' + '2026-09-01'.repeat(8);
+    const text = `**Read** ${long} or [the page](${long}). [![Build](https://example.org/b.svg)](https://example.org/build)
+      ![Chart](https://example.org/c.png) [mail](mailto:a@example.org) [x](javascript:alert(1)) \`https://example.org/code\``;
+    const brief = (await show({ text, ticket: 'g.1' }))!;
+    expect(Array.from(brief.querySelectorAll('a'), (a) => [a.textContent, a.href])).toEqual([
+      [long, long],
+      ['the page', long],
+      ['Build', 'https://example.org/build'],
+      ['Picture: Chart', 'https://example.org/c.png'],
+    ]);
+    expect(brief.querySelector('.studio-address')!.textContent).toBe(long);
+    expect(brief.querySelector('img')).toBeNull();
   });
 
   it('leaves a text without formatting to the page', async () => {

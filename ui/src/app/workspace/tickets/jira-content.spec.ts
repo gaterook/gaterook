@@ -226,6 +226,14 @@ const linkedListed: Issue = {
   type: 'Task',
 };
 
+/** The words that a person sees of an element. */
+function seen(el: Element) {
+  const copy = el.cloneNode(true) as Element;
+  copy.querySelectorAll('.studio-address__cut').forEach((cut) => cut.replaceWith('…'));
+  copy.querySelectorAll('[aria-hidden="true"]').forEach((rest) => rest.remove());
+  return copy.textContent!.trim();
+}
+
 describe('Full Jira website content', () => {
   let openLink: ReturnType<typeof vi.fn<(input: object) => Promise<Reply>>>;
   let download: ReturnType<typeof vi.fn<(input: object) => Promise<Reply>>>;
@@ -288,7 +296,7 @@ describe('Full Jira website content', () => {
     const inlineJira = host.querySelector<HTMLAnchorElement>('a.studio-inline-card')!;
     expect(inlineJira.getAttribute('href')).toBe('#task/j.1.70.70/issue');
     expect(inlineJira.hasAttribute('data-external-link')).toBe(false);
-    expect(inlineJira.textContent).toBe('PAY-9');
+    expect(seen(inlineJira)).toBe('PAY-9');
 
     // External link opens via link.open on click.
     const externalSpec = host.querySelector<HTMLAnchorElement>('a[href="https://docs.example.org/spec"]')!;
@@ -314,12 +322,81 @@ describe('Full Jira website content', () => {
     ).not.toBeNull();
     // A web link can lead to a ticket that is known here. Its page opens, and the browser stays closed.
     openLink.mockClear();
+    const web = [...host.querySelectorAll<HTMLElement>('ul[aria-label="Web links"] a')];
+    expect(web.map((a) => a.textContent.trim())).toEqual(['Runbook', 'The other ticket']);
     const click = new MouseEvent('click', { bubbles: true, cancelable: true });
-    host
-      .querySelector('ul[aria-label="Web links"] a[href="https://example.atlassian.net/browse/PAY-9"]')!
-      .dispatchEvent(click);
-    expect([click.defaultPrevented, location.hash]).toEqual([true, '#task/j.1.70.70/issue']);
+    web[1].dispatchEvent(click);
+    expect(web[1].getAttribute('href')).toBe('#task/j.1.70.70/issue');
+    expect(click.defaultPrevented).toBe(false);
     expect(openLink).not.toHaveBeenCalled();
+  });
+
+  it('makes a link of every address in a ticket, and shows a long one in short', async () => {
+    const report = 'https://reports.example.org/questions?topic=refunds&from=' + '2026-09-01'.repeat(6);
+    const text = (words: string) => ({ type: 'text', text: words });
+    const about = (issue: Partial<Issue>, body: string): Issue => ({
+      ...fullIssue,
+      ...{ parent: undefined, subtasks: [], issueLinks: [], files: [], editable: undefined, rich: undefined },
+      ...{ webLinks: [{ title: report, url: report }] },
+      ...issue,
+      comments: [{ ...fullIssue.comments![0], own: false, body, rich: undefined }],
+    });
+    const rich = [
+      {
+        type: 'paragraph',
+        tokens: [
+          { type: 'strong', tokens: [text(`Read ${report}, please.`)] },
+          { type: 'codespan', text: 'https://example.org/code' },
+          // The words of a link cannot name another address than its own.
+          { type: 'link', href: report, tokens: [text('https://bank.example.org')] },
+          { type: 'link', href: 'https://example.org/built', tokens: [{ type: 'image', text: 'Build' }] },
+          { type: 'inline_card', href: 'https://video.example.org/share/42', text: 'video.example.org / 42' },
+        ],
+      },
+      { type: 'table', rows: [[{ tokens: [text('https://example.org/cell')] }]] },
+      { type: 'list', items: [{ type: 'list_item', tokens: [{ type: 'text', tokens: [text('https://example.org/item')] }] }] },
+      { type: 'code', text: 'curl https://example.org/block' },
+      // The core leaves out what a task without words does not have.
+      { type: 'list', items: [{ type: 'list_item', tokens: [{ type: 'checkbox' }, { type: 'text' }] }] },
+    ] as unknown as Token[];
+    const comment = `Counted in ${report}.\nSee https://example.atlassian.net/browse/PAY-9`;
+    const shows = async (issue: Issue, selector: string, links: string[]) => {
+      window.workspace!['issue.get'] = async () => ({ value: issue });
+      const fixture = TestBed.createComponent(Ticket);
+      fixture.componentRef.setInput('ticketId', issue.id);
+      const host = fixture.nativeElement as HTMLElement;
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect([...host.querySelectorAll(selector + ' a')].map(seen)).toEqual(links);
+      });
+      return host;
+    };
+    await TestBed.inject(TicketsStore).refresh();
+    const short = 'reports.example.org/questions…';
+
+    // Jira's own formatting, and a comment without any.
+    const host = await shows(about({ rich }, comment), '.studio-description', [
+      ...[short, short, 'Build', 'video.example.org/share/42', 'example.org/cell', 'example.org/item'],
+    ]);
+    expect(host.querySelector('.studio-description strong')!.textContent).toBe(`Read ${report}, please.`);
+    const said = host.querySelector('.studio-comment p')!;
+    expect(said.textContent).toBe(comment);
+    expect([...said.querySelectorAll('a')].map((a) => [seen(a), a.getAttribute('href')])).toEqual([
+      [short, report],
+      ['PAY-9', '#task/j.1.70.70/issue'],
+    ]);
+    expect(seen(host.querySelector('[aria-label="Web links"] a')!)).toBe(short);
+    // Other people can get the ticket from its key.
+    const key = host.querySelector('.studio-heading a')!;
+    expect(key.textContent).toContain('PAY-5');
+    key.parentElement!.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' }));
+    await vi.waitFor(() =>
+      expect(host.querySelector('.studio-address-card')?.textContent?.trim()).toBe(
+        'https://example.atlassian.net/browse/PAY-5',
+      ),
+    );
+    const plain = { id: 'j.1.81.81', description: `Plain\n${report}` };
+    await shows(about(plain, ''), '.studio-brief p', [short]);
   });
 
   it('loads editable Markdown and offers rich formatting and media insertion for Jira descriptions and comments', async () => {

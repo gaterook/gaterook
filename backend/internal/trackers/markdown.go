@@ -18,7 +18,6 @@ var (
 	mdOrderedRe = regexp.MustCompile(`^([1-9][0-9]{0,8})\.\s+(.*)$`)
 	mdMediaLine = regexp.MustCompile(`^!\[([^\]]*)\]\(([^)\s]+)\)\s*$`)
 	mdTableSep  = regexp.MustCompile(`^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$`)
-	mdBareURLRe = regexp.MustCompile(`^https?://[^\s<>()\[\]"']+`)
 )
 
 type mediaResolver func(fileID string) (uuid string, ok bool)
@@ -769,15 +768,13 @@ func parseInlineWith(s string, active []map[string]any, depth int) []adf {
 		// Bare HTTP(S) URL
 		if (strings.HasPrefix(s[i:], "https://") || strings.HasPrefix(s[i:], "http://")) &&
 			(i == 0 || !isURLPrefixChar(s[i-1])) {
-			if m := mdBareURLRe.FindString(s[i:]); m != "" {
-				trimmed := strings.TrimRight(m, ".,;:!?")
-				if u := safeWebURL(trimmed); u != "" {
-					flush()
-					linkMark := map[string]any{"type": "link", "attrs": map[string]any{"href": u}}
-					out = append(out, markedText(trimmed, appendMark(active, linkMark)))
-					i += len(trimmed)
-					continue
-				}
+			address := webAddress(s[i:])
+			if u := safeWebURL(address); u != "" {
+				flush()
+				linkMark := map[string]any{"type": "link", "attrs": map[string]any{"href": u}}
+				out = append(out, markedText(address, appendMark(active, linkMark)))
+				i += len(address)
+				continue
 			}
 		}
 		plain.WriteByte(s[i])

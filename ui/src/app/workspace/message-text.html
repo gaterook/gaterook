@@ -88,21 +88,14 @@
         }
         @case ('card') {
           @if (safeHref(t.href); as href) {
-            @let local = localHref(href);
-            <a
-              class="studio-link-card"
-              [href]="local || href"
-              [attr.data-external-link]="local ? null : ''"
-              [title]="href"
-              (click)="openLink($event, href)"
-            >
+            <gw-address-link look="studio-link-card" [href]="href">
               <svg class="gw-icon gw-icon--sm" lucideIcon="link"></svg>
               <span class="studio-link-card__body">
                 <span class="studio-link-card__title">{{ t.title || href }}</span>
                 <span class="studio-link-card__url">{{ href }}</span>
               </span>
               <svg class="gw-icon gw-icon--sm" lucideIcon="external-link"></svg>
-            </a>
+            </gw-address-link>
           } @else {
             <p class="studio-copy">{{ t.title || t.href }}</p>
           }
@@ -271,31 +264,22 @@
         }
         @case ('inline_card') {
           @if (safeHref(t.href); as href) {
-            @let local = localHref(href);
-            <a
-              class="gw-link studio-inline-card"
-              [href]="local || href"
-              [attr.data-external-link]="local ? null : ''"
-              [title]="href"
-              (click)="openLink($event, href)"
-            >
-              <svg class="gw-icon gw-icon--xs" lucideIcon="link"></svg>{{ t.text || href }}</a
-            >
+            <gw-address-link look="gw-link studio-inline-card" [href]="href"
+              ><svg class="gw-icon gw-icon--xs" lucideIcon="link"></svg><gw-address [href]="href"
+            /></gw-address-link>
           } @else {
             <span [title]="t.href || ''">{{ t.text || t.href }}</span>
           }
         }
         @case ('link') {
           @if (safeHref(t.href); as href) {
-            @let local = localHref(href);
-            <a
-              class="gw-link"
-              [href]="local || href"
-              [attr.data-external-link]="local ? null : ''"
-              [title]="href"
-              (click)="openLink($event, href)"
-              ><ng-container *ngTemplateOutlet="inline; context: inner"
-            /></a>
+            @if (isAddress(t)) {
+              <gw-address-link [href]="href" />
+            } @else {
+              <gw-address-link [href]="href"
+                ><ng-container *ngTemplateOutlet="inline; context: inner"
+              /></gw-address-link>
+            }
           } @else {
             <span [title]="t.href"><ng-container *ngTemplateOutlet="inline; context: inner" /></span>
           }
@@ -308,14 +292,7 @@
         }
         @case ('image') {
           @if (safeHref(t.href); as href) {
-            <a
-              class="gw-link"
-              [href]="href"
-              data-external-link
-              [title]="href"
-              (click)="openLink($event, href)"
-              >Picture{{ t.text ? ': ' + t.text : '' }}</a
-            >
+            <gw-address-link [href]="href">Picture{{ t.text ? ': ' + t.text : '' }}</gw-address-link>
           } @else {
             <span class="gw-fg-muted" [title]="t.href || ''"
               >Picture{{ t.text ? ': ' + t.text : '' }}</span
@@ -370,21 +347,14 @@
       </button>
     </span>
   } @else if (safeHref(item.href); as href) {
-    @let local = localHref(href);
-    <a
-      class="studio-link-card"
-      [href]="local || href"
-      [attr.data-external-link]="local ? null : ''"
-      [title]="href"
-      (click)="openLink($event, href)"
-    >
+    <gw-address-link look="studio-link-card" [href]="href">
       <svg class="gw-icon gw-icon--sm" lucideIcon="image"></svg>
       <span class="studio-link-card__body">
         <span class="studio-link-card__title">{{ item.text || href }}</span>
         <span class="studio-link-card__url">{{ href }}</span>
       </span>
       <svg class="gw-icon gw-icon--sm" lucideIcon="external-link"></svg>
-    </a>
+    </gw-address-link>
   } @else {
     <span class="gw-fg-muted" [title]="item.href || ''"
       >Picture{{ item.text ? ': ' + item.text : '' }}</span
