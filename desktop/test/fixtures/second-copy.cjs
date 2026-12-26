@@ -14,17 +14,18 @@ async function exercise() {
   const wc = win.webContents;
   const taken = [];
   // The window asks this before it lets anything count that only the person may decide.
-  ipcMain.handle('workspace:review-allow', (_event, input) => {
+  ipcMain.handle('workspace:link-open', (_event, input) => {
     taken.push([input, win.isFocused() || wc.isFocused()]);
     return { value: true };
   });
   await wc.loadURL('data:text/html,' + encodeURIComponent(`<!doctype html>
-    <dialog open><div id="merge-targets"><p data-merge-folder="orders" data-merge-target="main">main</p></div>
-      <button data-merge-run="run" style="position:fixed;inset:0">Merge</button></dialog>
+    <a data-external-link href="https://example.org/" style="position:fixed;inset:0">Example</a>
     <script>
       const replies = [];
-      document.querySelector('button').onclick = () =>
-        window.workspace['review.allow']({ id: 'run', targets: { orders: 'main' } }).then((r) => replies.push(r.error ?? r.value));
+      document.querySelector('a').onclick = (event) => {
+        event.preventDefault();
+        window.workspace['link.open']({ url: 'https://example.org/' }).then((r) => replies.push(r.error ?? r.value));
+      };
     </script>`));
   openBehind(win, { x: 40, y: 80, width: 400, height: 300 });
   const click = async (count) => {
@@ -39,7 +40,7 @@ async function exercise() {
   wc.reload();
   await new Promise((done) => wc.once('did-finish-load', done));
   assert.deepEqual(await click(1), [true]);
-  const allowed = [{ id: 'run', targets: { orders: 'main' } }, false];
+  const allowed = [{ url: 'https://example.org/' }, false];
   assert.deepEqual(taken, [allowed, allowed]);
   assert(win.isVisible());
 }

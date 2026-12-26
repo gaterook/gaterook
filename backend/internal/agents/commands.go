@@ -63,7 +63,7 @@ const commandPolicy = `(version 1)
 func commandTool(add func(name, desc string, props fields, required ...string), count int, trusted bool) {
 	text := "Run a git or gh command in a folder, for example git log -5 or gh pr view 12. A command that only reads runs at once. " +
 		"Any other one waits until the developer allows exactly this command. Write one plain command: no pipes, redirections, variables or unquoted patterns. " +
-		"git -C takes a path inside the folder. gh works with the GitHub repository of the folder. "
+		"git -C takes a path. One outside the folder waits for the developer. gh works with the GitHub repository of the folder. "
 	props, required := fields{"command": fields{"type": "string", "minLength": 1, "maxLength": maxCommand}}, []string{"command"}
 	if count > 0 {
 		props["root"] = fields{"type": "integer", "minimum": 0, "maximum": count - 1}
@@ -77,7 +77,7 @@ func commandTool(add func(name, desc string, props fields, required ...string), 
 	}
 	add(CommandTool, text+"There is no terminal and no input. A command has 10 minutes, and what it started ends with it. "+
 		"The answer has the exit code and the output, shortened when it is long. Change files with workspace_write where you can. "+
-		"GateRook commits and merges after the developer's review, so do not commit, switch branches, push or deploy unless the developer asks for it.",
+		"Do not commit, merge, switch branches, push or deploy unless the developer asks for it.",
 		props, required...)
 }
 

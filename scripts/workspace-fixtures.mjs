@@ -1170,10 +1170,10 @@ function install({
       return report({ ...input, environment }, { state: "stopped", ended });
     },
     "check.fix": (input) => report(input, { fixing: true }),
-    "review.execute": async (input) => {
-      Object.assign(part(input), { merged: true, into: input.target });
-      state.runs.find((r) => r.id === input.id).revision++;
-      return { value: head };
+    "run.merge": async ({ id }) => {
+      const run = state.runs.find((r) => r.id === id);
+      Object.assign(run, { status: "Running", revision: run.revision + 1 });
+      return { value: run };
     },
     "pull.preview": async (input) => {
       const { id, folder, title, body, draft, update } = input;

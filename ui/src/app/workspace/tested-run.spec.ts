@@ -295,7 +295,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
     page.root.draft.text = 'Not sent yet';
     await page.settled(() => expect(page.title()).toBe('Test on Dev'));
     expect(page.text()).toBe('Codex runs 3 checks with test data.');
-    expect(page.mains()).toEqual(['Merge to…']);
+    expect(page.mains()).toEqual(['Merge to main']);
     page.press('Start test');
     await page.settled(() => expect(page.title()).toBe('Codex is testing on Dev'));
     expect(core.calls).toEqual([
@@ -328,7 +328,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
     core.report('Dev', { state: 'passed', checks: checks.map(good) }, 'In review');
     await page.reads('Dev test passed');
     expect(page.offered()).toEqual(['Test again']);
-    expect(page.mains()).toEqual(['Merge to…']);
+    expect(page.mains()).toEqual(['Merge to main']);
     await vi.waitFor(() => expect(announce).toHaveBeenLastCalledWith('Dev test passed.'));
     expect(document.activeElement).toBe(page.named('Test again'));
     // The conversation keeps the result when a later test replaces the card. Its code loads apart from the page.
@@ -382,7 +382,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
       await page.reads('Dev test stopped');
       expect(page.text()).toBe('1 of 3 checks finished. The rest did not run.');
       expect(page.root.run?.status).toBe('In review');
-      expect(page.mains()).toEqual(['Merge to…']);
+      expect(page.mains()).toEqual(['Merge to main']);
       expect(core.calls.map(([name]) => name)).toEqual(['check.start', 'check.stop']);
     },
   );
@@ -457,7 +457,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
     const announce = said();
     // The problem comes first now.
     expect(page.mains()).toEqual(['Ask Codex to fix it']);
-    expect(page.named('Merge to…')).toBeTruthy();
+    expect(page.named('Merge to main')).toBeTruthy();
     page.press('Ask Codex to fix it');
     await page.settled(() => expect(page.title()).toBe('Codex is fixing the problem'));
     expect(page.text()).toBe('The reason is empty.');
@@ -475,7 +475,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
     // The old result does not show again on the way.
     expect(titles).not.toContain('Dev test failed');
     expect(page.text()).toBe('The code changed after the last test.');
-    expect(page.mains()).toEqual(['Merge to…']);
+    expect(page.mains()).toEqual(['Merge to main']);
     await vi.waitFor(() =>
       expect(announce).toHaveBeenLastCalledWith(
         'Codex has finished. Changes are ready for review.',

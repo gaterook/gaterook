@@ -158,7 +158,7 @@ func TestTheDeveloperDecidesAboutTicketsOnThePage(t *testing.T) {
 		if a := <-browse(ctx, req, "tabs", ""); a.err != nil || strings.Contains(a.Text, pageHint) {
 			t.Error(a)
 		}
-		for _, method := range []string{"run.send", "issue.attach", "review.execute", "integration.begin"} {
+		for _, method := range []string{"run.send", "issue.attach", "run.merge", "integration.begin"} {
 			if _, err := ask(method, ticket); !errors.Is(err, invalid) {
 				t.Error("asked about", method, err)
 			}

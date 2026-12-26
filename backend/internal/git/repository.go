@@ -52,11 +52,6 @@ var (
 	stale    = errors.New("STALE")
 	unsigned = errors.New("AUTHOR_REQUIRED")
 	staged   = errors.New("CHANGES_STAGED")
-	// Refusals of Merge. It has changed nothing when it returns one of them.
-	conflict = errors.New("CONFLICT")
-	behind   = errors.New("TARGET_BEHIND")
-	dirty    = errors.New("TARGET_DIRTY")
-	open     = errors.New("TARGET_OPEN")
 )
 
 func rootPath(path string) bool {
@@ -230,8 +225,7 @@ func (r Repository) Unsaved(ctx context.Context) (files int, more bool, err erro
 		return 0, false, err
 	}
 	_, e := os.Lstat(filepath.Join(filepath.FromSlash(answer(ctx, r.Root, "rev-parse", "--absolute-git-dir")), "modules"))
-	loose := r.Branch == "" && answer(ctx, r.Root, "for-each-ref", "--count=1", "--contains", r.Head) == ""
-	return strings.Count(list, "\x00"), loose || !os.IsNotExist(e), nil
+	return strings.Count(list, "\x00"), r.loose(ctx) || !os.IsNotExist(e), nil
 }
 
 // Remove takes a worktree off the disk with everything in it, also with changes
@@ -479,108 +473,6 @@ func (r Repository) Changes(ctx context.Context, baseSHA string) (Diff, error) {
 	}
 	s := preview.String()
 	return Diff{Patch: strings.ToValidUTF8(s[:min(len(s), maximum)], "?"), Digest: hex.EncodeToString(h.Sum(nil)), Truncated: incomplete || len(s) > maximum}, nil
-}
-
-// Merge brings a reviewed, committed candidate into a local branch of the same
-// repository. Only the reviewed commits can land: the branch must already hold
-// the revision that the run started from. A branch with newer work gets a merge
-// commit, and one that has none simply moves to the candidate. The commit is
-// built from objects alone, so a conflict leaves every file and ref as it was.
-func Merge(ctx context.Context, targetRoot, sourceRoot, baseSHA, expectedDigest, branch string) (string, error) {
-	writers.Lock()
-	defer writers.Unlock()
-	target, err := Inspect(ctx, targetRoot)
-	if err != nil {
-		return "", err
-	}
-	source, err := Inspect(ctx, sourceRoot)
-	if err != nil {
-		return "", err
-	}
-	previous := target.Heads[branch]
-	if targetRoot == sourceRoot || source.common != target.common || source.Dirty || previous == "" || branch == source.Branch || source.Head == baseSHA {
-		return "", stale
-	}
-	diff, err := Review(ctx, sourceRoot, baseSHA)
-	if err != nil || diff.Truncated || diff.Digest != expectedDigest {
-		return "", stale
-	}
-	if !Holds(ctx, targetRoot, previous, baseSHA) {
-		return "", behind
-	}
-	if Holds(ctx, targetRoot, previous, source.Head) {
-		return previous, nil
-	}
-	// A checkout of the branch has to move with it. Only the registered one may.
-	here := target.Branch == branch
-	if here && target.edited(ctx) {
-		return "", dirty
-	}
-	if !here && checkedOut(ctx, target, branch) {
-		return "", open
-	}
-	result := source.Head
-	if !Holds(ctx, targetRoot, source.Head, previous) {
-		if result, err = target.combine(ctx, previous, source, branch); err != nil {
-			return "", err
-		}
-	}
-	latest, err := Inspect(ctx, targetRoot)
-	if err != nil || latest.Heads[branch] != previous || latest.Heads[source.Branch] != source.Head || latest.Branch != target.Branch {
-		return "", stale
-	}
-	if here {
-		if _, err = target.command(ctx, "merge", "--ff-only", "--no-edit", "--no-autostash", "--no-overwrite-ignore", result); err == nil {
-			target.fill(ctx, previous, result)
-		}
-	} else {
-		_, err = command(ctx, targetRoot, "update-ref", "-m", "GateRook reviewed merge", "refs/heads/"+branch, result, previous)
-	}
-	final, e := Inspect(ctx, targetRoot)
-	switch {
-	case e != nil || final.Branch != target.Branch:
-		return "", errors.New("OUTCOME_UNKNOWN")
-	case err != nil && final.Heads[branch] == previous && here && !target.edited(ctx):
-		// Git keeps a file that it does not track instead of replacing it.
-		return "", dirty
-	case err != nil && final.Heads[branch] == previous && !here:
-		return "", stale
-	case err != nil || final.Heads[branch] != result || here && target.edited(ctx):
-		return "", errors.New("OUTCOME_UNKNOWN")
-	}
-	return result, nil
-}
-
-// edited tells whether a checkout has work that a merge must not touch. Files
-// that Git does not track can stay: the merge stops instead of replacing them.
-func (r Repository) edited(ctx context.Context) bool {
-	status, err := r.command(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=dirty")
-	dir, e := command(ctx, r.Root, "rev-parse", "--absolute-git-dir")
-	return err != nil || e != nil || status != "" || unfinished(strings.TrimSuffix(dir, "\n"))
-}
-
-// combine records the merge of a candidate into a branch that moved on.
-func (r Repository) combine(ctx context.Context, previous string, source Repository, branch string) (string, error) {
-	name, err := r.author(ctx, "user.name")
-	if err != nil {
-		return "", err
-	}
-	email, err := r.author(ctx, "user.email")
-	if err != nil {
-		return "", err
-	}
-	tree, err := r.command(ctx, "merge-tree", "--write-tree", "--no-messages", previous, source.Head)
-	tree = strings.TrimSpace(tree)
-	if err != nil {
-		return "", conflict
-	}
-	title := fmt.Sprintf("Merge branch '%s' into %s", source.Branch, branch)
-	commit, err := command(ctx, r.Root, "-c", "user.name="+name, "-c", "user.email="+email, "commit-tree", tree, "-p", previous, "-p", source.Head, "-m", title)
-	commit = strings.TrimSpace(commit)
-	if err != nil || !object.MatchString(tree) || !object.MatchString(commit) {
-		return "", stale
-	}
-	return commit, nil
 }
 
 // checkedOut also reports a branch as open when the list cannot be read, and an

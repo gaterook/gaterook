@@ -114,14 +114,6 @@ func TestContentOfGitLFSThatIsOnThisComputer(t *testing.T) {
 		t.Fatal("the content counts as a change", r, err)
 	}
 
-	// The person keeps a pointer that has nothing to do with the merge.
-	r, err := Inspect(t.Context(), root)
-	if err != nil || os.Remove(filepath.Join(root, "own.bin")) != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.command(t.Context(), "checkout-index", "-u", "own.bin"); err != nil || !pointer.MatchString(text(t, root, "own.bin")) {
-		t.Fatal(err)
-	}
 	write(t, filepath.Join(dest, "here.bin"), "changed content")
 	write(t, filepath.Join(dest, "new.bin"), "new content")
 	d, err := Review(t.Context(), dest, head)
@@ -131,22 +123,27 @@ func TestContentOfGitLFSThatIsOnThisComputer(t *testing.T) {
 	if _, err := Commit(t.Context(), dest, head, d.Digest, "Change"); err != nil {
 		t.Fatal(err)
 	}
-	if d, err = Review(t.Context(), dest, head); err != nil {
+	// An agent looks at main and stays there. One file is a pointer that somebody keeps.
+	r, err := Inspect(t.Context(), dest)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Merge(t.Context(), root, dest, head, d.Digest, "main"); err != nil {
+	if _, err := r.command(t.Context(), "switch", "--detach", "main"); err != nil || os.Remove(filepath.Join(dest, "own.bin")) != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]string{"here.bin": "changed content", "new.bin": "new content", "gone.bin": "deleted"} {
-		if got := text(t, root, name); got != want {
-			t.Fatalf("after the merge %s holds %q", name, got)
+	if _, err := r.command(t.Context(), "checkout-index", "-u", "own.bin"); err != nil || !pointer.MatchString(text(t, dest, "own.bin")) {
+		t.Fatal(err)
+	}
+	if r, err = goBack(t.Context(), dest, "update/test"); err != nil || r.Branch != "update/test" || r.Dirty {
+		t.Fatalf("%+v %v", r, err)
+	}
+	for name, want := range map[string]string{"here.bin": "changed content", "new.bin": "new content"} {
+		if got := text(t, dest, name); got != want {
+			t.Fatalf("back on the branch %s holds %q", name, got)
 		}
 	}
-	if !pointer.MatchString(text(t, root, "own.bin")) {
-		t.Fatal("the merge wrote a file that it does not change")
-	}
-	if r, err := Inspect(t.Context(), root); err != nil || r.Dirty {
-		t.Fatal("the merge leaves changes", r, err)
+	if !pointer.MatchString(text(t, dest, "own.bin")) {
+		t.Fatal("wrote a file that is the same on both sides")
 	}
 	if _, err := os.Stat(filepath.Join(store, "downloads")); err == nil {
 		t.Fatal("Git LFS had to download")
@@ -195,7 +192,11 @@ func TestGitThatIsStoppedLeavesNoLock(t *testing.T) {
 	if _, err := Commit(t.Context(), dest, head, d.Digest, "Change"); err != nil {
 		t.Fatal(err)
 	}
-	if d, err = Review(t.Context(), dest, head); err != nil {
+	r, err := Inspect(t.Context(), dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.command(t.Context(), "switch", "--detach", "main"); err != nil {
 		t.Fatal(err)
 	}
 	config := filepath.Join(os.Getenv("HOME"), ".gitconfig")
@@ -211,13 +212,13 @@ func TestGitThatIsStoppedLeavesNoLock(t *testing.T) {
 		}
 	}()
 	began := time.Now()
-	if _, err := Merge(ctx, root, dest, head, d.Digest, "main"); err == nil || time.Since(began) > 10*time.Second {
+	if _, err := goBack(ctx, dest, "update/test"); err == nil || time.Since(began) > 10*time.Second {
 		t.Fatal(err, time.Since(began))
 	}
 	if _, err := os.Stat(filepath.Join(store, "waits")); err != nil {
-		t.Fatal("the merge did not come to the file", err)
+		t.Fatal("did not come to the file", err)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".git", "index.lock")); !os.IsNotExist(err) {
-		t.Fatal("the repository stays locked", err)
+	if locks, err := filepath.Glob(filepath.Join(root, ".git", "worktrees", "*", "*.lock")); err != nil || len(locks) != 0 {
+		t.Fatal("the folder stays locked", locks, err)
 	}
 }

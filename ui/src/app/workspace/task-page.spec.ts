@@ -1044,25 +1044,38 @@ describe('Task page', () => {
     expect(resize(200)).toBe(100);
   });
 
-  it('ends the run with a merge on this computer when nobody can use GitHub', async () => {
+  it('lets the agent merge in the conversation while the person goes on, and ends the run', async () => {
     let merged = false;
     window.workspace!['review.diff'] = async () => ({ value: committed({ merged, done: merged }) });
-    window.workspace!['review.execute'] = async () => {
-      merged = true;
-      snapshot.runs = [started('r1', { status: 'Merged', revision: 2, checkouts })];
-      return { value: 'aaa' };
-    };
+    const merge = vi.fn(async (_input: object) => {
+      snapshot.runs = [started('r1', { status: 'Running', revision: 2, checkouts })];
+      return { value: snapshot.runs[0] };
+    });
+    window.workspace!['run.merge'] = merge;
+    // The page learns of the turn only when it reads the workspace again.
+    window.workspace!['workspace.snapshot'] = async () => ({ value: structuredClone(snapshot) });
     snapshot.runs = [started('r1', { checkouts })];
     const { root, host, get, settled } = await open('#task/b.10001/r1');
-    await settled(() => expect(mains(host)).toEqual(['Merge to…']));
-    step(host, 'Merge to…').focus();
-    step(host, 'Merge to…').click();
-    await settled(() => expect(get('dialog[open] .gw-btn--primary')).toBeTruthy());
-    get('dialog[open] .gw-btn--primary').click();
+    await settled(() => expect(mains(host)).toEqual(['Merge to main']));
+    step(host, 'Merge to main').focus();
+    step(host, 'Merge to main').click();
+    await settled(() => expect(root.run?.status).toBe('Running'));
+    expect(merge).toHaveBeenCalledExactlyOnceWith({
+      ...{ id: 'r1', revision: 1 },
+      targets: { api: 'main' },
+    });
+    // Nothing is in the way. The person can write to the agent, or go on elsewhere.
+    expect(get('dialog[open]')).toBeNull();
+    await settled(() => expect(get('#agent-working')).toBeTruthy());
+    await settled(() => expect(document.activeElement).toBe(get('#prompt')));
+    expect(root.busy).toBe(false);
+    merged = true;
+    snapshot.runs = [started('r1', { status: 'Merged', revision: 3, checkouts })];
+    await root.poll();
     await settled(() => expect(root.run?.status).toBe('Merged'));
-    await settled(() => expect(document.activeElement).toBe(step(host, 'Review changes')));
+    await settled(() => expect(step(host, 'Review changes')).toBeTruthy());
     // The branch that the run started from has the work, so no merge is left.
-    expect(step(host, 'Merge to…')).toBeUndefined();
+    expect(step(host, 'Merge to main')).toBeUndefined();
     expect(mains(host)).toEqual(['Continue']);
     expect(get('#review-actions [role="status"]').textContent).toContain('Merged · API → main');
     expect(get('#check-title').textContent).toBe('Verify on Production');

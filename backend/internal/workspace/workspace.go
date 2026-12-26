@@ -45,7 +45,6 @@ type Service struct {
 	trackersMu   sync.Mutex
 	pending      publication
 	drafts       drafting
-	mergeRunner  func(context.Context, agents.Request, func(agents.Event)) error
 	DB           *store.Store
 	Root, Legacy string
 	Ctx          context.Context
@@ -507,7 +506,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		default:
 			return s.hub.read(ctx, m == "services.refresh")
 		}
-	case "run.start", "run.send", "run.stop", "run.answer", "check.start", "check.fix":
+	case "run.start", "run.send", "run.stop", "run.answer", "run.merge", "check.start", "check.fix":
 		return s.control(ctx, m, b)
 	case "check.stop":
 		return s.stopTest(b)
@@ -523,7 +522,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.stopSubagent(b)
 	case "private.run.request":
 		return s.requestHandle(b)
-	case "review.commit", "review.diff", "review.execute":
+	case "review.commit", "review.diff":
 		return s.review(ctx, m, b)
 	case "context.pick":
 		return s.pick(b)

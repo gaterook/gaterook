@@ -267,6 +267,14 @@ export function repoChanges(reviews: readonly Review[], folders: readonly string
 export function apart(repo: RepoChanges) {
   return !repo.merged || (repo.into ?? repo.base) !== repo.base;
 }
+/** Whether a branch on this computer can still take the work. The agent merges it there. */
+export function mergeable(repo: RepoChanges) {
+  return !repo.direct && !repo.removed && !repo.landed && apart(repo);
+}
+/** Names several branches in one phrase, each of them once. */
+export function joined(names: readonly string[]) {
+  return [...new Set(names)].join(' and ');
+}
 
 /** What a patch says about each file. A commit adds hashes to a new file, which stays the same. */
 const parts = (repo?: RepoChanges) =>

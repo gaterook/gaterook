@@ -162,9 +162,11 @@ describe('Next step of finished work', () => {
       '',
     ],
     ['the edits are direct', [repo('api', { direct: true, github: false })], {}, 'none', ''],
+    // The agent does not need the page to show what it merges.
+    ['the change was cut', [repo('api', { truncated: true })], {}, 'local', ''],
     [
-      'the change was cut',
-      [repo('api', { truncated: true })],
+      'the change was cut and a local branch has it',
+      [repo('api', { truncated: true, merged: true })],
       {},
       'none',
       'GateRook cannot check these changes here. Finish them in your Git client.',
@@ -277,7 +279,7 @@ describe('Next step of finished work', () => {
       stage: 'away',
       note: 'Add api back to the run to finish its changes.',
       back: ['api'],
-      mergeable: true,
+      merges: [{ name: 'web' }],
     });
     expect(
       stepOf([repo('api', gone), repo('web', gone)], { pulls: { api: pull() } }),
@@ -304,12 +306,14 @@ describe('Next step of finished work', () => {
 
   it('offers a merge on this computer until the branch that the run started from has the work', () => {
     const mergeable = (over: Partial<RepoChanges>, known?: Known) =>
-      stepOf([repo('api', over)], known).mergeable;
+      stepOf([repo('api', over)], known).merges.length > 0;
     expect(mergeable({})).toBe(true);
     expect(mergeable({ merged: true, into: 'develop', github: false, done: true })).toBe(true);
     expect(mergeable({ merged: true, into: 'main' })).toBe(false);
-    expect(mergeable({ truncated: true })).toBe(false);
+    // The agent also merges what the page cannot show.
+    expect(mergeable({ truncated: true })).toBe(true);
     expect(mergeable({ removed: true })).toBe(false);
+    expect(mergeable({ direct: true, github: false })).toBe(false);
     expect(mergeable({}, { pulls: { api: pull(merged) } })).toBe(false);
   });
 

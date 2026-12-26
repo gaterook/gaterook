@@ -29,7 +29,6 @@ import { addFolder, GitHubSignIn, installProgram } from './programs.ts';
 import {
   confirmEdits,
   confirmDeletion,
-  confirmMerge,
   confirmNewPull,
   confirmPull,
   confirmRepositories,
@@ -39,7 +38,6 @@ import {
   selections,
   type KnownRun,
   type NewPull,
-  MergePermit,
 } from './review-actions.ts';
 import { openExternalLink, openLink, safeDownloadName, validateExternalUrl } from './links.ts';
 import { RunnerActions, selectedApp } from './runner.ts';
@@ -211,7 +209,6 @@ async function launch() {
   wc.once('destroyed', cancelLogins);
   let known = new Map<string, KnownRun>();
   let publication: { preview: string; pull: NewPull } | undefined;
-  const merges = new MergePermit();
   // An agent can test a development build in a page of its own, which has only the rights that OwnPage names.
   const pages = app.isPackaged ? undefined : { build: BUILD, preload: join(__dirname, 'preload.cjs'), serve };
   const controls = installBrowser(win, home, (id) => known.has(id), core, pages);
@@ -261,15 +258,6 @@ async function launch() {
       }
     },
   );
-  ipcMain.handle('workspace:review-allow', (event, input: unknown) => {
-    try {
-      if (!fromPage(event)() || !used() || !input) throw new Error('DENIED');
-      merges.grant(input);
-      return { value: true };
-    } catch (e) {
-      return failure(e);
-    }
-  });
   const openInBrowser = openExternalLink(openOutside);
   ipcMain.handle('workspace:link-open', async (event, input: unknown) => {
     const page = controls.page(event);
@@ -475,7 +463,6 @@ async function launch() {
         }
         if (method === 'run.checkouts.set') data = await confirmRepositories(confirm, input, known, path);
         if (method === 'run.configure') await confirmSettings(confirm, input, known);
-        if (method === 'review.execute') data = await confirmMerge(confirm, input, known, merges);
         if (method === 'run.delete')
           data = await confirmDeletion(confirm, input, known, pressed === true && used());
         if (method === 'pull.create') {
