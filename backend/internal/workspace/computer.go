@@ -51,6 +51,8 @@ type computerApp struct {
 	Kind     string `json:"kind,omitempty"`
 	Signed   bool   `json:"signed,omitempty"`
 	Running  bool   `json:"running,omitempty"`
+	// Copy is for a second copy of the GateRook in which the run works. Open starts it.
+	Copy bool `json:"copy,omitempty"`
 	// Twin is for an app that shared its name with another one when the developer was asked.
 	Twin bool `json:"twin,omitempty"`
 }
@@ -90,6 +92,8 @@ type computerResult struct {
 	refusal string
 	found   []computerFound
 	names   []string
+	// copy is the place of the GateRook in which the run works, if a second copy can start from there.
+	copy string
 }
 
 const (
@@ -210,10 +214,11 @@ func (g *computerRun) allowed(st *state, r *run) []computerApp {
 	return list
 }
 
+// appNames is how the developer reads about apps outside of the question itself.
 func appNames(list []computerApp) string {
 	names := make([]string, len(list))
 	for i, a := range list {
-		names[i] = a.Name
+		names[i] = map[bool]string{true: "a second copy of "}[a.Copy] + a.Name
 	}
 	return strings.Join(names, ", ")
 }
@@ -234,7 +239,7 @@ func labels(list ...computerApp) []string {
 func (f computerFound) words(name string) string {
 	places := make([]string, len(f.Choices))
 	for i, a := range f.Choices {
-		places[i] = a.Path + map[bool]string{true: " (running)", false: " (not running)"}[a.Running]
+		places[i] = a.Path + " (" + map[bool]string{true: "a second copy of it, "}[a.Copy] + map[bool]string{true: "running)", false: "not running)"}[a.Running]
 	}
 	list := strings.Join(places, ", ")
 	switch {
@@ -312,13 +317,13 @@ func (s *Service) computerCall(ctx context.Context, method string, raw []byte) (
 		limit = ipc.Limit
 	}
 	var p struct {
-		ID, Question, Choice, Command, Error, Key, Forget string
-		Text, JPEG                                        *string
-		Found                                             []computerFound
-		Names                                             []string
-		Version                                           int64
-		Port                                              int
-		On                                                *bool
+		ID, Question, Choice, Command, Error, Key, Forget, Copy string
+		Text, JPEG                                              *string
+		Found                                                   []computerFound
+		Names                                                   []string
+		Version                                                 int64
+		Port                                                    int
+		On                                                      *bool
 	}
 	if len(raw) > limit || ipc.Decode(raw, &p) != nil {
 		return nil, invalid
@@ -379,7 +384,7 @@ func (s *Service) computerCall(ctx context.Context, method string, raw []byte) (
 		if g == nil || g.command == nil || !g.command.delivered || g.command.ID != p.Command {
 			return nil, stale
 		}
-		result := computerResult{refusal: p.Error, found: p.Found, names: p.Names}
+		result := computerResult{refusal: p.Error, found: p.Found, names: p.Names, copy: p.Copy}
 		if p.Text != nil {
 			result.Text = *p.Text
 		}
@@ -401,6 +406,7 @@ func (s *Service) computerCall(ctx context.Context, method string, raw []byte) (
 func (r computerResult) valid(c *computerCommand) bool {
 	if len(r.Text) > maxSiteText || len(r.refusal) > maxSiteText || !utf8.ValidString(r.Text) || !utf8.ValidString(r.refusal) || len(r.names) > 200 ||
 		slices.ContainsFunc(r.names, func(name string) bool { return name == "" || len(name) > 1600 }) ||
+		r.copy != "" && (c.Action != "apps" || agents.OneLine(r.copy, 2048) != r.copy) ||
 		slices.ContainsFunc(r.found, func(f computerFound) bool {
 			return f.App != nil && !f.App.valid() || len(f.Similar) > 8 || len(f.Choices) > 8 || slices.ContainsFunc(f.Choices, func(a computerApp) bool { return !a.valid() })
 		}) {
@@ -611,6 +617,11 @@ func (s *Service) useComputer(job context.Context, r run, t *turn, ask asker) fu
 	}
 }
 
+// copyWords tell the agent what a second copy of GateRook is, so that it takes nothing there for a fault of the work.
+const copyWords = "It is a second copy of the GateRook that you work in, with data of its own. The title of its window ends with the commit that it was built from. " +
+	"Only the developer can connect accounts and AI apps there, choose and trust folders, or allow sites. When you press such a button, access is denied, and that is no fault of the work. " +
+	"If a check needs one of these, ask the developer to do it in that window, and wait for the answer. It stays there for the next test."
+
 var levelWords = map[string]string{agents.LevelView: "only looking", agents.LevelClick: "looking, clicking and scrolling", agents.LevelFull: "everything"}
 
 func (s *Service) listApps(job, ctx context.Context, own *run, t *turn, action agents.ComputerAction) (string, error) {
@@ -636,6 +647,9 @@ func (s *Service) listApps(job, ctx context.Context, own *run, t *turn, action a
 	if len(result.names) > 0 {
 		text += "\nRunning on this computer: " + strings.Join(result.names, ", ") + "."
 	}
+	if result.copy != "" {
+		text += fmt.Sprintf("\nTo test GateRook itself, ask for a second copy of the one that you work in: %q.", result.copy)
+	}
 	return text + "\nAsk for another one with action request.", nil
 }
 
@@ -655,8 +669,12 @@ func (s *Service) requestApps(job, ctx context.Context, own *run, t *turn, actio
 	named := labels(wanted...)
 	names := strings.Join(named, ", ")
 	q := agents.Question{ID: "apps", Title: "Use " + appNames(wanted) + " on this computer?", Options: []string{denyApps, allowRun}, Reason: agents.OneLine(action.Reason, 300), By: action.By}
+	asked := slices.Clone(named)
 	for i, a := range wanted {
-		row := agents.AppRequest{Name: a.Name, BundleID: a.BundleID, Level: a.Level, Kind: a.Kind, Running: a.Running, Unsigned: !a.Signed}
+		if a.Copy {
+			asked[i] = appNames(wanted[i : i+1])
+		}
+		row := agents.AppRequest{Name: a.Name, BundleID: a.BundleID, Level: a.Level, Kind: a.Kind, Running: a.Running, Unsigned: !a.Signed, Copy: a.Copy}
 		if !a.Signed || named[i] != a.Name {
 			row.Path = a.Path
 		}
@@ -665,7 +683,7 @@ func (s *Service) requestApps(job, ctx context.Context, own *run, t *turn, actio
 	if slices.ContainsFunc(wanted, func(a computerApp) bool { return a.Signed }) {
 		q.Options = append(q.Options, allowAlways)
 	}
-	answer, err := ask(ctx, []agents.Question{q}, "Asked to use "+names+". "+q.Reason)
+	answer, err := ask(ctx, []agents.Question{q}, "Asked to use "+strings.Join(asked, ", ")+". "+q.Reason)
 	if err != nil {
 		return "", err
 	}
@@ -677,7 +695,7 @@ func (s *Service) requestApps(job, ctx context.Context, own *run, t *turn, actio
 		return strings.Join(append(lines, "The developer did not allow "+names+". Go on without, or ask them what to do. Do not ask for the same app again unless they bring it up."), "\n"), nil
 	}
 	for i, a := range wanted {
-		lines = append(lines, named[i]+" is allowed now: "+levelWords[a.Level]+"."+map[bool]string{false: " It is not running yet. Start it with open."}[a.Running])
+		lines = append(lines, named[i]+" is allowed now: "+levelWords[a.Level]+"."+map[bool]string{false: " It is not running yet. Start it with open."}[a.Running]+map[bool]string{true: " " + copyWords}[a.Copy])
 	}
 	return strings.Join(lines, "\n"), nil
 }

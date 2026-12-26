@@ -75,7 +75,7 @@ Only the tests of the most important functions are on by default. `npm test` run
 - At most ten listed tests start Git. A new test that starts Git calls `gittest.Full(t)`, so that only `npm run test:git` and the list run it.
 - Run one full test run at a time on a computer.
 
-An agent that works in GateRook cannot use the window of that GateRook. To test the application itself, ask the person to start a second copy with `npm start -- --home desktop/.dev/workspace-dev-2`, then request that app. It runs the last build, so check first that this build contains the work.
+An agent that works in GateRook cannot use the window of that GateRook. To test the application itself, request the second copy that the list of apps in `workspace_computer` names, and start it with `open`. The person allows it once for the run. It runs the last build, and the title of its window ends with the commit of that build, so check first that this commit contains the work. If the list names no second copy, ask the person to start one with `npm start -- --home desktop/.dev/workspace-dev-2`.
 
 For UI changes, also run `npm run build -w ui`. For documentation, check local links, English-only prose, file selection, ignore behavior, and `git diff --check`. Report checks actually completed and any limitations; a local build is not proof of a signed installer or published release.
 

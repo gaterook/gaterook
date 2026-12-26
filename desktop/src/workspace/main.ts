@@ -6,6 +6,7 @@ import {
   ipcMain,
   protocol,
   safeStorage,
+  screen,
   session,
   shell,
   type IpcMainInvokeEvent,
@@ -42,6 +43,7 @@ import {
 } from './review-actions.ts';
 import { openExternalLink, openLink, safeDownloadName, validateExternalUrl } from './links.ts';
 import { RunnerActions, selectedApp } from './runner.ts';
+import { endWith, openBehind, secondCopy, startedByHost, takeClicks } from './second-copy.ts';
 import { TrackerLogins } from './tracker-login.ts';
 import { tokenRequest } from './tracker-token.ts';
 import { isRunnerButton } from './runner-click.ts';
@@ -54,6 +56,9 @@ import {
   REFUSED_EXIT_CODE,
 } from '../main/switches.ts';
 
+/** The commit that this was built from. */
+declare const BUILD: string;
+
 const refused = [
   ...findDangerousSwitches(process.argv, (name) => app.commandLine.hasSwitch(name), {
     allowNoSandbox: false,
@@ -64,9 +69,13 @@ sanitizeEnvironment(process.env);
 if (refused.length) process.exit(REFUSED_EXIT_CODE);
 const launchDir = process.env['GW_DEV_LAUNCH_DIR'];
 const devHome = process.env['GW_DEV_HOME'];
+const started = startedByHost(process.env);
+/** Set in a second copy, whose window agents use while it stays in the background. */
+const forAgents = app.isPackaged ? undefined : started;
 delete process.env['GW_DEV_LAUNCH_DIR'];
 delete process.env['GW_DEV_LAUNCH_CWD'];
 delete process.env['GW_DEV_HOME'];
+if (forAgents) endWith(forAgents.host, () => app.quit());
 if (
   process.platform === 'darwin' &&
   !app.isPackaged &&
@@ -121,6 +130,8 @@ async function key() {
   };
 }
 async function launch() {
+  // Both copies have the same icon in the Dock.
+  if (forAgents) app.dock?.setBadge('Test');
   const credentials = await key();
   const storage = Buffer.from(credentials.key, 'base64');
   try {
@@ -153,17 +164,27 @@ async function launch() {
       nodeIntegration: false,
       webviewTag: false,
       preload: join(__dirname, 'preload.cjs'),
+      // An agent also sees a window that others cover.
+      backgroundThrottling: !forAgents,
     },
   });
   // Match the original desktop's first presentation. Subsequent shows
   // preserve a restored window's size, including on a second display.
   win.once('ready-to-show', () => {
     if (win.isDestroyed()) return;
+    if (forAgents) return openBehind(win, screen.getDisplayMatching(win.getBounds()).workArea, forAgents.above);
     win.maximize();
     win.show();
     win.focus();
   });
   const wc = win.webContents;
+  if (forAgents) void takeClicks(wc);
+  // The title of a development build tells what runs, for example to an agent that tests it.
+  if (!app.isPackaged)
+    win.on('page-title-updated', (event, title) => {
+      event.preventDefault();
+      win.setTitle([title, BUILD].filter(Boolean).join(' · '));
+    });
   if (process.platform !== 'darwin') {
     wc.ipc.on('workspace:titlebar-theme', (event, dark: unknown) => {
       if (event.senderFrame !== wc.mainFrame || !isAppPage(wc.getURL()) || typeof dark !== 'boolean') return;
@@ -192,14 +213,21 @@ async function launch() {
   const merges = new MergePermit();
   const controls = installBrowser(win, home, (id) => known.has(id), core);
   installGrai(win, core);
-  installComputer(win, core, (id) => known.has(id));
-  wc.setWindowOpenHandler(openLink((address) => shell.openExternal(address)));
+  installComputer(win, core, (id) => known.has(id), {
+    off: !!forAgents,
+    copy: app.isPackaged ? undefined : secondCopy(join(__dirname, 'main.cjs'), home),
+  });
+  // What an agent opens in a copy takes the keyboard from nobody.
+  const openOutside = (address: string) => shell.openExternal(address, { activate: !forAgents || win.isFocused() });
+  wc.setWindowOpenHandler(openLink(openOutside));
   wc.on('will-navigate', (e) => e.preventDefault());
   wc.on('will-attach-webview', (e) => e.preventDefault());
   const fromPage = (event: IpcMainInvokeEvent) => () =>
     !win.isDestroyed() && event.sender === wc && event.senderFrame === wc.mainFrame && isAppPage(wc.getURL());
   /** A click counts only in the window that the person looks at. */
   const attended = () => win.isVisible() && win.isFocused() && wc.isFocused();
+  /** In a copy for agents their clicks count too, but not where the person decides about accounts, programs or folders. */
+  const used = () => !!forAgents || attended();
   const failure = (e: unknown) => ({
     error: e instanceof Error && /^[A-Z_]{3,32}$/.test(e.message) ? e.message : 'UNAVAILABLE',
   });
@@ -232,17 +260,17 @@ async function launch() {
   );
   ipcMain.handle('workspace:review-allow', (event, input: unknown) => {
     try {
-      if (!fromPage(event)() || !attended() || !input) throw new Error('DENIED');
+      if (!fromPage(event)() || !used() || !input) throw new Error('DENIED');
       merges.grant(input);
       return { value: true };
     } catch (e) {
       return failure(e);
     }
   });
-  const openInBrowser = openExternalLink((address) => shell.openExternal(address));
+  const openInBrowser = openExternalLink(openOutside);
   ipcMain.handle('workspace:link-open', async (event, input: unknown) => {
     try {
-      if (!fromPage(event)() || !attended() || !input || typeof input !== 'object' || Array.isArray(input))
+      if (!fromPage(event)() || !used() || !input || typeof input !== 'object' || Array.isArray(input))
         throw new Error('DENIED');
       const safe = validateExternalUrl((input as Record<string, unknown>)['url']);
       if (!safe) throw new Error('INVALID_INPUT');
@@ -260,7 +288,7 @@ async function launch() {
   });
   ipcMain.handle('workspace:issue-download', async (event, input: unknown) => {
     try {
-      if (!fromPage(event)() || !attended() || !input || typeof input !== 'object' || Array.isArray(input))
+      if (!fromPage(event)() || !used() || !input || typeof input !== 'object' || Array.isArray(input))
         throw new Error('DENIED');
       const { id, file, name } = input as Record<string, unknown>;
       if (typeof id !== 'string' || !id || typeof file !== 'string' || !/^[1-9][0-9]{0,19}$/.test(file))
@@ -440,7 +468,7 @@ async function launch() {
         if (method === 'run.configure') await confirmSettings(confirm, input, known);
         if (method === 'review.execute') data = await confirmMerge(confirm, input, known, merges);
         if (method === 'run.delete')
-          data = await confirmDeletion(confirm, input, known, pressed === true && attended());
+          data = await confirmDeletion(confirm, input, known, pressed === true && used());
         if (method === 'pull.create') {
           if (!publication || publication.preview !== input['preview']) throw new Error('STALE');
           const { pull } = publication;

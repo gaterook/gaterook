@@ -1,6 +1,6 @@
 // Build the desktop app into desktop/dist/workspace: the Go core, the Electron bundles, the built UI and the macOS helpers.
 import { build } from 'esbuild';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -14,6 +14,9 @@ execFileSync('go', ['build', '-trimpath', '-o', exe, './cmd/gaterook-core'], {
   stdio: 'inherit',
 });
 writeFileSync(join(out, 'core.sha256'), createHash('sha256').update(readFileSync(exe)).digest('hex'));
+// A development window shows which commit it runs. Without Git, for example in a source archive, it shows none.
+const { stdout } = spawnSync('git', ['describe', '--always', '--dirty', '--abbrev=8', '--exclude=*'], { cwd: root, encoding: 'utf8' });
+const define = { BUILD: JSON.stringify(stdout?.trim() ?? '') };
 for (const entry of ['main', 'preload']) {
   await build({
     entryPoints: [join(root, 'desktop/src/workspace', entry + '.ts')],
@@ -22,6 +25,7 @@ for (const entry of ['main', 'preload']) {
     target: 'node24',
     format: 'cjs',
     external: ['electron'],
+    define,
     outfile: join(out, entry + '.cjs'),
   });
 }

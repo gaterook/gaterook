@@ -100,10 +100,12 @@ final class Server: @unchecked Sendable {
     private func carry(_ call: Call, _ job: Job) throws -> ([String: Any], Data?) {
         switch call.op {
         case "permissions": return (["control": AXIsProcessTrusted(), "screen": CGPreflightScreenCaptureAccess()], nil)
-        case "apps": return (["names": apps.names()], nil)
+        case "apps":
+            let spare = call.copy == nil ? nil : apps.spare()
+            return (["names": apps.names()].merging(spare.map { ["copy": $0] } ?? [:]) { names, _ in names }, nil)
         case "resolve":
             return (["found": try (call.names ?? []).prefix(12).map { name -> [String: Any] in
-                let match = apps.resolve(name)
+                let match = apps.resolve(name, copies: call.copy != nil)
                 return ["app": try match.app.map(record) ?? NSNull(), "twin": match.twin, "closed": match.closed, "own": match.own,
                         "choices": try match.choices.map(record), "similar": match.similar]
             }], nil)
@@ -118,7 +120,7 @@ final class Server: @unchecked Sendable {
             return ([:], nil)
         }
         if Person.locked { throw Refusal("locked", "The screen of this Mac is locked. Nothing was done. Try again when the developer is back.") }
-        if call.op == "launch" { return try launch(grant, job) }
+        if call.op == "launch" { return try launch(grant, call.copy, job) }
         let running = apps.running(grant)
         guard !running.isEmpty else { throw Refusal("gone", "This app is not running. Start it with open.") }
         guard AXIsProcessTrusted() || ["capture", "watch", "windows"].contains(call.op) else {
@@ -210,7 +212,7 @@ final class Server: @unchecked Sendable {
         return free.first { $0.main && $0.server.shown } ?? free.first { $0.server.shown && $0.element != nil } ?? free.first { $0.main } ?? free.first
     }
 
-    private func launch(_ grant: Grant, _ job: Job) throws -> ([String: Any], Data?) {
+    private func launch(_ grant: Grant, _ copy: Copy?, _ job: Job) throws -> ([String: Any], Data?) {
         let running = apps.running(grant)
         // An app without a window opens one when it is started again.
         guard AppWindow.list(running).isEmpty else { return (["text": "The app is running.\n" + describe(AppWindow.list(running))], nil) }
@@ -222,7 +224,7 @@ final class Server: @unchecked Sendable {
             else { return }
             desk = Desk()
         }
-        try apps.launch(grant, job: job, meanwhile: look)
+        try apps.launch(grant, copy: copy, job: job, meanwhile: look)
         var windows: [AppWindow] = []
         for _ in 0..<100 {
             windows = AppWindow.list(apps.running(grant))
@@ -230,10 +232,12 @@ final class Server: @unchecked Sendable {
             look()
             try job.pause(0.1)
         }
-        // Some apps come to the front when they start, although they were asked not to.
-        let restore = { [apps, desk] in for app in apps.running(grant) { desk.restore(over: app.processIdentifier) } }
-        restore()
-        for delay in [0.5, 1.5] { DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: restore) }
+        // Some apps come to the front when they start, although they were asked not to. A copy of this one stays behind.
+        if !apps.own(URL(fileURLWithPath: grant.path)) {
+            let restore = { [apps, desk] in for app in apps.running(grant) { desk.restore(over: app.processIdentifier) } }
+            restore()
+            for delay in [0.5, 1.5] { DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: restore) }
+        }
         return (["text": (running.isEmpty ? "Started the app" : "Opened the app again, because it had no window,") + " behind the windows of the developer.\n" + describe(windows)], nil)
     }
 

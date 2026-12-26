@@ -129,6 +129,12 @@ struct ComputerChecks {
         precondition(found([], own: copy.bundleId) == "own" && found([copy], own: copy.bundleId) == copy.path)
         precondition(found([release], own: copy.bundleId) == "own " + release.path && found([nil], own: copy.bundleId) == "own")
         precondition(found([release, copy], own: copy.bundleId) == "own " + release.path + " " + copy.path)
+        // A second copy of this app counts for its own identifier. Beside another app with the same name the agent has to choose.
+        let second = AppRecord(name: "Shop", bundleId: copy.bundleId, path: copy.path, signer: nil, running: false, copy: true)!
+        precondition(second.copy && !copy.copy && second.key == copy.key)
+        precondition(Match.among([second], own: copy.bundleId).app == second && Match.among([release, second], own: copy.bundleId).choices == [release, second])
+        // Nothing but a running app has one.
+        precondition(Apps(parent: getpid()).spare() == nil && !Apps(parent: getppid()).own(URL(fileURLWithPath: "/System/Applications/TextEdit.app")))
         precondition(Match.among((0..<20).map { record("org.example.shop", path: "/Users/example/\($0)/Shop.app") }).choices.count == 8)
 
         precondition(Apps.labels([("Shop", release.path, false), ("Notes", "/Applications/Notes.app", false), ("Shop", copy.path, true)])

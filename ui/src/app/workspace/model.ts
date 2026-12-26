@@ -301,6 +301,8 @@ export interface AppAsked {
   /** Where such an app is, or one whose name another app has too. */
   path?: string;
   running?: boolean;
+  /** A second copy of this GateRook, which GateRook starts itself. */
+  copy?: boolean;
 }
 export interface PlanStep {
   text: string;

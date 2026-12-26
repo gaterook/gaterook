@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { HelperRefusal, type HelperReply } from '../src/main/computer-helper.ts';
-import { ComputerDesk, type AppCommand, type AppGrant, type AppNews } from '../src/workspace/computer.ts';
+import { ComputerDesk, type AppCommand, type AppGrant, type AppNews, type Copy } from '../src/workspace/computer.ts';
 
 type Input = Record<string, unknown>;
 const grant: AppGrant = { key: 'a'.repeat(64), name: 'TextEdit', bundleId: 'com.apple.TextEdit', path: '/System/Applications/TextEdit.app', level: 'full' };
@@ -10,7 +10,7 @@ const other: AppGrant = { ...grant, key: 'b'.repeat(64), name: 'Preview', bundle
 const picture = Buffer.from('jpeg');
 
 /** The core with one open request of the desktop, and a helper without any app. */
-function setup(t: TestContext) {
+function setup(t: TestContext, copy?: Copy) {
   const state = {
     version: 0,
     commands: [] as AppCommand[],
@@ -62,7 +62,7 @@ function setup(t: TestContext) {
     },
     stop: () => void state.stopped++,
   };
-  const desk = new ComputerDesk({ core, helper, nameOf: (agent) => agent.toUpperCase(), tell: (news) => state.news.push(news) });
+  const desk = new ComputerDesk({ core, helper, nameOf: (agent) => agent.toUpperCase(), tell: (news) => state.news.push(news), copy });
   void desk.listen();
   t.after(() => {
     desk.close();
@@ -102,6 +102,25 @@ test('an action carries the app that the core allowed, and nothing works without
   const refused = await act({ grant: undefined });
   assert.equal(refused['error'], 'Nothing was done.');
   assert.equal(state.calls.length, 1);
+});
+
+test('only a development build tells the helper how a second copy of it starts', async (t) => {
+  const copy = { arguments: ['/build/main.cjs'], environment: { GW_DEV_HOME: '/homes/dev-2' } };
+  const look = async (own?: Copy) => {
+    const { state, act } = setup(t, own);
+    state.perform = async (op) => ({ resolve: { found: [] }, apps: { names: ['Notes'], ...(own && { copy: grant.path }) } })[op] ?? { text: 'Done.' };
+    const names = await act({ action: 'apps', grant: undefined });
+    await act({ action: 'request', grant: undefined, apps: ['GateRook'] });
+    await act({ action: 'open' });
+    return { names, told: state.calls.filter(([op]) => op !== 'release').map(([op, fields]) => [op, fields['copy']]) };
+  };
+  assert.deepEqual(await look(copy), {
+    names: { run: 'run', names: ['Notes'], copy: grant.path },
+    told: [['apps', copy], ['resolve', copy], ['launch', copy]],
+  });
+  const released = await look();
+  assert.deepEqual(released.names['copy'], undefined);
+  assert.deepEqual(released.told, [['apps', undefined], ['resolve', undefined], ['launch', undefined]]);
 });
 
 test('what ends in the core ends here at once: the action, the window and its picture', async (t) => {
