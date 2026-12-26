@@ -748,6 +748,36 @@ export class TicketsStore {
     if (version !== this.versions.get(id)) return this.detail(id) ?? this.ask(id);
     return issue;
   }
+  /** A new run can start before the ticket page has loaded its Jira transitions. */
+  async startWork(id: string) {
+    const { busy, unknown } = this.change(id);
+    if (busy || unknown || this.binding(id)?.provider !== 'jira') return;
+    this.mark(id, { busy: true, part: 'status', error: '' });
+    try {
+      const issue = await this.load(id);
+      if (issue.phase !== 'todo') return;
+      const target = issue.transitions?.find(
+        (t) => t.name.trim().toLowerCase() === 'in progress' && (!t.phase || t.phase === 'active'),
+      );
+      if (!target) return;
+      this.mark(id, { pending: target.name });
+      const updated = await request<Issue>('issue.transition', {
+        id,
+        revision: issue.revision,
+        status: target.id,
+      });
+      if (this.visible(updated)) this.saved(updated);
+    } catch (e) {
+      if (hasError(e, 'RATE_LIMITED')) await this.check();
+      if (!this.binding(id)) return;
+      const error = failure(e);
+      this.mark(id, { error, unknown: hasError(e, 'OUTCOME_UNKNOWN') });
+      this.toasts.report('Could not confirm In Progress in Jira', error, 'warning');
+    } finally {
+      this.mark(id, { busy: false, part: '', pending: '' });
+    }
+  }
+
   /** Keeps what a change has made of a ticket, or a new one. The lists show it at once. */
   saved(issue: Issue) {
     this.versions.set(issue.id, (this.versions.get(issue.id) ?? 0) + 1);

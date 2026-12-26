@@ -2794,6 +2794,7 @@ export class Workspace {
         await this.loadBranches();
         throw Error('The project or its repositories changed. Check where this run works, then send it again.');
       });
+      if (!r && run.ticket) void this.tickets.startWork(run.ticket);
       this.drafts.delete(id);
       this.attachments.delete(id);
       this.chosen.delete(id);
