@@ -127,7 +127,10 @@ export class Core {
   }
   call(method: keyof typeof methods, input: object, signal?: AbortSignal) {
     if (signal?.aborted) throw new Error('CANCELLED');
-    if (this.closed || this.pending.size >= 32) throw new Error(this.closed ? 'UNAVAILABLE' : 'BUSY');
+    // Leave room for the review sequence even when background calls fill the queue.
+    const review = method === 'review.diff' || method === 'review.commit' || method === 'review.execute';
+    if (this.closed || this.pending.size >= (review ? 36 : 32))
+      throw new Error(this.closed ? 'UNAVAILABLE' : 'BUSY');
     const id = randomUUID();
     const ms =
       method === 'private.migration.transfer'
@@ -138,7 +141,7 @@ export class Core {
             ? 215000 // Three minutes for sign-in and a fresh account check under load.
             : method === 'private.integration.signin'
               ? 200000
-              : method === 'issue.draft'
+              : method === 'issue.draft' || method === 'review.execute'
                 ? 130000 // Two minutes for the app to answer and the time to start it.
                 : method === 'run.checkouts.set'
                   ? 120000 // One worktree after the other, and each can have a large repository.

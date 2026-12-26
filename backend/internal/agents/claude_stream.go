@@ -226,12 +226,15 @@ func claudeCommand(ctx context.Context, exe, dir, work, endpoint string, port in
 		builtin += "," + claudeAsk
 		instructions += askGuide(claudeAsk)
 	}
+	if req.Merge != nil {
+		builtin = ""
+	}
 	if req.Once {
 		instructions, builtin = "Answer in text. There are no tools, project files or services.", ""
 	}
 	// A remote subagent would work outside this computer and its limits.
 	args := []string{"--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--strict-mcp-config", "--setting-sources", "", "--mcp-config", config.Name(), "--tools", builtin, "--disallowedTools", "Agent(isolation:remote)", "--permission-prompt-tool", "stdio", "--permission-prompts", "host", "--append-system-prompt", instructions}
-	if req.Once {
+	if req.Once || req.Merge != nil {
 		args = append(args, "--no-session-persistence")
 	}
 	if req.Session != "" {
@@ -248,7 +251,7 @@ func claudeCommand(ctx context.Context, exe, dir, work, endpoint string, port in
 	}
 	// Session storage is keyed by working directory. Keep its origin stable
 	// across resumes and separate from the temporary MCP configuration.
-	if req.Session != "" && !req.Once {
+	if req.Session != "" && !req.Once && req.Merge == nil {
 		if !uuid.MatchString(req.Session) {
 			return nil, invalid
 		}
@@ -519,7 +522,10 @@ func (p *claudeStream) initialize() (claudeInfo, error) {
 	}
 	return i, nil
 }
-func (p *claudeStream) bridge(ctx context.Context, endpoint string) error {
+func (p *claudeStream) bridge(ctx context.Context, endpoint string, required ...string) error {
+	if len(required) == 0 {
+		required = []string{"list_connections", "find_tools", "call_tool"}
+	}
 	for range 20 {
 		var check struct {
 			MCPServers []struct {
@@ -537,7 +543,7 @@ func (p *claudeStream) bridge(ctx context.Context, endpoint string) error {
 		}
 		switch server.Status {
 		case "connected":
-			for _, tool := range []string{"list_connections", "find_tools", "call_tool"} {
+			for _, tool := range required {
 				if !slices.ContainsFunc(server.Tools, func(t struct{ Name string }) bool { return t.Name == tool }) {
 					return protocolError
 				}
@@ -566,7 +572,7 @@ func (p *claudeStream) permission(ctx context.Context, req Request, count int, f
 	}
 	// What a subagent wants to do is asked again for each of its calls.
 	tool := f.Request.ToolName
-	helper := !req.Once && (tool == "Agent" || tool == "Task" || tool == "Workflow" && req.Ultra)
+	helper := !req.Once && req.Merge == nil && (tool == "Agent" || tool == "Task" || tool == "Workflow" && req.Ultra)
 	if (managed || helper) && len(f.Request.Input) > 0 && f.Request.Input[0] == '{' && req.current != nil && req.current() {
 		reply = fields{"behavior": "allow", "updatedInput": f.Request.Input}
 	} else if tool == claudeAsk && req.Ask != nil && req.current != nil {
@@ -840,7 +846,11 @@ func claudeRun(ctx context.Context, req Request, emit func(Event)) error {
 		return invalid
 	}
 	if !req.Once {
-		if e = p.bridge(ctx, endpoint); e != nil {
+		var required []string
+		if req.Merge != nil {
+			required = []string{"workspace_merge"}
+		}
+		if e = p.bridge(ctx, endpoint, required...); e != nil {
 			return e
 		}
 	}

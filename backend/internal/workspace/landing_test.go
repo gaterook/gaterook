@@ -207,6 +207,7 @@ func TestNobodyWaitsForTheGitHubCLI(t *testing.T) {
 // Where GitHub takes part, work in a branch on this computer has not arrived.
 func TestALocalMergeWaitsForGitHub(t *testing.T) {
 	p := publishedRun(t)
+	mergeApp(t, p.s, p.run.ID, "antigravity")
 	merge := func(target string) {
 		t.Helper()
 		if _, err := p.act("review.execute", map[string]any{"target": target}); err != nil {

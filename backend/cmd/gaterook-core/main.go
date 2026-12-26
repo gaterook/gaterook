@@ -73,6 +73,9 @@ func main() {
 	var jobs sync.WaitGroup
 	var active sync.Map
 	slots := make(chan struct{}, 12)
+	// Background requests can fill every ordinary slot while the merge dialog
+	// loads branches. Keep bounded capacity for the review and its writes.
+	reviews := make(chan struct{}, 4)
 	defer func() { cancel(); jobs.Wait(); service.Wait() }()
 	jobs.Go(func() { programs.Refresh(ctx) })
 	seen := map[string]bool{}
@@ -105,9 +108,16 @@ func main() {
 		// actions in the browser and in apps take none, because they stay open while there is
 		// nothing to do. So does the one that waits for the developer.
 		unlimited := slices.Contains([]string{"run.stop", "check.stop", "private.sites.next", "private.page.wait", "private.computer.next", "private.computer.revoke"}, req.Method)
+		pool := slots
 		if !unlimited {
+			var overflow chan struct{}
+			if req.Method == "review.diff" || req.Method == "review.commit" || req.Method == "review.execute" {
+				overflow = reviews
+			}
 			select {
 			case slots <- struct{}{}:
+			case overflow <- struct{}{}:
+				pool = overflow
 			default:
 				c.Send(req.ID, nil, "BUSY")
 				continue
@@ -121,7 +131,7 @@ func main() {
 			defer stop()
 			defer active.Delete(req.ID)
 			if !unlimited {
-				defer func() { <-slots }()
+				defer func() { <-pool }()
 			}
 			if kind == "write" && db.Reserve(req.Operation, req.Method) != nil {
 				c.Send(req.ID, nil, "CONFLICT")

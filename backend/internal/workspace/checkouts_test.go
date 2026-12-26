@@ -49,6 +49,7 @@ func startedRun(t *testing.T) *sources {
 		}
 		st.Runs = append(st.Runs, *r)
 	})
+	mergeApp(t, w.s, "RUN", "codex")
 	return w
 }
 

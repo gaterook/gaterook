@@ -97,6 +97,7 @@ func TestAMergedRunGoesOn(t *testing.T) {
 	gittest.Full(t)
 	s := runWorkspace(t)
 	r, root, head := changedRun(t, s)
+	mergeApp(t, s, r.ID, "cursor")
 	folder := r.directories()[0]
 	shown := func() (reviewed, string) {
 		t.Helper()
@@ -222,6 +223,7 @@ func TestMergedWorkStaysInReach(t *testing.T) {
 	gittest.Full(t)
 	s := runWorkspace(t)
 	r, _, _ := changedRun(t, s)
+	mergeApp(t, s, r.ID, "copilot")
 	act := func(method string, input map[string]any) (any, error) {
 		t.Helper()
 		v, err := s.review(t.Context(), "review.diff", encodeRun(t, map[string]any{"id": r.ID}))

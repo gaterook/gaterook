@@ -515,7 +515,7 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 	if err != nil {
 		return err
 	}
-	if req.Once {
+	if req.Once || req.Merge != nil {
 		// The app records this session too, and nobody goes on with it. The caller has that deleted.
 		emit(Event{Kind: "opened", Session: s.id})
 	}

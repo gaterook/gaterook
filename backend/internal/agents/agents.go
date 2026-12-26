@@ -257,6 +257,9 @@ type Request struct {
 	ReadOnly bool
 	// Fast and Ultra apply to this turn alone, whatever the session used before.
 	Fast, Ultra bool
+	// Merge is the only tool in a fresh session for a confirmed local merge.
+	// The caller binds the repository, reviewed digest and destination.
+	Merge func() error
 	// Once asks for a single answer. The runner gets no tools, folders or
 	// services, and keeps no conversation where it can be told not to.
 	Once bool
@@ -270,6 +273,10 @@ type Request struct {
 
 // offered lists the tools that the turn may call.
 func (r Request) offered(folders int) []fields {
+	if r.Merge != nil {
+		return []fields{{"type": "function", "name": "workspace_merge", "description": "Perform the confirmed local merge once. The source and target are fixed. Nothing is pushed.",
+			"inputSchema": fields{"type": "object", "properties": fields{}, "additionalProperties": false}}}
+	}
 	if r.Once {
 		return []fields{}
 	}
@@ -640,7 +647,10 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if req.Model != "" && !validModel(req.Agent, req.Model) {
 		return invalid
 	}
-	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil || req.Computer != nil || req.Trusted != nil || req.Found != nil) {
+	if req.Merge != nil && (req.Once || req.ReadOnly) {
+		return invalid
+	}
+	if (req.Once || req.Merge != nil) && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil || req.Computer != nil || req.Trusted != nil || req.Found != nil) {
 		return invalid
 	}
 	if req.Effort != "" && !validEffort(req.Effort) || (req.Fast || req.Ultra) && req.Agent != "codex" && req.Agent != claudeID {
