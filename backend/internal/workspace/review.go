@@ -325,7 +325,9 @@ func (r *run) merged() bool {
 // the lock and knows that the changes are current.
 func (s *Service) conclude(st *state, n int64, r *run, set reviewSet) bool {
 	news := r.note(set)
-	if now := set.standing(); r.finished() && !now.same(r.Standing) {
+	now := set.standing()
+	now.Failed = slices.Contains(set.current(r), onDev) && r.Tests[onDev].State == failed
+	if r.finished() && !now.same(r.Standing) {
 		r.Standing, news = now, true
 	}
 	if r.Status == "In review" && set.status() == "Merged" {

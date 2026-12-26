@@ -372,6 +372,8 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		p, own, err = s.fixTest(raw)
 	case "run.merge":
 		p, own, err = startMerge(ctx, raw)
+	case "run.next":
+		p, own, err = proceed(raw)
 	default:
 		if ipc.Decode(raw, &p) != nil || utf8.RuneCountInString(p.Text) > 10000 {
 			return nil, invalid
@@ -636,6 +638,35 @@ func (r *run) waits() *wait {
 		w.Question = strings.TrimSpace(title)
 	}
 	return w
+}
+
+// progress tells how far the plan of an agent is, for the lists. The conversation has all of it.
+type progress struct {
+	Done  int `json:"done"`
+	Total int `json:"total"`
+	// The step that the agent works on.
+	Now string `json:"now"`
+}
+
+// progress is nil for finished work, and without a step that is left.
+func (r *run) progress() *progress {
+	if r.finished() {
+		return nil
+	}
+	at := slices.IndexFunc(r.Plan, func(step agents.PlanStep) bool { return step.State == "current" })
+	if at < 0 {
+		at = slices.IndexFunc(r.Plan, func(step agents.PlanStep) bool { return step.State != "done" })
+	}
+	if at < 0 {
+		return nil
+	}
+	p := &progress{Total: len(r.Plan), Now: r.Plan[at].Text}
+	for _, step := range r.Plan {
+		if step.State == "done" {
+			p.Done++
+		}
+	}
+	return p
 }
 
 // offered has the next steps of one turn. Any later message of the developer makes them old.

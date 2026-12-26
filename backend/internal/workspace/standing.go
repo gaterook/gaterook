@@ -3,11 +3,13 @@ package workspace
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/github"
+	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
 // standing is how the work of a finished run stands. The lists show it, so nobody has
@@ -26,6 +28,8 @@ type standing struct {
 	Into []string `json:"into,omitempty"`
 	// Its changes could not be read.
 	Unread bool `json:"unread,omitempty"`
+	// The last test on Dev was about exactly this work, and it failed.
+	Failed bool `json:"failed,omitempty"`
 }
 
 // standing sums up all repositories of a run.
@@ -61,7 +65,7 @@ func (one *standing) same(other *standing) bool {
 	into := strings.Join(a.Into, "\n") == strings.Join(b.Into, "\n")
 	a.Into, b.Into = nil, nil
 	return into && a.Files == b.Files && a.Added == b.Added && a.Removed == b.Removed && a.Partial == b.Partial &&
-		a.Committed == b.Committed && a.Unpushed == b.Unpushed && a.Unread == b.Unread
+		a.Committed == b.Committed && a.Unpushed == b.Unpushed && a.Unread == b.Unread && a.Failed == b.Failed
 }
 
 // counted reads the size of a change out of its patch.
@@ -88,18 +92,25 @@ const surveyEvery = 5 * time.Second
 
 // survey compares every finished run with Git, so the lists are right although nobody
 // opened the runs. It reads folders of this computer only, and a run at work is left alone.
-func (s *Service) survey(ctx context.Context) (any, error) {
-	s.mu.Lock()
-	if time.Since(s.surveyed) < surveyEvery {
-		s.mu.Unlock()
-		return false, nil
+// With an ID it looks at that run alone, which has just finished.
+func (s *Service) survey(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct{ ID string }
+	if ipc.Decode(raw, &p) != nil {
+		return nil, invalid
 	}
-	s.surveyed = time.Now()
+	s.mu.Lock()
+	if p.ID == "" {
+		if time.Since(s.surveyed) < surveyEvery {
+			s.mu.Unlock()
+			return false, nil
+		}
+		s.surveyed = time.Now()
+	}
 	st, _, e := s.read()
 	var list []string
 	if e == nil {
 		for _, r := range st.Runs {
-			if r.finished() && len(r.Grants) > 0 && !s.publishing[r.ID] && s.turns[r.ID] == nil {
+			if (p.ID == "" || p.ID == r.ID) && r.finished() && len(r.Grants) > 0 && !s.publishing[r.ID] && s.turns[r.ID] == nil {
 				list = append(list, r.ID)
 			}
 		}

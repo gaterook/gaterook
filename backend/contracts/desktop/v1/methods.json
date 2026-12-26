@@ -108,6 +108,7 @@
   "run.delete.preview": "read",
   "run.items": "read",
   "run.merge": "write",
+  "run.next": "write",
   "run.picture": "read",
   "run.send": "write",
   "run.start": "write",

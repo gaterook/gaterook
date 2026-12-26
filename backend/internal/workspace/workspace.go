@@ -229,11 +229,13 @@ type runView struct {
 	Waits           *wait     `json:"waits,omitempty"`
 	Test            *testLine `json:"test,omitempty"`
 	AccountMismatch bool      `json:"accountMismatch,omitempty"`
+	// How far the plan of unfinished work is.
+	Steps *progress `json:"steps,omitempty"`
 }
 
 func (st *state) view(r *run, accounts map[string]string) runView {
 	answers, binding := r.next()
-	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(), Waits: r.waits(), Test: r.lastTest(),
+	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(), Waits: r.waits(), Test: r.lastTest(), Steps: r.progress(),
 		AccountMismatch: st.Connected[answers.Agent] && binding != "" && binding != st.Bindings[answers.Agent],
 		Unmeasured:      r.Next != nil || r.Previous != nil || len(r.Parts) > 0 && r.Tokens == 0 && r.Cost == nil && r.Usage == nil}
 	for _, away := range r.Removed {
@@ -507,7 +509,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		default:
 			return s.hub.read(ctx, m == "services.refresh")
 		}
-	case "run.start", "run.send", "run.stop", "run.answer", "run.merge", "check.start", "check.fix":
+	case "run.start", "run.send", "run.stop", "run.answer", "run.merge", "run.next", "check.start", "check.fix":
 		return s.control(ctx, m, b)
 	case "check.stop":
 		return s.stopTest(b)
@@ -526,7 +528,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 	case "review.commit", "review.diff":
 		return s.review(ctx, m, b)
 	case "runs.survey":
-		return s.survey(ctx)
+		return s.survey(ctx, b)
 	case "context.pick":
 		return s.pick(b)
 	case "context.picture":

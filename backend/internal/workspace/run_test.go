@@ -678,6 +678,19 @@ func TestRunRecordsPlanAndWords(t *testing.T) {
 	if len(r.Plan) != 1 || r.Plan[0].Text != "Test" {
 		t.Fatal(r.Plan)
 	}
+	// The lists show how far unfinished work is.
+	if r.progress() != nil {
+		t.Fatal("no step is left", r.progress())
+	}
+	r.Plan = []agents.PlanStep{{Text: "Read", State: "done"}, {Text: "Change", State: "pending"}, {Text: "Test", State: "current"}}
+	if p := r.progress(); p == nil || *p != (progress{Done: 1, Total: 3, Now: "Test"}) {
+		t.Fatal(p)
+	}
+	r.Status = "In review"
+	if r.progress() != nil {
+		t.Fatal("finished work has no step", r.progress())
+	}
+	r.Status = ""
 	for _, ev := range []agents.Event{{Kind: "status", Text: "Reading files"}, {Kind: "delta", Text: "I found "}, {Kind: "delta", Text: "it."}, {Kind: "message"}, {Kind: "message", Text: "Done."}} {
 		r.record(ev, at)
 	}
@@ -719,11 +732,33 @@ func TestNextStepsFollowTheLastAnswer(t *testing.T) {
 		if !slices.Equal(offered(), steps) {
 			d.Fatal("the test took the steps", offered())
 		}
-		d.send(steps[0].Label, false)
+		// A press sends one of them and nothing else. What the developer writes stays there.
+		change(d.T, d.s, func(st *state) { st.Drafts["run"] = draft{Text: "a note", Revision: 5} })
+		for _, label := range []string{"", "Delete the tests", goOn} {
+			if err := d.give("run.next", map[string]any{"label": label}); err == nil {
+				d.Fatal("sent", label)
+			}
+		}
+		if err := d.give("run.next", map[string]any{"label": steps[0].Label}); err != nil {
+			d.Fatal(err)
+		}
+		if req := d.begun(); !strings.HasPrefix(req.Prompt, steps[0].Label+"\n") {
+			d.Fatal(req.Prompt)
+		}
+		if err := d.do("run.stop", command{}); err != nil {
+			d.Fatal(err)
+		}
+		if d.expect("Stopped", steps[0].Label); offered() != nil {
+			d.Fatal("the steps of an earlier turn", offered())
+		}
+		if err := d.give("run.next", map[string]any{"label": goOn}); err != nil {
+			d.Fatal(err)
+		}
 		d.begun()
 		d.finish()
-		if d.expect("In review", ""); offered() != nil {
-			d.Fatal("the steps of an earlier turn", offered())
+		d.expect("In review", goOn)
+		if st, _, err := d.s.read(); err != nil || st.Drafts["run"].Text != "a note" {
+			d.Fatal("lost what the developer was writing", err)
 		}
 	})
 }
