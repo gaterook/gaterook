@@ -124,7 +124,11 @@ When the agent has finished, the conversation shows one main button. It takes th
 
 The line below the button says what is missing, for example a running check, an approving review or a conflict. GateRook asks GitHub again while checks run. It offers no merge that only an administrator could force.
 
-**Merge to…** brings the work into a branch on this computer, without a pull request. **Create PR** is missing for work that cannot go to GitHub, because its origin is somewhere else or nobody is signed in.
+**Merge to…** brings the work into a branch on this computer, without a pull request. Another run can keep working in the repository. Git checks the selected branch and stops if the merge would overwrite local work.
+
+GateRook uses the AI app and account currently selected for the run. If you switch apps before merging, the new app handles the merge. After you confirm, GateRook starts a separate session in that app for each selected repository. Its only tool performs the confirmed local merge once. The app cannot change the destination or push. GateRook checks the reviewed changes again when the app calls the tool and reports the result from Git.
+
+**Create PR** is missing for work that cannot go to GitHub, because its origin is somewhere else or nobody is signed in.
 
 **More** has the other ways to go on. **Review changes** opens all changes, and **Code review** drafts a request for the agent. While a pull request is open, **Merge to…** is here too. **Connect GitHub** appears while nobody is signed in who can open pull requests.
 

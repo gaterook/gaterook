@@ -41,9 +41,11 @@ type Service struct {
 	models       modelCache
 	usageRead    map[string]time.Time
 	publishing   map[string]bool
+	released     chan struct{}
 	trackersMu   sync.Mutex
 	pending      publication
 	drafts       drafting
+	mergeRunner  func(context.Context, agents.Request, func(agents.Event)) error
 	DB           *store.Store
 	Root, Legacy string
 	Ctx          context.Context

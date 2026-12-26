@@ -15,7 +15,7 @@ test(
     skip: process.env['GATEROOK_TEST_CORE'] !== '1',
     timeout: 180000,
   },
-  async () => {
+  async (t) => {
     const root = realpathSync(fileURLToPath(new URL('../../', import.meta.url)));
     const scratch = join(root, 'ai');
     mkdirSync(scratch, { recursive: true });
@@ -48,6 +48,17 @@ test(
       writeFileSync(join(dir, 'core.sha256'), createHash('sha256').update(readFileSync(exe)).digest('hex'));
       active = await launch(profile);
       assert.equal(((await active.call('workspace.snapshot', {})) as { started: boolean }).started, false);
+      await t.test('review requests reach the core while background reads fill the queue', async () => {
+        const reads = Promise.allSettled(
+          Array.from({ length: 32 }, () => active!.call('workspace.snapshot', {})),
+        );
+        await Promise.all(
+          (['review.diff', 'review.commit', 'review.execute'] as const).map((method) =>
+            assert.rejects(active!.call(method, { id: 'unknown' }), /DENIED/),
+          ),
+        );
+        await reads;
+      });
       await active.call('workspace.welcome', {});
       const update = { id: 'launch', draft: { text: 'Local persistence test', revision: 0, mode: 'manual' } };
       assert.equal(await active.call('draft.save', update), 1);

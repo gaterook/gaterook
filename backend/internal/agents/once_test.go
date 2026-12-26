@@ -48,6 +48,9 @@ func TestOneAnswerHasNoTools(t *testing.T) {
 	if p := start(Request{Agent: "codex", Prompt: "Hi"}); p.Ephemeral || len(p.DynamicTools) == 0 || p.Config["tools.experimental_request_user_input.enabled"] != true {
 		t.Fatalf("a conversation lost its tools: %+v", p)
 	}
+	if p := start(Request{Agent: "codex", Prompt: "Merge", Merge: func() error { return nil }}); !p.Ephemeral || len(p.DynamicTools) != 1 || p.DynamicTools[0]["name"] != "workspace_merge" || p.Config["tools.experimental_request_user_input.enabled"] != false {
+		t.Fatalf("unexpected merge capabilities: %+v", p)
+	}
 	ask := func(context.Context, []Question) (map[string]string, error) { return nil, nil }
 	for _, c := range []struct{ asks, once, told bool }{{true, false, true}, {false, false, false}, {true, true, false}} {
 		req := Request{Agent: "codex", Prompt: "Hi", Once: c.once}
@@ -101,6 +104,33 @@ func TestOneAnswerRefusesAccess(t *testing.T) {
 		change(&req)
 		if err := Run(t.Context(), req, func(Event) {}); !errors.Is(err, invalid) {
 			t.Fatal(name, err)
+		}
+	}
+}
+
+func TestMergeSessionOnlyOffersTheConfirmedAction(t *testing.T) {
+	for _, app := range []string{"codex", "claude-desktop", "cursor", "copilot", "antigravity"} {
+		calls := 0
+		current := true
+		r := Request{Agent: app, current: func() bool { return current }, Merge: func() error { calls++; return nil }}
+		if tools := r.offered(0); len(tools) != 1 || tools[0]["name"] != "workspace_merge" {
+			t.Fatal(app, tools)
+		}
+		invoke := func(tool, args string, allowed bool) {
+			t.Helper()
+			_, err := invokeTool(t.Context(), r, nil, tool, []byte(args))
+			if (err == nil) != allowed {
+				t.Fatal(app, tool, args, err)
+			}
+		}
+		invoke("workspace_command", "{}", false)
+		invoke("workspace_merge", `{"target":"main"}`, false)
+		invoke("workspace_merge", "null", false)
+		invoke("workspace_merge", "{}", true)
+		current = false
+		invoke("workspace_merge", "{}", false)
+		if calls != 1 {
+			t.Fatal(app, calls)
 		}
 	}
 }

@@ -63,6 +63,10 @@ func (s *Service) release(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.publishing, id)
+	if s.released != nil {
+		close(s.released)
+		s.released = nil
+	}
 }
 func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, error) {
 	var p struct {

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/git"
 	"github.com/gaterook/gaterook/backend/internal/github"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
@@ -334,11 +335,33 @@ func (s *Service) reviewable(id string, reading bool) (*state, int64, *run, erro
 	return st, n, r, nil
 }
 
+// waitForReview lets a publication or checkout change finish before reading
+// the run again. The caller holds s.mu on entry and on return. No Git command
+// has started yet, so waiting never repeats a write.
+func (s *Service) waitForReview(ctx context.Context, id string, reading bool) (*state, int64, *run, error) {
+	for s.publishing[id] && ctx.Err() == nil {
+		if s.released == nil {
+			s.released = make(chan struct{})
+		}
+		released := s.released
+		s.mu.Unlock()
+		select {
+		case <-released:
+		case <-ctx.Done():
+		}
+		s.mu.Lock()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, 0, nil, err
+	}
+	return s.reviewable(id, reading)
+}
+
 // readReview only shows the changes, and that takes seconds in large
 // repositories. Nothing else waits for it: each action inspects them again.
 func (s *Service) readReview(ctx context.Context, id, folder string, inspect func(context.Context, *state, *run, string) (reviewSet, error)) (any, error) {
 	s.mu.Lock()
-	st, _, r, e := s.reviewable(id, true)
+	st, _, r, e := s.waitForReview(ctx, id, true)
 	s.mu.Unlock()
 	if e != nil {
 		return nil, e
@@ -346,7 +369,7 @@ func (s *Service) readReview(ctx context.Context, id, folder string, inspect fun
 	set, failed := inspect(ctx, st, r, folder)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st, n, now, e := s.reviewable(id, true)
+	st, n, now, e := s.waitForReview(ctx, id, true)
 	switch {
 	case e != nil:
 		return nil, e
@@ -361,21 +384,33 @@ func (s *Service) readReview(ctx context.Context, id, folder string, inspect fun
 	return set.answer(now), nil
 }
 
+type reviewRequest struct{ ID, Digest, Target, Title, Folder string }
+
 func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error) {
-	var p struct{ ID, Digest, Target, Title, Folder string }
+	var p reviewRequest
 	if ipc.Decode(raw, &p) != nil {
 		return nil, invalid
 	}
 	if m == "review.diff" {
 		return s.readReview(ctx, p.ID, p.Folder, s.inspect)
 	}
+	return s.applyReview(ctx, m, p, nil)
+}
+
+// applyReview repeats the review under the lock when the app calls its tool.
+// No workspace lock is held while the app starts or thinks.
+func (s *Service) applyReview(ctx context.Context, m string, p reviewRequest, owner *run) (any, error) {
 	// The GitHub CLI can take seconds to answer. All other runs need the lock meanwhile.
 	account := github.HasAccount(ctx)
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	st, n, r, e := s.reviewable(p.ID, false)
+	unlock := sync.OnceFunc(s.mu.Unlock)
+	defer unlock()
+	st, n, r, e := s.waitForReview(ctx, p.ID, false)
 	if e != nil {
 		return nil, e
+	}
+	if owner != nil && (owner.Revision != r.Revision || owner.Agent != r.Agent || owner.Binding != r.Binding || !siteAccount(st, r)) {
+		return nil, stale
 	}
 	set, e := s.inspectFor(ctx, st, r, p.Folder, func() bool { return account })
 	if e != nil {
@@ -396,10 +431,15 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 		if row.Dirty {
 			return nil, stale
 		}
-		// Another agent may be editing the original folder.
-		if s.reserved(st, r.ID, g.Root) {
-			return nil, busy
+		if owner == nil {
+			if !agents.Supported(r.Agent) || !siteAccount(st, r) {
+				return nil, denied
+			}
+			unlock()
+			return s.mergeWithApp(ctx, r, p)
 		}
+		// Another run can use the original folder. Git checks the chosen branch
+		// and protects local edits when the checkout has to move with it.
 		head, e = git.Merge(ctx, g.Root, g.Directory, row.base, set.localDigest, p.Target)
 		if e == nil {
 			c, g := &r.Checkouts[set.selected], &r.Grants[set.selected]
@@ -424,4 +464,47 @@ func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error)
 		return nil, stale
 	}
 	return head, nil
+}
+
+// mergeWithApp gives a fresh session one action. Only the tool's Git result
+// counts, even if the app later loses its connection or claims success in text.
+func (s *Service) mergeWithApp(ctx context.Context, r *run, p reviewRequest) (any, error) {
+	runApp := s.mergeRunner
+	if runApp == nil {
+		runApp = agents.Run
+	}
+	call, stop := context.WithCancel(ctx)
+	defer stop()
+	var mu sync.Mutex
+	var result any
+	var failure error
+	used := false
+	req := agents.Request{
+		Agent: r.Agent, Binding: r.Binding, Profile: agents.ProfileForBinding(s.agentProfile(), r.Binding),
+		Model: r.Model, Effort: r.Effort,
+		Prompt: "I confirmed a local merge of the reviewed commit into the selected branch. Call workspace_merge once with no arguments. Do not push or retry.",
+		Merge: func() error {
+			mu.Lock()
+			defer mu.Unlock()
+			if used || call.Err() != nil {
+				return denied
+			}
+			used = true
+			result, failure = s.applyReview(ctx, "review.execute", p, r)
+			stop()
+			return failure
+		},
+	}
+	// ACP apps retain even a one-off session. Use the same cleanup as ticket drafts.
+	err := s.askApp(call, req, runApp).err
+	mu.Lock()
+	defer mu.Unlock()
+	stop()
+	if used {
+		return result, failure
+	}
+	if err != nil {
+		return nil, err
+	}
+	return nil, denied
 }
