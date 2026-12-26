@@ -113,6 +113,7 @@
   "run.start": "write",
   "run.stop": "write",
   "run.subagent.stop": "write",
+  "runs.survey": "read",
   "services.refresh": "read",
   "services.status": "read",
   "usage.refresh": "read",

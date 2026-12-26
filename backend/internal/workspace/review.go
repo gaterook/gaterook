@@ -327,14 +327,15 @@ func (r *run) merged() bool {
 // have made the last of them on GitHub or in a terminal. A read never takes the
 // end back: only new work of the agent or another repository does. The caller has
 // the lock and knows that the changes are current.
-func (s *Service) conclude(st *state, n int64, r *run, set reviewSet) {
+func (s *Service) conclude(st *state, n int64, r *run, set reviewSet) bool {
 	learned := set.teach(r)
+	if now := set.standing(); r.finished() && !now.same(r.Standing) {
+		r.Standing, learned = now, true
+	}
 	if r.Status == "In review" && set.status() == "Merged" {
 		r.Status, learned = "Merged", true
 	}
-	if learned {
-		_ = s.DB.Put("state", n, st)
-	}
+	return learned && s.DB.Put("state", n, st) == nil
 }
 
 // teach notes the merges that somebody made without the app, as a merge of the app does.

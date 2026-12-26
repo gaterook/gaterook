@@ -79,6 +79,8 @@ type summary struct {
 	Used time.Time `json:"used,omitzero"`
 	// Another app that was picked during a turn. It gets the next message.
 	Next *choice `json:"next,omitempty"`
+	// How the finished work stands, as Git said it last.
+	Standing *standing `json:"standing,omitempty"`
 }
 
 // Context holds the task text sent with the developer's own words. Files holds

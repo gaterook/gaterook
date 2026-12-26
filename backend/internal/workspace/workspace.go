@@ -41,6 +41,7 @@ type Service struct {
 	models       modelCache
 	usageRead    map[string]time.Time
 	publishing   map[string]bool
+	surveyed     time.Time
 	released     chan struct{}
 	trackersMu   sync.Mutex
 	pending      publication
@@ -525,6 +526,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.requestHandle(b)
 	case "review.commit", "review.diff", "review.execute":
 		return s.review(ctx, m, b)
+	case "runs.survey":
+		return s.survey(ctx)
 	case "context.pick":
 		return s.pick(b)
 	case "context.picture":
