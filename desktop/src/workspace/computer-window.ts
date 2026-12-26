@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { isAppPage } from '../main/app-protocol.ts';
 import { ComputerHelper } from '../main/computer-helper.ts';
 import { MacPermissions } from '../main/mac-permissions.ts';
-import { ComputerDesk, type AppNews } from './computer.ts';
+import { ComputerDesk, type AppNews, type Copy } from './computer.ts';
 import type { Core } from './core.ts';
 import { runOnPage } from './run-route.ts';
 import { nameOf } from './runner.ts';
@@ -14,9 +14,15 @@ const channel = 'workspace:computer';
 type Input = Record<string, unknown>;
 const ofRun = new Set(['state', 'question', 'answer', 'watch', 'front', 'stop']);
 
-export function installComputer(win: BrowserWindow, core: Pick<Core, 'call'>, hasRun: (id: string) => boolean): void {
+export function installComputer(
+  win: BrowserWindow,
+  core: Pick<Core, 'call'>,
+  hasRun: (id: string) => boolean,
+  /** `off` is for a copy that agents use. Agents of its own would reach the GateRook that has started it. */
+  { off, copy }: { off: boolean; copy?: Copy },
+): void {
   const page = win.webContents;
-  const mac = process.platform === 'darwin';
+  const mac = process.platform === 'darwin' && !off;
   const path = join(app.isPackaged ? process.resourcesPath : join(__dirname, '..'), 'native', 'gaterook-window');
   const permissions = mac ? new MacPermissions(path) : undefined;
   const owner = (id: unknown): id is string =>
@@ -24,7 +30,7 @@ export function installComputer(win: BrowserWindow, core: Pick<Core, 'call'>, ha
   const tell = (news: AppNews) => {
     if (owner(news.run)) page.send('workspace:computer:news', news);
   };
-  const desk = mac ? new ComputerDesk({ core, helper: new ComputerHelper(path, (event) => desk!.hear(event)), nameOf, tell }) : undefined;
+  const desk = mac ? new ComputerDesk({ core, helper: new ComputerHelper(path, (event) => desk!.hear(event)), nameOf, tell, copy }) : undefined;
   void desk?.listen();
   /** The run whose window the page shows live. */
   let shown = '';

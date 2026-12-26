@@ -42,15 +42,22 @@ The first window opens maximized within the available work area. This developmen
 
 ### Run a second copy
 
-Two copies of a development build can run at the same time when each one has a profile of its own. Build the application, then name a new folder for the second copy:
+Two copies of a development build can run at the same time when each one has a profile of its own. Both run the last build and use the same GRAI. The title of a development window ends with the commit that it was built from, and with `-dirty` when files had changed since that commit.
+
+**For an agent that tests GateRook.** The GateRook in which an agent works is [never offered to it](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac). On macOS a development build starts a second copy for the agent instead:
+
+1. The agent asks for it in the conversation. Choose **Allow for run**. The second copy opens behind your windows, and the conversation shows what the agent does there.
+2. The first time, the second copy is empty. If the test needs tickets or a project, choose **Show window** in the conversation and add them there. The second copy keeps them for the next test in its own profile, which has the name of the first one with `-2` at the end, for example `desktop/.dev/workspace-dev-2`.
+
+The agent uses the second copy like a person: its clicks count although the window stays in the background. AI apps that you are signed in to on this Mac connect there like at every first start, so the agent can also start chats there and answer their questions. Some decisions stay yours and need your click in that window: to connect or disconnect an account or an AI app, install a program, trust a folder or allow a site. Agents of the second copy cannot use apps of your Mac. Its icon in the Dock says **Test**. The second copy ends together with the GateRook that has started it.
+
+**For yourself.** Build the application, then name a folder for the profile of the second copy:
 
 ```sh
 npm start -- --home desktop/.dev/workspace-dev-2
 ```
 
-The second copy starts empty. Connect its accounts and add its projects once, and the folder keeps them for the next start. Both copies run the last build and use the same GRAI. When a copy with the same profile is running already, the start ends at once and the terminal says why.
-
-Start a second copy to let an agent test GateRook itself. The GateRook in which an agent works is [never offered to it](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac).
+It starts empty as well, and the folder keeps what you add. When a copy with the same profile is running already, the start ends at once and the terminal says why.
 
 ## Work on a task
 
@@ -135,7 +142,7 @@ The tokens and costs of a deleted run leave **Usage & limits** as well.
 
 Below the next step of finished work is a card for its test: **Test on Dev** before the merge and **Verify on Production** after it. The agent of the run carries it out, and only after you choose **Start test** or **Start check**.
 
-The first check finds out whether the environment runs exactly this work. GateRook deploys nothing, so bring the branch to Dev yourself first. For a desktop application, Dev is a build that runs on this computer: start it, and allow it when the agent [asks for the app](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac). The other checks on Dev are the acceptance criteria of the ticket. A chat, a ticket without criteria and Production have a short general list. Open **What Codex checks** to read the list before you start.
+The first check finds out whether the environment runs exactly this work. GateRook deploys nothing, so bring the branch to Dev yourself first. For a desktop application, Dev is a build that runs on this computer: start it, and allow it when the agent [asks for the app](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac). To test GateRook itself, a development build [starts a second copy](#run-a-second-copy). The other checks on Dev are the acceptance criteria of the ticket. A chat, a ticket without criteria and Production have a short general list. Open **What Codex checks** to read the list before you start.
 
 The card shows each result as soon as the agent reports it. You can leave the page, and a notice then says how the test ended. While it runs you can read the changes and queue a message. The next steps come back when it is over. **Stop test** ends it at once.
 

@@ -20,11 +20,18 @@ struct Grant: Decodable {
     let level: AccessLevel
 }
 
+/// How the desktop starts a second copy of itself, with data of its own. Only a development build can do that.
+struct Copy: Decodable {
+    let arguments: [String]
+    let environment: [String: String]
+}
+
 /// One request of the desktop. Which fields it needs depends on the operation.
 struct Call: Decodable {
     let id: Int
     let op: String
     var app: Grant?
+    var copy: Copy?
     var window: UInt32?
     /// The windows that other runs use. None of them is chosen for a request without a window.
     var taken: [UInt32]?

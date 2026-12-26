@@ -23,6 +23,8 @@ type mac struct {
 	*testing.T
 	*Service
 	apps map[string]computerFound
+	// copy is where a second copy of GateRook could start from.
+	copy string
 	// act stands in for the helper. Without it every action succeeds.
 	act func(computerCommand) map[string]any
 
@@ -86,7 +88,7 @@ func (m *mac) answer(ctx context.Context, c computerCommand) {
 		}
 		reply = map[string]any{"found": found}
 	case c.Action == "apps":
-		reply = map[string]any{"names": []string{"Notes", "TextEdit"}}
+		reply = map[string]any{"names": []string{"Notes", "TextEdit"}, "copy": m.copy}
 	case m.act != nil:
 		reply = m.act(c)
 	}
@@ -295,6 +297,58 @@ func TestAppsWithOneNameAreToldApart(t *testing.T) {
 	for _, choices := range [][]computerApp{{wrong}, slices.Repeat([]computerApp{release}, 9)} {
 		if (computerResult{found: []computerFound{{Choices: choices}}}).valid(&computerCommand{ComputerAction: agents.ComputerAction{Action: "request", Apps: []string{"GateRook"}}}) {
 			t.Error("accepted", len(choices))
+		}
+	}
+}
+
+// The window of the run stays closed to its agent. GateRook can start a second copy for it instead.
+func TestAgentTestsGateRookInASecondCopy(t *testing.T) {
+	withApps(t)
+	release, second := appFor("GateRook", agents.LevelFull, true), appFor("GateRook", agents.LevelFull, false)
+	second.Key, second.BundleID, second.Path = strings.Repeat("b", 64), "org.example.build", "/Users/example/build/GateRook.app"
+	second.Kind, second.Copy, second.Running = "agents", true, false
+	done := working(t, run{}, func(ctx context.Context, s *Service, req agents.Request, _ func(agents.Event)) {
+		m := newMac(t, s)
+		m.copy = second.Path
+		m.apps["GateRook"] = computerFound{Own: true, Choices: []computerApp{release, second}}
+		m.apps[second.Path] = computerFound{App: &second, Twin: true}
+		// The agent hears of it before it asks, and which of the two apps it is.
+		if a, err := req.Computer(ctx, agents.ComputerAction{Action: "apps"}); err != nil || !strings.Contains(a.Text, `ask for a second copy of the one that you work in: "/Users/example/build/GateRook.app".`) {
+			t.Error(a.Text, err)
+		}
+		if a, err := req.Computer(ctx, agents.ComputerAction{Action: "request", Apps: []string{"GateRook"}, Reason: "Test"}); err != nil ||
+			!strings.Contains(a.Text, "/Applications/GateRook.app (running), /Users/example/build/GateRook.app (a second copy of it, not running).") {
+			t.Error(a.Text, err)
+		}
+		// The developer reads that it is not the window in front of them. Nobody has signed a build, so it counts for this run.
+		q, got := asks(t, ctx, s, req, second.Path)
+		if row := q.Apps[0]; !row.Copy || row.Running || q.Title != "Use a second copy of GateRook on this computer?" || slices.Contains(q.Options, allowAlways) {
+			t.Errorf("%+v", q)
+		}
+		if err := m.decide(q.ID, "run"); err != nil {
+			t.Fatal(err)
+		}
+		if a := <-got; a.Text != "GateRook (/Users/example/build/GateRook.app) is allowed now: everything. It is not running yet. Start it with open. "+copyWords {
+			t.Error(a.Text)
+		}
+		if _, err := req.Computer(ctx, agents.ComputerAction{Action: "open", App: "GateRook"}); err != nil {
+			t.Error(err)
+		}
+		if c := m.commands()[len(m.commands())-1]; c.Action != "open" || c.Grant == nil || c.Grant.Key != second.Key {
+			t.Errorf("%+v", c)
+		}
+		// While it runs, no other one is offered.
+		m.copy = ""
+		if a, err := req.Computer(ctx, agents.ComputerAction{Action: "apps"}); err != nil || strings.Contains(a.Text, "second copy") {
+			t.Error(a.Text, err)
+		}
+	})
+	if got := words(done); len(got) < 2 || got[1] != "codex: Asked to use a second copy of GateRook. Check how the report prints" {
+		t.Errorf("%q", got)
+	}
+	for action, place := range map[string]string{"windows": second.Path, "apps": "/Users/example\n/GateRook.app"} {
+		if (computerResult{BrowserResult: agents.BrowserResult{Text: "Done."}, names: []string{}, copy: place}).valid(&computerCommand{ComputerAction: agents.ComputerAction{Action: action}}) {
+			t.Error("accepted", action, place)
 		}
 	}
 }

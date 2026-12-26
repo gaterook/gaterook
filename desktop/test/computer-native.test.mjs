@@ -35,7 +35,13 @@ test('the helper keeps to the levels of apps and speaks the format of the deskto
     assert.deepEqual([none.app, none.closed, unknown.app, unknown.closed], [null, false, null, false]);
     // The core takes no answer without these.
     for (const { twin, own, choices } of found) assert.deepEqual([typeof twin, own, choices], ['boolean', false, []]);
-    assert((await helper.call('apps')).names.every(name => typeof name === 'string' && name));
+    assert.equal(editor.app.copy, false);
+    // It offers a second copy only of the app that it belongs to, and no app runs it here.
+    const copy = { arguments: ['main.cjs'], environment: { GW_DEV_HOME: dir } };
+    const apps = await helper.call('apps', { copy });
+    assert(apps.names.every(name => typeof name === 'string' && name));
+    assert.equal(apps.copy, undefined);
+    assert.equal((await helper.call('resolve', { names: ['TextEdit'], copy })).found[0].app.key, editor.app.key);
 
     // An app that has another signer than the allowed one is not running as far as the helper is concerned. While the
     // screen is locked, it says that first.

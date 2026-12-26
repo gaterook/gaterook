@@ -70,6 +70,8 @@ type AppRequest struct {
 	// Path is there for such an app, and when another one that runs has the same name.
 	Path    string `json:"path,omitempty"`
 	Running bool   `json:"running,omitempty"`
+	// Copy is for a second copy of the GateRook in which the run works.
+	Copy bool `json:"copy,omitempty"`
 }
 
 // computerArguments lists what each action needs and what it may have. A place is x and y or

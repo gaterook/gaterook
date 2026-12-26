@@ -129,15 +129,18 @@ struct AppRecord: Encodable, Equatable {
     let path: String
     let signed: Bool
     let running: Bool
+    /// A second copy of the app that runs this helper.
+    let copy: Bool
     let level: AccessLevel
     let kind: String?
 
-    init?(name: String, bundleId: String, path: String, signer: String?, running: Bool) {
+    init?(name: String, bundleId: String, path: String, signer: String?, running: Bool, copy: Bool = false) {
         self.name = plainLine(name, limit: 80)
         guard !self.name.isEmpty, !path.isEmpty, let access = access(bundleId: bundleId, path: path) else { return nil }
         self.bundleId = bundleId
         self.path = path
         self.running = running
+        self.copy = copy
         signed = signer != nil
         key = signer.map { digest("signed", bundleId, $0) } ?? digest("path", bundleId, path)
         (level, kind) = access
@@ -192,7 +195,7 @@ final class Apps {
     private static func place(_ app: NSRunningApplication) -> URL? { (app.bundleURL ?? app.executableURL)?.resolvingSymlinksInPath() }
 
     /// Whether the app that runs this helper is in this place. Another copy of it can run from there too.
-    private func own(_ url: URL) -> Bool {
+    func own(_ url: URL) -> Bool {
         NSRunningApplication(processIdentifier: parent).flatMap(Self.place)?.path == url.resolvingSymlinksInPath().path
     }
 
@@ -208,7 +211,7 @@ final class Apps {
         if let kept { return kept }
         let bundleId = app.bundleIdentifier ?? ""
         let record = AppRecord(name: app.localizedName ?? url.deletingPathExtension().lastPathComponent, bundleId: bundleId, path: url.path,
-                               signer: bundleId.isEmpty ? nil : runningSigner(pid, bundleId: bundleId), running: true)
+                               signer: bundleId.isEmpty ? nil : runningSigner(pid, bundleId: bundleId), running: true, copy: own(url))
         lock.lock()
         known = known.filter { kill($0.key.pid, 0) == 0 }
         known[id] = record
@@ -284,13 +287,20 @@ final class Apps {
         guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, bundle.executableURL != nil else { return nil }
         let running = NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier == id ? record($0) : nil }
         return running.first { $0.path == url.path }
-            ?? AppRecord(name: Self.name(url), bundleId: id, path: url.path, signer: storedSigner(url, bundleId: id), running: false)
+            ?? AppRecord(name: Self.name(url), bundleId: id, path: url.path, signer: storedSigner(url, bundleId: id), running: false, copy: own(url))
     }
 
-    /// Finds an app by its name, its identifier or its place on the disk. Without a match it names similar ones.
-    func resolve(_ text: String) -> Match {
+    /// Where this app is while no second copy of it runs. An agent asks for one with this place.
+    func spare() -> String? {
+        guard let place = NSRunningApplication(processIdentifier: parent).flatMap(Self.place), record(at: place)?.running == false else { return nil }
+        return place.path
+    }
+
+    /// Finds an app by its name, its identifier or its place on the disk. Without a match it names similar ones. With
+    /// `copies` a second copy of this app counts also when it does not run yet.
+    func resolve(_ text: String, copies: Bool) -> Match {
         let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy != .prohibited }
-        var match = find(text.trimmingCharacters(in: .whitespacesAndNewlines), running)
+        var match = find(text.trimmingCharacters(in: .whitespacesAndNewlines), running, copies)
         if let app = match.app {
             match.twin = running.contains {
                 $0.localizedName.map { plainLine($0, limit: 80) } == app.name
@@ -300,13 +310,13 @@ final class Apps {
         return match
     }
 
-    private func find(_ wanted: String, _ running: [NSRunningApplication]) -> Match {
+    private func find(_ wanted: String, _ running: [NSRunningApplication], _ copies: Bool) -> Match {
         guard !wanted.isEmpty, wanted.utf8.count <= 1024 else { return Match() }
         if wanted.hasPrefix("/") || wanted.hasPrefix("~/") {
             let url = URL(fileURLWithPath: (wanted as NSString).expandingTildeInPath)
             guard url.pathExtension == "app", Bundle(url: url)?.bundleIdentifier != nil else { return Match() }
             let app = record(at: url)
-            return own(url) && app?.running != true ? Match(own: true) : Match(app: app, closed: app == nil)
+            return own(url) && app?.running != true && !copies ? Match(own: true) : Match(app: app, closed: app == nil)
         }
         func same(_ a: String?, _ b: String) -> Bool { a?.compare(b, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
         // What runs comes first, because older builds of an app can lie anywhere on the disk.
@@ -316,7 +326,9 @@ final class Apps {
             let own = fitting.first { $0.processIdentifier == parent }, others = fitting.filter { $0.processIdentifier != parent }
             // A service in the background can have the name of an app. It counts only when no app has it.
             let shown = others.filter { $0.activationPolicy == .regular }
-            return .among((shown.isEmpty ? others : shown).map(record), own: own.map { $0.bundleIdentifier ?? "" })
+            var apps = (shown.isEmpty ? others : shown).map(record)
+            if copies, let place = own.flatMap(Self.place), !apps.contains(where: { $0?.copy == true }) { apps.append(record(at: place)) }
+            return .among(apps, own: own.map { $0.bundleIdentifier ?? "" })
         }
         let list = stored()
         // The one that macOS itself would open comes first.
@@ -336,17 +348,26 @@ final class Apps {
     }
 
     /// Starts an allowed app without giving it the keyboard. One that runs already gets the wish to show a window.
-    func launch(_ grant: Grant, job: Job, meanwhile: () -> Void) throws {
+    func launch(_ grant: Grant, copy: Copy?, job: Job, meanwhile: () -> Void) throws {
         // An app with a known signer can have moved since then.
         let places = [URL(fileURLWithPath: grant.path)] + NSWorkspace.shared.urlsForApplications(withBundleIdentifier: grant.bundleId)
         guard let url = places.first(where: { record(at: $0)?.key == grant.key }) else {
             throw Refusal("gone", "This app has changed or moved since the developer allowed it. Ask for it again with request.")
         }
-        // macOS would turn to the app that runs this helper instead of starting another copy.
-        guard !own(url) else {
-            throw Refusal("unsupported", "Only the developer can start another copy of GateRook or open its window. Ask them.")
-        }
         let options = NSWorkspace.OpenConfiguration()
+        if own(url) {
+            // macOS would turn to the app that runs this helper instead of starting another copy.
+            guard let copy else {
+                throw Refusal("unsupported", "Only the developer can start another copy of GateRook or open its window. Ask them.")
+            }
+            // One that runs opens its window by itself. A second one with the same data would end at once.
+            guard running(grant).isEmpty else { return }
+            options.createsNewApplicationInstance = true
+            options.arguments = copy.arguments
+            // Over this window it covers nothing that the person sees.
+            let last = ServerWindow.onScreen().last { $0.layer == 0 }
+            options.environment = copy.environment.merging(last.map { ["GW_DEV_ABOVE": String($0.id)] } ?? [:]) { $1 }
+        }
         options.activates = false
         options.addsToRecentItems = false
         options.promptsUserIfNeeded = false

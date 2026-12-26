@@ -12,6 +12,11 @@ export interface AppGrant {
   readonly path: string;
   readonly level: string;
 }
+/** How this GateRook starts a second copy of itself. */
+export interface Copy {
+  readonly arguments: readonly string[];
+  readonly environment: Readonly<Record<string, string>>;
+}
 interface Step {
   readonly action: string;
   readonly x?: number;
@@ -49,7 +54,7 @@ interface News {
   /** The runs whose turn has windows in use. */
   readonly using: readonly string[];
 }
-type Answer = { text?: string; jpeg?: string; error?: string; found?: unknown[]; names?: string[] };
+type Answer = { text?: string; jpeg?: string; error?: string; found?: unknown[]; names?: string[]; copy?: string };
 
 /** The window that a run uses now, as the page shows it. */
 export interface AppInUse {
@@ -100,6 +105,7 @@ export class ComputerDesk {
   private readonly helper: Pick<ComputerHelper, 'call' | 'stop' | 'running'>;
   private readonly nameOf: (agent: string) => string;
   private readonly tell: (news: AppNews) => void;
+  private readonly copy?: Copy;
   private readonly uses = new Map<string, Use>();
   /** Which run uses a window, and of which app. Two agents in one window would take it from each other. */
   private readonly holders = new Map<number, { readonly run: string; readonly key: string }>();
@@ -119,11 +125,14 @@ export class ComputerDesk {
     helper: Pick<ComputerHelper, 'call' | 'stop' | 'running'>;
     nameOf: (agent: string) => string;
     tell: (news: AppNews) => void;
+    /** Without it an agent can use a second copy of GateRook only after the person has started one. */
+    copy?: Copy;
   }) {
     this.core = options.core;
     this.helper = options.helper;
     this.nameOf = options.nameOf;
     this.tell = options.tell;
+    this.copy = options.copy;
   }
 
   /** One open request to the core for as long as the application runs. Its answers bring actions and what has ended. */
@@ -195,11 +204,15 @@ export class ComputerDesk {
 
   private async perform(command: AppCommand, signal: AbortSignal): Promise<Answer> {
     const { action, grant, run } = command;
+    const { copy } = this;
     if (action === 'request') {
-      const { found } = await this.helper.call('resolve', { names: command.apps }, signal);
+      const { found } = await this.helper.call('resolve', { names: command.apps, copy }, signal);
       return { found: found as unknown[] };
     }
-    if (action === 'apps') return { names: (await this.helper.call('apps', {}, signal))['names'] as string[] };
+    if (action === 'apps') {
+      const reply = await this.helper.call('apps', { copy }, signal);
+      return { names: reply['names'] as string[], copy: reply['copy'] as string | undefined };
+    }
     if (!grant) throw new HelperRefusal('invalid', 'Nothing was done.');
     if (this.ending.has(run)) throw new HelperRefusal('cancelled', 'The developer ended the access to this app. Nothing was done.');
     const use = this.uses.get(run) ?? { windows: new Map(), grants: new Map() };
@@ -211,7 +224,7 @@ export class ComputerDesk {
       return { text: `GateRook let go of ${grant.name}. It stays allowed.` };
     }
     if (action === 'open' || action === 'windows') {
-      const reply = await this.helper.call(action === 'open' ? 'launch' : 'windows', { app }, signal);
+      const reply = await this.helper.call(action === 'open' ? 'launch' : 'windows', { app, copy }, signal);
       return { text: bounded(String(reply['text'])) };
     }
     const window = command.window ?? use.windows.get(grant.key);

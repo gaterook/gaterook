@@ -57,7 +57,7 @@ export class AppRequest {
     return permissions ? missingPermissions(permissions) : '';
   });
   protected readonly names = computed(() => {
-    const names = (this.question().apps ?? []).map((app) => app.name);
+    const names = (this.question().apps ?? []).map((app) => (app.copy ? 'a second copy of ' : '') + app.name);
     return names.length > 2 ? names.length + ' apps' : names.join(' and ');
   });
   private readonly key = computed(() => this.runId() + ' ' + this.question().id);

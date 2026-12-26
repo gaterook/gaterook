@@ -18,15 +18,18 @@
         ></span>
         <div class="gw-card__heading">
           <h3 class="gw-text-h3 gw-wrap-anywhere">{{ app.name }}</h3>
+          @if (app.copy) {
+            <p class="gw-text-small gw-fg-secondary">It has data of its own, and this window stays yours</p>
+          }
           <p class="gw-text-small gw-fg-secondary">
             {{ levels[app.level] }}@if (note(app); as text) {. {{ text }}}
           </p>
-          @if (app.unsigned) {
+          @if (app.unsigned && !app.copy) {
             <p class="gw-text-small gw-fg-warning">
               No known developer has signed it, so it is allowed for this run only
             </p>
           }
-          @if (app.path) {
+          @if (app.path && !app.copy) {
             <p class="gw-text-code-sm gw-fg-muted gw-wrap-anywhere">{{ app.path }}</p>
           }
         </div>

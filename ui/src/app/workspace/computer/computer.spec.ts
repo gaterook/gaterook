@@ -89,6 +89,18 @@ describe('Apps that agents use', () => {
       expect(text()).not.toContain('No known developer');
     });
 
+    it('tells a second copy of GateRook from the window in front of the person', async () => {
+      const { text } = await ask([
+        { name: 'GateRook', level: 'full', kind: 'agents', unsigned: true, path: '/Users/example/build/GateRook.app', copy: true },
+      ]);
+      expect(text()).toContain('Allow Codex to use a second copy of GateRook?');
+      expect(text()).toContain('It has data of its own, and this window stays yours');
+      expect(text()).toContain('It acts with your accounts, and Codex can give it orders');
+      // GateRook starts its own build, so neither its place nor its missing signature tells the person anything.
+      expect(text()).not.toContain('No known developer');
+      expect(text()).not.toContain('/Users/example');
+    });
+
     it('takes no press that was meant for what was there before', async () => {
       const { button, draw, answered } = await ask([editor]);
       expect(calls('question')).toEqual([{ runId: 'run', question: 'apps' }]);
