@@ -52,11 +52,12 @@ test(
         const reads = Promise.allSettled(
           Array.from({ length: 32 }, () => active!.call('workspace.snapshot', {})),
         );
-        await Promise.all(
-          (['review.diff', 'review.commit', 'run.merge'] as const).map((method) =>
+        await Promise.all([
+          ...(['review.diff', 'review.commit'] as const).map((method) =>
             assert.rejects(active!.call(method, { id: 'unknown' }), /DENIED/),
           ),
-        );
+          assert.rejects(active!.call('run.merge', { id: 'unknown', targets: { folder: 'main' } }), /STALE/),
+        ]);
         await reads;
       });
       await active.call('workspace.welcome', {});
