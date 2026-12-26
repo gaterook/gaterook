@@ -277,7 +277,7 @@ func TestArgumentsOfAPermission(t *testing.T) {
 }
 
 // longCall is how long a tool takes in the tests with the signed apps. After an update of an
-// app, a time beyond its limit shows whether it still waits, such as GATEROOK_TEST_WAIT=6m.
+// app, a time beyond its limit shows whether it still waits, such as GATEROOK_TEST_WAIT=35m.
 var longCall = func() time.Duration {
 	if d, err := time.ParseDuration(os.Getenv("GATEROOK_TEST_WAIT")); err == nil {
 		return d
