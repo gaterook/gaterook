@@ -53,7 +53,7 @@ test(
           Array.from({ length: 32 }, () => active!.call('workspace.snapshot', {})),
         );
         await Promise.all(
-          (['review.diff', 'review.commit', 'review.execute'] as const).map((method) =>
+          (['review.diff', 'review.commit', 'run.merge'] as const).map((method) =>
             assert.rejects(active!.call(method, { id: 'unknown' }), /DENIED/),
           ),
         );

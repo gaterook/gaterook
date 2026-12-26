@@ -70,6 +70,7 @@ class Reviews {
   readonly doing = (_run: Run, folder: string) => this.acts()[folder];
   readonly covers = () => this.covered();
   readonly readPulls = vi.fn(async (..._args: unknown[]) => undefined);
+  readonly merge = vi.fn(async (..._args: unknown[]) => undefined);
   readonly changePull = vi.fn(async (_run: Run, folder: string): Promise<Pull> => {
     this.pulls.update((all) => ({ ...all, [folder]: landed }));
     return landed;
@@ -154,7 +155,6 @@ describe('Next step in the conversation', () => {
   it.each<
     [label: string, repos: RepoChanges[], pulls: Record<string, Pull>, opens: boolean, step: object]
   >([
-    ['Merge to…', [repo('api', { github: false })], {}, true, { kind: 'merge' }],
     // The branch that the run started from has the work, and GitHub does not have it yet.
     ['Create PR', [repo('api', { merged: true })], {}, true, { kind: 'pull' }],
     [
@@ -183,17 +183,54 @@ describe('Next step in the conversation', () => {
     expect(block.steps).toEqual([step]);
   });
 
+  it('hands the work to its agent with one press, which merges where each repository started', async () => {
+    reviews.rows.set([
+      repo('api'),
+      repo('web', { base: 'develop', truncated: true }),
+      repo('old', { merged: true }),
+      repo('own', { direct: true }),
+    ]);
+    const block = show();
+    const refresh = vi.fn(async () => undefined);
+    const allowed = vi.fn(() => false);
+    block.fixture.componentRef.setInput('refresh', refresh);
+    block.fixture.componentRef.setInput('allowed', allowed);
+    block.fixture.detectChanges();
+    expect(block.label()).toBe('Merge to main and develop');
+    expect(block.main()!.getAttribute('aria-haspopup')).toBeNull();
+    // Its AI app cannot work now, and the page says what it lacks.
+    block.main()!.click();
+    expect(allowed).toHaveBeenCalledOnce();
+    expect(reviews.merge).not.toHaveBeenCalled();
+    allowed.mockReturnValue(true);
+    let refuse = (_reason: Error) => {};
+    reviews.merge.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+    block.main()!.click();
+    block.fixture.detectChanges();
+    expect(block.main()!.getAttribute('aria-busy')).toBe('true');
+    block.main()!.click();
+    expect(reviews.merge).toHaveBeenCalledExactlyOnceWith(run, { api: 'main', web: 'develop' });
+    refuse(refusal('The agent cannot work now.', 'DENIED'));
+    await settled(block, () => expect(block.alert()).toBe('The agent cannot work now.'));
+    expect(block.main()!.getAttribute('aria-busy')).not.toBe('true');
+    expect(refresh).not.toHaveBeenCalled();
+    block.main()!.click();
+    await settled(block, () => expect(refresh).toHaveBeenCalledOnce());
+    expect(block.alert()).toBeUndefined();
+    // No window was in the way.
+    expect(block.steps).toEqual([]);
+  });
+
   it('puts a merge on this computer first and a new pull request beside it', async () => {
     reviews.rows.set([repo('api')]);
     const block = show();
-    expect(block.offered()).toEqual(['Merge to…', 'Create PR', 'More']);
-    expect(block.label()).toBe('Merge to…');
-    block.main()!.click();
+    expect(block.offered()).toEqual(['Merge to main', 'Create PR', 'More']);
+    expect(block.label()).toBe('Merge to main');
     const create = block.host.querySelectorAll<HTMLElement>('.gw-toolbar .gw-btn')[1];
     expect(create.getAttribute('aria-haspopup')).toBe('dialog');
     create.focus();
     create.click();
-    expect(block.steps).toEqual([{ kind: 'merge' }, { kind: 'pull' }]);
+    expect(block.steps).toEqual([{ kind: 'pull' }]);
     // The button goes away with the new pull request, and the keyboard goes on with the next step.
     reviews.pulls.set({ api: pull });
     await settled(block, () => expect(block.offered()).toEqual(['Merge PR #7', 'More']));
@@ -250,19 +287,26 @@ describe('Next step in the conversation', () => {
     block.pick('Review changes');
     block.pick('Merge to…');
     expect(block.steps).toEqual([{ kind: 'changes' }, { kind: 'merge' }]);
+    expect(menu()).toContain('Local branches, without a pull request');
     reviews.pulls.set({});
     block.fixture.detectChanges();
-    expect(block.more()).toEqual(['Review changes', 'Code review']);
+    expect(block.more()).toEqual(['Review changes', 'Code review', 'Merge to…']);
+    expect(menu()).toContain('Choose another local branch');
     // The repository is on GitHub, and nobody is signed in there.
     reviews.rows.set([repo('api', { github: false })]);
     block.fixture.detectChanges();
-    expect(block.label()).toBe('Merge to…');
-    expect(block.more()).toEqual(['Review changes', 'Code review', 'Connect GitHub']);
+    expect(block.label()).toBe('Merge to main');
+    expect(block.more()).toEqual([
+      'Review changes',
+      'Code review',
+      'Merge to…',
+      'Connect GitHub',
+    ]);
     block.pick('Connect GitHub');
     expect(block.steps.at(-1)).toEqual({ kind: 'pull' });
     reviews.rows.set([repo('local', { github: false })]);
     block.fixture.detectChanges();
-    expect(block.more()).toEqual(['Review changes', 'Code review']);
+    expect(block.more()).toEqual(['Review changes', 'Code review', 'Merge to…']);
     // Another branch than the one that the run started from has the work.
     reviews.rows.set([repo('local', { github: false, merged: true, into: 'develop', done: true })]);
     block.fixture.detectChanges();
@@ -523,10 +567,10 @@ describe('Next step in the conversation', () => {
     it('leads to the problem first when the test has failed', () => {
       reviews.rows.set([repo('api')]);
       const block = showWith({ Dev: tested('failed') });
-      expect(block.offered()).toEqual(['Merge to…', 'Create PR', 'More']);
+      expect(block.offered()).toEqual(['Merge to main', 'Create PR', 'More']);
       expect(block.main()).toBeNull();
       block.set({ Dev: tested('passed') });
-      expect(block.label()).toBe('Merge to…');
+      expect(block.label()).toBe('Merge to main');
     });
 
     it('tests on Dev until the merge and checks Production after it', () => {

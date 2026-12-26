@@ -140,7 +140,7 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 	if _, err := s.Handle(ctx, "run.send", encodeRun(t, map[string]any{"id": r.ID})); !errors.Is(err, busy) {
 		t.Fatal("run.send while publishing", err)
 	}
-	for _, method := range []string{"review.diff", "review.commit", "review.execute"} {
+	for _, method := range []string{"review.diff", "review.commit"} {
 		waiting, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 		_, err := s.Handle(waiting, method, encodeRun(t, map[string]any{"id": r.ID}))
 		cancel()
@@ -228,10 +228,11 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 		if _, err := s.review(ctx, "review.diff", encodeRun(t, map[string]any{"id": r.ID, "folder": "two"})); (err == nil) != readable {
 			t.Fatal(status, err)
 		}
-		for _, method := range []string{"review.commit", "review.execute"} {
-			if _, err := s.review(ctx, method, encodeRun(t, map[string]any{"id": r.ID, "folder": "two", "digest": direct.Digest})); !errors.Is(err, busy) {
-				t.Fatal(method, status, err)
-			}
+		if _, err := s.review(ctx, "review.commit", encodeRun(t, map[string]any{"id": r.ID, "folder": "two", "digest": direct.Digest})); !errors.Is(err, busy) {
+			t.Fatal("review.commit", status, err)
+		}
+		if _, err := s.Handle(ctx, "run.merge", encodeRun(t, map[string]any{"id": r.ID, "revision": 1, "targets": map[string]string{"one": "main"}})); !errors.Is(err, busy) {
+			t.Fatal("run.merge", status, err)
 		}
 		if _, err := s.Handle(ctx, "check.start", encodeRun(t, map[string]any{"id": r.ID, "revision": 1, "environment": onDev, "folder": "two", "digest": direct.Digest, "checks": []string{"It works"}})); !errors.Is(err, busy) {
 			t.Fatal("check.start", status, err)
@@ -300,139 +301,6 @@ func stored(t *testing.T, s *Service, id string) *run {
 		t.Fatal(err)
 	}
 	return st.find(id)
-}
-
-func mergeApp(t *testing.T, s *Service, id, app string) {
-	t.Helper()
-	change(t, s, func(st *state) {
-		r := st.find(id)
-		r.Agent, r.Binding = app, "account"
-		st.Connected[app], st.Bindings[app] = true, r.Binding
-	})
-	s.mergeRunner = func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
-		if req.Agent != app || req.Binding != "account" || req.Merge == nil || req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil {
-			t.Fatal("wrong merge session")
-		}
-		err := req.Merge()
-		if !errors.Is(req.Merge(), denied) {
-			t.Fatal("repeated a merge")
-		}
-		return err
-	}
-}
-
-func TestReviewedWorkGoesIntoTheChosenBranch(t *testing.T) {
-	gittest.Full(t)
-	s := runWorkspace(t)
-	ctx := t.Context()
-	r, root, head := changedRun(t, s)
-	act := func(method, target string) (any, error) {
-		t.Helper()
-		shown, err := s.review(ctx, "review.diff", encodeRun(t, map[string]any{"id": r.ID}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		digest := shown.(map[string]any)["diff"].(git.Diff).Digest
-		return s.review(ctx, method, encodeRun(t, map[string]any{"id": r.ID, "folder": "one", "digest": digest, "target": target, "title": "Work"}))
-	}
-	if _, err := act("review.execute", "develop"); !errors.Is(err, stale) {
-		t.Fatal("merged work that is not committed", err)
-	}
-	if _, err := act("review.commit", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := act("review.execute", "develop"); !errors.Is(err, denied) {
-		t.Fatal("merged without a selected app", err)
-	}
-	mergeApp(t, s, r.ID, "claude-desktop")
-	for _, target := range []string{"", "missing", "refs/heads/main"} {
-		if _, err := act("review.execute", target); err == nil {
-			t.Fatalf("merged into %q", target)
-		}
-	}
-	// Another agent is using main. Its untracked file would collide with the merge.
-	work := filepath.Join(root, "work")
-	if err := os.WriteFile(work, []byte("in progress"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	change(t, s, func(st *state) {
-		st.Runs = append(st.Runs, run{summary: summary{ID: "direct", Checkouts: []checkout{{ID: "one", Direct: true}}}, Grants: []grant{{Folder: "one", Directory: root, Root: root}}})
-	})
-	s.turns["direct"] = &turn{}
-	perform := s.mergeRunner
-	s.mergeRunner = func(context.Context, agents.Request, func(agents.Event)) error { return nil }
-	if _, err := act("review.execute", "develop"); !errors.Is(err, denied) {
-		t.Fatal("accepted an answer without a merge", err)
-	}
-	s.mergeRunner = func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
-		change(t, s, func(st *state) { st.Connected[req.Agent] = false })
-		return req.Merge()
-	}
-	if _, err := act("review.execute", "develop"); !errors.Is(err, stale) {
-		t.Fatal("merged after disconnect", err)
-	}
-	change(t, s, func(st *state) { st.Connected["claude-desktop"] = true })
-	s.mergeRunner = perform
-	s.hold(r.ID)
-	time.AfterFunc(50*time.Millisecond, func() { s.release(r.ID) })
-	merged, err := act("review.execute", "develop")
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := stored(t, s, r.ID)
-	if done.Status != "Merged" || !done.Checkouts[0].Merged || done.Checkouts[0].Into != "develop" || done.Checkouts[0].Base != "main" {
-		t.Fatal(done.summary)
-	}
-	if repo, err := git.Inspect(ctx, root); err != nil || repo.Heads["develop"] != merged || repo.Head != head {
-		t.Fatal(repo, err)
-	}
-	// Switching apps invalidates the previous session's tool. The next merge
-	// must go through the newly selected app even though the commit is unchanged.
-	s.mergeRunner = func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
-		change(t, s, func(st *state) {
-			st.Connected["antigravity"], st.Bindings["antigravity"] = true, "other"
-			now := st.find(r.ID)
-			now.pick(choice{Agent: "antigravity", Model: "selected"}, "other")
-			s.change(now)
-			now.Revision++
-		})
-		return req.Merge()
-	}
-	if _, err := act("review.execute", "main"); !errors.Is(err, stale) {
-		t.Fatal("merged through the previous app", err)
-	}
-	calls := 0
-	s.mergeRunner = func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
-		if req.Agent != "antigravity" || req.Binding != "other" || req.Model != "selected" {
-			t.Fatal("merge did not follow the selected app, account and model")
-		}
-		calls++
-		return req.Merge()
-	}
-	// Git protects the file on main, but the agent need not stop for a clean merge.
-	if _, err := act("review.execute", "main"); err == nil || err.Error() != "TARGET_DIRTY" {
-		t.Fatal("expected a conflicting local file", err)
-	}
-	if data, err := os.ReadFile(work); err != nil || string(data) != "in progress" {
-		t.Fatal("lost the other agent's work", err)
-	}
-	if err := os.Remove(work); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := act("review.execute", "main"); err != nil {
-		t.Fatal(err)
-	}
-	if calls != 2 {
-		t.Fatal("expected both merge attempts to use the selected app", calls)
-	}
-	if done := stored(t, s, r.ID); done.Status != "Merged" || done.Checkouts[0].Into != "main" {
-		t.Fatal(done.summary)
-	}
-	for _, target := range []string{"main", "develop"} {
-		if _, err := act("review.execute", target); !errors.Is(err, stale) {
-			t.Fatal("merged twice", target, err)
-		}
-	}
 }
 
 // The page names a run and a folder. Everything that selects a pull request

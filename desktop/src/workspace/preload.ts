@@ -47,13 +47,6 @@ contextBridge.exposeInMainWorld(
       },
     ],
     [
-      'review.allow',
-      (input: object) =>
-        clicks.take('review.allow', input)
-          ? ipcRenderer.invoke('workspace:review-allow', input)
-          : Promise.resolve({ error: 'DENIED' }),
-    ],
-    [
       'link.open',
       (input: object) =>
         clicks.take('link.open', input)

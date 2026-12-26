@@ -13,7 +13,7 @@
       @if (!busy()) {
         <svg class="gw-icon gw-icon--sm" [lucideIcon]="main.icon"></svg>
       }
-      {{ main.label }}
+      <span class="gw-truncate">{{ main.label }}</span>
     </button>
   }
   @if (pullable()) {
@@ -105,9 +105,11 @@
           >
             <svg class="gw-icon gw-icon--sm" lucideIcon="git-merge"></svg
             ><span class="gw-menu__label"
-              >Merge to…<span class="gw-menu__hint"
-                >Local branches, without a pull request</span
-              ></span
+              >Merge to…<span class="gw-menu__hint">{{
+                lead() === 'local'
+                  ? 'Choose another local branch'
+                  : 'Local branches, without a pull request'
+              }}</span></span
             >
           </button>
         }

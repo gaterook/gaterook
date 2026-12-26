@@ -927,6 +927,7 @@
         [run]="r"
         [body]="pullBody"
         (changed)="poll()"
+        (merge)="mergeInto($event)"
         (quote)="append($event)"
         (failed)="error = $event"
       />
@@ -1268,6 +1269,8 @@
           [run]="r"
           [thread]="t"
           [closing]="closing"
+          [allowed]="canWork"
+          [refresh]="refresh"
           (show)="show($event)"
           (ask)="askReview()"
           (pulls)="showChanges()"

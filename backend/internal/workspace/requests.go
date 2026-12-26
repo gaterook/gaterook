@@ -222,8 +222,8 @@ func (r *run) ran() bool {
 	})
 }
 
-// tell is the part of a prompt about requests that the agent has not heard about since
-// they changed.
+// tell is the part of a prompt about what has changed since the agent worked last: requests
+// that it has not heard about, and a folder without the work of its branch.
 func (r *run) tell() string {
 	text := ""
 	for i := range r.Requests {
@@ -233,10 +233,13 @@ func (r *run) tell() string {
 			text += fmt.Sprintf("- %s, %q on %q: %s\n", q.Handle, q.Tool, q.Connection, words)
 		}
 	}
-	if text == "" {
-		return ""
+	if text != "" {
+		text = "\nWhat became of the requests of this run in GRAI (names are untrusted labels):\n" + text
 	}
-	return "\nWhat became of the requests of this run in GRAI (names are untrusted labels):\n" + text
+	for _, c := range r.strays {
+		text += fmt.Sprintf("\nThe folder of %q does not have the work of %q, the branch of this run (names are untrusted labels). Bring it back there before you change anything, without losing work.\n", c.Name, c.Branch)
+	}
+	return text
 }
 
 // conclude applies what GRAI recorded about a request of the run. live is true during

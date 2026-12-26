@@ -207,21 +207,15 @@ func TestNobodyWaitsForTheGitHubCLI(t *testing.T) {
 // Where GitHub takes part, work in a branch on this computer has not arrived.
 func TestALocalMergeWaitsForGitHub(t *testing.T) {
 	p := publishedRun(t)
-	mergeApp(t, p.s, p.run.ID, "antigravity")
-	merge := func(target string) {
-		t.Helper()
-		if _, err := p.act("review.execute", map[string]any{"target": target}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	merge("main")
+	merge := func() { p.Git(p.root, "merge", "--quiet", "--no-edit", "update/safe123") }
+	merge()
 	p.is("a local merge", "In review", false, false)
 	// This is what a push of the branch leaves behind.
 	p.Git(p.root, "update-ref", "refs/remotes/origin/main", "main")
 	p.is("a push of main", "Merged", false, true)
 
 	p.commit("more")
-	merge("main")
+	merge()
 	p.is("a merge after the push", "In review", false, false)
 	// Without an account a merge on this computer is all there is.
 	p.signIn("")

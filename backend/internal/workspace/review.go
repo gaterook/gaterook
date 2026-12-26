@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/git"
 	"github.com/gaterook/gaterook/backend/internal/github"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
@@ -55,25 +54,54 @@ type reviewSet struct {
 // answerRoom is how much of an answer all patches of a run may take together.
 const answerRoom = 320000
 
-// part finds the work to review: the commit that it starts from, and whether a
-// merge covers all of it. The base branch has what was merged into it, so later
-// work is reviewed on its own, or from where the agent rewrote that commit.
-func (g grant) part(ctx context.Context, c checkout, repo git.Repository) (base string, merged bool, err error) {
-	switch {
-	case !c.Merged:
-		return g.BaseSHA, false, nil
-	case g.Merged == "":
-		return g.BaseSHA, true, nil
-	case repo.Head == g.Merged && !repo.Dirty:
-		return g.From, true, nil
-	case !git.Holds(ctx, g.Directory, repo.Head, g.BaseSHA):
-		return "", false, stale
-	case c.held():
-		base, err = git.Fork(ctx, g.Directory, repo.Head, g.Merged)
-	default:
-		base, err = git.Fork(ctx, g.Directory, repo.Head, g.From)
+// part finds the work to review: the commit that it starts from, and the branch that has all
+// of it. A merge counts whoever made it, the agent of the run or a person in a terminal. The
+// base branch has what was merged into it, so later work is reviewed on its own, also when
+// the agent has taken over newer commits of that branch or rewrote its own.
+func (g grant) part(ctx context.Context, c checkout, repo git.Repository) (base, into string, err error) {
+	since := func(commit string) string {
+		if git.Holds(ctx, g.Directory, commit, g.BaseSHA) {
+			return commit
+		}
+		return g.BaseSHA
 	}
-	return base, false, err
+	if c.Direct {
+		// What is committed in the folder of the developer has arrived.
+		if since(repo.Head) != repo.Head {
+			return "", "", stale
+		}
+		return repo.Head, "", nil
+	}
+	known := c.Merged && (g.Merged == "" || repo.Head == g.Merged && !repo.Dirty)
+	if known && (c.held() || g.Merged == "") {
+		return cmp.Or(g.From, g.BaseSHA), cmp.Or(c.Into, c.Base), nil
+	}
+	fork, _ := git.Fork(ctx, g.Directory, repo.Head, repo.Heads[c.Base])
+	if !repo.Dirty && repo.Head != g.BaseSHA {
+		branch, before := repo.MergedInto(ctx, c.Base)
+		switch {
+		case branch == c.Base:
+			if fork, err = git.Fork(ctx, g.Directory, repo.Head, before); err != nil {
+				return "", "", err
+			}
+			return since(fork), branch, nil
+		case known:
+			return g.From, c.Into, nil
+		case branch != "":
+			return since(fork), branch, nil
+		case c.held() && fork == repo.Head:
+			// Nothing came after the merge but the work of others.
+			return repo.Head, c.Base, nil
+		}
+	}
+	return since(fork), "", nil
+}
+
+// on tells whether a checkout has the work of its branch. An agent can leave the branch for a
+// commit that goes on from it, as when it merges there. The next turn brings the folder back.
+func (c checkout) on(ctx context.Context, repo git.Repository) bool {
+	tip := repo.Heads[c.Branch]
+	return repo.Branch == c.Branch || !c.Direct && (tip == "" || git.Holds(ctx, repo.Root, repo.Head, tip))
 }
 
 // inspect also finds out whether GitHub takes part. Then a merge into a local
@@ -131,12 +159,11 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 	}
 	type part struct {
 		checkout
-		grant  grant
-		repo   git.Repository
-		diff   git.Diff
-		base   string
-		merged bool
-		err    error
+		grant      grant
+		repo       git.Repository
+		diff       git.Diff
+		base, into string
+		err        error
 	}
 	found := make([]part, 0, len(r.Checkouts)+len(r.Removed))
 	for i, c := range r.Checkouts {
@@ -166,9 +193,15 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 			if v.repo, v.err = git.Inspect(ctx, v.grant.Directory); v.err != nil {
 				return
 			}
-			if v.base, v.merged, v.err = v.grant.part(ctx, v.checkout, v.repo); v.err != nil {
+			if !v.on(ctx, v.repo) {
+				v.err = stale
 				return
 			}
+			if v.base, v.into, v.err = v.grant.part(ctx, v.checkout, v.repo); v.err != nil {
+				return
+			}
+			// The review is about the branch, wherever the folder is at the moment.
+			v.repo.Branch = v.Branch
 			v.diff, v.err = v.repo.Changes(ctx, v.base)
 		})
 	}
@@ -192,7 +225,7 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 			set.rows = append(set.rows, reviewed{checkout: c, grant: g})
 			continue
 		}
-		if v.err != nil || repo.Branch != c.Branch || g.Identity != "" && repo.Identity() != g.Identity || c.Direct && repo.Head != g.BaseSHA {
+		if v.err != nil || g.Identity != "" && repo.Identity() != g.Identity {
 			if !away {
 				return set, stale
 			}
@@ -202,20 +235,19 @@ func inspectSet(ctx context.Context, st *state, r *run, folder string) (reviewSe
 			continue
 		}
 		landed := g.Landed != "" && g.Landed == repo.Head && !repo.Dirty
-		if away && (v.merged || landed || d.Patch == "") {
-			set.merged = set.merged || v.merged || landed
+		merged := v.into != ""
+		if away && (merged || landed || d.Patch == "") {
+			set.merged = set.merged || merged || landed
 			continue
 		}
-		if !v.merged {
-			c.Merged, c.Into = false, ""
-		}
+		c.Merged, c.Into = merged, v.into
 		fmt.Fprintf(hash, "%q/%q/%q/%t/%s/%s/%s\n", c.ID, c.Base, c.Branch, c.Direct, g.Identity, base, d.Digest)
 		if c.ID == folder {
 			set.selected = len(set.rows)
 			set.diff = d
 			set.localDigest = d.Digest
 		}
-		set.rows = append(set.rows, reviewed{checkout: c, Head: repo.Head, Dirty: repo.Dirty, Changed: d.Patch != "", Removed: away, Landed: landed, Done: v.merged || landed, base: base, grant: g, diff: d})
+		set.rows = append(set.rows, reviewed{checkout: c, Head: repo.Head, Dirty: repo.Dirty, Changed: d.Patch != "", Removed: away, Landed: landed, Done: merged || landed, base: base, grant: g, diff: d})
 	}
 	if set.selected < 0 {
 		return set, denied
@@ -288,26 +320,69 @@ func (r *run) merged() bool {
 // end back: only new work of the agent or another repository does. The caller has
 // the lock and knows that the changes are current.
 func (s *Service) conclude(st *state, n int64, r *run, set reviewSet) {
+	news := r.note(set)
 	if r.Status == "In review" && set.status() == "Merged" {
-		r.Status = "Merged"
+		r.Status, news = "Merged", true
+	}
+	if news {
 		_ = s.DB.Put("state", n, st)
 	}
 }
 
+// note keeps the merges that a look at the work has found, because Git forgets in time how its
+// branches moved. It returns whether there is a new one. A merge from before a run could go on
+// after it stays as it is.
+func (r *run) note(set reviewSet) (news bool) {
+	for _, row := range set.rows {
+		i := slices.IndexFunc(r.Checkouts, func(c checkout) bool { return c.ID == row.ID })
+		if i < 0 || row.Removed || !row.Merged {
+			continue
+		}
+		c, g := &r.Checkouts[i], &r.Grants[i]
+		if c.Merged && (g.Merged == "" || g.Merged == row.Head && c.Into == row.Into) {
+			continue
+		}
+		c.Merged, c.Into, g.From, g.Merged, news = true, row.Into, row.base, row.Head, true
+	}
+	return news
+}
+
 // outcome is the status after a turn. One that changes nothing leaves the work
-// merged, as when a person only asks about it.
+// merged, as when a person only asks about it. The agent can have merged it in the turn.
 func (s *Service) outcome(ctx context.Context, id string) string {
 	s.mu.Lock()
 	st, _, e := s.read()
 	s.mu.Unlock()
-	if e == nil {
-		if r := st.find(id); r != nil && r.merged() {
-			if set, e := s.inspect(ctx, st, r, ""); e == nil {
-				return set.status()
-			}
+	if e != nil {
+		return "In review"
+	}
+	r := st.find(id)
+	if r == nil || !r.merged() && !r.arrived(ctx) {
+		return "In review"
+	}
+	set, e := s.inspect(ctx, st, r, "")
+	if e != nil {
+		return "In review"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if st, n, e := s.read(); e == nil {
+		if r := st.find(id); r != nil && r.note(set) {
+			_ = s.DB.Put("state", n, st)
 		}
 	}
-	return "In review"
+	return set.status()
+}
+
+// arrived is a quick look whether the base branch of a repository has new commits of the run.
+func (r *run) arrived(ctx context.Context) bool {
+	for c, g := range r.worktrees() {
+		head := git.Head(ctx, g.Directory)
+		if head != g.BaseSHA && git.Holds(ctx, g.Directory, git.Tip(ctx, g.Directory, c.Base), head) {
+			return true
+		}
+	}
+	return false
 }
 
 // answer is what the page shows of the changes, and which tests were about them.
@@ -384,75 +459,36 @@ func (s *Service) readReview(ctx context.Context, id, folder string, inspect fun
 	return set.answer(now), nil
 }
 
-type reviewRequest struct{ ID, Digest, Target, Title, Folder string }
-
 func (s *Service) review(ctx context.Context, m string, raw []byte) (any, error) {
-	var p reviewRequest
+	var p struct{ ID, Digest, Title, Folder string }
 	if ipc.Decode(raw, &p) != nil {
 		return nil, invalid
 	}
 	if m == "review.diff" {
 		return s.readReview(ctx, p.ID, p.Folder, s.inspect)
 	}
-	return s.applyReview(ctx, m, p, nil)
-}
-
-// applyReview repeats the review under the lock when the app calls its tool.
-// No workspace lock is held while the app starts or thinks.
-func (s *Service) applyReview(ctx context.Context, m string, p reviewRequest, owner *run) (any, error) {
 	// The GitHub CLI can take seconds to answer. All other runs need the lock meanwhile.
 	account := github.HasAccount(ctx)
 	s.mu.Lock()
-	unlock := sync.OnceFunc(s.mu.Unlock)
-	defer unlock()
+	defer s.mu.Unlock()
 	st, n, r, e := s.waitForReview(ctx, p.ID, false)
 	if e != nil {
 		return nil, e
 	}
-	if owner != nil && (owner.Revision != r.Revision || owner.Agent != r.Agent || owner.Binding != r.Binding || !siteAccount(st, r)) {
-		return nil, stale
-	}
+	r.back(ctx)
 	set, e := s.inspectFor(ctx, st, r, p.Folder, func() bool { return account })
 	if e != nil {
 		return nil, e
 	}
 	row := &set.rows[set.selected]
-	g := row.grant
-	if row.Removed || !r.finished() || row.Direct || row.held() || !row.Changed || set.diff.Truncated || p.Digest != set.diff.Digest || len(r.Queued) > 0 {
+	if row.Removed || !r.finished() || row.Direct || !row.Changed || !row.Dirty || set.diff.Truncated || p.Digest != set.diff.Digest || len(r.Queued) > 0 {
 		return nil, stale
 	}
-	var head string
-	if m == "review.commit" {
-		if !row.Dirty {
-			return nil, stale
-		}
-		head, e = git.Commit(ctx, g.Directory, row.base, set.localDigest, p.Title)
-	} else {
-		if row.Dirty {
-			return nil, stale
-		}
-		if owner == nil {
-			if !agents.Supported(r.Agent) || !siteAccount(st, r) {
-				return nil, denied
-			}
-			unlock()
-			return s.mergeWithApp(ctx, r, p)
-		}
-		// Another run can use the original folder. Git checks the chosen branch
-		// and protects local edits when the checkout has to move with it.
-		head, e = git.Merge(ctx, g.Root, g.Directory, row.base, set.localDigest, p.Target)
-		if e == nil {
-			c, g := &r.Checkouts[set.selected], &r.Grants[set.selected]
-			c.Merged, c.Into = true, p.Target
-			g.From, g.Merged = row.base, row.Head
-			row.checkout = *c
-			row.Done = row.arrived(ctx)
-		}
-	}
+	head, e := git.Commit(ctx, row.grant.Directory, row.base, set.localDigest, p.Title)
 	if e != nil {
 		return nil, e
 	}
-	if m == "review.commit" && len(r.Tests) > 0 {
+	if len(r.Tests) > 0 {
 		if after, e := inspectSet(ctx, st, r, p.Folder); e == nil {
 			r.keepTests(set, after, head)
 		}
@@ -464,47 +500,4 @@ func (s *Service) applyReview(ctx context.Context, m string, p reviewRequest, ow
 		return nil, stale
 	}
 	return head, nil
-}
-
-// mergeWithApp gives a fresh session one action. Only the tool's Git result
-// counts, even if the app later loses its connection or claims success in text.
-func (s *Service) mergeWithApp(ctx context.Context, r *run, p reviewRequest) (any, error) {
-	runApp := s.mergeRunner
-	if runApp == nil {
-		runApp = agents.Run
-	}
-	call, stop := context.WithCancel(ctx)
-	defer stop()
-	var mu sync.Mutex
-	var result any
-	var failure error
-	used := false
-	req := agents.Request{
-		Agent: r.Agent, Binding: r.Binding, Profile: agents.ProfileForBinding(s.agentProfile(), r.Binding),
-		Model: r.Model, Effort: r.Effort,
-		Prompt: "I confirmed a local merge of the reviewed commit into the selected branch. Call workspace_merge once with no arguments. Do not push or retry.",
-		Merge: func() error {
-			mu.Lock()
-			defer mu.Unlock()
-			if used || call.Err() != nil {
-				return denied
-			}
-			used = true
-			result, failure = s.applyReview(ctx, "review.execute", p, r)
-			stop()
-			return failure
-		},
-	}
-	// ACP apps retain even a one-off session. Use the same cleanup as ticket drafts.
-	err := s.askApp(call, req, runApp).err
-	mu.Lock()
-	defer mu.Unlock()
-	stop()
-	if used {
-		return result, failure
-	}
-	if err != nil {
-		return nil, err
-	}
-	return nil, denied
 }

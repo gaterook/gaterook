@@ -152,13 +152,16 @@ func TestThePersonsSettingsForFiles(t *testing.T) {
 	if stored := run("show", commit+":a.txt"); stored != "HELLO WORLD" {
 		t.Fatal(stored)
 	}
-	if d, err = Review(ctx, dest, head); err != nil {
+	if r, err = Inspect(ctx, dest); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Merge(ctx, root, dest, head, d.Digest, "main"); err != nil {
+	if _, err := r.command(ctx, "switch", "--detach", "main"); err != nil {
 		t.Fatal(err)
 	}
-	if text, err := os.ReadFile(filepath.Join(root, "a.txt")); err != nil || string(text) != "hello world\n" {
+	if r, err = goBack(ctx, dest, "update/test"); err != nil || r.Branch != "update/test" || r.Dirty {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if text, err := os.ReadFile(filepath.Join(dest, "a.txt")); err != nil || string(text) != "hello world\n" {
 		t.Fatalf("%q %v", text, err)
 	}
 }
@@ -210,11 +213,14 @@ func TestNothingElseOfTheSettingsTakesPart(t *testing.T) {
 	if _, err := Commit(ctx, dest, head, d.Digest, "Work"); err != nil {
 		t.Fatal(err)
 	}
-	if d, err = Review(ctx, dest, head); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Merge(ctx, root, dest, head, d.Digest, "main"); err != nil {
-		t.Fatal(err)
+	// Back from a commit without the work, and from one that goes on from it.
+	for _, args := range [][]string{{"main"}, {"update/test"}} {
+		if _, err := command(ctx, dest, append([]string{"switch", "--detach"}, args...)...); err != nil {
+			t.Fatal(err)
+		}
+		if r, err = goBack(ctx, dest, "update/test"); err != nil || r.Branch != "update/test" {
+			t.Fatalf("%+v %v", r, err)
+		}
 	}
 	if _, err := os.Stat(mark); err == nil {
 		t.Fatal("a program of the settings ran")

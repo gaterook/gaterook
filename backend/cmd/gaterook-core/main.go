@@ -30,7 +30,7 @@ func code(e error) string {
 		return ""
 	}
 	switch e.Error() {
-	case "GRAI_UPGRADE_REQUIRED", "TRANSFER_DENIED", "SOURCE_BUSY", "LEGACY_UNLOCK_REQUIRED", "UNAVAILABLE", "BUSY", "DENIED", "INCOMPATIBLE", "INTEGRITY", "STALE", "CONFLICT", "IN_USE", "OTHER_ACCOUNT", "AUTH_REQUIRED", "ACCOUNT_UNVERIFIED", "EXPIRED", "RATE_LIMITED", "INVALID_INPUT", "OUTCOME_UNKNOWN", "CANCELLED", "AUTHOR_REQUIRED", "CHANGES_STAGED", "TARGET_BEHIND", "TARGET_DIRTY", "TARGET_OPEN", "WORKTREE_CHANGED", "REFUSED", "LIMIT", "FILE_CHANGED", "GIT_REQUIRED", "GITHUB_CLI_REQUIRED", "GITHUB_SIGN_IN", "FOLDER_PRIVATE",
+	case "GRAI_UPGRADE_REQUIRED", "TRANSFER_DENIED", "SOURCE_BUSY", "LEGACY_UNLOCK_REQUIRED", "UNAVAILABLE", "BUSY", "DENIED", "INCOMPATIBLE", "INTEGRITY", "STALE", "CONFLICT", "IN_USE", "OTHER_ACCOUNT", "AUTH_REQUIRED", "ACCOUNT_UNVERIFIED", "EXPIRED", "RATE_LIMITED", "INVALID_INPUT", "OUTCOME_UNKNOWN", "CANCELLED", "AUTHOR_REQUIRED", "CHANGES_STAGED", "WORKTREE_CHANGED", "FOLDER_CHANGED", "REFUSED", "LIMIT", "FILE_CHANGED", "GIT_REQUIRED", "GITHUB_CLI_REQUIRED", "GITHUB_SIGN_IN", "FOLDER_PRIVATE",
 		"BRANCH_DIVERGED", "BASE_MISSING", "PUSH_FAILED", "PUSH_REFUSED", "PUSH_WORKFLOW", "PUSH_LFS", "PULL_MISSING":
 		return e.Error()
 	}
@@ -73,8 +73,8 @@ func main() {
 	var jobs sync.WaitGroup
 	var active sync.Map
 	slots := make(chan struct{}, 12)
-	// Background requests can fill every ordinary slot while the merge dialog
-	// loads branches. Keep bounded capacity for the review and its writes.
+	// Background requests can fill every ordinary slot. Keep bounded capacity for
+	// the review, its commits and the request for a merge.
 	reviews := make(chan struct{}, 4)
 	defer func() { cancel(); jobs.Wait(); service.Wait() }()
 	jobs.Go(func() { programs.Refresh(ctx) })
@@ -111,7 +111,7 @@ func main() {
 		pool := slots
 		if !unlimited {
 			var overflow chan struct{}
-			if req.Method == "review.diff" || req.Method == "review.commit" || req.Method == "review.execute" {
+			if req.Method == "review.diff" || req.Method == "review.commit" || req.Method == "run.merge" {
 				overflow = reviews
 			}
 			select {
