@@ -154,7 +154,7 @@ func signedCopilot(t *testing.T, req Request, emit func(Event), model func(body 
 		t.Fatal(err)
 	}
 	defer s.close()
-	s.req, s.emit = req, emit
+	s.req, s.emit, s.bridge = req, emit, b
 	if _, err := s.open(ctx, work, front.URL+b.path, req.Session); err != nil {
 		t.Fatal(err)
 	}

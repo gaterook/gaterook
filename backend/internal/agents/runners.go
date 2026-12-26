@@ -49,7 +49,7 @@ var providers = map[string]providerSpec{
 		id: "copilot", name: "GitHub Copilot", runner: "GitHub Copilot CLI", version: "1.0.129", later: true, binary: "copilot",
 		apps:  []desktopSpec{{"GitHub Copilot.app", "com.github.githubapp"}},
 		hosts: []string{"github.com", "api.github.com", "api.githubcopilot.com", "api.individual.githubcopilot.com", "api.business.githubcopilot.com", "api.enterprise.githubcopilot.com", "copilot-proxy.githubusercontent.com"},
-		args:  []string{"--acp", "--disable-builtin-mcps", "--disable-client-telemetry", "--no-auto-update", "--disallow-temp-dir", "--allow-tool=gaterook", "--deny-tool=shell", "--deny-tool=read", "--deny-tool=write"},
+		args:  []string{"--acp", "--disable-builtin-mcps", "--disable-client-telemetry", "--no-auto-update", "--disallow-temp-dir", "--deny-tool=shell", "--deny-tool=read", "--deny-tool=write"},
 		login: []string{"login", "--web-flow", "--host", "https://github.com"},
 	},
 }

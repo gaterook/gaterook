@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 // acpTurn is a prompt under way in the session "main".
@@ -210,14 +209,15 @@ func TestCopilotSubagents(t *testing.T) {
 		acpUpdates("main", by("a", acpText("Error: one moment")), `{"sessionUpdate":"usage_update","used":900,"size":1000}`),
 	)
 	log.row(t, "Read one", "working")
-	// Copilot asks for no permission, so a call can come before the report of it.
-	early := make(chan string)
-	go func() { early <- tools.call("sql_query", `{"com.github.copilot/toolCallId":"c1","progressToken":1}`) }()
-	time.Sleep(20 * time.Millisecond)
-	w.says(acpUpdates("main", call("m1"), by("a", call("c1"))))
-	if got := <-early; !strings.Contains(got, "rows") {
-		t.Fatal(got)
+	// Copilot reports each call before it asks for the permission.
+	asks := func(id int, call string) {
+		w.says(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"session/request_permission","params":{"sessionId":"main","toolCall":{"toolCallId":%q,"title":"call_tool","kind":"other","status":"pending","rawInput":{"tool":"sql_query"}},"options":[{"optionId":"once","kind":"allow_once"}]}}`, id, call))
+		w.hears(`"optionId":"once"`)
 	}
+	w.says(acpUpdates("main", call("m1"), by("a", call("c1"))))
+	asks(1, "c1")
+	tools.uses("sql_query", `{"com.github.copilot/toolCallId":"c1","progressToken":1}`)
+	asks(2, "m1")
 	tools.uses("main_query", `{"com.github.copilot/toolCallId":"m1","progressToken":2}`)
 	w.says(
 		acpUpdates("main", by("a", done("c1", "completed", fmt.Sprintf(text, "rows"))), by("a", acpText("Answer of ")), by("a", acpText("one."))),
@@ -237,6 +237,7 @@ func TestCopilotSubagents(t *testing.T) {
 		// The first one gets more to do, which no event tells.
 		acpUpdates("main", by("a", call("c2"))),
 	)
+	asks(3, "c2")
 	tools.uses("sql_update", `{"com.github.copilot/toolCallId":"c2"}`)
 	w.says(
 		acpUpdates("main", by("a", acpText("Once more.")), acpText("All read."), done("t9", "failed", "")),
@@ -514,15 +515,30 @@ func TestACPRefusesOtherSessions(t *testing.T) {
 			}
 		})
 	}
-	// Antigravity's names for tools of this channel, and of others.
-	s, _ := acpTranscript("antigravity")
-	s.id, s.req.current = "main", func() bool { return true }
-	for title, want := range map[string]string{"Run mcp_gaterook_list_connections": "selected", "Run mcp_other_list_connections": "cancelled", "Run mcp_gaterook_": "cancelled", "Run list_connections": "cancelled", "Run mcp_gaterook_shell": "cancelled"} {
-		var ask struct{ Params json.RawMessage }
-		json.Unmarshal([]byte(acpAsks(1, "main", "a", title)), &ask)
-		got, err := s.request(t.Context(), "session/request_permission", ask.Params)
-		if err != nil || got["outcome"].(fields)["outcome"] != want {
-			t.Fatal(title, got, err)
+	// The names of Antigravity and Copilot for tools of this channel, and for others.
+	for app, titles := range map[string]map[string]string{
+		"antigravity": {"Run mcp_gaterook_list_connections": "selected", "Run mcp_other_list_connections": "cancelled", "Run mcp_gaterook_": "cancelled", "Run list_connections": "cancelled", "Run mcp_gaterook_shell": "cancelled", "list_connections": "cancelled"},
+		"copilot":     {"list_connections": "selected", "shell": "cancelled", "": "cancelled", "other-list_connections": "cancelled", "Run list_connections": "cancelled"},
+		"cursor":      {"list_connections": "cancelled", "other-list_connections: list_connections": "cancelled"},
+	} {
+		s, _ := acpTranscript(app)
+		s.id, s.req.current, s.req.team = "main", func() bool { return true }, newTeam(func(Event) {})
+		s.req.team.opens("a", "gaterook-list_connections", nil)
+		s.req.team.opens("b", "other-list_connections", nil)
+		for title, want := range titles {
+			asks := []struct{ call, kind, want string }{{"a", "other", want}, {"a", "execute", "cancelled"}}
+			if app == "copilot" {
+				// The same name on another server, and a call that nobody reported.
+				asks = append(asks, struct{ call, kind, want string }{"b", "other", "cancelled"}, struct{ call, kind, want string }{"c", "other", "cancelled"})
+			}
+			for _, a := range asks {
+				var ask struct{ Params json.RawMessage }
+				json.Unmarshal([]byte(strings.Replace(acpAsks(1, "main", a.call, title), `"kind":"other"`, `"kind":"`+a.kind+`"`, 1)), &ask)
+				got, err := s.request(t.Context(), "session/request_permission", ask.Params)
+				if err != nil || got["outcome"].(fields)["outcome"] != a.want {
+					t.Fatal(app, a, title, got, err)
+				}
+			}
 		}
 	}
 }

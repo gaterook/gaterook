@@ -13,6 +13,8 @@ type acpCall struct {
 	Kind, Title, ToolCallID string
 	// Only Antigravity names the tool here. Another app can write anything.
 	Name, RawInput, Content json.RawMessage
+	// What the app called this in its report of the call.
+	reported string
 }
 
 // uses tells whether the call goes to this tool of GateRook, in the words of the app.
@@ -24,6 +26,10 @@ func (c acpCall) uses(app, tool string) bool {
 		var server, name string
 		return json.Unmarshal(c.RawInput, &input) == nil && json.Unmarshal(input["ServerName"], &server) == nil && json.Unmarshal(input["ToolName"], &name) == nil &&
 			server == "gaterook" && name == tool
+	}
+	if app == "copilot" {
+		// Copilot asks with the name of the tool alone. Its report has that of the server too.
+		return c.Kind == "other" && c.Title == tool && c.reported == "gaterook-"+tool
 	}
 	// Cursor's title is the name of the tool with its server, then the tool.
 	return c.Kind == "other" && slices.Contains([]string{"gaterook-" + tool + ": " + tool, "mcp__gaterook__" + tool, "gaterook/" + tool, "gaterook: " + tool, "gaterook." + tool, "gaterook__" + tool, "Run mcp_gaterook_" + tool}, c.Title)
@@ -51,6 +57,7 @@ func (s *acpSession) request(ctx context.Context, method string, raw []byte) (fi
 		// Never authorize a command or a provider-native path operation. Accept
 		// a single request only for a named tool of this isolated MCP server.
 		tool := ""
+		p.ToolCall.reported = s.req.team.reported(p.ToolCall.ToolCallID)
 		for _, offered := range s.req.offered(len(s.req.Directories)) {
 			if name := offered["name"].(string); p.ToolCall.uses(s.spec.id, name) {
 				tool = name
