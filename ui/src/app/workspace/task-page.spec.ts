@@ -230,6 +230,32 @@ describe('Task page', () => {
   });
   const usageWindow = 'dialog[open][aria-label="Run usage"]';
 
+  it('leaves reviewed and completed tickets alone and never guesses a Jira transition', async () => {
+    const transition = vi.fn();
+    window.workspace!['issue.transition'] = transition;
+    const { root } = await open('#task/b.10001/issue');
+    for (const state of [
+      { status: 'In review', phase: 'active' },
+      { status: 'Done', phase: 'done' },
+      { transitions: [{ id: '12', name: 'In review', phase: 'active' }] },
+    ]) {
+      issue.mockResolvedValue({ value: { ...full, ...state } });
+      await root.tickets.startWork(row.id);
+    }
+    expect(transition).not.toHaveBeenCalled();
+    expect(root.tickets.change(row.id).busy).toBe(false);
+  });
+
+  it('does not repeat a Jira transition with an unknown outcome', async () => {
+    const transition = vi.fn(async () => ({ error: 'OUTCOME_UNKNOWN' }));
+    window.workspace!['issue.transition'] = transition;
+    const { root } = await open('#task/b.10001/issue');
+    await root.tickets.startWork(row.id);
+    await root.tickets.startWork(row.id);
+    expect(transition).toHaveBeenCalledTimes(1);
+    expect(root.tickets.change(row.id)).toMatchObject({ busy: false, unknown: true });
+  });
+
   it('opens from the list row at once and fills in the rest without moving the person', async () => {
     let answer!: (reply: Reply) => void;
     issue.mockReturnValue(new Promise((resolve) => (answer = resolve)));
@@ -515,6 +541,12 @@ describe('Task page', () => {
       snapshot.runs = [...snapshot.runs, started('r2', { status: 'Running' })];
       return { value: snapshot.runs[1] };
     });
+    const active = { ...full, status: 'In Progress', phase: 'active' as const, revision: '2' };
+    const transition = vi.fn(async () => {
+      issue.mockResolvedValue({ value: active });
+      return { value: active };
+    });
+    window.workspace!['issue.transition'] = transition;
     window.workspace!['run.start'] = start;
     vi.stubGlobal('matchMedia', () => ({ matches: true }));
     const { root, host, get, settled } = await open('#task/b.10001');
@@ -554,8 +586,11 @@ describe('Task page', () => {
     expect(get('#send').textContent?.trim()).toBe('Start agent');
     expect(get('#composer > [role="status"]').textContent).toBe('Starting the agent');
     get('#send').click();
+    expect(transition).not.toHaveBeenCalled();
     prepared();
     await settled(() => expect(root.busy).toBe(false));
+    expect(transition).toHaveBeenCalledExactlyOnceWith({ id: row.id, revision: '1', status: '11' });
+    expect(root.tickets.detail(row.id)?.status).toBe('In Progress');
     expect(start).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         draftID: 'task/b.10001',
@@ -570,6 +605,8 @@ describe('Task page', () => {
     for (const [input] of saved.mock.calls) expect(input).toMatchObject({ id: 'task/b.10001' });
     await settled(() => expect(get(selected).id).toBe('run-tab-1'));
     expect(location.hash).toBe('#task/b.10001/r2');
+    expect(get('gw-run-state').textContent).toContain('Running');
+    expect(get('gw-run-state .gw-spinner').getAttribute('aria-hidden')).toBe('true');
     expect(host.querySelector('#run-tab-new')).toBeNull();
     expect(root.panel).toBe(true);
     await vi.waitFor(() => expect(document.activeElement?.id).toBe('prompt'));

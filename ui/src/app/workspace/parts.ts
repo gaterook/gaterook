@@ -83,7 +83,11 @@ export class SourceMark {
 @Component({
   selector: 'gw-run-state',
   imports: [GwIcon],
-  template: `<svg class="gw-icon gw-icon--sm" [lucideIcon]="look()[0]"></svg>{{ status() }}`,
+  template: `@if (status() === 'Running') {
+      <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
+    } @else {
+      <svg class="gw-icon gw-icon--sm" [lucideIcon]="look()[0]"></svg>
+    }{{ status() }}`,
   host: { '[class]': "'studio-meta gw-text-small gw-fg-' + look()[1]" },
 })
 export class RunState {
