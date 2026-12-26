@@ -38,7 +38,7 @@ The first window opens maximized within the available work area. This developmen
    The name at the bottom of the sidebar comes from the first Jira account. Without one, it comes from the first GitHub account. For Jira it is your name, with your site and the email address that Jira shows there. For GitHub it is your login and the owner of the selected repositories. An account that you have not confirmed gives no name, and disconnecting removes it.
 4. Add a project with one or more folders. [Any folder works](#folders-git-and-github), and the first one is primary. When you choose a folder for the first time, GateRook asks whether you [trust it](#trust-folders). A Git repository starts in a separate worktree unless you explicitly allow direct local edits. The optional encrypted index stores committed file names. Disable it to stop reads and hide results. **Edit** on the page of a project also has **Delete project**. Its tasks and chats stay, and nothing on the disk changes.
 5. Start a chat or launch work from a ticket. Once the agent has stopped, for example after you switch to another AI app, press Enter in the empty message box to send **Continue**. A system window asks once before an agent may [edit text or run commands](workspace-ai-apps.md#choose-what-an-agent-may-do) on its own, and each time before a run works in an original folder. The managed file tools support text. The embedded browser is available in the conversation, and an agent reaches only the sites that you allow there. Personal tab sharing and Mac app control require a live turn, an explicit grant and a supported local environment.
-6. Inspect the changes for each repository. When the agent has finished, the main button in the conversation takes them to [the next step](#finish-the-work-of-a-run). A file or a commit of the run can change outside GateRook, for example in your editor or a terminal. The next commit, merge, pull request or [test](#let-the-agent-test-the-work) then stops first and says what changed. Your next confirmation applies to these changes. GateRook commits nothing while the folder of the run has staged changes, so commit or unstage them first. **Merge to…** brings the reviewed commits into a local branch of each repository: the branch that the run started from, or another one that already holds that starting commit. You confirm this once, in the window that names each repository with its branch. The confirmation counts only for a real press of its button in the focused window. For any other merge a system window asks. A branch with newer work gets a merge commit. The merge stops without changing anything when the reviewed content changed, the sides conflict, the project folder has uncommitted changes on that branch, or another folder has the branch open. Nothing is pushed. The conversation can go on after a merge. If the work went into the branch that the run started from, **Changes** then shows only what is new. Work that went into another branch can still go into that one. A pull request and [the test](#let-the-agent-test-the-work) stay available after every merge. A GitHub pull request requires a [GitHub sign-in](#folders-git-and-github). If GitHub does not have the reviewed commit yet, GateRook [pushes the branch](#push-the-branch-of-a-run) first. Review the exact head, base, title and body before confirming. The confirmation also says how many earlier commits of the branch the base on GitHub does not have. The run remembers its pull request, and **Changes** in Details shows the state that GitHub reports. GateRook reads it again when the window regains focus. An open pull request offers **Merge PR** and, in **Changes**, **Convert to draft**. Each one needs a system confirmation and applies only while the project folder, the branch and GitHub have the same commit. If the run has newer work, [update the pull request](#push-the-branch-of-a-run) first. GitHub enforces the reviews and checks that the repository requires. GateRook uses a merge commit, or squashes or rebases when the repository allows only that. The agent can [test the work](#let-the-agent-test-the-work) before the merge and check the release after it. GateRook deploys nothing.
+6. Inspect the changes for each repository. When the agent has finished, the main button in the conversation takes them to [the next step](#finish-the-work-of-a-run). A file or a commit of the run can change outside GateRook, for example in your editor or a terminal. The next commit, pull request or [test](#let-the-agent-test-the-work) then stops first and says what changed. Your next confirmation applies to these changes. GateRook commits nothing while the folder of the run has staged changes, so commit or unstage them first. **Merge to main** asks the agent to [merge its work](#merge-on-this-computer) into the branch that the run started from. Nothing is pushed. The conversation can go on after a merge. If the work went into the branch that the run started from, **Changes** then shows only what is new. Work that went into another branch can still go into that one. A pull request and [the test](#let-the-agent-test-the-work) stay available after every merge. A GitHub pull request requires a [GitHub sign-in](#folders-git-and-github). If GitHub does not have the reviewed commit yet, GateRook [pushes the branch](#push-the-branch-of-a-run) first. Review the exact head, base, title and body before confirming. The confirmation also says how many earlier commits of the branch the base on GitHub does not have. The run remembers its pull request, and **Changes** in Details shows the state that GitHub reports. GateRook reads it again when the window regains focus. An open pull request offers **Merge PR** and, in **Changes**, **Convert to draft**. Each one needs a system confirmation and applies only while the project folder, the branch and GitHub have the same commit. If the run has newer work, [update the pull request](#push-the-branch-of-a-run) first. GitHub enforces the reviews and checks that the repository requires. GateRook uses a merge commit, or squashes or rebases when the repository allows only that. The agent can [test the work](#let-the-agent-test-the-work) before the merge and check the release after it. GateRook deploys nothing.
 
 ### Test GateRook in GateRook
 
@@ -113,7 +113,7 @@ When the agent has finished, the conversation shows one main button. It takes th
 
 | The work | Main button |
 | --- | --- |
-| Is not merged and has no pull request yet | **Merge to…**, with **Create PR** beside it |
+| Is not merged and has no pull request yet | **Merge to main**, or to another branch that the run started from, with **Create PR** beside it |
 | Is in an open pull request | **Merge PR** |
 | Has changes that the open pull request lacks | **Update PR** |
 | Waits for something on GitHub | **View PR** |
@@ -124,17 +124,32 @@ When the agent has finished, the conversation shows one main button. It takes th
 
 The line below the button says what is missing, for example a running check, an approving review or a conflict. GateRook asks GitHub again while checks run. It offers no merge that only an administrator could force.
 
-**Merge to…** brings the work into a branch on this computer, without a pull request. Another run can keep working in the repository. Git checks the selected branch and stops if the merge would overwrite local work.
-
-GateRook uses the AI app and account currently selected for the run. If you switch apps before merging, the new app handles the merge. After you confirm, GateRook starts a separate session in that app for each selected repository. Its only tool performs the confirmed local merge once. The app cannot change the destination or push. GateRook checks the reviewed changes again when the app calls the tool and reports the result from Git.
+**Merge to main** is a [merge on this computer](#merge-on-this-computer), without a pull request.
 
 **Create PR** is missing for work that cannot go to GitHub, because its origin is somewhere else or nobody is signed in.
 
-**More** has the other ways to go on. **Review changes** opens all changes, and **Code review** drafts a request for the agent. While a pull request is open, **Merge to…** is here too. **Connect GitHub** appears while nobody is signed in who can open pull requests.
+**More** has the other ways to go on. **Review changes** opens all changes, and **Code review** drafts a request for the agent. **Merge to…** opens a window in which you choose another local branch for each repository. **Connect GitHub** appears while nobody is signed in who can open pull requests.
 
-A run becomes **Merged** once all of its work has arrived. For a repository on GitHub this means that its pull request was merged with the newest commit of the run, in GateRook or on GitHub. After **Merge to…** it is enough that you push the branch that took the work. Without a sign-in to GitHub, the local merge is enough.
+A run becomes **Merged** once all of its work has arrived. For a repository on GitHub this means that its pull request was merged with the newest commit of the run, in GateRook or on GitHub. After a merge on this computer it is enough that you push the branch that took the work. Without a sign-in to GitHub, the local merge is enough.
 
 No merge changes the ticket. The last button in the table does, and only when you choose it. It appears when exactly one status finishes the ticket.
+
+### Merge on this computer
+
+The agent of the run merges its work. **Merge to main** asks it to, and so does a message in your own words, for example `merge to main`. One press is enough, and no window opens.
+
+The merge is a turn like any other, so the conversation shows its steps. Meanwhile you can write to the agent, open other tasks or choose **Stop**, and other runs go on. The agent has the same rules for every merge:
+
+1. It commits the work on the branch of the run.
+2. If the other branch has newer commits, it merges them into the branch of the run first. It resolves conflicts there and asks you only when both sides cannot stay.
+3. It runs the checks that the repository names for a merge. Without **Bypass** it cannot run them, and says so.
+4. It moves the other branch forward to the result.
+
+For a merge the agent is told never to push, and to leave uncommitted changes in other folders alone. If they are in the way, it stops and names the files. What it may do without asking depends on the [permissions of the run](workspace-ai-apps.md#choose-what-an-agent-may-do). With **Bypass** it works on its own. Otherwise you approve each Git command that changes something.
+
+GateRook reads in Git which local branch got the commits of the run, also when you merge them in a terminal. The conversation then names that branch. A squash merge makes other commits, so GateRook does not notice it.
+
+Your next message gets through wherever the agent has left its folder. GateRook first brings the folder back to the branch of the run, together with commits that were made after it. Where that could lose work, the folder stays as it is and the agent is told.
 
 ### Delete a chat or a run
 
@@ -147,7 +162,7 @@ A deleted run cannot come back. Its conversation, its unsent message and its wor
 - Requests that wait in GRAI.
 - What the provider of an AI app keeps on its own servers.
 
-GateRook commits the work of an agent only when you merge it or create a pull request. The window therefore names the files that are not committed, and other work that is on no branch, before you delete them. Files that Git ignores, such as builds, are not named. The core looks once more before it deletes anything and refuses if there is new work that you have not seen. It takes the worktrees and the records of the AI apps off the disk in the background. After an interruption it goes on at the next start.
+The work of an agent is committed only when you have it merged or create a pull request. The window therefore names the files that are not committed, and other work that is on no branch, before you delete them. Files that Git ignores, such as builds, are not named. The core looks once more before it deletes anything and refuses if there is new work that you have not seen. It takes the worktrees and the records of the AI apps off the disk in the background. After an interruption it goes on at the next start.
 
 While the same app works on another conversation, a part of this has to wait: rows in a database and entries in a list that the app keeps for all its conversations. They can hold text of the deleted one until that work has ended.
 

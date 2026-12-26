@@ -264,12 +264,9 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 		instructions = "Answer in text. There are no tools, project files or services. The process working directory is empty."
 	}
 	params := fields{"cwd": s.cmd.Dir, "sandbox": "read-only", "approvalPolicy": "untrusted", "approvalsReviewer": "user",
-		"config":                fields{"tools.experimental_request_user_input.enabled": !req.Once && req.Merge == nil, "project_root_markers": []string{}},
+		"config":                fields{"tools.experimental_request_user_input.enabled": !req.Once, "project_root_markers": []string{}},
 		"developerInstructions": instructions}
-	if req.Merge != nil {
-		params["ephemeral"] = true
-		params["dynamicTools"] = req.offered(0)
-	} else if req.Once {
+	if req.Once {
 		params["ephemeral"] = true
 	} else if req.Session != "" {
 		create = "thread/resume"
@@ -781,17 +778,6 @@ func codexTool(ctx context.Context, req Request, files roots, tool string, args 
 func invokeTool(ctx context.Context, req Request, files roots, tool string, args json.RawMessage) (BrowserResult, error) {
 	if ctx.Err() != nil {
 		return BrowserResult{}, ctx.Err()
-	}
-	if req.Merge != nil {
-		var input map[string]any
-		if tool != "workspace_merge" || req.current == nil || !req.current() || req.ReadOnly ||
-			json.Unmarshal(args, &input) != nil || input == nil || len(input) != 0 {
-			return BrowserResult{Text: "Only the confirmed merge is available."}, invalid
-		}
-		if err := req.Merge(); err != nil {
-			return BrowserResult{Text: "Merge stopped. Do not retry."}, err
-		}
-		return BrowserResult{Text: "Merged locally."}, nil
 	}
 	var text, jpeg string
 	var err error

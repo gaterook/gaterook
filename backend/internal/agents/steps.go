@@ -37,7 +37,7 @@ const NextGuide = " When you finish work and something useful is left, such as a
 
 // guided tells whether the turn is work on files, which has a plan and next steps.
 func (r Request) guided() bool {
-	return r.Suggest != nil && !r.ReadOnly && !r.Once && r.Merge == nil && len(r.Directories) > 0
+	return r.Suggest != nil && !r.ReadOnly && !r.Once && len(r.Directories) > 0
 }
 
 var (

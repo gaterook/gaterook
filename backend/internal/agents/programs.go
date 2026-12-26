@@ -22,9 +22,22 @@ import (
 // the exact command. No shell reads it, so nothing hides behind the name of the
 // program.
 
-// GitGuide is what an agent is told about git and gh before its turn.
+// GitGuide is what an agent is told about git and gh before its turn. It has the rules for a
+// merge, so that they are the same however the developer asks for one.
 const GitGuide = " Use git and gh with workspace_command, one plain command at a time. What only reads runs at once, and the developer decides about the rest. " +
-	"Commit, push, merge or open a pull request only when the developer asks for it."
+	"Commit, push, merge or open a pull request only when the developer asks for it." + mergeGuide
+
+const mergeGuide = `
+
+When the developer asks you to merge the work into a local branch, the target, do all of it in this turn, in each repository:
+1. Look at git status, git worktree list and the commits that the target has and your branch does not.
+2. Commit the work on your own branch, in the style of the commits before it. Add the files by name. Leave out secrets, build output and everything that does not belong to the work.
+3. If the target has newer commits, merge it into your branch, in your folder. Resolve conflicts yourself: read both sides and keep what each of them is for. Ask only when both cannot stay.
+4. Run the checks that the repository wants before a merge, on the merged files, as far as you may run them. Fix what the merge broke.
+5. Move the target forward to your branch. In the folder that has the target checked out, that is git merge --ff-only with your branch, which git -C reaches. If no folder has it, use git fetch . your-branch:target. If the target moved in the meantime, go back to step 3.
+Other folders belong to the developer and to other agents. Leave their uncommitted changes and unfinished work alone. If those are in the way, stop and name the files.
+For a merge never push, force, rebase, reset, stash or skip a hook, and never delete a branch or a worktree. Leave no merge half done.
+Finish with the commit that the target has now, the checks that ran, and what is left to do.`
 
 var (
 	noProgram = errors.New("This computer has no recent copy of this program. Ask the developer to install it. Nothing ran.")

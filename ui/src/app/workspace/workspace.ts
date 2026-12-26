@@ -284,6 +284,7 @@ export class Workspace {
   private readonly injector = inject(Injector);
   private readonly taskPage = viewChild(Ticket);
   private readonly dialogs = viewChild(RunDialogs);
+  private readonly nextSteps = viewChild(ReviewActions);
   private readonly repos = viewChild(RunRepos);
   state?: Snapshot;
   returnTo = '';
@@ -2990,6 +2991,10 @@ export class Workspace {
   }
   show(step: ReviewStep) {
     this.dialogs()?.open(step);
+  }
+  /** The window with the branches has closed. The main button shows that the agent is asked. */
+  mergeInto(targets: Readonly<Record<string, string>>) {
+    void this.nextSteps()?.merge(targets);
   }
   get changed() {
     return this.reviews.repos(this.run).length > 0;

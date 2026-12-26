@@ -30,8 +30,9 @@ import { AgentMark, BusyButton, agentName } from './parts';
 import { RemedyButton, hasRemedy } from './remedy';
 import { Changed, RunReviews, type Pull } from './run-reviews';
 import {
-  apart,
   finished,
+  joined,
+  mergeable,
   plural,
   totals,
   workTitle,
@@ -76,9 +77,6 @@ function away(repos: readonly RepoChanges[]) {
 /** The key of the ticket is in the description. */
 function pullTitle(run: Run) {
   return workTitle(run).replaceAll(/\s+/g, ' ').slice(0, 256);
-}
-function joined(names: readonly string[]) {
-  return [...new Set(names)].join(' and ');
 }
 
 @Component({
@@ -288,7 +286,7 @@ export function problem(e: unknown, again: () => void): Problem | undefined {
   return { text, code, files: e instanceof Changed ? e.files : [], again };
 }
 
-/** The windows of a run: the full diff, merging and pull requests. */
+/** The windows of a run: the full diff, the branches for a merge and pull requests. */
 @Component({
   selector: 'gw-run-dialogs',
   imports: [
@@ -309,8 +307,10 @@ export class RunDialogs {
   readonly run = input.required<Run>();
   /** The description of a new pull request. */
   readonly body = input<() => string>(() => '');
-  /** The run changed: it was committed, merged or published. */
+  /** The run changed: it was committed or published. */
   readonly changed = output<void>();
+  /** The person chose a branch for each repository, by its folder. The agent merges there. */
+  readonly merge = output<Readonly<Record<string, string>>>();
   /** Quote code in the composer. */
   readonly quote = output<string>();
   /** An action failed after the person had closed its window. */
@@ -352,14 +352,12 @@ export class RunDialogs {
   protected readonly files = computed(() => this.shown().flatMap((r) => r.files));
   protected readonly targets = computed(() => {
     const { kind } = this.step();
-    const merging = kind === 'merge';
+    if (kind === 'merge') return this.repos().filter(mergeable);
     return open(this.repos()).filter(
       (r) =>
         (!this.folder() || r.id === this.folder()) &&
         // GitHub has nothing to compare in a repository whose work is merged already.
-        (kind !== 'pull' || (this.reviews.hosted(r.id) && (!!this.folder() || !r.done))) &&
-        // The branch that was chosen here can have the work by now, as when another one refused it.
-        (!merging || (apart(r) && !(r.merged && r.into === this.into()[r.id]))),
+        (kind !== 'pull' || (this.reviews.hosted(r.id) && (!!this.folder() || !r.done))),
     );
   });
   protected readonly chosen = computed(() =>
@@ -461,7 +459,8 @@ export class RunDialogs {
     const { kind } = this.step();
     if (this.busy()) return true;
     if (kind === 'manual' || this.asked()) return !this.message().trim();
-    if (kind !== 'merge' && kind !== 'pull') return false;
+    if (kind === 'merge') return !this.targets().length;
+    if (kind !== 'pull') return false;
     return !this.chosen().length || (this.uncommitted().length > 0 && !this.message().trim());
   });
 
@@ -505,7 +504,7 @@ export class RunDialogs {
   close() {
     this.dialog().close();
   }
-  /** "Merge to…" goes away with the last merge. Its focus stays with the other next steps. */
+  /** What opened the window can be gone by now. The focus then goes to the next steps. */
   protected settle() {
     afterNextRender(
       () => {
@@ -540,15 +539,19 @@ export class RunDialogs {
     if (this.blocked()) return;
     const run = this.run();
     const step = this.step();
+    if (step.kind === 'merge') {
+      // The agent merges in the conversation, so nothing here waits for it.
+      const targets = this.destinations().map(({ id, target }) => [id, target] as const);
+      this.close();
+      return this.merge.emit(Object.fromEntries(targets));
+    }
     const shown = () => this.step() === step && this.dialog().isOpen();
     this.work(run.id, true);
     this.error.set(undefined);
     try {
       let finished = true;
       let news = '';
-      if (step.kind === 'merge')
-        await this.reviews.merge(run, this.chosen(), this.message(), this.into());
-      else if (step.kind !== 'view' && this.uncommitted().length) {
+      if (step.kind !== 'view' && this.uncommitted().length) {
         // The person sees the new commit before it goes to GitHub.
         await this.reviews.commit(run, this.uncommitted(), this.message());
         finished = false;
@@ -573,8 +576,6 @@ export class RunDialogs {
         this.error.set(found);
         // The person sees what is different, so the next press is about that.
         if (e instanceof Changed) this.asked.update((asked) => asked && this.shown()[0]);
-        // There can be other repositories and branches now.
-        if (found && step.kind === 'merge') this.loadBranches();
       } else if (found && !this.destroyRef.destroyed)
         this.failed.emit(`${run.title}: ${found.text}`);
     } finally {

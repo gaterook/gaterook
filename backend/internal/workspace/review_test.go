@@ -97,7 +97,6 @@ func TestAMergedRunGoesOn(t *testing.T) {
 	gittest.Full(t)
 	s := runWorkspace(t)
 	r, root, head := changedRun(t, s)
-	mergeApp(t, s, r.ID, "cursor")
 	folder := r.directories()[0]
 	shown := func() (reviewed, string) {
 		t.Helper()
@@ -107,15 +106,16 @@ func TestAMergedRunGoesOn(t *testing.T) {
 		}
 		return v.(map[string]any)["checkouts"].([]reviewed)[0], v.(map[string]any)["diff"].(git.Diff).Patch
 	}
-	act := func(method, target string) error {
+	commit := func() {
 		t.Helper()
 		v, err := s.review(t.Context(), "review.diff", encodeRun(t, map[string]any{"id": r.ID}))
+		if err == nil {
+			digest := v.(map[string]any)["diff"].(git.Diff).Digest
+			_, err = s.review(t.Context(), "review.commit", encodeRun(t, map[string]any{"id": r.ID, "folder": "one", "digest": digest, "title": "Work"}))
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		digest := v.(map[string]any)["diff"].(git.Diff).Digest
-		_, err = s.review(t.Context(), method, encodeRun(t, map[string]any{"id": r.ID, "folder": "one", "digest": digest, "target": target, "title": "Work"}))
-		return err
 	}
 	// A turn of the agent, up to the status that it ends with.
 	turn := func(work func()) string {
@@ -140,13 +140,10 @@ func TestAMergedRunGoesOn(t *testing.T) {
 	}
 	merge := func(target string) {
 		t.Helper()
-		for _, method := range []string{"review.commit", "review.execute"} {
-			if err := act(method, target); err != nil {
-				t.Fatal(method, target, err)
-			}
-		}
-		if status := stored(t, s, r.ID).Status; status != "Merged" {
-			t.Fatal(status)
+		commit()
+		mergeInto(t, root, "update/safe123", target)
+		if row, _ := shown(); !row.Merged || row.Into != target || stored(t, s, r.ID).Status != "Merged" {
+			t.Fatal(target, row)
 		}
 	}
 	parts := func(want ...string) {
@@ -185,15 +182,7 @@ func TestAMergedRunGoesOn(t *testing.T) {
 		t.Fatal(status)
 	}
 	parts("last")
-	if err := act("review.commit", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := act("review.execute", "develop"); err == nil || err.Error() != "TARGET_BEHIND" {
-		t.Fatal("merged more than the review shows", err)
-	}
-	if err := act("review.execute", "main"); err != nil {
-		t.Fatal(err)
-	}
+	merge("main")
 	parts("last")
 	for _, name := range []string{"work", "more", "last"} {
 		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
@@ -222,8 +211,7 @@ func TestAMergedRunGoesOn(t *testing.T) {
 func TestMergedWorkStaysInReach(t *testing.T) {
 	gittest.Full(t)
 	s := runWorkspace(t)
-	r, _, _ := changedRun(t, s)
-	mergeApp(t, s, r.ID, "copilot")
+	r, root, _ := changedRun(t, s)
 	act := func(method string, input map[string]any) (any, error) {
 		t.Helper()
 		v, err := s.review(t.Context(), "review.diff", encodeRun(t, map[string]any{"id": r.ID}))
@@ -247,7 +235,7 @@ func TestMergedWorkStaysInReach(t *testing.T) {
 	passTest(t, s, r.ID)
 	must("review.commit", commit)
 	for _, target := range []string{"develop", "main"} {
-		must("review.execute", map[string]any{"target": target})
+		mergeInto(t, root, "update/safe123", target)
 		if v := must("review.diff", nil).(map[string]any)["tested"].([]string); !slices.Equal(v, []string{onDev}) {
 			t.Fatal("a commit or a merge takes the test back", v)
 		}
@@ -269,10 +257,22 @@ func TestMergedWorkStaysInReach(t *testing.T) {
 	if v := must("review.diff", nil).(map[string]any)["tested"].([]string); len(v) != 0 {
 		t.Fatal("a commit brings the test back", v)
 	}
-	must("review.execute", map[string]any{"target": "main"})
+	mergeInto(t, root, "update/safe123", "main")
+	must("review.diff", nil)
 	if status := stored(t, s, r.ID).Status; status != "Merged" {
 		t.Fatal(status)
 	}
+}
+
+// mergeInto brings a branch into another one of its repository, as an agent does.
+func mergeInto(t *testing.T, root, branch, target string) {
+	t.Helper()
+	args := []string{"fetch", "-q", ".", branch + ":" + target}
+	if target == "main" {
+		// The folder of the developer has this one open.
+		args = []string{"merge", "-q", "--no-edit", branch}
+	}
+	gitIn(t, root, args...)
 }
 
 // Earlier versions kept no commit of a merge, because a run ended with it.

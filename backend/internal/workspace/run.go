@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"iter"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -121,7 +122,9 @@ type run struct {
 	// When the run began to need the developer.
 	Waiting time.Time `json:",omitzero"`
 	// Repositories that the developer took out of the run.
-	Removed   []removed `json:",omitempty"`
+	Removed []removed `json:",omitempty"`
+	// The ones whose folder lacks the work of its branch. Only the present turn needs them.
+	strays    []checkout
 	Questions []agents.Question
 	// What GRAI held for the developer, the oldest first.
 	Requests []request `json:",omitempty"`
@@ -209,7 +212,13 @@ type command struct {
 	Answers                                                                    map[string]string
 }
 
-const taskDraft = "task/"
+const (
+	// So many agents work side by side. Finished work can be merged beside them.
+	maxTurns  = 8
+	maxMerges = 4
+
+	taskDraft = "task/"
+)
 
 func validDraft(st *state, p command, start bool) bool {
 	id := p.ID
@@ -361,6 +370,8 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		p, own, err = s.startTest(ctx, raw)
 	case "check.fix":
 		p, own, err = s.fixTest(raw)
+	case "run.merge":
+		p, own, err = startMerge(ctx, raw)
 	default:
 		if ipc.Decode(raw, &p) != nil || utf8.RuneCountInString(p.Text) > 10000 {
 			return nil, invalid
@@ -463,7 +474,11 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.turns) >= 8 {
+	limit := maxTurns
+	if m == "run.merge" {
+		limit += maxMerges
+	}
+	if len(s.turns) >= limit {
 		return nil, busy
 	}
 	st, n, e := s.read()
@@ -1188,16 +1203,78 @@ func (s *Service) resume(ctx context.Context, st *state, r *run) error {
 	if len(r.Checkouts) != len(r.Grants) {
 		return denied
 	}
+	r.strays = nil
 	for i, c := range r.Checkouts {
 		g := r.Grants[i]
 		if s.reserved(st, r.ID, g.Directory) {
 			return denied
 		}
-		if e := st.intact(ctx, c, g); e != nil {
+		complete, e := st.ready(ctx, c, g)
+		if e != nil {
 			return e
+		}
+		if !complete {
+			r.strays = append(r.strays, c)
 		}
 	}
 	return nil
+}
+
+// strayed says that a folder of a run is not there anymore, or not what the developer gave.
+var strayed = errors.New("FOLDER_CHANGED")
+
+// ready prepares a repository of a run for the next turn. It has to be the one that the
+// developer gave. What the agent has done in its own worktree, such as a merge on another
+// commit, keeps no message from it. complete tells whether the folder has the work so far.
+func (st *state) ready(ctx context.Context, c checkout, g grant) (complete bool, err error) {
+	if !st.gives(c, g) {
+		return false, denied
+	}
+	if c.plain() {
+		if !g.here(ctx) {
+			return false, strayed
+		}
+		return true, nil
+	}
+	repo, err := g.back(ctx, c)
+	// The developer allowed edits on one branch of an original folder. New commits there change
+	// nothing about that.
+	if err != nil || c.Direct && (repo.Branch != c.Branch || !git.Holds(ctx, g.Directory, repo.Head, g.BaseSHA)) {
+		return false, strayed
+	}
+	return c.on(ctx, repo), nil
+}
+
+// back brings the worktree of a run back to its branch, which the agent can have left to merge.
+// An original folder stays as the developer has it.
+func (g grant) back(ctx context.Context, c checkout) (git.Repository, error) {
+	repo, err := git.Inspect(ctx, g.Directory)
+	if err == nil && g.Identity != "" && repo.Identity() != g.Identity {
+		err = strayed
+	}
+	if err != nil || c.Direct {
+		return repo, err
+	}
+	return repo.Return(ctx, c.Branch)
+}
+
+// back does that before GateRook works with the branches itself.
+func (r *run) back(ctx context.Context) {
+	for c, g := range r.worktrees() {
+		_, _ = g.back(ctx, c)
+	}
+}
+
+// worktrees goes through the repositories in which the run has a branch of its own.
+func (r *run) worktrees() iter.Seq2[checkout, grant] {
+	r.normalize()
+	return func(yield func(checkout, grant) bool) {
+		for i, g := range r.Grants {
+			if i < len(r.Checkouts) && !r.Checkouts[i].Direct && !r.Checkouts[i].plain() && !yield(r.Checkouts[i], g) {
+				return
+			}
+		}
+	}
 }
 
 // reopen is for new work. Merges from before a run could go on after them left no

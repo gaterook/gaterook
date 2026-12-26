@@ -90,7 +90,6 @@ class Reviews {
   readonly acts = signal<Readonly<Record<string, PullAct>>>({});
   readonly doing = (_run: Run, folder: string) => this.acts()[folder];
   readonly commit = vi.fn(async (..._args: unknown[]) => undefined);
-  readonly merge = vi.fn(async (..._args: unknown[]) => undefined);
   readonly publish = vi.fn(
     async (
       _run: Run,
@@ -614,6 +613,8 @@ describe('Finished run', () => {
       const changed = vi.fn();
       const quote = vi.fn();
       const failed = vi.fn();
+      const merge = vi.fn();
+      fixture.componentInstance.merge.subscribe(merge);
       fixture.componentInstance.failed.subscribe(failed);
       fixture.componentInstance.changed.subscribe(changed);
       fixture.componentInstance.quote.subscribe(quote);
@@ -632,7 +633,7 @@ describe('Finished run', () => {
         await vi.waitFor(() => expect(changed).toHaveBeenCalled());
         fixture.detectChanges();
       };
-      return { fixture, dialog, confirm, send, changed, quote, failed };
+      return { fixture, dialog, confirm, send, changed, quote, failed, merge };
     }
     const type = (field: Element, value: string) => {
       (field as HTMLInputElement).value = value;
@@ -658,29 +659,26 @@ describe('Finished run', () => {
       expect(dialog.open).toBe(false);
     });
 
-    it('merges every repository into its base and asks for a message only to commit', async () => {
+    it('gives the branches of a merge to the conversation and closes at once', async () => {
       reviews.rows.set([
-        repo('api'),
-        repo('web', { base: 'master' }),
+        repo('api', { dirty: true }),
+        repo('web', { base: 'master', truncated: true }),
         repo('old', { merged: true }),
+        repo('own', { direct: true }),
       ]);
-      const clean = await show({ kind: 'merge' });
-      expect(clean.confirm().textContent?.trim()).toBe('Merge to main and master');
-      expect(clean.dialog.querySelectorAll('.studio-merge-row')).toHaveLength(2);
-      expect(clean.dialog.querySelector('input[required]')).toBeNull();
-      await clean.send();
-      expect(reviews.merge).toHaveBeenCalledExactlyOnceWith(
-        run,
-        reviews.rows().slice(0, 2),
-        run.title,
-        {},
+      const { dialog, confirm, merge, changed } = await show({ kind: 'merge' });
+      expect(confirm().textContent?.trim()).toBe('Merge to main and master');
+      expect(dialog.querySelectorAll('.studio-merge-row')).toHaveLength(2);
+      expect(dialog.querySelector('#merge-note')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+        'Codex commits the changes, resolves conflicts and merges in the conversation. Nothing is pushed.',
       );
-      expect(clean.dialog.open).toBe(false);
-      reviews.rows.set([repo('api', { dirty: true })]);
-      const open = await show({ kind: 'merge' });
-      type(open.dialog.querySelector('input[required]')!, '  ');
-      open.fixture.detectChanges();
-      expect(open.confirm().disabled).toBe(true);
+      // The agent writes the message of its commit.
+      expect(dialog.querySelector('input[required]')).toBeNull();
+      confirm().click();
+      expect(dialog.open).toBe(false);
+      expect(merge).toHaveBeenCalledExactlyOnceWith({ api: 'main', web: 'master' });
+      expect(reviews.commit).not.toHaveBeenCalled();
+      expect(changed).not.toHaveBeenCalled();
     });
 
     it('asks for the repositories that left the run before a merge', async () => {
@@ -709,7 +707,7 @@ describe('Finished run', () => {
       );
       window.workspace = { 'repository.branches': branches };
       reviews.rows.set([repo('api'), repo('web')]);
-      const { fixture, dialog, confirm, send } = await show({ kind: 'merge' });
+      const { fixture, dialog, confirm, merge } = await show({ kind: 'merge' });
       const menus = () => Array.from(dialog.querySelectorAll('gw-branch-menu'));
       const offered = (menu: Element) =>
         Array.from(menu.querySelectorAll('[role="option"]'), (o) => o.textContent!.trim());
@@ -726,75 +724,43 @@ describe('Finished run', () => {
       fixture.detectChanges();
       expect(trigger.getAttribute('aria-label')).toBe('Merge target for web: develop');
       expect(confirm().textContent?.trim()).toBe('Merge to main and develop');
-      // The desktop takes the press of the button for exactly these merges.
-      expect(confirm().dataset).toMatchObject({ mergeRun: run.id });
-      const named = dialog.querySelectorAll<HTMLElement>('#merge-targets [data-merge-folder]');
-      expect(Array.from(named, (row) => ({ ...row.dataset }))).toEqual([
-        { mergeFolder: 'api', mergeTarget: 'main' },
-        { mergeFolder: 'web', mergeTarget: 'develop' },
-      ]);
-      await send();
-      expect(reviews.merge).toHaveBeenCalledExactlyOnceWith(run, reviews.rows(), run.title, {
-        web: 'develop',
-      });
+      confirm().click();
+      expect(merge).toHaveBeenCalledExactlyOnceWith({ api: 'main', web: 'develop' });
       // The next window starts from the usual branches again.
       expect((await show({ kind: 'merge' })).confirm().textContent?.trim()).toBe('Merge to main');
     });
 
-    it('goes on with the rest of a merge that stopped, and offers merged work to other branches', async () => {
+    it('offers merged work to the branches that do not have it', async () => {
       window.workspace = {
         'repository.branches': async () => ({
           value: { branches: ['develop', 'main', 'release'] },
         }),
       };
-      reviews.rows.set([repo('api'), repo('web')]);
-      const { fixture, dialog, confirm, send } = await show({ kind: 'merge' });
-      const rows = (host: HTMLElement) =>
-        Array.from(host.querySelectorAll('.studio-merge-row'), (row) => [
+      reviews.rows.set([repo('api', { merged: true, into: 'develop' }), repo('web')]);
+      const { fixture, dialog, confirm } = await show({ kind: 'merge' });
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        const rows = Array.from(dialog.querySelectorAll('.studio-merge-row'), (row) => [
           row.querySelector('.gw-text-h3')!.textContent!.trim(),
           ...Array.from(row.querySelectorAll('[role="option"]'), (o) => o.textContent!.trim()),
         ]);
-      const all = ['develop', 'main', 'release'];
-      await vi.waitFor(() => {
-        fixture.detectChanges();
-        expect(rows(dialog)).toEqual([
-          ['api', ...all],
-          ['web', ...all],
-        ]);
-      });
-      for (const menu of dialog.querySelectorAll('gw-branch-menu')) {
-        menu.querySelector('button')!.click();
-        menu.querySelector<HTMLButtonElement>('[data-value="develop"]')!.click();
-      }
-      fixture.detectChanges();
-      expect(confirm().textContent?.trim()).toBe('Merge to develop');
-      reviews.merge.mockImplementationOnce(async () => {
-        reviews.rows.set([repo('api', { merged: true, into: 'develop' }), repo('web')]);
-        throw new Error('The rest stopped.');
-      });
-      await send();
-      expect(dialog.querySelector('[role="alert"]')?.textContent).toBe('The rest stopped.');
-      expect(rows(dialog)).toEqual([['web', ...all]]);
-      const next = await show({ kind: 'merge' });
-      await vi.waitFor(() => {
-        next.fixture.detectChanges();
-        expect(rows(next.dialog)).toEqual([
+        expect(rows).toEqual([
           ['api', 'main', 'release'],
-          ['web', ...all],
+          ['web', 'develop', 'main', 'release'],
         ]);
       });
-      expect(next.confirm().textContent?.trim()).toBe('Merge to main');
+      expect(confirm().textContent?.trim()).toBe('Merge to main');
     });
 
     it('stays open with the reason when an action stops, and quietly when it was cancelled', async () => {
       reviews.rows.set([repo('api')]);
-      reviews.merge.mockRejectedValueOnce(new Error('main moved.'));
-      const { dialog, send, changed } = await show({ kind: 'merge' });
+      reviews.publish.mockRejectedValueOnce(new Error('main moved.'));
+      const { dialog, send, changed } = await show({ kind: 'pull' });
       await send();
       expect(dialog.open).toBe(true);
       expect(dialog.querySelector('[role="alert"]')?.textContent).toBe('main moved.');
       changed.mockClear();
-      reviews.merge.mockRejectedValueOnce(
+      reviews.publish.mockRejectedValueOnce(
         Object.assign(new Error('Cancelled.'), { code: 'CANCELLED' }),
       );
       await send();
@@ -918,37 +884,31 @@ describe('Finished run', () => {
         ]);
       const label = (button: HTMLElement) => button.textContent!.trim();
 
-      it.each([
-        ['commit', 'pull', 'Commit changes'],
-        ['merge', 'merge', 'Merge to main'],
-      ] as const)(
-        'shows the new lines and acts on them with the next press: %s',
-        async (name, kind, action) => {
-          reviews.rows.set([repo('api', { dirty: true })]);
-          reviews[name].mockImplementationOnce(refuse({ dirty: true, ...both }));
-          const { dialog, confirm, send } = await show({ kind });
-          type(dialog.querySelector('input[required]')!, 'Show the reason');
-          confirm().focus();
-          await send();
-          expect(alert(dialog)).toBe(text);
-          expect(listed(dialog)).toEqual([['by-hand.ts', 2]]);
-          // The person goes on from here: the message, the button and the focus are still there.
-          const field = dialog.querySelector<HTMLInputElement>('input[required]')!;
-          expect([field.value, label(confirm()), confirm().disabled]).toEqual([
-            'Show the reason',
-            action,
-            false,
-          ]);
-          expect(document.activeElement).toBe(confirm());
-          await send();
-          expect(reviews[name].mock.calls.map(([, repos]) => repos)).toEqual([
-            [repo('api', { dirty: true })],
-            [repo('api', { dirty: true, ...both })],
-          ]);
-          expect(reviews[name].mock.lastCall?.[2]).toBe('Show the reason');
-          expect([alert(dialog), listed(dialog)]).toEqual([undefined, []]);
-        },
-      );
+      it('shows the new lines and commits them with the next press', async () => {
+        reviews.rows.set([repo('api', { dirty: true })]);
+        reviews.commit.mockImplementationOnce(refuse({ dirty: true, ...both }));
+        const { dialog, confirm, send } = await show({ kind: 'pull' });
+        type(dialog.querySelector('input[required]')!, 'Show the reason');
+        confirm().focus();
+        await send();
+        expect(alert(dialog)).toBe(text);
+        expect(listed(dialog)).toEqual([['by-hand.ts', 2]]);
+        // The person goes on from here: the message, the button and the focus are still there.
+        const field = dialog.querySelector<HTMLInputElement>('input[required]')!;
+        expect([field.value, label(confirm()), confirm().disabled]).toEqual([
+          'Show the reason',
+          'Commit changes',
+          false,
+        ]);
+        expect(document.activeElement).toBe(confirm());
+        await send();
+        expect(reviews.commit.mock.calls.map(([, repos]) => repos)).toEqual([
+          [repo('api', { dirty: true })],
+          [repo('api', { dirty: true, ...both })],
+        ]);
+        expect(reviews.commit.mock.lastCall?.[2]).toBe('Show the reason');
+        expect([alert(dialog), listed(dialog)]).toEqual([undefined, []]);
+      });
 
       it.each(['pull', 'manual'] as const)(
         'commits what came after the commit before a pull request has it: %s',
@@ -1008,39 +968,17 @@ describe('Finished run', () => {
         expect(reviews.publish).toHaveBeenCalledOnce();
       });
 
-      it('offers the branches of a repository that has changes only now', async () => {
-        window.workspace = {
-          'repository.branches': async (input: object) => ({
-            value: { branches: 'id' in input && input.id === 'docs' ? ['main', 'next'] : ['main'] },
-          }),
-        };
-        reviews.rows.set([repo('api')]);
-        reviews.merge.mockImplementationOnce(async () => {
-          reviews.rows.set([repo('api'), repo('docs')]);
-          throw new Changed('guide.md in docs changed.', changedFiles(added));
-        });
-        const { fixture, dialog, send } = await show({ kind: 'merge' });
-        await send();
-        await vi.waitFor(() => {
-          fixture.detectChanges();
-          const menus = Array.from(dialog.querySelectorAll('gw-branch-menu'), (menu) =>
-            Array.from(menu.querySelectorAll('[role="option"]'), (o) => o.textContent!.trim()),
-          );
-          expect(menus).toEqual([['main'], ['main', 'next']]);
-        });
-      });
-
       it('names a file that has no lines to show, and shows many files step by step', async () => {
         const nothing = { added: 0, removed: 0, binary: false, lines: [] };
         reviews.rows.set([repo('api')]);
-        reviews.merge.mockRejectedValueOnce(
+        reviews.publish.mockRejectedValueOnce(
           new Changed(text, [
             { path: 'old.ts', ...nothing, gone: true },
             { path: 'logo.png', ...nothing, binary: true },
             ...Array.from({ length: 20 }, (_, n) => ({ path: n + '.ts', ...nothing })),
           ]),
         );
-        const { fixture, dialog, send } = await show({ kind: 'merge' });
+        const { fixture, dialog, send } = await show({ kind: 'pull' });
         await send();
         const files = () =>
           Array.from(dialog.querySelectorAll('.gw-diff__text'), (row) => row.textContent);
@@ -1059,25 +997,25 @@ describe('Finished run', () => {
     it('goes on with one run while the person works on another', async () => {
       reviews.rows.set([repo('api')]);
       let refuse = (_reason: Error) => {};
-      reviews.merge.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
-      const { fixture, dialog, confirm, changed, failed } = await show({ kind: 'merge' });
+      reviews.publish.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+      const { fixture, dialog, confirm, changed, failed } = await show({ kind: 'pull' });
       confirm().click();
       fixture.detectChanges();
       // The button keeps its label and the focus. Another press does nothing.
-      expect(confirm().textContent?.trim()).toBe('Merge to main');
+      expect(confirm().textContent?.trim()).toBe('Create PR');
       expect(confirm().getAttribute('aria-busy')).toBe('true');
       expect(confirm().disabled).toBe(false);
       confirm().click();
-      expect(reviews.merge).toHaveBeenCalledOnce();
+      expect(reviews.publish).toHaveBeenCalledOnce();
       named(dialog, 'Cancel').click();
       await vi.waitFor(() => expect(dialog.open).toBe(false));
       fixture.componentRef.setInput('run', { ...run, id: 'r2', title: 'Another run' });
-      fixture.componentInstance.open({ kind: 'merge' });
+      fixture.componentInstance.open({ kind: 'pull' });
       await vi.waitFor(() => {
         fixture.detectChanges();
         expect(dialog.open).toBe(true);
       });
-      expect(confirm().textContent?.trim()).toBe('Merge to main');
+      expect(confirm().textContent?.trim()).toBe('Create PR');
       expect(confirm().disabled).toBe(false);
       refuse(new Error('main moved.'));
       await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());

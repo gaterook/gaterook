@@ -10,6 +10,7 @@ import {
   input,
   linkedSignal,
   output,
+  signal,
   untracked,
 } from '@angular/core';
 import { Announcer } from '../kit/announcer';
@@ -22,7 +23,7 @@ import { BusyButton, agentName, meantFor } from './parts';
 import { RemedyButton } from './remedy';
 import { DiffStats, changedPull, problem, type Problem, type ReviewStep } from './run-review';
 import { RunReviews } from './run-reviews';
-import { workTitle } from './run-view';
+import { joined, workTitle } from './run-view';
 import { testOf, type TestNow } from './test-state';
 
 /** The change that finishes the ticket of a run. The person makes it, and no merge does. */
@@ -32,7 +33,7 @@ export interface Closing {
   readonly busy: boolean;
   readonly run: () => Promise<void>;
 }
-/** The label and the icon of the main button in each stage. */
+/** The label and the icon of the main button in each stage. A merge names its branches as well. */
 const buttons: Readonly<Partial<Record<Stage, readonly [label: string, icon: string]>>> = {
   create: ['Create PR', 'git-pull-request'],
   away: ['Manage repos', 'folder-plus'],
@@ -41,7 +42,7 @@ const buttons: Readonly<Partial<Record<Stage, readonly [label: string, icon: str
   update: ['Update PR', 'git-pull-request'],
   view: ['View PR', 'git-pull-request'],
   several: ['Pull requests', 'git-pull-request'],
-  local: ['Merge to…', 'git-merge'],
+  local: ['Merge to', 'git-merge'],
 };
 /** How soon to ask GitHub again: whether it can merge takes seconds, and its checks take minutes. */
 const [SOON, LATER, TRIES] = [4_000, 30_000, 5];
@@ -62,6 +63,10 @@ export class ReviewActions {
   /** The conversation, which has the results of the tests. */
   readonly thread = input<Thread>();
   readonly closing = input<Closing>();
+  /** Whether the AI app of the run can work. The page shows what it lacks. */
+  readonly allowed = input<() => boolean>(() => true);
+  /** Reads the run again. */
+  readonly refresh = input<() => Promise<void>>(async () => undefined);
   readonly show = output<ReviewStep>();
   /** Draft a request for a code review. */
   readonly ask = output<void>();
@@ -96,18 +101,20 @@ export class ReviewActions {
   protected readonly files = computed(() => this.repos().flatMap((r) => r.files));
   protected readonly next = computed(() => nextStep(this.run(), this.reviews));
   /** A merge on this computer is the quickest way on, so it comes before a new pull request. */
-  private readonly lead = computed<Stage>(() => {
-    const { stage, mergeable } = this.next();
-    return stage === 'create' && mergeable ? 'local' : stage;
+  protected readonly lead = computed<Stage>(() => {
+    const { stage, merges } = this.next();
+    return stage === 'create' && merges.length ? 'local' : stage;
   });
+  /** The run whose agent is asked to merge at this moment. */
+  private readonly merging = signal('');
   /** The pull request then stands beside it. */
   protected readonly pullable = computed(() => !this.atWork() && this.lead() !== this.next().stage);
   /** The code review stands alone when there is nothing else to do with the work. A menu has it otherwise. */
   protected readonly extra = computed(() => {
-    const { stage, mergeable } = this.next();
+    const { stage, merges } = this.next();
     if (this.atWork()) return undefined;
     if (stage === 'none') return 'review';
-    return stage !== 'merged' || mergeable ? 'menu' : undefined;
+    return stage !== 'merged' || merges.length ? 'menu' : undefined;
   });
   protected readonly main = computed(() => {
     if (this.atWork()) return undefined;
@@ -118,7 +125,9 @@ export class ReviewActions {
     }
     const [text, icon] = buttons[stage] ?? [];
     if (!text || !icon) return undefined;
-    const { work } = this.next();
+    const { work, merges } = this.next();
+    if (stage === 'local')
+      return { label: `${text} ${joined(merges.map((repo) => repo.base))}`, icon, opens: false };
     const label = text + (work ? ' #' + work.number : '') + (stage === 'reading' ? '…' : '');
     return { label, icon, opens: stage !== 'several' };
   });
@@ -127,6 +136,7 @@ export class ReviewActions {
   private readonly meant = meantFor(computed(() => this.run().id + '/' + this.main()?.label));
   protected readonly busy = computed(() => {
     const { stage, work } = this.next();
+    if (this.merging() === this.run().id) return true;
     if (stage === 'merged') return !!this.closing()?.busy;
     return !!work && !!this.reviews.doing(this.run(), work.repo.id);
   });
@@ -135,9 +145,9 @@ export class ReviewActions {
     source: computed(() => this.run().id + '/' + this.next().stage),
     computation: () => undefined,
   });
-  /** The menu has the merge on this computer while something else comes first. */
+  /** The menu has the window for a merge into any other branch on this computer. */
   protected readonly mergeable = computed(
-    () => this.next().mergeable && !['local', 'away'].includes(this.lead()),
+    () => this.next().merges.length > 0 && this.lead() !== 'away',
   );
   /** A repository comes from GitHub, and nobody is signed in who can open its pull requests. */
   protected readonly unconnected = computed(() =>
@@ -203,7 +213,9 @@ export class ReviewActions {
       case 'create':
         return this.show.emit({ kind: 'pull' });
       case 'local':
-        return this.show.emit({ kind: 'merge' });
+        return void this.merge(
+          Object.fromEntries(this.next().merges.map(({ id, base }) => [id, base])),
+        );
       case 'away':
         return this.manage.emit(back);
       case 'several':
@@ -227,6 +239,20 @@ export class ReviewActions {
       await this.reviews.update(run, repo);
       this.announcer.announce(`PR #${number} has the latest changes`);
     });
+  }
+  /**
+   * Asks the agent to merge into these branches, by folder. It goes on in the conversation like after
+   * a message, so the person can write, look elsewhere or stop it meanwhile.
+   */
+  async merge(targets: Readonly<Record<string, string>>) {
+    const run = this.run();
+    if (this.busy() || !this.allowed()()) return;
+    this.merging.set(run.id);
+    await this.act(run, async () => {
+      await this.reviews.merge(run, targets);
+      await this.refresh()();
+    });
+    this.merging.set('');
   }
   private async act(run: Run, action: () => Promise<void> | undefined) {
     this.error.set(undefined);

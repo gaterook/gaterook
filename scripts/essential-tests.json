@@ -72,7 +72,7 @@
     "internal/workspace": [
       "TestConnectAgent",
       "TestRunFolderGrantsAndReview",
-      "TestReviewedWorkGoesIntoTheChosenBranch",
+      "TestAMergeIsATurnOfTheAgent",
       "TestDeletedRunLosesNoWorkUnseen",
       "TestRecordsWithoutARunGoOnce",
       "TestPrivateFoldersStayClosed",
@@ -126,7 +126,6 @@
     ],
     "test/workspace-review-actions.test.ts": [
       "only automatic edits of a known run need consent, and no spelling goes around it",
-      "a local merge that nobody confirmed in the window names the branch, the repository and the run",
       "a run that nobody deleted in the window goes only after a question that says what is lost",
       "merging a pull request asks about what GitHub has and acts on exactly that",
       "only the question decides about a push, and no spelling goes around it"
@@ -160,8 +159,7 @@
     ],
     "src/app/workspace/run-reviews.spec.ts": [
       "acts only on the content that was reviewed",
-      "commits what is open and merges each repository into the branch it started from",
-      "says what was merged when a later repository stops",
+      "asks the agent to merge into the chosen branches, and commits or merges nothing itself",
       "creates a pull request, or shows the one that is open already"
     ],
     "src/app/workspace/task-page.spec.ts": [
