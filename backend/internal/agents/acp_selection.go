@@ -61,7 +61,10 @@ func (s *acpSession) cursorTarget(ctx context.Context, family string, params []c
 func (s *acpSession) configure(ctx context.Context, state acpSettings) (err error) {
 	model, effort := s.req.Model, s.req.Effort
 	if s.req.Quick {
-		model = state.catalog(s.spec.id).small()
+		model, err = state.catalog(s.spec.id).quickModel(s.spec.id, model)
+		if err != nil {
+			return err
+		}
 		defer func() {
 			if err != nil && err != accountChanged && err != acpLogin {
 				err = ErrNoSmallModel

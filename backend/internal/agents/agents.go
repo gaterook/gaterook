@@ -260,8 +260,8 @@ type Request struct {
 	// Once asks for a single answer. The runner gets no tools, folders or
 	// services, and keeps no conversation where it can be told not to.
 	Once bool
-	// Quick gives that answer with a small model and little thinking. An app that has
-	// no small model uses its default, or returns ErrNoSmallModel.
+	// Quick uses the chosen small model (or the first available one) with little
+	// thinking. An app with none uses its default or returns ErrNoSmallModel.
 	Quick bool
 	// Words gives the text of a single answer in place of Prompt, and its pictures, once
 	// the runner is ready to take them. The person can still be writing until then.
@@ -634,7 +634,7 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if req.Words == nil && !validPrompt(req.Prompt) || req.Words != nil && (!req.Once || req.Prompt != "" || len(req.Pictures) != 0) || emit == nil {
 		return invalid
 	}
-	if req.Quick && (!req.Once || req.Model != "" || req.Effort != "" || req.Fast || req.Ultra) {
+	if req.Quick && (!req.Once || !ValidDraftModel(req.Agent, req.Model) || req.Effort != "" || req.Fast || req.Ultra) {
 		return invalid
 	}
 	if req.Model != "" && !validModel(req.Agent, req.Model) {

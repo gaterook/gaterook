@@ -52,6 +52,15 @@ const views = {
     press: "New ticket",
     opens: "#ticket-request",
   },
+  "ticket-models-populated": {
+    route: "tasks",
+    query: "",
+    sample: true,
+    ready: "#work-list .studio-row",
+    press: "New ticket",
+    opens: "#ticket-request",
+    draftModels: true,
+  },
   "manual-ticket-populated": {
     route: "tasks",
     query: "",
@@ -896,12 +905,13 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
     [variant.standard, variant.fast].map((id) => [id, variant]),
   );
   return {
+    draftModels: window.gwTaskWorkspaceDraftModels,
     models: {
       "claude-desktop": catalog("Claude Code · Personal"),
       codex: catalog("Codex · Work"),
-      antigravity: ["Gemini Pro", "Gemini Flash"],
+      antigravity: ["Gemini Pro", "Gemini Helium", "Gemini Flash"],
       cursor: catalog("Cursor · Work"),
-      copilot: ["Auto", "GPT-5", "Claude Sonnet"],
+      copilot: ["Auto", "GPT-5", "Claude Sonnet", "Claude Haiku 5.5"],
     },
     // An app names only some of its variants.
     labels: Object.fromEntries(
@@ -961,6 +971,7 @@ function install({
   picked,
   trusted,
   models,
+  draftModels,
   labels,
   fast,
   ultra,
@@ -1141,6 +1152,11 @@ function install({
     });
     return { value: true };
   };
+  // The kit's list starts with everyone's tasks, and its next ticket goes to Payments.
+  const preferences = new Map([
+    ["tasksMine", false],
+    ["newTicket", { account: "jira", scope: "PAY" }],
+  ]);
   window.workspace = {
     "check.start": (input) => {
       const build = input.environment === "Dev" ? "Dev runs the reviewed" : "The release contains the merged";
@@ -1299,6 +1315,7 @@ function install({
               runner: "1.0.0",
               account: "Personal",
               models: models[ids[i]],
+              draftModels: draftModels[name],
               modelLabels: labels,
               defaultModel: models[ids[i]][0],
               fastModels: models[ids[i]].filter((m) => fast.includes(m)),
@@ -1310,15 +1327,11 @@ function install({
         ...(accounts ? row(ids[i], name) : {}),
       })),
     ),
-    // The kit's list starts with everyone's tasks, and its next ticket goes to Payments.
-    "preferences.get": async ({ id }) => ({
-      value:
-        id === "tasksMine"
-          ? false
-          : id === "newTicket"
-            ? { account: "jira", scope: "PAY" }
-            : null,
-    }),
+    "preferences.get": async ({ id }) => ({ value: preferences.get(id) ?? null }),
+    "preferences.save": async ({ id, value }) => {
+      preferences.set(id, value);
+      return { value: true };
+    },
     "integration.status": ok(bindings),
     "issue.list": async ({ id }) => ({
       value: { issues: rows.filter((i) => i.source === id), partial: false },
@@ -1692,6 +1705,19 @@ export async function openPopulated(
           .first()
           .click({ timeout: 5000 });
         await page.waitForSelector(view.opens, { timeout: 5000 });
+      }),
+    );
+  }
+  if (view.draftModels) {
+    await Promise.all(
+      [reference, app].map(async (page) => {
+        await page.locator('[aria-controls="draft-agent"]').click();
+        await page.getByRole("option", { name: /Cursor/ }).click();
+        const picker = page.locator('[aria-controls="draft-model"]');
+        await picker.click();
+        await page.getByRole("option", { name: "Haiku 5.5" }).click();
+        await picker.click();
+        await page.waitForSelector('#draft-model [aria-selected="true"][data-value="claude-haiku-5-5"]');
       }),
     );
   }
