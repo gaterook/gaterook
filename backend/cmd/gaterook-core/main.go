@@ -103,8 +103,8 @@ func main() {
 		}
 		// Stopping and ending the access to apps never wait for a slot. The window's requests for
 		// actions in the browser and in apps take none, because they stay open while there is
-		// nothing to do.
-		unlimited := slices.Contains([]string{"run.stop", "check.stop", "private.sites.next", "private.computer.next", "private.computer.revoke"}, req.Method)
+		// nothing to do. So does the one that waits for the developer.
+		unlimited := slices.Contains([]string{"run.stop", "check.stop", "private.sites.next", "private.page.wait", "private.computer.next", "private.computer.revoke"}, req.Method)
 		if !unlimited {
 			select {
 			case slots <- struct{}{}:

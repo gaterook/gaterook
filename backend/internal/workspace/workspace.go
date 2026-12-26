@@ -439,6 +439,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.personal(m, b)
 	case "private.sites.inspect", "private.sites.allow", "private.sites.revoke", "private.sites.next", "private.sites.finish":
 		return s.site(ctx, m, b)
+	case "private.page.ask", "private.page.wait":
+		return s.pageCall(ctx, m, b)
 	case "private.computer.next", "private.computer.finish", "private.computer.answer", "private.computer.revoke", "private.computer.page", "private.computer.settings", "private.computer.save":
 		return s.computerCall(ctx, m, b)
 	case "agent.locate":

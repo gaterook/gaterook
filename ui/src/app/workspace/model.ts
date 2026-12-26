@@ -287,6 +287,8 @@ export interface Question {
   apps?: AppAsked[];
   /** What the agent says it needs them for. */
   reason?: string;
+  /** What GateRook adds to the question. */
+  note?: string;
 }
 /** An app as the person reads about it. */
 export interface AppAsked {
@@ -303,6 +305,8 @@ export interface AppAsked {
   running?: boolean;
   /** A second copy of this GateRook, which GateRook starts itself. */
   copy?: boolean;
+  /** This GateRook itself, on a page in the browser of the run. */
+  page?: boolean;
 }
 export interface PlanStep {
   text: string;

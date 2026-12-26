@@ -288,7 +288,11 @@ describe('Workspace browser', () => {
     expect(card().textContent).toContain('Browser · example.org');
     card().click();
     expect(show).toHaveBeenCalledOnce();
-    // An agent opened another page in the meantime.
+    // An agent tests GateRook itself.
+    pages['r1'] = { ...pages['r1'], own: true, address: 'app://gw/' };
+    f.componentRef.setInput('revision', 1);
+    await settled(() => expect(card()?.textContent).toContain('Browser · GateRook'));
+    // It opened another page in the meantime.
     pages['r1'] = { ...pages['r1'], failed: true };
     f.componentRef.setInput('revision', 2);
     await settled(() => expect(card()?.textContent).toContain('Page unavailable'));
@@ -586,6 +590,23 @@ describe('Workspace browser', () => {
         expect(dialog()).toBeNull();
         expect(document.activeElement).toBe(button());
         expect(say).toHaveBeenLastCalledWith(`Claude Desktop can no longer use ${here}.`);
+        f.destroy();
+      });
+
+      it('names GateRook itself where an agent tests it, and takes that page back', async () => {
+        sites = ['app://gw'];
+        const own = () => page({ own: true, address: 'app://gw/', sites, tabs: [{ id: 't1', title: 'Tasks · GateRook · cbb59071', own: true }] });
+        answers['show'] = () => ({ value: own() });
+        const { f, pane, settled, button, dialog } = await open();
+        expect(pane.address().nativeElement.value).toBe('GateRook');
+        expect(f.nativeElement.querySelector('.studio-web-tab').textContent).toContain('Tasks · GateRook · cbb59071');
+        expect(button()!.getAttribute('aria-label')).toBe('Revoke access for Claude Desktop to this GateRook');
+        pane.showOptions();
+        expect(text(dialog())).toContain('Allowed sites for this run this GateRook Remove');
+        pane.options().close();
+        button()!.click();
+        expect(desktop).toHaveBeenLastCalledWith('siteRevoke', { runId: 'r1', origin: 'app://gw' });
+        await settled(() => expect(say).toHaveBeenLastCalledWith('Claude Desktop can no longer use this GateRook.'));
         f.destroy();
       });
 

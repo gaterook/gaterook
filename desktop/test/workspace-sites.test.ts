@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { WebContents } from 'electron';
 import type { RunBrowserLoad } from '../src/main/run-browser-load.ts';
 import { leads, note, SiteAgent, touch, type AgentRun, type AgentTab } from '../src/workspace/site-agent.ts';
-import { cover, originOf, shown, type Box } from '../src/workspace/site-tab.ts';
+import { cover, originOf, OWN_SITE, shown, type Box } from '../src/workspace/site-tab.ts';
 import { SiteDesk, type SiteCommand, type SiteResult } from '../src/workspace/sites.ts';
 
 const [A, B] = ['http://localhost:4200', 'http://localhost:4300'];
@@ -28,6 +28,8 @@ function setup() {
     finished: [] as Input[],
     ended: [] as string[],
     worked: [] as string[],
+    /** Whether the window offered a page of GateRook each time it asked. */
+    offers: [] as unknown[],
     perform: async (_command: SiteCommand, _signal: AbortSignal): Promise<SiteResult> => ({ text: 'Done.', origins: [A] }),
   };
   let wake = Promise.withResolvers<void>();
@@ -50,7 +52,8 @@ function setup() {
       change();
       return reply(String(id));
     },
-    async next({ version }) {
+    async next({ version, page }) {
+      state.offers.push(page);
       while (version === state.version && !state.lost) await wake.promise;
       if (state.lost) throw new Error('UNAVAILABLE');
       const { grants, running } = structuredClone({ grants: state.grants, running: state.running });
@@ -325,7 +328,33 @@ test('a command stops when nobody waits for it and before its time is over', asy
   desk.revoke('run');
 });
 
+test('while GateRook offers its page, the core is asked without a grant and hears whether there is one', async () => {
+  const { state, desk, change } = setup();
+  let on = true;
+  const stop = desk.offer(() => on);
+  await delay(5);
+  assert.deepEqual([state.calls, state.offers], [['next'], [true]]);
+  // The core gives access to the page itself, after the person has agreed in the conversation.
+  state.grants['run'] = [OWN_SITE];
+  on = false;
+  change();
+  await delay(5);
+  assert.deepEqual([desk.of('run'), state.offers], [[OWN_SITE], [true, false]]);
+  desk.revoke('run', OWN_SITE);
+  await delay(5);
+  assert.deepEqual([desk.of('run'), state.ended], [[], ['run']]);
+  stop();
+  change();
+  await delay(5);
+  const { length } = state.calls;
+  change();
+  await delay(5);
+  assert.equal(state.calls.length, length, 'nobody asks after the end of the window');
+});
+
 test('a site is an exact origin of a web page', () => {
+  assert.deepEqual(['app://gw', 'app://gw/#task/1', 'app://other/', 'app:gw'].map(originOf), [OWN_SITE, OWN_SITE, '', '']);
+  assert.equal(shown('app://gw/#task/j.1.2.3/UINMS5LEGHF5CDZQRQLSFTZ7V5'), 'app://gw/#task/j.1.2.3/UINMS5LEGHF5CDZQRQLSFTZ7V5');
   assert.equal(originOf('http://LOCALHOST:4200/a?b#c'), A);
   assert.equal(originOf('https://shop.example:443/'), 'https://shop.example');
   assert.notEqual(originOf('https://localhost:4200'), A);
@@ -563,19 +592,25 @@ function browser() {
   const closed: string[] = [];
   /** How the next address loads. */
   const loads = { open: async (page: { url: string }, url: string) => void (page.url = url) };
-  const add = (id: string, url?: string) => {
+  /** The person has not opened a browser in this run. */
+  const gone = { now: false };
+  const add = (id: string, url?: string, build?: string) => {
     const { page, contents, frame } = fakePage(url);
     pages[id] = page;
     frames[id] = frame;
     const load = { error: undefined, open: (url: string) => loads.open(page, url), reload: () => undefined };
-    const tab: AgentTab = { id, view: { webContents: contents }, load: load as unknown as RunBrowserLoad, failed: false, notes: [] };
+    const tab: AgentTab = { id, view: { webContents: contents }, load: load as unknown as RunBrowserLoad, failed: false, notes: [], build };
     tabs.set(id, tab);
     return tab;
   };
   const agent = new SiteAgent({
-    run: (id) => (id === 'run' ? run : undefined),
+    run: (id) => (id === 'run' && !gone.now ? run : undefined),
+    start: () => {
+      gone.now = false;
+      return run;
+    },
     allowed: (id) => (id === 'run' ? [...allowed] : []),
-    add: () => (tabs.size < 8 ? add('new' + tabs.size, 'about:blank') : undefined),
+    add: (_run, site) => (tabs.size < 8 ? add('new' + tabs.size, 'about:blank', site === OWN_SITE ? 'cbb59071' : undefined) : undefined),
     close: (_run, tab) => {
       closed.push(tab.id);
       tabs.delete(tab.id);
@@ -592,7 +627,7 @@ function browser() {
   const ref = async (name: string) =>
     new RegExp(`"${name}" \\[ref=(\\w+)\\]`).exec((await act('snapshot')).text ?? '')?.[1] ?? '';
   add('one');
-  return { agent, act, ref, add, run, tabs, pages, frames, allowed, drawn, closed, loads, stop };
+  return { agent, act, ref, add, run, tabs, pages, frames, allowed, drawn, closed, loads, stop, gone };
 }
 
 test('the agent sees the tabs of allowed sites and only learns that there are others', async () => {
@@ -961,6 +996,37 @@ test('open stays on allowed sites and keeps no new tab that did not load', async
   assert.equal(pages['one']!.url, A + '/orders');
   while (tabs.size < 8) add('more' + tabs.size);
   assert.match((await act('open', { url: A + '/' })).error!, /most tabs/);
+});
+
+test('the agent hears that the person is asked, also when the question takes a moment', async () => {
+  const { act, ref, tabs } = browser();
+  const tab = tabs.get('one')!;
+  const save = await ref('Save');
+  const clicked = act('click', { ref: save });
+  await delay(20);
+  tab.asking = delay(300).then(() => note(tab, 'The developer is asked.'));
+  assert.match((await clicked).text!, /The developer is asked\./);
+});
+
+test('GateRook itself opens only in a tab of its own, which says what runs', async () => {
+  const { act, tabs, allowed, gone, add } = browser();
+  assert.match((await act('open', { url: 'app://gw/' })).error!, /another site/, 'nobody has allowed it');
+  allowed.add(OWN_SITE);
+  assert.match((await act('open', { url: 'app://gw/#tasks', tab: 'one' })).error!, /never share a tab/);
+  tabs.clear();
+  gone.now = true;
+  assert.match((await act('text')).error!, /browser of this run is closed/);
+  const opened = await act('open', { url: 'app://gw/#tasks' });
+  assert.match(opened.text!, /^Opened the page\.\nThe tab new0 shows "Orders · cbb59071" app:\/\/gw\/#tasks$/);
+  assert.deepEqual(opened.origins, [OWN_SITE]);
+  assert.match((await act('open', { url: 'app://gw/#chats' })).text!, /The tab new0 shows .* app:\/\/gw\/#chats$/, 'one page is enough');
+  assert.match((await act('open', { url: 'app://gw/#tasks' })).text!, /The tab new0/);
+  assert.match((await act('open', { url: A + '/', tab: 'new0' })).error!, /never share a tab/);
+  add('two');
+  const { text } = await act('tabs');
+  assert.match(text!, /- new0: "Orders · cbb59071" app:\/\/gw\/#tasks\n- two: "Orders" http/);
+  allowed.delete(OWN_SITE);
+  assert.match((await act('text', { tab: 'new0' })).error!, /shows another site/);
 });
 
 test('a new tab that the person already uses stays, also when the agent\'s page did not come', async () => {

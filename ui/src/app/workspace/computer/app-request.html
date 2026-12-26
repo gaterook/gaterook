@@ -21,9 +21,18 @@
           @if (app.copy) {
             <p class="gw-text-small gw-fg-secondary">It has data of its own, and this window stays yours</p>
           }
-          <p class="gw-text-small gw-fg-secondary">
-            {{ levels[app.level] }}@if (note(app); as text) {. {{ text }}}
-          </p>
+          @if (app.page) {
+            <p class="gw-text-small gw-fg-secondary">
+              It opens in Browser with your accounts, tasks and chats. This window stays yours
+            </p>
+            <p class="gw-text-small gw-fg-secondary">
+              {{ agent() }} asks before it changes a ticket. It can’t send messages, answer, merge, delete or change settings
+            </p>
+          } @else {
+            <p class="gw-text-small gw-fg-secondary">
+              {{ levels[app.level] }}@if (note(app); as text) {. {{ text }}}
+            </p>
+          }
           @if (app.unsigned && !app.copy) {
             <p class="gw-text-small gw-fg-warning">
               No known developer has signed it, so it is allowed for this run only
@@ -46,8 +55,8 @@
     </div>
   } @else {
     <p class="gw-text-caption gw-fg-muted">
-      It works in the background, and you can end the access at any time. {{ agent() }} and its model provider see these
-      windows.
+      It works in the background, and you can end the access at any time. {{ agent() }} and its model provider see
+      {{ page() ? 'what is on this page' : 'these windows' }}.
     </p>
   }
   @if (problem()) {

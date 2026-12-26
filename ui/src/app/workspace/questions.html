@@ -9,6 +9,9 @@
       <h2 class="gw-card__title" id="agent-question" tabindex="-1">
         <svg class="gw-icon gw-icon--sm" lucideIcon="file-code"></svg>{{ file.title }}
       </h2>
+      @if (question.note) {
+        <p class="gw-text-small gw-fg-secondary">{{ question.note }}</p>
+      }
     </div>
     @if (file.lines; as lines) {
       <div class="gw-diff gw-diff--wrap">

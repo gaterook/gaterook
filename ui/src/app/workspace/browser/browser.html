@@ -4,7 +4,7 @@
     @for(tab of state()?.tabs;track tab.id){
       <div class="studio-web-tab">
         <button type="button" data-web="tab" [attr.aria-current]="tab.id===state()?.current?'page':'false'" [title]="tab.title" (click)="action('tab',{tab:tab.id})">
-          <svg lucideIcon="globe" class="gw-icon gw-icon--sm"></svg><span class="gw-truncate">{{tab.title}}</span>
+          <svg [lucideIcon]="tab.own?'app-window':'globe'" class="gw-icon gw-icon--sm"></svg><span class="gw-truncate">{{tab.title}}</span>
         </button>
         <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" data-web="close" [attr.aria-label]="'Close '+tab.title" [title]="'Close '+tab.title" (click)="action('close',{tab:tab.id})"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button>
       </div>
@@ -65,7 +65,7 @@
 <div class="studio-web-bottom">
   @if(origin();as site){
     @if(allowed()){
-      <button type="button" id="web-site-access" data-web="revoke" class="gw-btn gw-btn--sm gw-btn--ghost" [title]="'Revoke access for '+name()+' to '+site" [attr.aria-label]="'Revoke access for '+name()+' to '+site" (click)="revokeAccess(site)"><svg lucideIcon="shield-off" class="gw-icon gw-icon--sm"></svg><span>Revoke access</span></button>
+      <button type="button" id="web-site-access" data-web="revoke" class="gw-btn gw-btn--sm gw-btn--ghost" [title]="'Revoke access for '+name()+' to '+siteName(site)" [attr.aria-label]="'Revoke access for '+name()+' to '+siteName(site)" (click)="revokeAccess(site)"><svg lucideIcon="shield-off" class="gw-icon gw-icon--sm"></svg><span>Revoke access</span></button>
     }@else{
       <button type="button" id="web-site-access" data-web="grant" class="gw-btn gw-btn--sm gw-btn--ghost" [title]="'Allow agent access to '+site" [attr.aria-label]="'Allow agent access to '+site" aria-haspopup="dialog" (click)="askAccess()"><svg lucideIcon="shield" class="gw-icon gw-icon--sm"></svg><span>Allow agent</span></button>
     }
@@ -83,8 +83,8 @@
   <div class="gw-dialog__body"><div class="studio-form">
     <h3 class="gw-text-h3">Allowed sites for this run</h3>
     @for(site of state()?.sites;track site){
-      <div class="gw-toolbar"><span class="gw-text-code-sm gw-wrap-anywhere">{{site}}</span>
-        <div class="gw-toolbar__end"><button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" data-web="revoke" [title]="'Remove access to '+site" [attr.aria-label]="'Remove access to '+site" (click)="revokeAccess(site)"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg><span>Remove</span></button></div>
+      <div class="gw-toolbar"><span class="gw-text-code-sm gw-wrap-anywhere">{{siteName(site)}}</span>
+        <div class="gw-toolbar__end"><button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" data-web="revoke" [title]="'Remove access to '+siteName(site)" [attr.aria-label]="'Remove access to '+siteName(site)" (click)="revokeAccess(site)"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg><span>Remove</span></button></div>
       </div>
     }@empty{
       <p class="gw-text-small gw-fg-muted">No sites allowed. Open a page and choose Allow agent to grant access.</p>

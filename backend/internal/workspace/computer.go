@@ -244,9 +244,9 @@ func (f computerFound) words(name string) string {
 	list := strings.Join(places, ", ")
 	switch {
 	case f.Own && list != "":
-		return fmt.Sprintf("%q is the GateRook that you work in, and no agent can use it. Other apps have this name too: %s. If you need one of them, ask again with its path.", name, list)
+		return fmt.Sprintf("%q is the GateRook that you work in, and no agent can use its window. Other apps have this name too: %s. If you need one of them, ask again with its path.", name, list)
 	case f.Own:
-		return fmt.Sprintf("%q is the GateRook that you work in, and no agent can use it. No other copy of it is running. If you need one, ask the developer to start it.", name)
+		return fmt.Sprintf("%q is the GateRook that you work in, and no agent can use its window. No other copy of it is running. If you need one, ask the developer to start it.", name)
 	case list != "":
 		return fmt.Sprintf("%q can mean several apps: %s. Ask again with the path of the one that you need.", name, list)
 	case f.Closed:
@@ -647,8 +647,8 @@ func (s *Service) listApps(job, ctx context.Context, own *run, t *turn, action a
 	if len(result.names) > 0 {
 		text += "\nRunning on this computer: " + strings.Join(result.names, ", ") + "."
 	}
-	if result.copy != "" {
-		text += fmt.Sprintf("\nTo test GateRook itself, ask for a second copy of the one that you work in: %q.", result.copy)
+	if words := s.selfTest(result.copy); words != "" {
+		text += "\n" + words
 	}
 	return text + "\nAsk for another one with action request.", nil
 }
@@ -714,6 +714,9 @@ func (s *Service) sortApps(job context.Context, own *run, t *turn, names []strin
 		name := agents.OneLine(names[i], 80)
 		if found.App == nil {
 			lines = append(lines, found.words(name))
+			if found.Own && s.sites.offers() {
+				lines = append(lines, pageHint)
+			}
 			continue
 		}
 		app := *found.App

@@ -52,12 +52,15 @@ export class AppRequest {
   private readonly fresh = signal(true);
   private readonly permissions = signal<Permissions | undefined>(undefined);
   protected readonly resting = computed(() => this.sending() || this.fresh());
+  /** The agent asks for this GateRook, which needs nothing of macOS. */
+  protected readonly page = computed(() => !!this.question().apps?.some((app) => app.page));
   protected readonly missing = computed(() => {
     const permissions = this.permissions();
-    return permissions ? missingPermissions(permissions) : '';
+    return permissions && !this.page() ? missingPermissions(permissions) : '';
   });
   protected readonly names = computed(() => {
-    const names = (this.question().apps ?? []).map((app) => (app.copy ? 'a second copy of ' : '') + app.name);
+    const kind = ({ copy, page }: AppAsked) => (copy ? 'a second copy of ' : page ? 'this ' : '');
+    const names = (this.question().apps ?? []).map((app) => kind(app) + app.name);
     return names.length > 2 ? names.length + ' apps' : names.join(' and ');
   });
   private readonly key = computed(() => this.runId() + ' ' + this.question().id);

@@ -72,6 +72,8 @@ type AppRequest struct {
 	Running bool   `json:"running,omitempty"`
 	// Copy is for a second copy of the GateRook in which the run works.
 	Copy bool `json:"copy,omitempty"`
+	// Page is for the page of the GateRook in which the run works, in the browser of the run.
+	Page bool `json:"page,omitempty"`
 }
 
 // computerArguments lists what each action needs and what it may have. A place is x and y or

@@ -122,7 +122,7 @@ func (s *siteStand) ask(action string) (siteNews, <-chan siteAnswer) {
 	}
 	answer := make(chan siteAnswer, 1)
 	go func() {
-		result, err := s.useSites(s.job, s.own, s.turn)(s.job, parsed)
+		result, err := s.useSites(s.job, s.own, s.turn, nil)(s.job, parsed)
 		answer <- siteAnswer{result, err}
 	}()
 	for {
@@ -144,7 +144,7 @@ func (s *siteStand) answer(from <-chan siteAnswer) siteAnswer {
 
 func TestSiteNeedsApprovalOfTheExactOrigin(t *testing.T) {
 	s := newSiteStand(t)
-	use := s.useSites(s.job, s.own, s.turn)
+	use := s.useSites(s.job, s.own, s.turn, nil)
 	if _, err := use(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteMissing) {
 		t.Fatal("access without an approval", err)
 	}
@@ -245,7 +245,7 @@ func TestSiteAccessNeverReachesTheApprovalPage(t *testing.T) {
 func TestSiteAccessBelongsToOneRun(t *testing.T) {
 	s := newSiteStand(t)
 	s.allow("other", shop)
-	if _, err := s.useSites(s.job, s.own, s.turn)(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteMissing) {
+	if _, err := s.useSites(s.job, s.own, s.turn, nil)(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteMissing) {
 		t.Fatal("used the access of another run", err)
 	}
 	info, _ := s.call("inspect", map[string]any{"id": "other"})
@@ -264,11 +264,11 @@ func TestSiteAccessBelongsToOneRun(t *testing.T) {
 	// A finished turn and a turn that another one replaced have no access.
 	s.allow("run", shop)
 	s.turn.finishing = true
-	if _, err := s.useSites(s.job, s.own, s.turn)(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteEnded) {
+	if _, err := s.useSites(s.job, s.own, s.turn, nil)(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteEnded) {
 		t.Fatal("used after the turn", err)
 	}
 	s.turn.finishing = false
-	if _, err := s.useSites(s.job, s.own, &turn{})(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteEnded) {
+	if _, err := s.useSites(s.job, s.own, &turn{}, nil)(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteEnded) {
 		t.Fatal("used by an earlier turn", err)
 	}
 }
@@ -352,7 +352,7 @@ func TestSiteAccessSurvivesTheEndOfATurn(t *testing.T) {
 	s.mu.Lock()
 	s.turns["run"] = next
 	s.mu.Unlock()
-	if _, err := s.useSites(s.job, s.own, s.turn)(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteEnded) {
+	if _, err := s.useSites(s.job, s.own, s.turn, nil)(s.job, agents.SiteAction{Action: "tabs"}); !errors.Is(err, siteEnded) {
 		t.Fatal("the earlier turn still acts", err)
 	}
 	s.turn = next

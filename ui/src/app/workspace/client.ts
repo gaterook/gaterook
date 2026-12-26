@@ -10,6 +10,7 @@ declare global {
 }
 const errors: Record<string, string> = {
   DENIED: 'Access denied. Check the account, repository and permissions.',
+  AGENT_PAGE: 'This page belongs to an agent. Do this in the window of GateRook.',
   STALE: 'This changed while you were working. Refresh and review it again.',
   CONFLICT: 'A conflicting change was found. Refresh before trying again.',
   EXPIRED: 'The selection expired. Choose it again.',

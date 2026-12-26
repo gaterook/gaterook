@@ -127,7 +127,8 @@ func siteAddress(raw string) bool {
 		return false
 	}
 	u, err := url.Parse(raw)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil
+	// The last one is the page of the GateRook in which the agent works.
+	return err == nil && u.User == nil && (u.Scheme == "http" && u.Host != "" || u.Scheme == "https" && u.Host != "" || u.Scheme == "app" && u.Host == "gw")
 }
 
 func siteTool() (string, string, fields) {

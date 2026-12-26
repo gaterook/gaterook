@@ -30,8 +30,9 @@ export function installComputer(
   const tell = (news: AppNews) => {
     if (owner(news.run)) page.send('workspace:computer:news', news);
   };
-  const desk = mac ? new ComputerDesk({ core, helper: new ComputerHelper(path, (event) => desk!.hear(event)), nameOf, tell, copy }) : undefined;
-  void desk?.listen();
+  // The helper starts with the first use of an app. Without one, the desk only takes answers.
+  const desk: ComputerDesk = new ComputerDesk({ core, helper: new ComputerHelper(path, (event) => desk.hear(event)), nameOf, tell, copy });
+  if (mac) void desk.listen();
   /** The run whose window the page shows live. */
   let shown = '';
 
@@ -41,7 +42,20 @@ export function installComputer(
   }
 
   async function perform(action: string, data: Input): Promise<unknown> {
-    if (!desk || !permissions) {
+    const run = data['runId'];
+    if (ofRun.has(action) && !owner(run)) throw new Error('DENIED');
+    const asked = String(data['question']);
+    // The question can be about the page of GateRook itself, which needs no helper and nothing of macOS.
+    if (action === 'question') {
+      desk.show(String(run), asked);
+      return permissions ? permissions.state() : null;
+    }
+    if (action === 'answer') {
+      // Preload binds a trusted click to this question. A window in the background gets none.
+      if (!win.isFocused()) throw new Error('DENIED');
+      return desk.answer(String(run), asked, String(data['choice']));
+    }
+    if (!permissions) {
       if (action === 'settings') return null;
       throw new Error('UNAVAILABLE');
     }
@@ -64,18 +78,10 @@ export function installComputer(
       case 'permissions':
         return permissions.open();
     }
-    const run = data['runId'];
-    if (!ofRun.has(action) || !owner(run)) throw new Error('DENIED');
+    if (!owner(run)) throw new Error('DENIED');
     switch (action) {
       case 'state':
         return { app: desk.inUse(run), permissions: await permissions.state() };
-      case 'question':
-        desk.show(run, String(data['question']));
-        return permissions.state();
-      case 'answer':
-        // Preload binds a trusted click to this question. A window in the background gets none.
-        if (!win.isFocused()) throw new Error('DENIED');
-        return desk.answer(run, String(data['question']), String(data['choice']));
       case 'watch': {
         const side = Number(data['side']);
         shown = side > 0 ? run : '';
@@ -83,9 +89,10 @@ export function installComputer(
       }
       case 'front':
         return desk.front(run);
-      default:
+      case 'stop':
         return desk.stop(run);
     }
+    throw new Error('DENIED');
   }
 
   ipcMain.handle(channel, async (event, action: unknown, raw: unknown) => {
@@ -102,7 +109,7 @@ export function installComputer(
   // Another page shows no window, and a page that is gone hears nothing.
   const leave = () => {
     shown = '';
-    desk?.watch(undefined);
+    desk.watch(undefined);
   };
   page.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
     if (isMainFrame && !isSameDocument) leave();
@@ -114,6 +121,6 @@ export function installComputer(
   win.on('closed', () => {
     ipcMain.removeHandler(channel);
     permissions?.cancel();
-    desk?.close();
+    desk.close();
   });
 }
