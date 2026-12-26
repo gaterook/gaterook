@@ -163,6 +163,25 @@ describe('The window around the pages', () => {
     return event.defaultPrevented;
   };
 
+  it('leads from the sidebar to a new ticket and the pages, and to a new chat with its keys', async () => {
+    const { fixture, root, host, get, settled } = await open();
+    const rows = () =>
+      Array.from(host.querySelectorAll('.gw-nav__list')[0].querySelectorAll('.gw-nav__label'), (row) => row.textContent);
+    expect(rows()).toEqual(['New ticket', 'Home', 'Tasks', 'Chats']);
+    // Home has the same message box, so a new chat has no row.
+    expect(host.querySelector('#gw-sidebar a[href="#new"]')).toBeNull();
+    get('#quick-task').click();
+    expect(root.creating).toMatchObject({ purpose: 'list', text: '' });
+    root.creating = undefined;
+    fixture.detectChanges();
+    // Without a ticket system there is nowhere to create one.
+    root.tickets.bindings.set([]);
+    fixture.detectChanges();
+    expect(rows()).toEqual(['Home', 'Tasks', 'Chats']);
+    expect(press(document.body, 'n', { code: 'KeyN', metaKey: true, altKey: true })).toBe(true);
+    await settled(() => expect(root.page).toBe('new'));
+  });
+
   it('answers nothing with an Enter key that is still held', async () => {
     const { fixture, root, get, sheet } = await open();
     root.open('Account');
@@ -292,14 +311,14 @@ describe('The window around the pages', () => {
       // An address or the name of an icon is not on screen.
       for (const hidden of ['settings/', 'folder-git-2', 'r1']) {
         type(hidden);
-        expect(root.results.map((row) => row[1])).toEqual([`Create task “${hidden}”`]);
+        expect(root.results.map((row) => row[1])).toEqual([`Create ticket “${hidden}”`]);
       }
       type('web shop');
       expect(root.results.map((row) => [row[1], row[3]])).toEqual([['Web shop', '1 repo']]);
       expect(field().getAttribute('aria-expanded')).toBe('true');
       type(' nowhere ');
-      expect(text('#matches a')).toContain('Create task “nowhere”');
-      expect(count()).toBe('No results. Enter creates a task.');
+      expect(text('#matches a')).toContain('Create ticket “nowhere”');
+      expect(count()).toBe('No results. Enter creates a ticket.');
       // Without a ticket system nothing can be created.
       root.tickets.bindings.set([]);
       type('nowhere');
@@ -577,6 +596,7 @@ describe('The window around the pages', () => {
       root.append('Compare the two parsers');
       Object.assign(root.draft, { mode: 'plan', ticket: '' });
       void root.send();
+      if (root.choosing) void root.send();
       await page.settled(() => expect(start).toHaveBeenCalledOnce());
       snapshot = {
         ...snapshot,

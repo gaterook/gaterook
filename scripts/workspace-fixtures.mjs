@@ -34,7 +34,7 @@ const views = {
   "new-ticket-populated": {
     route: "tasks",
     ready: "#work-list .studio-row",
-    press: "New task",
+    press: "New ticket",
     opens: "dialog[open] #ticket-properties .studio-property :enabled",
   },
   "edit-ticket-populated": {
@@ -49,16 +49,26 @@ const views = {
     route: "tasks",
     query: "",
     ready: "#work-list .studio-row",
-    press: "New task",
+    press: "New ticket",
     opens: "#ticket-request",
   },
   "manual-ticket-populated": {
     route: "tasks",
     query: "",
     ready: "#work-list .studio-row",
-    press: "New task",
+    press: "New ticket",
     click: "#ticket-manual",
     opens: "dialog[open] .gw-dialog__footer",
+  },
+  // Enter in a new chat asks about a ticket first.
+  "ticket-choice-populated": {
+    route: "home",
+    query: "dialog=ticket-choice",
+    ready: "#prompt",
+    ask: "Fix order sync timeouts",
+    project: "orders-service",
+    enter: true,
+    opens: "#launch-choice",
   },
   // An app writes the ticket from a message on the start page. The kit has a sample for each step.
   "draft-ticket-populated": {
@@ -1662,9 +1672,12 @@ export async function openPopulated(
   }
   if (view.ask) {
     await app.locator("#prompt").fill(view.ask);
-    await app.locator('#composer [data-action="ticket"]').click();
-    // The pointer would rest on a field of the window.
-    await app.mouse.move(0, 0);
+    if (view.enter) await app.locator("#prompt").press("Enter");
+    else {
+      await app.locator('#composer [data-action="ticket"]').click();
+      // The pointer would rest on a field of the window.
+      await app.mouse.move(0, 0);
+    }
     await Promise.all(
       [reference, app].map((page) =>
         page.waitForSelector(view.opens, { timeout: 5000 }),

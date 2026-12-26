@@ -176,8 +176,8 @@ const REMEMBERED = 2 * RECENT;
 /** The search is the one window that says nothing about an error, and the one that its own shortcut closes. */
 const SEARCH = 'Search workspace';
 /** The results of the search that open the window for a new ticket, empty or with the words of the search. */
-const NEW_TASK = 'new-task';
-const TASK_OF_WORDS = 'new-task/words';
+const NEW_TICKET = 'new-ticket';
+const TICKET_OF_WORDS = 'new-ticket/words';
 /** The result for a ticket that the search names and no list has, before the ticket system has answered. */
 const LOOKUP = 'lookup/';
 /** The permission modes, each with what it lets the agent do. */
@@ -270,11 +270,12 @@ export class Workspace {
   private readonly computer = inject(Computer);
   readonly change = inject(ChangeDetectorRef);
   readonly sheet = viewChild.required<ElementRef<HTMLDialogElement>>('sheet');
-  readonly nav = navigation;
+  /** The pages in the sidebar. A new chat begins on Home as well, so it has no place of its own there. */
+  readonly nav = navigation.filter(([page]) => page !== 'new');
   readonly settings = settings;
   permissions = modeRows();
   readonly undecided = UNDECIDED;
-  readonly taskOfWords = TASK_OF_WORDS;
+  readonly ticketOfWords = TICKET_OF_WORDS;
   readonly agentName = agentName;
   readonly runPath = runPath;
   readonly finished = finished;
@@ -325,6 +326,8 @@ export class Workspace {
   draft = blank();
   draftID = 'launch';
   files: Attachment[] = [];
+  /** The message box asks whether its new work gets a ticket. Until the answer, the message stays unsent. */
+  choosing = false;
   /** What the person opened last. The core keeps these ids for the next start, each write after the one before. */
   history: string[] = [];
   private recalled = Promise.resolve();
@@ -1515,6 +1518,7 @@ export class Workspace {
     this.error = '';
     this.attaching = false;
     this.creating = undefined;
+    this.choosing = false;
     this.usageOf = '';
     this.panel = false;
     this.panelAsked = false;
@@ -1761,6 +1765,7 @@ export class Workspace {
     Object.assign(this.draft, { agent, project, mode, model, effort, fast, ultra });
   }
   edited() {
+    if (!this.draft.text.trim()) this.choosing = false;
     this.save(this.draftID, this.draft);
   }
   private save(id: string, d: Draft) {
@@ -2001,7 +2006,7 @@ export class Workspace {
       const row = (path: string, name: string, icon: string, hint = '') => [path, name, icon, hint] as const;
       return [
         ...navigation.map(([path, name, icon]) => row(path, name, icon)),
-        ...(bindings.length ? [row(NEW_TASK, 'New task', 'ticket-plus', 'Create a ticket')] : []),
+        ...(bindings.length ? [row(NEW_TICKET, 'New ticket', 'ticket-plus', 'Create a task')] : []),
         row('settings/general', 'Settings', 'settings-2'),
         row('settings', 'Ticket systems', 'blocks', 'Jira · GitHub'),
         row('settings/apps', 'AI apps', 'bot', 'Connect · Disconnect'),
@@ -2067,8 +2072,8 @@ export class Workspace {
     );
     if (first.length || found.length || named.names().length || !this.tickets.bindings().length)
       return [...first, ...found];
-    // What nobody has written down yet can become a task at once.
-    return [[TASK_OF_WORDS, `Create task “${this.query.trim()}”`, 'ticket-plus', 'New task'] as const];
+    // What nobody has written down yet can become a ticket at once.
+    return [[TICKET_OF_WORDS, `Create ticket “${this.query.trim()}”`, 'ticket-plus', 'New ticket'] as const];
   }
   async choose(path: string) {
     const { query } = this;
@@ -2081,8 +2086,8 @@ export class Workspace {
       path = TASK + encodeURIComponent(place.id);
     }
     this.close();
-    if (path === NEW_TASK) this.quickTicket();
-    else if (path === TASK_OF_WORDS) this.quickTicket(query.trim());
+    if (path === NEW_TICKET) this.quickTicket();
+    else if (path === TICKET_OF_WORDS) this.quickTicket(query.trim());
     else this.go(path);
   }
   /** The pointer chooses a result only when it moves. A list that scrolls under it does not. */
@@ -2141,6 +2146,7 @@ export class Workspace {
       e.preventDefault();
       this.quickTicket();
     }
+    if (this.choosing) this.choiceKey(e);
     if (e.key === '/' && !(e.target as Element)?.closest('input,textarea,select,[contenteditable]')) {
       const search = document.querySelector<HTMLInputElement>('main input[type=search]');
       if (search) {
@@ -2148,6 +2154,29 @@ export class Workspace {
         search.focus();
       }
     }
+  }
+  /**
+   * Asks whether the work gets a ticket. Another Enter goes on without one. The question shows at once, so the rest of a
+   * double click does not answer it.
+   */
+  private askForTicket() {
+    this.choosing = true;
+    this.change.detectChanges();
+    document.getElementById('continue')?.focus();
+  }
+  /** Back to the message, which stays as it is. */
+  reconsider() {
+    this.choosing = false;
+    this.focus();
+  }
+  /** Left and Right go around the answers, and Escape goes back to the message. */
+  private choiceKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') this.reconsider();
+    const answers = Array.from(document.querySelectorAll<HTMLElement>('#launch-choice button:enabled'));
+    const at = answers.indexOf(e.target as HTMLElement);
+    if (at < 0 || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    e.preventDefault();
+    answers[nextMatch(e.key === 'ArrowLeft' ? 'ArrowUp' : 'ArrowDown', at, answers.length)].focus();
   }
   addProject(picker: 'workspace' | 'repo') {
     this.edit();
@@ -2381,6 +2410,7 @@ export class Workspace {
   }
   selectIssue(i: Issue) {
     this.close();
+    this.choosing = false;
     if (this.run) {
       const { id, revision } = this.run;
       void this.attempt(async () => {
@@ -2585,7 +2615,7 @@ export class Workspace {
   }
   /** The window for files can also open the one for a task, where a message can still get one. */
   get contextLink() {
-    if (this.run || this.page === 'task' || !this.tickets.bindings().length) return '';
+    if (this.run || this.page === 'task' || this.choosing || !this.tickets.bindings().length) return '';
     if (this.draft.ticket) return 'Change linked task';
     const systems = new Set(this.tickets.bindings().map((b) => systemName(b.provider)));
     return `Link a ${[...systems].join(' or ')} issue`;
@@ -2609,8 +2639,11 @@ export class Workspace {
     else void this.send();
   }
   private held = false;
-  /** `from` is the page where the person sent the message. A run that starts from it opens only there. */
-  async send(from = this.path) {
+  /**
+   * `from` is the page where the person sent the message. A run that starts from it opens only there. The words of a
+   * `plain` message are no request for a ticket.
+   */
+  async send(from = this.path, plain = false) {
     if (this.busy || this.held) return;
     const pasted = this.pasting.get(this.draftID);
     if (pasted) {
@@ -2652,11 +2685,19 @@ export class Workspace {
       this.error = 'Wait for this turn to finish before sending files.';
       return;
     }
-    const wanted = r?.ticket || r?.linked || d.ticket || d.text === this.declined ? undefined : ticketCommand(d.text);
+    const asked = plain || d.text === this.declined;
+    const wanted = r?.ticket || r?.linked || d.ticket || asked ? undefined : ticketCommand(d.text);
     if (wanted !== undefined) {
-      this.newTicket(wanted);
       // Closing the window leaves a way to send these words as they are.
+      if (!r && this.canTrack) this.askForTicket();
+      this.newTicket(wanted);
       this.declined = d.text;
+      // The question has just used up the check that this press asks for.
+      this.change.markForCheck();
+      return;
+    }
+    if (!r && !d.ticket && !this.choosing && this.canTrack) {
+      this.askForTicket();
       return;
     }
     await this.underway(id, async () => {
@@ -2763,6 +2804,7 @@ export class Workspace {
       this.chosen.delete(id);
       this.setups.delete(id);
       this.declined = '';
+      this.choosing = false;
       // The next chat begins with the settings of this one, wherever the person is by now.
       const { project, mode, effort, fast, ultra } = d;
       const settings = { agent: app, mode, model, effort, fast, ultra };
@@ -2905,12 +2947,16 @@ export class Workspace {
     if (this.answering) return this.question ? 'Send answer' : 'Go to the question';
     if (this.run) return this.continues ? 'Continue' : 'Send message';
     if (this.draft.project === UNDECIDED) return 'Choose project';
-    return this.draft.ticket ? 'Start agent' : 'Send message';
+    if (this.draft.ticket) return 'Start agent';
+    return this.canTrack && !this.choosing ? 'Choose how to start' : 'Send message';
   }
   get sendHint() {
     if (this.draft.project === UNDECIDED) return 'Choose a project before starting the agent.';
     if (this.starting) return 'Enter starts the agent with this task. Additional instructions are optional.';
-    return 'Enter sends. Shift+Enter adds a new line.';
+    if (this.choosing) return 'Enter continues without a ticket. Escape returns to your draft.';
+    return this.canTrack
+      ? 'Enter shows ticket options. Shift+Enter adds a new line.'
+      : 'Enter sends. Shift+Enter adds a new line.';
   }
   /** The app that gets the next message has not seen the conversation yet. */
   private get joins() {
