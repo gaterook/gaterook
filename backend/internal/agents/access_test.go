@@ -177,7 +177,12 @@ func permitted(t *testing.T, req Request, app, tool string, args json.RawMessage
 	s, _ := acpTranscript(app)
 	s.id, s.req = "scope", req
 	var calls []fields
-	for _, title := range []string{"gaterook-" + tool + ": " + tool, "gaterook/" + tool, "mcp__gaterook__" + tool, "Run mcp_gaterook_" + tool} {
+	titles := []string{"gaterook-" + tool + ": " + tool, "gaterook/" + tool, "mcp__gaterook__" + tool, "Run mcp_gaterook_" + tool}
+	if app == "copilot" {
+		titles, s.req.team = []string{tool}, newTeam(func(Event) {})
+		s.req.team.opens("id", "gaterook-"+tool, args)
+	}
+	for _, title := range titles {
 		calls = append(calls, fields{"kind": "other", "toolCallId": "id", "title": title})
 	}
 	if app == "antigravity" {

@@ -489,29 +489,6 @@ func TestCallerIsAnAnnouncedCall(t *testing.T) {
 	}
 }
 
-func TestCallWaitsShortlyForItsReport(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		team, began := newTeam(func(Event) {}), time.Now()
-		took := func(ctx context.Context, id string, want time.Duration) {
-			t.Helper()
-			if team.await(ctx, id); time.Since(began) != want {
-				t.Fatal(time.Since(began))
-			}
-			began = time.Now()
-		}
-		team.opens("known", "", nil)
-		took(t.Context(), "known", 0)
-		took(t.Context(), "", 0)
-		time.AfterFunc(100*time.Millisecond, func() { team.opens("other", "", nil) })
-		time.AfterFunc(300*time.Millisecond, func() { team.opens("late", "", nil) })
-		took(t.Context(), "late", 300*time.Millisecond)
-		took(t.Context(), "never", time.Second)
-		ended, cancel := context.WithCancel(t.Context())
-		cancel()
-		took(ended, "never", 0)
-	})
-}
-
 func TestSharedCheckBeginsAfterItsQuestion(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		signedIn, checks := true, 0

@@ -63,14 +63,23 @@ func (c slowComputer) ends() {
 }
 
 // asksToCall is how an app announces the call of a tool of GateRook and asks for permission.
-func asksToCall(app, session string, id int, call, tool, args string) string {
-	announced := fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":%q,"title":"gaterook: %s","kind":"other","status":"pending","rawInput":{"providerIdentifier":"gaterook","toolName":%q,"args":%s}}`, call, tool, tool, args)
-	about := fields{"toolCallId": call, "kind": "other", "title": "gaterook-" + tool + ": " + tool,
-		"content": []fields{{"type": "content", "content": fields{"type": "text", "text": "```json\n" + args + "\n```"}}}}
-	if app == "antigravity" {
+// Cursor has a session for each subagent, and Copilot names it in the announcement.
+func asksToCall(app, by string, id int, call, tool, args string) string {
+	session := "main"
+	var announced string
+	about := fields{"toolCallId": call, "kind": "other"}
+	switch app {
+	case "antigravity":
 		input := strings.Replace(args, "{", `{"toolSummary":"Look at it",`, 1)
 		announced = fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":%q,"name":"mcp_gaterook_%s","kind":"other","status":"pending","title":"Run mcp_gaterook_%s","rawInput":%s}`, call, tool, tool, input)
-		about = fields{"toolCallId": call, "kind": "other", "title": "Run mcp_gaterook_" + tool, "name": "mcp_gaterook_" + tool, "rawInput": json.RawMessage(input)}
+		about["title"], about["name"], about["rawInput"] = "Run mcp_gaterook_"+tool, "mcp_gaterook_"+tool, json.RawMessage(input)
+	case "cursor":
+		session = by
+		announced = fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":%q,"title":"gaterook: %s","kind":"other","status":"pending","rawInput":{"providerIdentifier":"gaterook","toolName":%q,"args":%s}}`, call, tool, tool, args)
+		about["title"], about["content"] = "gaterook-"+tool+": "+tool, []fields{{"type": "content", "content": fields{"type": "text", "text": "```json\n" + args + "\n```"}}}
+	case "copilot":
+		announced = fmt.Sprintf(`{"sessionUpdate":"tool_call","toolCallId":%q,"title":"gaterook-%s","kind":"other","status":"pending","rawInput":%s,"_meta":{"github.com/copilot":{"agentId":%q}}}`, call, tool, args, strings.TrimPrefix(by, "main"))
+		about["title"], about["rawInput"] = tool, json.RawMessage(args)
 	}
 	raw, _ := json.Marshal(fields{"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": fields{"sessionId": session, "toolCall": about,
 		"options": []fields{{"optionId": "always", "kind": "allow_always"}, {"optionId": "once", "kind": "allow_once"}}}})
@@ -80,7 +89,7 @@ func asksToCall(app, session string, id int, call, tool, args string) string {
 func TestLongCallsRunBeforeTheirPermission(t *testing.T) {
 	const apps, other = `{"action":"apps"}`, `{"action":"request","apps":["Notes"]}`
 	// Cursor doesn't say who calls.
-	for app, meta := range map[string]string{"antigravity": `{"antigravity.google/conversation_id":"main"}`, "cursor": `{}`} {
+	for app, meta := range map[string]string{"antigravity": `{"antigravity.google/conversation_id":"main"}`, "cursor": `{}`, "copilot": `{"com.github.copilot/toolCallId":"CALL"}`} {
 		t.Run(app, func(t *testing.T) {
 			var log report
 			var queries atomic.Int32
@@ -93,9 +102,9 @@ func TestLongCallsRunBeforeTheirPermission(t *testing.T) {
 			w, s, turn := acpTurn(t, app, req, log.emit)
 			tools := newChannel(t, req)
 			s.bridge = tools.b
-			makes := func(args string, parts ...string) {
+			makes := func(call, args string, parts ...string) {
 				t.Helper()
-				got := tools.post("tools/call", fmt.Sprintf(`{"name":%q,"arguments":%s,"_meta":%s}`, ComputerTool, args, meta))
+				got := tools.post("tools/call", fmt.Sprintf(`{"name":%q,"arguments":%s,"_meta":%s}`, ComputerTool, args, strings.Replace(meta, "CALL", call, 1)))
 				for _, part := range parts {
 					if !strings.Contains(got, part) {
 						t.Fatalf("%s is missing in %s", part, got)
@@ -111,11 +120,11 @@ func TestLongCallsRunBeforeTheirPermission(t *testing.T) {
 			w.hearsNoMore()
 			computer.answer <- "Two windows"
 			w.hears(`"id":1`, `"optionId":"once"`)
-			makes(apps, "Two windows", `"isError":false`)
+			makes("call_1", apps, "Two windows", `"isError":false`)
 
 			// Each result is read once. The same call is a new one afterwards.
 			go func() { computer.answer <- "Three windows" }()
-			makes(apps, "Three windows")
+			makes("call_1", apps, "Three windows")
 			computer.runs()
 
 			// The model has to read a refusal, so the call gets its permission all the same.
@@ -123,14 +132,14 @@ func TestLongCallsRunBeforeTheirPermission(t *testing.T) {
 			computer.runs()
 			computer.answer <- ""
 			w.hears(`"id":2`, `"optionId":"once"`)
-			makes(apps, "The developer declined this.", `"isError":true`)
+			makes("call_2", apps, "The developer declined this.", `"isError":true`)
 
 			// What the app has changed since is not carried out a second time.
 			w.says(asksToCall(app, "main", 3, "call_3", ComputerTool, apps))
 			computer.runs()
 			computer.answer <- "Four windows"
 			w.hears(`"id":3`, `"optionId":"once"`)
-			makes(other, "with other arguments", `"isError":true`)
+			makes("call_3", other, "with other arguments", `"isError":true`)
 
 			// Any other tool gets its permission at once and runs when it is called.
 			w.says(asksToCall(app, "main", 4, "call_4", "call_tool", `{"tool":"query"}`))
@@ -159,7 +168,11 @@ func TestLongCallsRunBeforeTheirPermission(t *testing.T) {
 // Nobody needs the answer for a subagent that was stopped, and the question for it goes away.
 func TestStoppedSubagentLeavesItsCall(t *testing.T) {
 	main, child := conversation(1), conversation(2)
-	for _, app := range []string{"antigravity", "cursor"} {
+	const task = `{"sessionUpdate":"tool_call","toolCallId":"call_0","title":"Read it","kind":"other","status":"pending","rawInput":{"agent_type":"explore","description":"Read it","prompt":"Read it"}}`
+	event := func(kind, rest string) string {
+		return fmt.Sprintf(`{"jsonrpc":"2.0","method":"github.com/copilot/sessionEvent","params":{"sessionId":"main","type":"subagent.%s","data":{"toolCallId":"call_0","agentDescription":"Read it"%s},"agentId":%q}}`, kind, rest, child)
+	}
+	for _, app := range []string{"antigravity", "cursor", "copilot"} {
 		t.Run(app, func(t *testing.T) {
 			var log report
 			computer := newSlowComputer(t)
@@ -172,24 +185,39 @@ func TestStoppedSubagentLeavesItsCall(t *testing.T) {
 			}
 			w, s, turn := acpTurn(t, app, req, log.emit)
 			s.bridge = newChannel(t, req).b
-			if app == "antigravity" {
-				s.records = records
+			call := "call_1"
+			switch app {
+			case "antigravity":
+				s.records, call = records, child+":call_1"
 				w.says(acpUpdates("main", `{"sessionUpdate":"tool_call","toolCallId":"call_0","name":"invoke_subagent","status":"in_progress","rawInput":{"Role":"Read it"}}`))
 				b.starts(main, child, "call_0", "Read it")
-				w.says(asksToCall(app, "main", 1, child+":call_1", ComputerTool, `{"action":"apps"}`))
-			} else {
-				w.says(acpUpdates("main", fmt.Sprintf(`{"sessionUpdate":"subagent_spawned","subagentSessionId":%q,"name":"explore","task":"Read it","_meta":{"cursor":{"agentId":%q}}}`, child, child)),
-					asksToCall(app, child, 1, "call_1", ComputerTool, `{"action":"apps"}`))
+			case "cursor":
+				w.says(acpUpdates("main", fmt.Sprintf(`{"sessionUpdate":"subagent_spawned","subagentSessionId":%q,"name":"explore","task":"Read it","_meta":{"cursor":{"agentId":%q}}}`, child, child)))
+			case "copilot":
+				w.says(acpUpdates("main", task), event("started", ""))
 			}
+			w.says(asksToCall(app, child, 1, call, ComputerTool, `{"action":"apps"}`))
 			if a := computer.runs(); a.By != "Read it" {
 				t.Fatalf("%+v", a)
 			}
 			w.hearsNoMore()
-			if app == "antigravity" {
+			switch app {
+			case "antigravity":
+				// What it tells its agent meanwhile looks like its answer, but the call goes on.
+				b.sends(child, main, "One moment.")
+				records.scan()
+				log.row(t, "Read it", "finished")
+				time.Sleep(20 * time.Millisecond)
+				if len(computer.ended) != 0 {
+					t.Fatal("a word has ended the call")
+				}
+				records.acts(child)
 				b.write(main, "subagents", child, `{"state":"SUBAGENT_STATE_KILLED"}`)
 				records.scan()
-			} else {
+			case "cursor":
 				w.says(acpUpdates("main", fmt.Sprintf(`{"sessionUpdate":"subagent_state_update","subagentSessionId":%q,"state":"cancelled","_meta":{"cursor":{"agentId":%q}}}`, child, child)))
+			case "copilot":
+				w.says(event("completed", `,"cancelled":true`))
 			}
 			computer.ends()
 			w.hears(`"id":1`, `"cancelled"`)
@@ -223,7 +251,9 @@ func TestArgumentsOfAPermission(t *testing.T) {
 		{"cursor", fence("```json\n{\"text\": \"cut"), ``},
 		{"cursor", `{"rawInput":{"path":"a"}}`, ``},
 		{"cursor", `{"content":"{}"}`, ``},
-		{"copilot", `{"rawInput":{"path":"a"}}`, ``},
+		{"copilot", `{"rawInput":{"toolSummary":"of the tool"}}`, `{"toolSummary":"of the tool"}`},
+		{"copilot", `{}`, ``},
+		{"codex", `{"rawInput":{"path":"a"}}`, ``},
 	} {
 		var call acpCall
 		if err := json.Unmarshal([]byte(c.call), &call); err != nil {
@@ -246,74 +276,6 @@ func TestArgumentsOfAPermission(t *testing.T) {
 	}
 }
 
-func TestLongCallsSayThatTheyGoOn(t *testing.T) {
-	usual := reportTime
-	defer func() { reportTime = usual }()
-	var log report
-	computer := newSlowComputer(t)
-	req := log.request(rowsService)
-	req.Computer = computer.use
-	b := newChannel(t, req).b
-	const both, apps = "application/json, text/event-stream", `{"action":"apps"}`
-	call := func(id int, accept, tool, args, meta string) *http.Response {
-		t.Helper()
-		ask, err := http.NewRequest("POST", b.endpoint(), strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":%s,"_meta":%s}}`, id, tool, args, meta)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		ask.Header.Set("Accept", accept)
-		response, err := http.DefaultClient.Do(ask)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { response.Body.Close() })
-		return response
-	}
-
-	// The first report arrives while the call still runs.
-	reportTime = 5 * time.Millisecond
-	response := call(10, both, ComputerTool, apps, `{"progressToken":"a1"}`)
-	if kind := response.Header.Get("Content-Type"); kind != "text/event-stream" {
-		t.Fatal(kind)
-	}
-	computer.runs()
-	time.Sleep(20 * time.Millisecond)
-	computer.answer <- "Two\nwindows"
-	raw, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	events := strings.Split(strings.TrimSuffix(string(raw), "\n\n"), "\n\n")
-	if len(events) < 3 {
-		t.Fatalf("%s", raw)
-	}
-	for i, event := range events {
-		want := fmt.Sprintf(`{"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":%d,"progressToken":"a1"}}`, i+1)
-		if i == len(events)-1 {
-			want = `{"id":10,"jsonrpc":"2.0","result":{"content":[{"text":"Two\nwindows","type":"text"}],"isError":false}}`
-		}
-		if event != "event: message\ndata: "+want {
-			t.Fatalf("%d: %s", i, event)
-		}
-	}
-
-	// An app that wants no reports or cannot read them gets one answer, and so does a quick call.
-	for i, c := range []struct{ accept, meta string }{{both, `{}`}, {"application/json", `{"progressToken":1}`}, {both, `{"progressToken":1}`}} {
-		if i == 2 {
-			reportTime = time.Minute
-		}
-		go func() {
-			time.Sleep(20 * time.Millisecond)
-			computer.answer <- "Two windows"
-		}()
-		response := call(20+i, c.accept, ComputerTool, apps, c.meta)
-		raw, _ := io.ReadAll(response.Body)
-		if response.Header.Get("Content-Type") != "application/json" || !json.Valid(raw) || !strings.Contains(string(raw), "Two windows") {
-			t.Errorf("%+v: %s", c, raw)
-		}
-	}
-}
-
 // longCall is how long a tool takes in the tests with the signed apps. After an update of an
 // app, a time beyond its limit shows whether it still waits, such as GATEROOK_TEST_WAIT=6m.
 var longCall = func() time.Duration {
@@ -325,9 +287,6 @@ var longCall = func() time.Duration {
 
 // Cursor has no stand-in for its model.
 func TestSignedAppsWaitForALongCall(t *testing.T) {
-	usual := reportTime
-	reportTime = min(reportTime, longCall/4)
-	t.Cleanup(func() { reportTime = usual })
 	apps := fields{"action": "apps"}
 	cell := regexp.MustCompile(`cell ID (\w+)`)
 	for app, message := range map[string]func(*testing.T, Request, func(Event), func(string)) error{

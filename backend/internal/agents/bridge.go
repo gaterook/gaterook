@@ -100,13 +100,8 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	response, events := fields{"jsonrpc": "2.0", "id": q.ID}, false
+	response := fields{"jsonrpc": "2.0", "id": q.ID}
 	failed := func() { response["error"] = fields{"code": -32601, "message": "Unsupported operation"} }
-	refuse := func() {
-		if !events {
-			w.WriteHeader(403)
-		}
-	}
 	switch q.Method {
 	case "initialize":
 		var init struct{ ProtocolVersion string }
@@ -164,20 +159,15 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Claude      string `json:"claudecode/toolUseId"`
 			Copilot     string `json:"com.github.copilot/toolCallId"`
 			Antigravity string `json:"antigravity.google/conversation_id"`
-			// Only an app that waits for reports sends this.
-			ProgressToken json.RawMessage
 		}
 		json.Unmarshal(call.Meta, &meta)
-		b.req.team.await(ctx, meta.Copilot)
 		actor := cmp.Or(meta.Claude, meta.Copilot, meta.Antigravity, b.req.team.caller(call.Name, call.Arguments))
 		result, invokeErr, found := b.fetch(actor, call.Name, call.Arguments)
 		if !found {
-			end := reports(w, r, meta.ProgressToken)
 			result, invokeErr = b.invoke(ctx, actor, call.Name, call.Arguments)
-			events = end()
 		}
 		if ctx.Err() != nil || !b.req.current() {
-			refuse()
+			w.WriteHeader(403)
 			return
 		}
 		content := []fields{{"type": "text", "text": result.Text}}
@@ -189,11 +179,7 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failed()
 	}
 	if b.ctx.Err() != nil {
-		refuse()
-		return
-	}
-	if events {
-		sendEvent(w, response)
+		w.WriteHeader(403)
 		return
 	}
 	json.NewEncoder(w).Encode(response)

@@ -5,60 +5,16 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
 	"slices"
 	"strings"
-	"time"
 )
 
-// A call can take long: the developer has to decide, or a command runs. The apps give up
-// sooner, each in its own way.
-//
-// Copilot waits three minutes for a sign of life, so a call that goes on says so.
-//
-// Antigravity ends every call after three minutes and Cursor after one, whatever they hear.
-// Both ask for permission first and wait for that without a limit. So GateRook carries the
-// call out before it gives the permission, and the call that follows only gets the result.
-
-// reportTime is a variable only for tests.
-var reportTime = 20 * time.Second
-
-// reports tells an app that wants to know it that its call goes on. The returned function
-// ends that and says whether the response has become a stream of events.
-func reports(w http.ResponseWriter, r *http.Request, token json.RawMessage) func() bool {
-	if len(token) == 0 || !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
-		return func() bool { return false }
-	}
-	over, last, count := make(chan struct{}), make(chan struct{}), 0
-	go func() {
-		defer close(last)
-		tick := time.NewTicker(reportTime)
-		defer tick.Stop()
-		for {
-			select {
-			case <-over:
-				return
-			case <-tick.C:
-			}
-			w.Header().Set("Content-Type", "text/event-stream")
-			count++
-			sendEvent(w, fields{"jsonrpc": "2.0", "method": "notifications/progress", "params": fields{"progressToken": token, "progress": count}})
-		}
-	}()
-	return func() bool {
-		close(over)
-		<-last
-		return count > 0
-	}
-}
-
-func sendEvent(w http.ResponseWriter, message fields) {
-	io.WriteString(w, "event: message\ndata: ")
-	json.NewEncoder(w).Encode(message)
-	io.WriteString(w, "\n")
-	http.NewResponseController(w).Flush()
-}
+// The apps give up on a call that takes long: Cursor after one minute, Antigravity after
+// three, and Copilot after three as well, or after thirty while it hears of progress. The
+// developer may need longer to decide, and a command to finish. All three ask for permission
+// first and wait for that without a limit. So GateRook carries the call out before it gives
+// the permission, and the call that follows only gets the result. Claude Code takes a longer
+// limit together with the server, and Codex has none.
 
 // lasting are the tools that can take long. Any other one gets its permission at once,
 // because Antigravity asks for the next only after that and could not run them side by side.
@@ -81,6 +37,8 @@ type earlyCall struct {
 func (c acpCall) arguments(app string) json.RawMessage {
 	var args map[string]json.RawMessage
 	switch app {
+	case "copilot":
+		json.Unmarshal(c.RawInput, &args)
 	case "antigravity":
 		json.Unmarshal(c.RawInput, &args)
 		if string(c.Name) == `"call_mcp_tool"` {
@@ -122,12 +80,13 @@ func (s *acpSession) early(ctx context.Context, call acpCall, tool string) bool 
 	if args == nil || s.bridge == nil || !slices.Contains(lasting, tool) {
 		return true
 	}
-	actor := s.id
-	if s.spec.id == "cursor" {
-		actor = call.ToolCallID
-	} else if conversation, _, ok := strings.Cut(call.ToolCallID, ":"); ok && uuid.MatchString(conversation) {
+	actor := call.ToolCallID
+	if s.spec.id == "antigravity" {
 		// The ID of a call by a subagent begins with its conversation.
-		actor = conversation
+		actor = s.id
+		if conversation, _, ok := strings.Cut(call.ToolCallID, ":"); ok && uuid.MatchString(conversation) {
+			actor = conversation
+		}
 	}
 	ctx, cancel := s.req.team.during(ctx, actor)
 	defer cancel()

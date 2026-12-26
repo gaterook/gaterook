@@ -47,8 +47,6 @@ type team struct {
 	// A tool call, a session or a helper inside a workflow acts for a member.
 	actors map[string]string
 	open   []openCall
-	// Closed and replaced with every announced call.
-	news chan struct{}
 }
 
 type member struct {
@@ -67,7 +65,7 @@ type openCall struct {
 }
 
 func newTeam(emit func(Event)) *team {
-	return &team{emit: emit, members: map[string]*member{}, actors: map[string]string{}, news: make(chan struct{})}
+	return &team{emit: emit, members: map[string]*member{}, actors: map[string]string{}}
 }
 
 // start adds a subagent, or puts one back to work that has already answered.
@@ -267,30 +265,21 @@ func (t *team) opens(id, tool string, args []byte) {
 		i, t.open = len(t.open), append(t.open, openCall{id: id})
 	}
 	t.open[i].tool, t.open[i].args = tool, argsKey(args)
-	close(t.news)
-	t.news = make(chan struct{})
 }
 
-// await gives an agent a moment to announce a call that has already reached the
-// tool channel. An agent that asks for no permission can be faster there.
-func (t *team) await(ctx context.Context, id string) {
-	if t == nil || id == "" {
-		return
+// reported is the name of the tool in the announcement of a call.
+func (t *team) reported(id string) string {
+	if t == nil {
+		return ""
 	}
-	ctx, stop := context.WithTimeout(ctx, time.Second)
-	defer stop()
-	for ctx.Err() == nil {
-		t.mu.Lock()
-		known, news := slices.ContainsFunc(t.open, func(c openCall) bool { return c.id == id }), t.news
-		t.mu.Unlock()
-		if known {
-			return
-		}
-		select {
-		case <-news:
-		case <-ctx.Done():
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, c := range t.open {
+		if c.id == id {
+			return c.tool
 		}
 	}
+	return ""
 }
 
 func (t *team) closes(id string) {
