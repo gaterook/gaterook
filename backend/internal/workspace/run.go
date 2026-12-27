@@ -648,27 +648,27 @@ func (r *run) waits() *wait {
 type progress struct {
 	Done  int `json:"done"`
 	Total int `json:"total"`
-	// The step that the agent works on.
-	Now string `json:"now"`
+	// The step at hand. Finished work has none, and neither has a plan whose steps are all done.
+	Now string `json:"now,omitempty"`
 }
 
-// progress is nil for finished work, and without a step that is left.
+// progress is nil without a plan.
 func (r *run) progress() *progress {
-	if r.finished() {
+	if len(r.Plan) == 0 {
 		return nil
+	}
+	p := &progress{Total: len(r.Plan)}
+	for _, step := range r.Plan {
+		if step.State == "done" {
+			p.Done++
+		}
 	}
 	at := slices.IndexFunc(r.Plan, func(step agents.PlanStep) bool { return step.State == "current" })
 	if at < 0 {
 		at = slices.IndexFunc(r.Plan, func(step agents.PlanStep) bool { return step.State != "done" })
 	}
-	if at < 0 {
-		return nil
-	}
-	p := &progress{Total: len(r.Plan), Now: r.Plan[at].Text}
-	for _, step := range r.Plan {
-		if step.State == "done" {
-			p.Done++
-		}
+	if at >= 0 && !r.finished() {
+		p.Now = r.Plan[at].Text
 	}
 	return p
 }

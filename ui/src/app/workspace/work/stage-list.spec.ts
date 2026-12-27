@@ -133,10 +133,8 @@ describe('The list of tasks beside a conversation', () => {
     expect(host.querySelector('[data-stage="To do"] .gw-counter')!.textContent!.trim()).toBe('1');
     expect(row('PAY-2').hash).toBe('#task/j.2/r2');
     expect(row('PAY-7').hash).toBe('#task/j.7');
-    expect(words(row('PAY-3'))).toBe('Needs you Task 3 PAY-3 How many retries?');
-    expect(words(row('PAY-2'))).toContain('Step 3 of 4');
-    expect(row('PAY-2').querySelector('.gw-spinner')).not.toBeNull();
-    expect(words(row('PAY-1'))).toContain('+2−1');
+    expect(words(row('PAY-3'))).toBe('Task 3 Question: How many retries? PAY-3 Task In Progress');
+    expect(words(row('PAY-7'))).toBe('Task 7 PAY-7 Task In Progress');
     // Merged work folds into one line. A press shows it, and another one closes its tickets.
     expect(press('Merged').getAttribute('aria-expanded')).toBe('true');
     expect(groups()[3]).toEqual(['Merged', ['PAY-4']]);
@@ -152,7 +150,7 @@ describe('The list of tasks beside a conversation', () => {
     expect(groups()[0][1]).toHaveLength(8);
     expect(review()).toEqual(['PAY-11', 'PAY-10', 'PAY-9', 'PAY-8', 'PAY-7']);
     expect(row('PAY-11').title).toBe('PAY-11 · Task 11');
-    expect(words(row('PAY-11'))).toBe('In review Task 11 PAY-11 +2−1');
+    expect(words(row('PAY-11'))).toBe('Task 11 +2−1 PAY-11 Task In Review');
     press('Show 7 more');
     expect(review()).toHaveLength(12);
     // A folded group has nothing to show fewer of.
@@ -348,7 +346,8 @@ describe('The list of tasks beside a conversation', () => {
     });
     await show({ runs });
     expect(groups()).toEqual([['In progress', ['PAY-4', 'PAY-1']]]);
-    expect(words(row('PAY-1'))).toBe('In progress Task 1 PAY-1 Ready to test');
+    expect(words(row('PAY-1'))).toBe('Task 1 Ready to test PAY-1 Task In Progress');
+    expect(words(row('PAY-4'))).toBe('Task 4 Ready to test PAY-4');
     await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
     open();
     await vi.waitFor(() => {

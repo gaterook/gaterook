@@ -16,8 +16,10 @@ import { plural } from './run-view';
       <p id="agent-working" role="status"
         ><strong>{{ agent() }} is working</strong>
         @if (run().steps; as steps) {
-          <span class="gw-fg-muted">· step {{ step() }} of {{ steps.total }}</span>
-          <span class="studio-working-step">{{ steps.now }}</span>
+          @if (steps.now) {
+            <span class="gw-fg-muted">· step {{ steps.done + 1 }} of {{ steps.total }}</span>
+            <span class="studio-working-step">{{ steps.now }}</span>
+          }
         }</p
       >
       @if (stoppable()) {
@@ -47,9 +49,5 @@ export class AtWork {
   protected readonly working = computed(() => {
     const { status, test } = this.run();
     return status === 'Running' && test?.state !== 'running';
-  });
-  protected readonly step = computed(() => {
-    const { done, total } = this.run().steps!;
-    return Math.min(done + 1, total);
   });
 }

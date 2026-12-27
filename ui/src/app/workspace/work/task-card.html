@@ -1,0 +1,48 @@
+<span class="studio-task-line"
+  ><strong class="gw-text-h3 gw-truncate">{{ name() }}</strong>
+  @if (working(); as words) {
+    <span class="gw-spinner gw-spinner--sm gw-fg-info" aria-hidden="true" [title]="words"></span>
+    <span class="gw-sr-only">{{ words }}</span>
+  } @else if (reason(); as why) {
+    @if (why.change; as change) {
+      <gw-diff-stats [files]="[change]" />
+    } @else if (why.tone) {
+      <span [class]="'gw-badge gw-badge--sm gw-badge--' + why.tone" [title]="why.text"
+        ><svg class="gw-icon" [lucideIcon]="why.icon!"></svg>{{ why.badge ?? why.text
+        }}<span class="gw-sr-only">{{ why.badge ? ': ' + why.text : '' }}</span></span
+      >
+    } @else if (why.text && why.text !== status()?.name) {
+      <span class="gw-text-caption gw-fg-muted gw-truncate" [title]="why.text">{{ why.text }}</span>
+    }
+  }
+</span>
+<span class="studio-task-line gw-text-caption gw-fg-muted">
+  @if (key()) {
+    <span class="studio-task-key gw-mono gw-truncate">{{ key() }}</span>
+  }
+  @if (kind(); as type) {
+    <span class="studio-task-type" [title]="type.name"
+      ><svg [class]="'gw-icon gw-icon--sm gw-fg-' + type.tone" [lucideIcon]="type.icon"></svg
+      ><span class="studio-task-word gw-truncate">{{ type.name }}</span></span
+    >
+  }
+  @if (status(); as at) {
+    <span [class]="'gw-badge gw-badge--sm gw-badge--' + at.tone" [title]="at.tip"
+      ><span class="gw-truncate">{{ at.name }}</span></span
+    >
+  }
+  @if (plan(); as steps) {
+    <span class="studio-task-plan" [title]="'AI plan: ' + steps.words"
+      ><span class="studio-task-word">AI plan</span>
+      <span
+        class="gw-progress gw-progress--sm"
+        [class.gw-progress--success]="steps.done === steps.total"
+        [style.--gw-progress]="steps.done / steps.total"
+        aria-hidden="true"
+        ><span class="gw-progress__bar"></span
+      ></span>
+      <span class="gw-tabular" aria-hidden="true">{{ steps.done }}/{{ steps.total }}</span
+      ><span class="gw-sr-only">{{ steps.words }}</span></span
+    >
+  }
+</span>

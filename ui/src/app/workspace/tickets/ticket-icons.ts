@@ -2,6 +2,9 @@ import { workspaceIcons } from '../icons';
 
 export const ticketIcons = workspaceIcons();
 
+/** The types of a ticket that have an icon of their own. */
+export const typeIcons: Readonly<Record<string, string>> = { Task: 'square-check', Bug: 'bug', Story: 'bookmark' };
+
 /** The first letters of a name. A login without spaces has its parts between other signs. */
 export function initials(name: string) {
   const words = name.trim().split(/\s+/);

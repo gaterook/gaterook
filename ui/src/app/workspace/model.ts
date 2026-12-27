@@ -134,7 +134,7 @@ export interface Run extends Choice, Share {
   messages?: number;
   /** How the finished work stands, as Git said it last. */
   standing?: Standing;
-  /** How far the plan of unfinished work is, while a step is left. */
+  /** How far the plan of its agent is, once there is one. */
   steps?: Progress;
 }
 /** What Git says about finished work, without the changes themselves. */
@@ -160,8 +160,8 @@ export interface Standing {
 export interface Progress {
   readonly done: number;
   readonly total: number;
-  /** The step that the agent works on. */
-  readonly now: string;
+  /** The step at hand, while the agent has one. */
+  readonly now?: string;
 }
 /** What an agent offers at the end of its turn. A press sends the label to it. */
 export interface NextOffer {

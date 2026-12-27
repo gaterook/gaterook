@@ -678,19 +678,25 @@ func TestRunRecordsPlanAndWords(t *testing.T) {
 	if len(r.Plan) != 1 || r.Plan[0].Text != "Test" {
 		t.Fatal(r.Plan)
 	}
-	// The lists show how far unfinished work is.
-	if r.progress() != nil {
-		t.Fatal("no step is left", r.progress())
+	// The lists show how far the plan is, and the step at hand while one is left.
+	plan := []agents.PlanStep{{Text: "Read", State: "done"}, {Text: "Change", State: "pending"}, {Text: "Test", State: "current"}}
+	for _, tc := range []struct {
+		status string
+		plan   []agents.PlanStep
+		want   progress
+	}{
+		{"Running", r.Plan, progress{Done: 1, Total: 1}},
+		{"Running", plan, progress{Done: 1, Total: 3, Now: "Test"}},
+		{"Running", plan[:2], progress{Done: 1, Total: 2, Now: "Change"}},
+		{"In review", plan, progress{Done: 1, Total: 3}},
+	} {
+		if p := (&run{summary: summary{Status: tc.status}, Plan: tc.plan}).progress(); p == nil || *p != tc.want {
+			t.Errorf("%s %v: %v", tc.status, tc.plan, p)
+		}
 	}
-	r.Plan = []agents.PlanStep{{Text: "Read", State: "done"}, {Text: "Change", State: "pending"}, {Text: "Test", State: "current"}}
-	if p := r.progress(); p == nil || *p != (progress{Done: 1, Total: 3, Now: "Test"}) {
-		t.Fatal(p)
+	if p := (&run{}).progress(); p != nil {
+		t.Error("no plan yet", p)
 	}
-	r.Status = "In review"
-	if r.progress() != nil {
-		t.Fatal("finished work has no step", r.progress())
-	}
-	r.Status = ""
 	for _, ev := range []agents.Event{{Kind: "status", Text: "Reading files"}, {Kind: "delta", Text: "I found "}, {Kind: "delta", Text: "it."}, {Kind: "message"}, {Kind: "message", Text: "Done."}} {
 		r.record(ev, at)
 	}

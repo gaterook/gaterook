@@ -135,11 +135,15 @@ export function present<T extends Worked>(runs: readonly T[], opened = '') {
 /** Why a task stands where it stands, in a few words. */
 export interface Reason {
   readonly text: string;
-  /** The person should look at it. */
-  readonly warns?: boolean;
+  /** The next step is the person's: something waits or is easy to miss, or finished work can go on. */
+  readonly tone?: 'warning' | 'success';
   /** The size of the change, in place of the words. */
   readonly change?: { readonly added: number; readonly removed: number };
+  /** The badge of a card has an icon, and a word of its own where the text is long. */
+  readonly icon?: string;
+  readonly badge?: string;
 }
+const warning = (text: string, icon: string, badge?: string): Reason => ({ text, tone: 'warning', icon, badge });
 const branches = (names: readonly string[]) => new Intl.ListFormat('en').format(names);
 
 export function reasonOf(run?: Worked, issue?: Tracked): Reason | undefined {
@@ -152,40 +156,38 @@ export function reasonOf(run?: Worked, issue?: Tracked): Reason | undefined {
   }
   const { status, waits, standing, steps } = run;
   if (group === 'Needs you') {
-    const request = waits?.request;
-    const text =
-      status !== 'Needs you'
-        ? status === 'In review'
-          ? 'Dev test failed'
-          : status
-        : waits?.question ||
-          (request ? `Change ${request.connection}` : 'Waiting for your answer');
-    return { text, warns: true };
+    if (status === 'In review') return warning('Dev test failed', 'flask-conical');
+    if (status !== 'Needs you') return warning(status, status === 'Failed' ? 'circle-alert' : 'circle-pause');
+    const { question, request } = waits ?? {};
+    if (!question && request) return warning(`Change ${request.connection}`, 'hourglass', 'Approval');
+    return warning(question || 'Waiting for your answer', 'message-circle-question', 'Question');
   }
   if (atWork(run)) {
     if (testing(run)) return { text: 'Testing' };
-    if (!steps) return { text: agentName(run.agent) };
-    const at = Math.min(steps.done + 1, steps.total);
-    return { text: `Step ${at} of ${steps.total}` };
+    if (!steps?.now) return { text: agentName(run.agent) };
+    return { text: `Step ${steps.done + 1} of ${steps.total}` };
   }
-  if (status === 'Stopped') return group === 'Done' ? undefined : { text: 'Stopped', warns: true };
+  if (status === 'Stopped') return group === 'Done' ? undefined : warning('Stopped', 'circle-pause');
   if (status === 'Merged' && group !== 'Merged' && group !== 'Done') return { text: 'Opened again' };
   if (status === 'In review' && (group === 'In progress' || group === 'In review')) {
     // A run without folders can have no list at all.
     const pull = run.checkouts?.find((checkout) => checkout.pull)?.pull;
     if (pull) return { text: `PR #${pull}` };
-    if (standing?.unread) return { text: 'Changes not readable', warns: true };
-    if (group === 'In progress' && leaves(run) && !begun(run)) return { text: 'Ready to test' };
-    if (standing?.committed) return { text: 'Not merged yet', warns: true };
+    if (standing?.unread) return warning('Changes not readable', 'circle-alert');
+    if (group === 'In progress' && leaves(run) && !begun(run))
+      return { text: 'Ready to test', tone: 'success', icon: 'flask-conical' };
+    if (standing?.committed) return warning('Not merged yet', 'git-pull-request');
     const { added = 0, removed = 0, files = 0 } = standing ?? {};
     if (files) return { text: '', change: { added, removed } };
-    if (group === 'In progress') return { text: 'No changes' };
+    // Git answers a moment after the end of a turn. A run without folders has nothing to compare.
+    if (group === 'In progress')
+      return standing || !run.checkouts?.length ? { text: 'No changes' } : undefined;
     // Work without changes stands here for a reason of the team, such as "Ready for QA".
     const word = issue?.status ?? '';
     return inReview.test(word) && word.toLowerCase() !== 'in review' ? { text: word } : undefined;
   }
   // The ticket is closed or put back, and nobody should learn later that no branch has the work.
-  if ((group === 'Done' || group === 'To do') && unmerged(run)) return { text: 'Not merged', warns: true };
+  if ((group === 'Done' || group === 'To do') && unmerged(run)) return warning('Not merged', 'git-pull-request');
   if (group === 'Merged') return { text: standing?.into?.length ? 'in ' + branches(standing.into) : '' };
   return undefined;
 }

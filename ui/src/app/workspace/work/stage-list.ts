@@ -20,8 +20,8 @@ import type { Project, Run } from '../model';
 import { runPath, splitTitle } from '../run-view';
 import { NamedTickets } from '../tickets/named-tickets';
 import { TicketsStore, hasError, type Issue } from '../tickets/tickets-store';
-import { StageMark, StageReason } from './stage-parts';
-import { groupOf, groups, nothing, reasonOf, type Group, type Reason } from './stages';
+import { groupOf, groups, nothing, type Group } from './stages';
+import { TaskCard } from './task-card';
 import { found, placeOf, placeOfRun, wordsOf, workOf } from './work';
 
 /** A group begins with its newest rows. */
@@ -44,8 +44,8 @@ interface Row {
   readonly key: string;
   readonly tip: string;
   readonly run?: Run;
+  readonly issue?: Issue;
   readonly group: Group;
-  readonly reason?: Reason;
   /** When the person last asked for something, or the ticket last changed. */
   readonly time: number;
 }
@@ -56,7 +56,7 @@ interface Row {
  */
 @Component({
   selector: 'nav[gwStageList]',
-  imports: [GwIcon, GwMenu, GwMenuTrigger, StageMark, StageReason],
+  imports: [GwIcon, GwMenu, GwMenuTrigger, TaskCard],
   templateUrl: './stage-list.html',
   host: { class: 'studio-list', id: 'task-list', 'aria-label': 'Tasks by stage' },
 })
@@ -123,8 +123,8 @@ export class StageList {
       key,
       tip: [key, title].filter(Boolean).join(' · '),
       run,
+      issue,
       group,
-      reason: reasonOf(run, issue),
       time: asked || Date.parse(issue?.revision ?? '') || 0,
     };
   }

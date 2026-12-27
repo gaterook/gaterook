@@ -144,29 +144,35 @@ describe('The stage of a task', () => {
   it('says in a few words why a task stands where it stands', () => {
     const request = { id: 'q', connection: 'orders-dev', tool: 'sql_execute' };
     const asks = (waits: Worked['waits']) => reasonOf(run('Needs you', { waits }), active);
-    expect(asks({ since: '', question: 'How many retries?' })).toEqual({ text: 'How many retries?', warns: true });
-    expect(asks({ since: '', request })).toEqual({ text: 'Change orders-dev', warns: true });
-    expect(asks({ since: '' })?.text).toBe('Waiting for your answer');
-    expect(reasonOf(run('Failed'), active)).toEqual({ text: 'Failed', warns: true });
+    const warning = (text: string, icon: string, badge?: string) => ({ text, tone: 'warning', icon, badge });
+    const question = ['message-circle-question', 'Question'] as const;
+    expect(asks({ since: '', question: 'How many retries?' })).toEqual(warning('How many retries?', ...question));
+    expect(asks({ since: '', request })).toEqual(warning('Change orders-dev', 'hourglass', 'Approval'));
+    expect(asks({ since: '' })).toEqual(warning('Waiting for your answer', ...question));
+    expect(reasonOf(run('Failed'), active)).toEqual(warning('Failed', 'circle-alert'));
+    expect(reasonOf(run('Interrupted'), active)).toEqual(warning('Interrupted', 'circle-pause'));
     const steps = { done: 2, total: 4, now: 'Run the tests' };
     expect(reasonOf(run('Running', { steps }), active)).toEqual({ text: 'Step 3 of 4' });
-    expect(reasonOf(run('Running', { steps: { ...steps, done: 4 } }), active)?.text).toBe('Step 4 of 4');
+    expect(reasonOf(run('Running', { steps: { done: 4, total: 4 } }), active)).toEqual({ text: 'Codex' });
     expect(reasonOf(run('Running'), active)).toEqual({ text: 'Codex' });
-    expect(reasonOf(run('Stopped'), active)).toEqual({ text: 'Stopped', warns: true });
+    expect(reasonOf(run('Stopped'), active)).toEqual(warning('Stopped', 'circle-pause'));
     const review = (standing: Worked['standing'], over: Partial<Worked> = {}, issue = reviewed) =>
       reasonOf(run('In review', { standing, ...over }), issue);
-    expect(review({ ...work, failed: true })?.text).toBe('Dev test failed');
+    expect(review({ ...work, failed: true })).toEqual(warning('Dev test failed', 'flask-conical'));
     expect(review(work)).toEqual({ text: '', change: { added: 20, removed: 4 } });
-    expect(review({ ...work, committed: true })).toEqual({ text: 'Not merged yet', warns: true });
-    expect(review({ files: 0, added: 0, removed: 0, unread: true })?.warns).toBe(true);
+    expect(review({ ...work, committed: true })).toEqual(warning('Not merged yet', 'git-pull-request'));
+    expect(review({ files: 0, added: 0, removed: 0, unread: true })?.tone).toBe('warning');
     expect(review(work, { checkouts })).toEqual({ text: 'PR #7' });
-    expect(review(work, {}, active)).toEqual({ text: 'Ready to test' });
+    expect(review(work, {}, active)).toEqual({ text: 'Ready to test', tone: 'success', icon: 'flask-conical' });
     // This team has no status for a review, so the ticket is in progress during the test and after it.
     expect(review(work, { test: tested }, active)).toEqual({ text: '', change: { added: 20, removed: 4 } });
     expect(review({ files: 0, added: 0, removed: 0 }, {}, active)).toEqual({ text: 'No changes' });
+    expect(review(undefined, {}, active)).toEqual({ text: 'No changes' });
+    const folders = checkouts?.map(({ pull, ...checkout }) => checkout);
+    expect(review(undefined, { checkouts: folders }, active)).toBeUndefined();
     expect(review({ files: 0, added: 0, removed: 0 }, {}, ticket('active', 'QA'))).toEqual({ text: 'QA' });
     // Closed work that no branch has is not forgotten.
-    expect(review(work, {}, closed)).toEqual({ text: 'Not merged', warns: true });
+    expect(review(work, {}, closed)).toEqual(warning('Not merged', 'git-pull-request'));
     expect(review({ files: 0, added: 0, removed: 0 }, {}, closed)).toBeUndefined();
     const landed = { files: 0, added: 0, removed: 0, into: ['main', 'develop'] };
     expect(reasonOf(run('Merged', { standing: landed }), active)?.text).toBe('in main and develop');

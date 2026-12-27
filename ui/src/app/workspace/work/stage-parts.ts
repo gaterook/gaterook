@@ -32,7 +32,7 @@ export class StageMark {
     @if (why.change; as change) {
       <gw-diff-stats [files]="[change]" />
     } @else if (why.text; as text) {
-      <span class="gw-truncate" [class.gw-fg-warning]="why.warns">{{ text }}</span>
+      <span class="gw-truncate" [class.gw-fg-warning]="why.tone === 'warning'">{{ text }}</span>
     }
   }`,
   styles: `
