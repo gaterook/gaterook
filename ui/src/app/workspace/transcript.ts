@@ -3,10 +3,13 @@ import {
   Component,
   afterNextRender,
   computed,
+  effect,
   inject,
   input,
+  linkedSignal,
   output,
   signal,
+  untracked,
   type TemplateRef,
 } from '@angular/core';
 import { Lexer, type Token } from 'marked';
@@ -309,6 +312,9 @@ export class RichText {
   });
 }
 
+/** So many messages are drawn in one go. More than that fills any window, and takes no time that one could notice. */
+const AT_ONCE = 30;
+
 /**
  * The conversation of a run: what the person sent and what the agent answered. The app loads this
  * file with the first conversation, because it does not need the Markdown parser to start.
@@ -318,7 +324,7 @@ export class RichText {
   imports: [AgentMark, DatePipe, GwIcon, MessageText, PictureTile, PictureViewer],
   preserveWhitespaces: false,
   template: `<ol class="studio-messages">
-      @for (m of entries(); track $index) {
+      @for (m of entries(); track m.at) {
         @if (m.by === 'you') {
           <li class="studio-user">
             <ng-container>{{ m.text }}</ng-container>
@@ -401,16 +407,34 @@ export class Transcript {
   readonly grown = output<void>();
   private readonly pictures = inject(Pictures);
   protected readonly viewing = signal<Viewing | undefined>(undefined);
-  protected readonly entries = computed(() =>
-    conversation(this.thread().messages, this.thread().run.agent).map((entry) => ({
-      ...entry,
-      pictures: entry.pictures?.map((p) => ({ ...p, file: this.pictures.of(p.id) })),
-    })),
-  );
+  private readonly all = computed(() => conversation(this.thread().messages, this.thread().run.agent));
+  /**
+   * The first message on the page. A long conversation opens with its end, which is what the person sees, and the
+   * earlier messages follow above it a few at a time.
+   */
+  private readonly from = linkedSignal({
+    source: () => this.thread().run.id,
+    computation: () => Math.max(0, untracked(this.all).length - AT_ONCE),
+  });
+  protected readonly entries = computed(() => {
+    const from = this.from();
+    return this.all()
+      .slice(from)
+      .map((entry, i) => ({
+        ...entry,
+        at: from + i,
+        pictures: entry.pictures?.map((p) => ({ ...p, file: this.pictures.of(p.id) })),
+      }));
+  });
   protected readonly agentName = agentName;
 
   constructor() {
     afterNextRender(() => this.ready.emit());
+    effect((onCleanup) => {
+      if (!this.from()) return;
+      const timer = window.setTimeout(() => this.from.update((from) => Math.max(0, from - AT_ONCE)));
+      onCleanup(() => window.clearTimeout(timer));
+    });
   }
   protected today(value: string) {
     return new Date(value).toDateString() === new Date().toDateString();

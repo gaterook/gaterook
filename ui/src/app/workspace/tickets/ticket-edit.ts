@@ -184,6 +184,38 @@ export class TicketEdit {
     this.clashes.set([]);
   }
 
+  /** What the ticket says with the edit, in the words of its page. */
+  preview(): Partial<Issue> {
+    const change = this.changes();
+    if (!change) return {};
+    const { title, description, ...picks } = change;
+    const { types, priorities, milestones, sprints, labels, assignees, components, versions } =
+      this.metadata() ?? {};
+    const all = <T extends { id: string | number }>(
+      options: readonly T[] | null | undefined,
+      ids: readonly string[],
+    ) => (options ?? []).filter((option) => ids.includes(String(option.id)));
+    const sprint = all(sprints, [picks.sprint ?? '']).map((s) => ({
+      ...s,
+      startDate: '',
+      endDate: '',
+    }));
+    const one = (options: readonly Option[] | undefined, id: string) => all(options, [id])[0]?.name;
+    const names = (options: readonly Option[] | undefined, ids: readonly string[]) =>
+      all(options, ids).map(({ name }) => name);
+    return {
+      title,
+      ...(description === undefined ? {} : { description, editable: undefined, rich: undefined }),
+      ...(picks.type ? { type: one(types, picks.type) } : {}),
+      ...(picks.priority === undefined ? {} : { priority: one(priorities, picks.priority) }),
+      ...(picks.milestone === undefined ? {} : { milestone: one(milestones, picks.milestone) }),
+      ...(picks.sprint === undefined ? {} : { sprints: sprint }),
+      ...(picks.labels ? { labels: names(labels, picks.labels) } : {}),
+      ...(picks.assignees ? { assignees: names(assignees, picks.assignees) } : {}),
+      ...(picks.components ? { components: names(components, picks.components) } : {}),
+      ...(picks.versions ? { fixVersions: names(versions, picks.versions) } : {}),
+    };
+  }
   /** Only what the person changed. The title always goes along, because the core requires one. */
   changes(): (Partial<Picks> & { title: string; description?: string }) | undefined {
     const { title, text, criteria, ...picks } = this.values();

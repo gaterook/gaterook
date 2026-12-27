@@ -42,6 +42,7 @@
           [gwBusy]="busy() === 'main'"
           [attr.aria-disabled]="busy() || (lead() === 'reading' && !broken()) ? 'true' : null"
           [attr.aria-haspopup]="main.opens ? 'dialog' : null"
+          [attr.title]="main.hint || null"
           aria-describedby="next-step-note"
           (click)="press()"
         >
@@ -71,30 +72,8 @@
           gwMenu
           #menu="gwMenu"
         >
-          @if (broken()?.environment === 'Dev' && lead() === 'local') {
-            <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1" (click)="mergeHome()">
-              <svg class="gw-icon gw-icon--sm" lucideIcon="git-merge"></svg
-              ><span class="gw-menu__label"
-                >Merge to {{ targets() }}<span class="gw-menu__hint">Although the test failed</span></span
-              >
-            </button>
-          }
-          @if (pullable()) {
-            <button
-              type="button"
-              class="gw-menu__item"
-              role="menuitem"
-              tabindex="-1"
-              aria-haspopup="dialog"
-              (click)="show.emit({ kind: 'pull' })"
-            >
-              <svg class="gw-icon gw-icon--sm" lucideIcon="git-pull-request"></svg
-              ><span class="gw-menu__label"
-                >Create PR<span class="gw-menu__hint">{{
-                  lead() === 'merged' ? 'For a review on GitHub' : 'Instead of a merge on this computer'
-                }}</span></span
-              >
-            </button>
+          @for (one of rest().ways; track one.name) {
+            <ng-container *ngTemplateOutlet="item; context: { $implicit: one }" />
           }
           @for (one of opened(); track one.id) {
             <button
@@ -145,13 +124,8 @@
               >
             </button>
           }
-          @if (broken() && inspectable()) {
-            <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1" (click)="inspect.emit()">
-              <svg class="gw-icon gw-icon--sm" lucideIcon="scan-text"></svg
-              ><span class="gw-menu__label"
-                >Code review<span class="gw-menu__hint">Drafts a request for {{ agent() }}</span></span
-              >
-            </button>
+          @for (one of rest().asks; track one.name) {
+            <ng-container *ngTemplateOutlet="item; context: { $implicit: one }" />
           }
           @if (unconnected()) {
             <button
@@ -178,42 +152,22 @@
           <gw-remedy [code]="error.code" (done)="error.again()" />
         </div>
       }
-      @if (!failing() && (moving() || inspectable() || pushable())) {
+      @if (quick().length) {
         <div class="gw-toolbar studio-offers" role="group" aria-label="Quick actions">
-          @if (moving(); as move) {
+          @for (one of quick(); track one.name) {
             <button
               type="button"
               class="gw-btn gw-btn--sm studio-offer"
-              [title]="move.says"
-              [gwBusy]="busy() === 'move'"
-              [attr.aria-disabled]="busy() || move.busy ? 'true' : null"
-              (click)="moveTicket()"
+              [attr.title]="one.hint || null"
+              [gwBusy]="busy() === one.name"
+              [attr.aria-disabled]="busy() || one.waits ? 'true' : null"
+              [attr.aria-haspopup]="one.opens ? 'dialog' : null"
+              (click)="pick(one.name)"
             >
-              @if (busy() !== 'move') {
-                <svg class="gw-icon gw-icon--sm" [lucideIcon]="move.back ? 'arrow-left' : 'arrow-right'"></svg>
+              @if (busy() !== one.name) {
+                <svg class="gw-icon gw-icon--sm" [lucideIcon]="one.icon"></svg>
               }
-              <span class="gw-truncate">{{ move.label }}</span>
-            </button>
-          }
-          @if (inspectable()) {
-            <button
-              type="button"
-              class="gw-btn gw-btn--sm studio-offer"
-              [title]="'Drafts a request for ' + agent()"
-              (click)="inspect.emit()"
-            >
-              <svg class="gw-icon gw-icon--sm" lucideIcon="scan-text"></svg>Code review
-            </button>
-          }
-          @if (pushable()) {
-            <button
-              type="button"
-              class="gw-btn gw-btn--sm studio-offer"
-              [title]="'Drafts a request for ' + agent()"
-              (click)="push.emit(unpushed())"
-            >
-              <svg class="gw-icon gw-icon--sm" lucideIcon="upload"></svg
-              ><span class="gw-truncate">Push {{ unpushed().join(' and ') }}</span>
+              <span class="gw-truncate">{{ one.label }}</span>
             </button>
           }
         </div>
@@ -229,3 +183,18 @@
     </ng-container>
   </section>
 }
+<ng-template #item let-one>
+  <button
+    type="button"
+    class="gw-menu__item"
+    role="menuitem"
+    tabindex="-1"
+    [attr.aria-haspopup]="one.opens ? 'dialog' : null"
+    (click)="begin(one.name)"
+  >
+    <svg class="gw-icon gw-icon--sm" [lucideIcon]="one.icon"></svg
+    ><span class="gw-menu__label"
+      >{{ one.label }}<span class="gw-menu__hint">{{ one.hint }}</span></span
+    >
+  </button>
+</ng-template>

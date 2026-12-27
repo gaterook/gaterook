@@ -180,6 +180,14 @@ describe('The stage of a task', () => {
     const success = (text: string, icon: string, badge?: string) => ({ text, tone: 'success', icon, badge });
     expect(review(work, { test: tested }, active)).toEqual(success('Ready for review', 'git-pull-request'));
     expect(review(work, { checkouts }, active)).toEqual(success('PR #7', 'git-pull-request', 'Ready for review'));
+    // The agent knows whether its work needs a test, and whether it is finished.
+    expect(review(work, { fits: ['merge', 'pull_request'] }, active)).toEqual(success('Ready for review', 'git-pull-request'));
+    expect(review(work, { fits: ['test_on_dev', 'merge'] }, active)).toEqual(success('Ready to test', 'flask-conical'));
+    const left = warning('Not finished yet', 'list-checks', 'Not finished');
+    expect([review(work, { fits: [] }, active), review(work, { fits: [] })]).toEqual([left, left]);
+    // These are about merged work, so they say nothing yet.
+    expect(review(work, { fits: ['push', 'check_production'] }, active)?.text).toBe('Ready to test');
+    expect(review({ files: 0, added: 0, removed: 0 }, { fits: [] }, active)).toEqual({ text: 'No changes' });
     expect(review({ files: 0, added: 0, removed: 0 }, {}, active)).toEqual({ text: 'No changes' });
     expect(review(undefined, {}, active)).toEqual({ text: 'No changes' });
     const folders = checkouts?.map(({ pull, ...checkout }) => checkout);
@@ -216,6 +224,15 @@ describe('The next status of a ticket', () => {
     expect(next(run('Merged'), at)).toBe('In Review');
     // The ticket did not move at the start.
     expect([next(finished, issue('To Do', 'todo')), next(run('Merged'), issue('To Do', 'todo'))]).toEqual(['In Progress', 'In Review']);
+  });
+  it('asks nobody to review what the agent has not finished', () => {
+    const left = { ...finished, fits: [] };
+    expect(next(left, issue('In Progress'))).toBeUndefined();
+    expect(next(left, issue('To Do', 'todo'))).toBe('In Progress');
+    expect(next(left, issue('In Review', 'active', { revision: before }))).toBe('back to In Progress');
+    expect(next({ ...finished, fits: ['merge'] }, issue('In Progress'))).toBe('In Review');
+    // Somebody has merged it all the same.
+    expect(next({ ...left, status: 'Merged' }, issue('In Progress'))).toBe('In Review');
   });
   it('leads back only what the agent has changed since', () => {
     expect(next(finished, issue('In Review'))).toBeUndefined();

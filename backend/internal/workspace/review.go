@@ -331,6 +331,10 @@ func (s *Service) conclude(st *state, n int64, r *run, set reviewSet) bool {
 		now.Since = r.since(now, set.digest)
 		r.Standing, r.Work, news = now, set.digest, true
 	}
+	// What the agent finds fitting outlives a turn that only answers.
+	if o := &r.Offered; r.finished() && o.Actions != nil && o.Round == r.rounds() && o.Work != r.Work {
+		o.Work, news = r.Work, true
+	}
 	if r.Status == "In review" && set.status() == "Merged" {
 		r.Status, news = "Merged", true
 	}

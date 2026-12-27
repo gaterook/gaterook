@@ -256,8 +256,8 @@ type Request struct {
 	// Found takes what the agent saw in one check, and answers it. It is nil unless a
 	// test of the developer is running.
 	Found func(Finding) (string, error)
-	// Suggest takes what the agent offers as the next steps of the developer.
-	Suggest func([]NextStep) error
+	// Suggest takes what the agent finds fitting for the developer to do next.
+	Suggest func(Next) error
 	// Memory searches and writes what is known from earlier work, for the task and the project
 	// of the run.
 	Memory func(context.Context, MemoryAction) (string, error)
@@ -408,6 +408,12 @@ func Discover(ctx context.Context, bindings map[string]string, cache map[string]
 
 func InspectApp(ctx context.Context, id string, selected ...string) App {
 	return inspectWithModels(ctx, id, CachedModels{}, selected...).withOffer(ctx)
+}
+
+// InspectAccount verifies the account of an app like InspectApp. What the models of that account can do comes from
+// cache while it is fresh, so nobody waits for the provider to send the same list again.
+func InspectAccount(ctx context.Context, id string, cache CachedModels, selected ...string) App {
+	return inspectWithModels(ctx, id, cache, selected...)
 }
 
 func inspectWithModels(ctx context.Context, id string, cache CachedModels, selected ...string) App {

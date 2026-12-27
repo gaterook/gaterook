@@ -118,7 +118,7 @@ type run struct {
 	Session, Directory, Root, Folder, BaseSHA string
 	Messages                                  []message
 	Plan                                      []agents.PlanStep
-	// What the agent offered as next steps, and after which message of the developer.
+	// What the agent said last about what the developer can do next.
 	Offered   offered `json:",omitzero"`
 	Subagents []agents.Subagent
 	// When the run began to need the developer.
@@ -366,7 +366,45 @@ func (s *Service) answer(m string, p command) (again bool, err error) {
 }
 
 func (s *Service) control(ctx context.Context, m string, raw []byte) (any, error) {
-	return s.direct(ctx, m, raw, agents.InspectApp, agents.Run)
+	return s.direct(ctx, m, raw, s.inspectAccount, agents.Run)
+}
+
+// inspectAccount verifies who is signed in to an app before each turn. The list of models can be the one that the
+// developer chose from.
+func (s *Service) inspectAccount(ctx context.Context, id string, selected ...string) agents.App {
+	return agents.InspectAccount(ctx, id, s.modelSnapshot()[id], selected...)
+}
+
+// admitted checks what a message needs before anybody takes it: the account behind the app, with the model for a new
+// run, and the access to the ticket. Neither depends on the other, so the message waits for the slower one only. For a
+// new run it returns what the ticket says and holds. A renewed sign-in has to be stored, so no check ends the other.
+func (s *Service) admitted(ctx context.Context, p command, binding string, start bool, inspect func(context.Context, string, ...string) agents.App) (*trackers.Issue, enclosure, error) {
+	var ready bool
+	var issue *trackers.Issue
+	var files enclosure
+	var refused error
+	var checks sync.WaitGroup
+	checks.Go(func() {
+		if start {
+			ready = s.offered(ctx, choice{p.Agent, p.Model, p.Effort, p.Fast, p.Ultra}, binding, inspect)
+			return
+		}
+		app := inspect(ctx, p.Agent, agents.ProfileForBinding(s.agentProfile(), binding))
+		ready = app.Ready && app.Binding == binding
+	})
+	if p.Ticket != "" {
+		checks.Go(func() {
+			found, err := s.issue(ctx, p.Ticket)
+			if refused = err; err == nil && start {
+				issue, files = &found, s.enclosed(ctx, &found, p.Files)
+			}
+		})
+	}
+	checks.Wait()
+	if !ready {
+		return nil, enclosure{}, denied
+	}
+	return issue, files, refused
 }
 
 // direct carries out a command for a run. A test stands in for the apps.
@@ -442,13 +480,17 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 	present := func(r *run) bool {
 		return r != nil && (r.Revision == p.Revision || (own != nil || p.Queue) && r.heard(p.Revision))
 	}
+	limit := maxTurns
+	if m == "run.merge" {
+		limit += maxMerges
+	}
+	s.mu.Lock()
+	blocked := len(s.turns) >= limit || !start && (s.publishing[p.ID] || s.turns[p.ID] != nil)
+	s.mu.Unlock()
+	if blocked {
+		return nil, busy
+	}
 	if !start {
-		s.mu.Lock()
-		blocked := s.publishing[p.ID] || s.turns[p.ID] != nil
-		s.mu.Unlock()
-		if blocked {
-			return nil, busy
-		}
 		r := st.find(p.ID)
 		if !present(r) {
 			return nil, stale
@@ -461,35 +503,42 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 	if !st.Connected[p.Agent] || binding == "" {
 		return nil, denied
 	}
-	if start {
-		if !s.offered(ctx, choice{p.Agent, p.Model, p.Effort, p.Fast, p.Ultra}, binding, inspect) {
-			return nil, denied
-		}
-	} else if app := inspect(ctx, p.Agent, agents.ProfileForBinding(s.agentProfile(), binding)); !app.Ready || app.Binding != binding {
-		return nil, denied
+	if start && (p.ID != "" || p.Queue || p.Action != "" || !validMode(p.Mode) || len(p.Model) > 128 || len(p.Effort) > 24) {
+		return nil, invalid
 	}
-	prompt, title, first := opening(p.Text, nil)
-	enclosed := enclosure{}
-	if p.Ticket != "" {
-		issue, e := s.issue(ctx, p.Ticket)
-		if e != nil {
-			return nil, e
-		}
-		if start {
-			prompt, title, first = opening(p.Text, &issue)
-			enclosed = s.enclosed(ctx, &issue, p.Files)
-			first.Context += enclosed.line()
-		}
+	issue, enclosed, e := s.admitted(ctx, p, binding, start, inspect)
+	if e != nil {
+		return nil, e
 	}
+	prompt, title, first := opening(p.Text, issue)
+	first.Context += enclosed.line()
 	if prompt == "" && own == nil || len(prompt) > 128000 {
 		return nil, invalid
 	}
+	var r *run
+	checked, taken := st, false
+	if start {
+		// Git needs seconds for a large repository. Every other request goes on in the meantime.
+		r = &run{Binding: binding, summary: summary{ID: rand.Text(), Title: title, Ticket: p.Ticket, Project: p.Project, Agent: p.Agent, Mode: p.Mode, Model: p.Model, Effort: p.Effort, Fast: p.Fast, Ultra: p.Ultra}}
+		if e := s.prepare(ctx, checked, r, p); e != nil {
+			return nil, e
+		}
+		defer func() {
+			if !taken {
+				r.discard(ctx, 0, len(r.Checkouts))
+			}
+		}()
+	}
+	var strays []checkout
+	if !start {
+		var release func()
+		if strays, release, e = s.look(ctx, p.ID, binding, present); e != nil {
+			return nil, e
+		}
+		defer release()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	limit := maxTurns
-	if m == "run.merge" {
-		limit += maxMerges
-	}
 	if len(s.turns) >= limit {
 		return nil, busy
 	}
@@ -507,24 +556,21 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 	now := time.Now().UTC()
 	first.Files, first.Pictures, first.Time = files.names, files.shown, now
 	said := []message{first}
-	r := st.find(p.ID)
 	if start {
-		if p.ID != "" || p.Queue || p.Action != "" || !validMode(p.Mode) || len(p.Model) > 128 || len(p.Effort) > 24 {
-			return nil, invalid
-		}
-		r = &run{Binding: binding, summary: summary{ID: rand.Text(), Title: title, Ticket: p.Ticket, Project: p.Project, Agent: p.Agent, Mode: p.Mode, Model: p.Model, Effort: p.Effort, Fast: p.Fast, Ultra: p.Ultra}}
-		if e := s.prepare(ctx, st, r, p); e != nil {
+		if e := s.confirm(st, checked, r, p); e != nil {
 			return nil, e
 		}
 		if r.Ticket != "" && r.Project != "" {
 			st.Assignments[r.Ticket] = r.Project
 		}
 	} else {
-		if !present(r) || r.Binding != "" && r.Binding != binding || s.turns[p.ID] != nil || s.publishing[r.ID] {
+		// The run is held here, so only the developer can have changed something about its folders.
+		r = st.find(p.ID)
+		if !present(r) || r.Binding != "" && r.Binding != binding || s.turns[p.ID] != nil {
 			return nil, stale
 		}
-		r.Binding = binding
-		if err := s.resume(ctx, st, r); err != nil {
+		r.Binding, r.strays = binding, strays
+		if err := s.usable(st, r); err != nil {
 			return nil, err
 		}
 		if own != nil {
@@ -569,6 +615,7 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 	if e = s.DB.Put("state", n, st); e != nil {
 		return nil, e
 	}
+	taken = true
 	pictures := files.pictures
 	for i, id := range p.Files {
 		if i < len(files.shown) && files.shown[i] != "" {
@@ -690,10 +737,24 @@ func (r *run) progress() *progress {
 	return p
 }
 
-// offered has the next steps of one turn. Any later message of the developer makes them old.
+// offered is what an agent said at the end of a turn. Any later message of the developer makes
+// the steps old. The actions hold for as long as the work stays the same.
 type offered struct {
-	Round int
-	Steps []agents.NextStep
+	Round   int
+	Steps   []agents.NextStep
+	Actions []string `json:",omitzero"`
+	// The digest of the work that the actions are about, once Git was asked after the turn.
+	Work string `json:",omitempty"`
+}
+
+// fitting names the actions of GateRook that fit the finished work, as its agent sees it. The
+// agent knows what the developer asked for and what it has done already. Nil means that it has
+// not said anything about the work as it is now.
+func (r *run) fitting() []string {
+	if o := r.Offered; r.finished() && (o.Round == r.rounds() || o.Work != "" && o.Work == r.Work) {
+		return o.Actions
+	}
+	return nil
 }
 
 // A test requested in conversation has no check IDs or environment. Only an explicit
@@ -772,10 +833,46 @@ func (r *run) record(ev agents.Event, at time.Time) {
 	}
 }
 
+// pieces puts the parts of a growing text together. An agent sends them many times a second, and each change seals and
+// stores the whole workspace, so with several agents at work nothing else would get its turn.
+type pieces struct {
+	mu    sync.Mutex
+	text  strings.Builder
+	timer *time.Timer
+	// store adds the text to the conversation.
+	store func(text string)
+}
+
+// The window looks at a working agent about once a second and a half.
+const gather = 500 * time.Millisecond
+
+func (p *pieces) add(text string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.text.WriteString(text)
+	if p.timer == nil {
+		p.timer = time.AfterFunc(gather, p.flush)
+	}
+}
+
+// flush stores what has come so far. Whatever else happens in the conversation comes after it.
+func (p *pieces) flush() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.timer != nil {
+		p.timer.Stop()
+		p.timer = nil
+	}
+	if p.text.Len() > 0 {
+		p.store(p.text.String())
+		p.text.Reset()
+	}
+}
+
 func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start func(context.Context, agents.Request, func(agents.Event)) error) {
 	defer s.jobs.Done()
 	defer t.cancel()
-	edit := func(fn func(*run)) bool {
+	store := func(fn func(*run)) bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		st, n, e := s.read()
@@ -794,6 +891,13 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			return false
 		}
 		return true
+	}
+	growing := &pieces{store: func(text string) {
+		store(func(entry *run) { entry.record(agents.Event{Kind: "delta", Text: text}, time.Now().UTC()) })
+	}}
+	edit := func(fn func(*run)) bool {
+		growing.flush()
+		return store(fn)
 	}
 	// Subagents ask side by side. The developer answers one after the other.
 	asking := make(chan struct{}, 1)
@@ -869,6 +973,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			if err := call.Err(); err != nil {
 				return "", err
 			}
+			growing.flush()
 			if text := s.take(ctx, &r, t); text != "" {
 				return text, nil
 			}
@@ -936,8 +1041,10 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 					return s.contact(call, peer, target, text)
 				}}
 			}
-			req.Suggest = func(steps []agents.NextStep) error {
-				edit(func(entry *run) { entry.Offered = offered{Round: entry.rounds(), Steps: steps} })
+			req.Suggest = func(next agents.Next) error {
+				edit(func(entry *run) {
+					entry.Offered = offered{Round: entry.rounds(), Steps: next.Steps, Actions: next.Actions}
+				})
 				return ctx.Err()
 			}
 		}
@@ -961,6 +1068,10 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 					s.reported(r.Agent, r.Binding, ev.Limits)
 					return
 				}
+				if ev.Kind == "delta" {
+					growing.add(ev.Text)
+					return
+				}
 				edit(func(entry *run) {
 					switch ev.Kind {
 					case "session":
@@ -982,6 +1093,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 				})
 			})
 		}
+		growing.flush()
 		s.mu.Lock()
 		t.personal.bind(nil, "", nil)
 		t.thread = nil
@@ -1286,7 +1398,10 @@ func (s *Service) prepare(ctx context.Context, st *state, r *run, p command) err
 			return err
 		}
 	}
-	if s.shares(st, r, 0) {
+	s.mu.Lock()
+	shared := s.shares(st, r, 0)
+	s.mu.Unlock()
+	if shared {
 		return busy
 	}
 	if err := r.create(ctx, 0); err != nil {
@@ -1298,26 +1413,104 @@ func (s *Service) prepare(ctx context.Context, st *state, r *run, p command) err
 	return nil
 }
 
-func (s *Service) resume(ctx context.Context, st *state, r *run) error {
+// confirm looks again at what the folders of a prepared run depend on, because the developer can have changed the
+// project or taken a folder back while Git worked. st gets what the look at the folders has told. The caller holds s.mu.
+func (s *Service) confirm(st, checked *state, r *run, p command) error {
+	if p.Project == "" {
+		return nil
+	}
+	if pr := st.project(p.Project); pr == nil || pr.Revision != p.ProjectRevision {
+		return stale
+	}
+	for i, c := range r.Checkouts {
+		f, ok := st.granted(c.ID)
+		if !ok || f.Path != r.Grants[i].Root {
+			return denied
+		}
+		seen := checked.Roots[c.ID]
+		f.Identity, f.Plain = seen.Identity, seen.Plain
+		st.Roots[c.ID] = f
+	}
+	if s.shares(st, r, 0) {
+		return busy
+	}
+	return nil
+}
+
+// look prepares the folders of a run for its next turn. Git needs a moment for each of them, so the run is held for that
+// and everything else goes on. The caller releases it once the turn has begun, or does not.
+func (s *Service) look(ctx context.Context, id, binding string, present func(*run) bool) ([]checkout, func(), error) {
+	st, r, err := func() (*state, *run, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		st, _, err := s.read()
+		if err != nil {
+			return nil, nil, err
+		}
+		r := st.find(id)
+		if !present(r) || r.Binding != "" && r.Binding != binding || s.turns[id] != nil || s.publishing[id] {
+			return nil, nil, stale
+		}
+		if err := s.usable(st, r); err != nil {
+			return nil, nil, err
+		}
+		s.hold(id)
+		return st, r, nil
+	}()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := st.back(ctx, r); err != nil {
+		s.release(id)
+		return nil, nil, err
+	}
+	return r.strays, func() { s.release(id) }, nil
+}
+
+// usable tells whether the developer still gives every folder of a run to it, and nobody else works in one of them. The
+// caller holds s.mu.
+func (s *Service) usable(st *state, r *run) error {
 	r.normalize()
 	if len(r.Checkouts) != len(r.Grants) {
 		return denied
 	}
-	r.strays = nil
 	for i, c := range r.Checkouts {
-		g := r.Grants[i]
-		if s.reserved(st, r.ID, g.Directory) {
+		if g := r.Grants[i]; s.reserved(st, r.ID, g.Directory) || !st.gives(c, g) {
 			return denied
-		}
-		complete, e := st.ready(ctx, c, g)
-		if e != nil {
-			return e
-		}
-		if !complete {
-			r.strays = append(r.strays, c)
 		}
 	}
 	return nil
+}
+
+// back prepares each folder of a run and notes the ones that lack the work so far.
+func (st *state) back(ctx context.Context, r *run) error {
+	type look struct {
+		complete bool
+		err      error
+	}
+	looks := make([]look, len(r.Checkouts))
+	var folders sync.WaitGroup
+	for i, c := range r.Checkouts {
+		folders.Go(func() { looks[i].complete, looks[i].err = st.ready(ctx, c, r.Grants[i]) })
+	}
+	folders.Wait()
+	r.strays = nil
+	for i, l := range looks {
+		if l.err != nil {
+			return l.err
+		}
+		if !l.complete {
+			r.strays = append(r.strays, r.Checkouts[i])
+		}
+	}
+	return nil
+}
+
+func (s *Service) resume(ctx context.Context, st *state, r *run) error {
+	if err := s.usable(st, r); err != nil {
+		return err
+	}
+	return st.back(ctx, r)
 }
 
 // strayed says that a folder of a run is not there anymore, or not what the developer gave.
@@ -1544,6 +1737,10 @@ func (s *Service) advance(ctx context.Context, id string, t *turn) (*run, string
 			return nil, ""
 		}
 	}
+	// The run still belongs to this turn, so nobody else has to wait while Git looks at its folders.
+	if current.normalize(); len(current.Checkouts) != len(current.Grants) || st.back(ctx, current) != nil {
+		return nil, ""
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, n, err := s.read()
@@ -1565,9 +1762,10 @@ func (s *Service) advance(ctx context.Context, id string, t *turn) (*run, string
 	} else if r.testing() != nil {
 		prompt = "Go on with the test."
 	}
-	if !st.Connected[r.Agent] || r.Binding == "" || st.Bindings[r.Agent] != r.Binding || s.resume(ctx, st, r) != nil {
+	if !st.Connected[r.Agent] || r.Binding == "" || st.Bindings[r.Agent] != r.Binding || s.usable(st, r) != nil {
 		return nil, ""
 	}
+	r.strays = current.strays
 	if r.testing() == nil {
 		r.reopen()
 	}

@@ -270,7 +270,7 @@
       }
     }
     @defer (when creating; prefetch on idle) {
-      @if (creating; as origin) {
+      @for (origin of ticketWindows; track origin) {
         <gw-new-ticket
           [origin]="origin"
           [catalogs]="available"
@@ -281,7 +281,9 @@
           [usual]="usualProject"
           (dismiss)="creating = undefined"
           (settings)="creating = undefined; go('settings')"
-          (created)="created($event)"
+          (sent)="ticketSent(origin, $event)"
+          (created)="created($event, origin)"
+          (refused)="ticketRefused(origin, $event)"
         />
       }
     }
@@ -313,7 +315,74 @@
     }
     <div id="screen">
       @if (state; as s) {
-        @if (page === 'welcome') {
+        @if (talk; as r) {
+          <div class="studio-session">
+            <div class="studio-chat">
+              <header class="gw-page gw-page--narrow studio-heading">
+                <div class="gw-page-header">
+                  <div class="gw-toolbar">
+                    @let name = setOff ? titleOf(r) : r.title;
+                    <h1 class="gw-page-header__title" [title]="name">{{ name }}</h1>
+                  </div>
+                  @if (setOff) {
+                    <div class="gw-toolbar">
+                      @if (creatingTicket) {
+                        <gw-loading width="calc(3 * var(--gw-space-10))" />
+                      } @else {
+                        <span class="gw-text-caption gw-fg-muted">{{ r.ticket ? keyOf(r) : 'Quick chat' }}</span>
+                      }
+                    </div>
+                  } @else {
+                    <div class="gw-toolbar">
+                      @if (r.linked) {
+                        <a class="gw-link" [href]="'#task/' + encode(r.linked) + '/issue'">{{
+                          linkedIssue?.key || 'Linked issue'
+                        }}</a>
+                      } @else {
+                        <button type="button" class="gw-btn gw-btn--sm" (click)="open('Link a ticket')"
+                          ><svg lucideIcon="link-2" class="gw-icon gw-icon--sm"></svg>Link issue</button
+                        >
+                      }
+                      <span class="gw-text-caption gw-fg-muted">Quick chat</span>
+                      @if (['Needs you', 'Failed', 'Interrupted', 'Stopped'].includes(r.status) || (finished(r) && changed)) {
+                        <gw-run-state [status]="r.status === 'In review' ? stageOf(r) : r.status" />
+                      }
+                      <div class="gw-toolbar__end">
+                        <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="go('new')"
+                          ><svg lucideIcon="square-pen" class="gw-icon gw-icon--sm"></svg>New chat</button
+                        >
+                        @if (r.status === 'Needs you') {
+                          <button
+                            type="button"
+                            class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
+                            title="Stop"
+                            aria-label="Stop"
+                            (click)="stop()"
+                            ><svg lucideIcon="square" class="gw-icon gw-icon--sm"></svg
+                          ></button>
+                        } @else if (!active(r)) {
+                          <button [gwDeleteRun]="r"></button>
+                        }
+                      </div>
+                    </div>
+                  }
+                </div>
+                <ng-container *ngTemplateOutlet="access" />
+              </header>
+              <div
+                class="gw-page gw-page--narrow studio-thread"
+                id="thread"
+                role="region"
+                aria-label="Conversation"
+                tabindex="0"
+              >
+                <ng-container *ngTemplateOutlet="conversation" />
+              </div>
+              <div class="gw-page gw-page--narrow studio-reply"><ng-container *ngTemplateOutlet="composer" /></div>
+            </div>
+            <ng-container *ngTemplateOutlet="side" />
+          </div>
+        } @else if (page === 'welcome') {
           <div class="gw-page studio-welcome">
             <header class="gw-page-header"
               ><ng-container *ngTemplateOutlet="sky"></ng-container
@@ -501,6 +570,7 @@
             [banner]="access"
             [setup]="setup"
             [thread]="conversation"
+            [departing]="taskDeparture?.run?.agent ?? ''"
             [reply]="composer"
             [side]="side"
             (open)="openTab($event)"
@@ -863,62 +933,6 @@
           } @error {
             <p class="gw-text-small gw-fg-danger" role="alert">The page did not load. Restart GateRook.</p>
           }
-        } @else if (run; as r) {
-          <div class="studio-session">
-            <div class="studio-chat">
-              <header class="gw-page gw-page--narrow studio-heading">
-                <div class="gw-page-header">
-                  <div class="gw-toolbar">
-                    <h1 class="gw-page-header__title" [title]="r.title">{{ r.title }}</h1>
-                  </div>
-                  <div class="gw-toolbar">
-                    @if (r.linked) {
-                      <a class="gw-link" [href]="'#task/' + encode(r.linked) + '/issue'">{{
-                        linkedIssue?.key || 'Linked issue'
-                      }}</a>
-                    } @else {
-                      <button type="button" class="gw-btn gw-btn--sm" (click)="open('Link a ticket')"
-                        ><svg lucideIcon="link-2" class="gw-icon gw-icon--sm"></svg>Link issue</button
-                      >
-                    }
-                    <span class="gw-text-caption gw-fg-muted">Quick chat</span>
-                    @if (['Needs you', 'Failed', 'Interrupted', 'Stopped'].includes(r.status) || (finished(r) && changed)) {
-                      <gw-run-state [status]="r.status === 'In review' ? stageOf(r) : r.status" />
-                    }
-                    <div class="gw-toolbar__end">
-                      <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="go('new')"
-                        ><svg lucideIcon="square-pen" class="gw-icon gw-icon--sm"></svg>New chat</button
-                      >
-                      @if (r.status === 'Needs you') {
-                        <button
-                          type="button"
-                          class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
-                          title="Stop"
-                          aria-label="Stop"
-                          (click)="stop()"
-                          ><svg lucideIcon="square" class="gw-icon gw-icon--sm"></svg
-                        ></button>
-                      } @else if (!active(r)) {
-                        <button [gwDeleteRun]="r"></button>
-                      }
-                    </div>
-                  </div>
-                </div>
-                <ng-container *ngTemplateOutlet="access" />
-              </header>
-              <div
-                class="gw-page gw-page--narrow studio-thread"
-                id="thread"
-                role="region"
-                aria-label="Conversation"
-                tabindex="0"
-              >
-                <ng-container *ngTemplateOutlet="conversation" />
-              </div>
-              <div class="gw-page gw-page--narrow studio-reply"><ng-container *ngTemplateOutlet="composer" /></div>
-            </div>
-            <ng-container *ngTemplateOutlet="side" />
-          </div>
         } @else {
           <div class="gw-empty"
             ><h1 class="gw-empty__title">This item is unavailable</h1
@@ -1224,15 +1238,20 @@
   }
 </ng-template>
 <ng-template #conversation>
-  @if (run; as r) {
-    @if (thread; as t) {
-      @defer (on immediate) {
-        <gw-transcript [thread]="t" (ready)="toEnd()" (grown)="follow()" />
-      } @placeholder {
-        <ng-container *ngTemplateOutlet="reading" />
-      } @error {
-        <p class="gw-text-small gw-fg-danger" role="alert">The conversation did not load. Restart GateRook.</p>
-      }
+  <!-- The messages stay as they are when a run that was about to start is there. -->
+  @if (departure?.thread ?? shown; as messages) {
+    @defer (on immediate) {
+      <gw-transcript [thread]="messages" (ready)="toEnd()" (grown)="follow()" />
+    } @placeholder {
+      <ng-container *ngTemplateOutlet="reading" />
+    } @error {
+      <p class="gw-text-small gw-fg-danger" role="alert">The conversation did not load. Restart GateRook.</p>
+    }
+  }
+  @if (departure; as off) {
+    <div gwAtWork [run]="off.run" [phase]="off.phase"></div>
+  } @else if (run; as r) {
+    @if (shown; as t) {
       @if (!browser) {
         <gw-web-peek [runId]="r.id" [live]="active(r)" (ready)="follow()" (show)="showBrowser(true)" />
       }
@@ -1266,7 +1285,7 @@
           [allowed]="canWork"
           [refresh]="refresh"
           (failed)="error = $event"
-          (ready)="follow()"
+          (ready)="follow(); goOn()"
         />
       } @else if (!r.ticket && !active(r) && !changed) {
         <div class="gw-toolbar">
@@ -1444,6 +1463,7 @@
           [closing]="closing"
           [moving]="moving"
           [closedTicket]="closedTicket"
+          [criteria]="criteria"
           [allowed]="canWork"
           [refresh]="refresh"
           [following]="following"
@@ -1472,7 +1492,7 @@
     </div>
   }
   @if (run; as conversation) {
-    @for (item of conversation.queued; track item.id) {
+    @for (item of queuedOf(conversation); track item.id) {
       <div class="gw-toolbar"
         ><span class="gw-text-caption gw-fg-muted">Queued {{ $index + 1 }}</span
         ><span class="gw-truncate">{{ item.text }}</span>
@@ -1492,6 +1512,12 @@
         ></div
       >
     }
+  }
+  @for (words of waitingWords; track words) {
+    <div class="gw-toolbar"
+      ><span class="gw-text-caption gw-fg-muted">Queued {{ (run?.queued?.length ?? 0) + $index + 1 }}</span
+      ><span class="gw-truncate">{{ words.text }}</span></div
+    >
   }
   <div class="gw-composer" id="composer" role="group" [attr.aria-label]="sendLabel"
     >@if (error && !dialog && composing) {
@@ -1542,7 +1568,15 @@
           ><a href="#settings/apps" class="gw-btn gw-btn--sm">Find AI apps</a></div
         >
       }
-      @if (starting && page !== 'task') {
+      @if (making?.id === draftID) {
+        <div class="studio-task-context">
+          <span class="gw-tag gw-tag--brand" role="status"
+            ><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span
+            ><span class="gw-tag__label">Creating the ticket…</span></span
+          >
+          <span class="gw-text-h3 gw-truncate">{{ making!.title }}</span>
+        </div>
+      } @else if (starting && page !== 'task') {
         @let brief = briefOf(ticketDetail?.description);
         @let key = issue?.key || 'Selected task';
         <div class="studio-task-context">
@@ -1637,10 +1671,10 @@
         id="prompt"
         rows="2"
         maxlength="10000"
-        [readOnly]="busy && !configuring"
+        [readOnly]="busy"
         class="gw-composer__input"
         [(ngModel)]="draft.text"
-        (ngModelChange)="edited()"
+        (ngModelChange)="typed()"
         (keydown)="enter($event)"
         (paste)="paste($event)"
         aria-describedby="send-hint"
@@ -1667,7 +1701,7 @@
           @let answering = provider?.name ?? (run && scanning ? agentName(draft.agent) : '');
           <div class="gw-menu-host">
             <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" aria-haspopup="menu"
-              [gwMenuTrigger]="agentMenu" [disabled]="!!run && busy && !configuring"
+              [gwMenuTrigger]="agentMenu" [disabled]="!!departure || (!!run && busy)"
               [attr.aria-label]="'Agent and account: ' + (provider ? accountLabel(provider) : answering || 'Choose an app')"
               [title]="appCheck || (provider ? accountLabel(provider) : answering || 'Choose app')">
               @if (answering) {
@@ -1740,7 +1774,7 @@
               [effort]="effort"
               [effortLevels]="commonEfforts(selectedApp)"
               [modelEfforts]="selectedApp.modelEfforts"
-              [disabled]="busy && !configuring"
+              [disabled]="busy || !!departure"
               [loading]="!models.length && modelsLoading(selectedApp)"
               [note]="models.length ? null : 'Models unavailable. Reopen the picker to refresh.'"
               [hint]="run && active(run) ? 'Changes apply after this turn' : ''"
@@ -1760,7 +1794,7 @@
               aria-haspopup="menu"
               [attr.aria-label]="'Permissions: ' + modeLabel"
               [gwMenuTrigger]="modes"
-              [disabled]="(busy && !configuring) || (!!run && !app)"
+              [disabled]="busy || !!departure || (!!run && !app)"
               ><svg
                 [lucideIcon]="draft.mode === 'bypass' ? 'shield-off' : 'shield-check'"
                 class="gw-icon gw-icon--sm"
@@ -1853,7 +1887,7 @@
         </div>
       }
     </div>
-    <p class="gw-sr-only" role="status">{{ sending ? (starting ? 'Starting the agent' : 'Sending your message') : '' }}</p>
+    <p class="gw-sr-only" role="status">{{ sending ? 'Sending your answer' : '' }}</p>
     <p class="gw-sr-only" id="app-check" role="status">{{ appCheck }}</p>
     <div class="gw-toolbar studio-scope">
       @if (run; as r) {
@@ -1875,6 +1909,9 @@
           >{{ continues ? 'Enter tells the agent to continue' : 'Enter sends' }} · Shift+Enter for a new line</span
         >
         <gw-run-usage [run]="r" [limits]="accountOf(r)?.limits ?? {}" (open)="showUsage(r)" />
+      } @else if (departure; as off) {
+        <span class="gw-fg-muted gw-text-caption">{{ projectOf(off.run) }}</span>
+        <span class="gw-sr-only" id="send-hint">Enter sends · Shift+Enter for a new line</span>
       } @else {
         <div class="gw-toolbar__start">
           @if (!state?.projects?.length && !draft.ticket) {

@@ -381,7 +381,7 @@ func (r Request) by(actor string) Request {
 		}
 		if r.Suggest != nil {
 			r.planned = func([]PlanStep) error { return mainOnly }
-			r.Suggest = func([]NextStep) error { return mainOnly }
+			r.Suggest = func(Next) error { return mainOnly }
 		}
 	}
 	if ask != nil {

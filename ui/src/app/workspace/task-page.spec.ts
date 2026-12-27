@@ -271,7 +271,7 @@ describe('Task page', () => {
     const { root, host, settled } = await open('#task/b.10001/r1');
     const quick = () => Array.from(host.querySelectorAll('[aria-label="Quick actions"] > button'), (part) => part.textContent.trim());
     const stage = () => host.querySelector('[gwStageStepper] [aria-current]')!.textContent.trim().replace(/^\d\s+/, '');
-    await settled(() => expect(quick()).toEqual(['Move to In Review', 'Code review']));
+    await settled(() => expect(quick()).toEqual(['Move to In Review', 'Test on Dev', 'Code review']));
     expect(stage()).toBe('In progress');
     expect(move).not.toHaveBeenCalled();
     step(host, 'Move to In Review').focus();
@@ -279,13 +279,13 @@ describe('Task page', () => {
     await settled(() => expect(stage()).toBe('In review'));
     expect(move).toHaveBeenCalledExactlyOnceWith({ id: row.id, revision: '2026-01-01T09:00:00Z', status: '21' });
     // The button is gone, and a second Enter merges nothing.
-    await settled(() => expect(quick()).toEqual(['Code review']));
-    await vi.waitFor(() => expect(document.activeElement?.textContent).toContain('Code review'));
+    await settled(() => expect(quick()).toEqual(['Test on Dev', 'Code review']));
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toContain('Test on Dev'));
 
     // The agent has changed the work since. Its ticket stays where it is until the person moves it.
     snapshot.runs = [started('r1', { status: 'In review', revision: 2, checkouts, standing: { ...standing, since: '2026-01-01T12:00:00Z' } })];
     await root.poll();
-    await settled(() => expect(quick()).toEqual(['Move back to In Progress', 'Code review']));
+    await settled(() => expect(quick()).toEqual(['Move back to In Progress', 'Test on Dev', 'Code review']));
     expect(stage()).toBe('In review');
     expect(move).toHaveBeenCalledOnce();
   });
@@ -623,18 +623,20 @@ describe('Task page', () => {
     );
     await vi.waitFor(() => expect(root.selectedRows).toHaveLength(1));
     expect(get('#composer > [role="status"]').textContent).toBe('');
-    // Preparing the folders takes a while. The button says so and takes no second press.
+    // Preparing the folders takes a while. The conversation is there at once, and its box is free.
     get('#send').click();
-    await settled(() => expect(get('#send .gw-spinner')).not.toBeNull());
-    expect(get('#send').getAttribute('aria-busy')).toBe('true');
-    expect(get('#send').textContent?.trim()).toBe('Start agent');
-    expect(get('#composer > [role="status"]').textContent).toBe('Starting the agent');
-    get('#send').click();
+    await settled(() => expect(get('#agent-working')?.textContent?.trim()).toBe('Starting Codex…'));
+    await settled(() => expect(get('#thread .studio-user')?.textContent?.trim()).toBe('Start with the tests'));
+    expect(get('#thread .studio-disclosure summary').textContent).toBe('Task context · PAY-318');
+    expect([get<HTMLTextAreaElement>(prompt).value, get(selected).id]).toEqual(['', 'run-tab-new']);
+    expect(get('#send').getAttribute('aria-label')).toBe('Stop');
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
     expect(transition).not.toHaveBeenCalled();
     prepared();
-    await settled(() => expect(root.busy).toBe(false));
-    expect(transition).toHaveBeenCalledExactlyOnceWith({ id: row.id, revision: '1', status: '11' });
-    expect(root.tickets.detail(row.id)?.status).toBe('In Progress');
+    await settled(() =>
+      expect(transition).toHaveBeenCalledExactlyOnceWith({ id: row.id, revision: '1', status: '11' }),
+    );
+    await settled(() => expect(root.tickets.detail(row.id)?.status).toBe('In Progress'));
     expect(start).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         draftID: 'task/b.10001',
@@ -698,27 +700,28 @@ describe('Task page', () => {
       return { value: snapshot.runs[0] };
     };
     const { root, get, settled } = await open('#task/b.10001/r1');
-    const status = () => get('#composer > [role="status"]').textContent;
+    const words = () => get('#thread').querySelectorAll('.studio-user').length;
+    const working = () => get('#agent-working')?.textContent?.trim();
     const box = get<HTMLTextAreaElement>(prompt);
+    await settled(() => expect(get('#thread .studio-messages')).not.toBeNull());
+    const before = words();
     box.value = 'Go on';
     box.dispatchEvent(new Event('input'));
     get('#send').click();
-    await settled(() => expect(status()).toBe('Sending your message'));
-    expect([get('#send').disabled, get('#send').getAttribute('aria-busy')]).toEqual([
-      false,
-      'true',
-    ]);
+    // The words are there before the core has taken them, and the box is free for the next ones.
+    await settled(() => expect(working()).toBe('Codex is working'));
+    await settled(() => expect([words(), box.value, get('#send').disabled]).toEqual([before + 1, '', false]));
     get('#run-tab-1').click();
     await settled(() => expect(root.run?.id).toBe('r2'));
-    // This conversation waits for the other one, but nothing of its own is on its way.
-    expect(status()).toBe('');
-    expect(get('#send .gw-spinner')).toBeNull();
-    expect([get('#send').disabled, get('#send').getAttribute('aria-busy')]).toEqual([true, null]);
+    // Nothing of this conversation is on its way, and it takes a message at the same time.
+    await settled(() => expect(words()).toBe(before));
+    expect([working(), get('#send').disabled]).toEqual([undefined, false]);
     get('#run-tab-0').click();
-    await settled(() => expect(status()).toBe('Sending your message'));
+    await settled(() => expect([working(), words()]).toEqual(['Codex is working', before + 1]));
+    snapshot.runs[0] = started('r1', { status: 'Running', revision: 9 });
     sent();
-    await settled(() => expect(get('#send').getAttribute('aria-busy')).toBeNull());
-    expect([status(), get('#send').disabled]).toEqual(['', false]);
+    await settled(() => expect(root.thread?.run.revision).toBe(9));
+    expect(working()).toBe('Codex is working');
   });
 
   it('starts in a folder without Git, after the download that another one needs', async () => {
@@ -1267,8 +1270,29 @@ describe('Task page', () => {
     expect(step(host, 'Merge to main')).toBeUndefined();
     expect(mains(host)).toEqual(['Continue']);
     expect(get('#review-actions [role="status"]').textContent).toBe('Merged into main');
-    expect(get('#check-title').textContent).toBe('Verify on Production');
+    expect(step(host, 'Verify on Production')).toBeTruthy();
     expect(get('.gw-stepper [aria-current="step"]').textContent).toContain('To do');
+  });
+
+  it('has the button that the agent finds fitting, and none while it has not finished', async () => {
+    Object.assign(window.workspace!, {
+      'review.diff': async () => ({ value: committed() }),
+      'workspace.snapshot': async () => ({ value: structuredClone(snapshot) }),
+    });
+    const standing = { files: 1, added: 3, removed: 0, committed: true };
+    snapshot.runs = [started('r1', { status: 'In review', checkouts, standing, fits: [] })];
+    const { root, host, get, settled } = await open('#task/b.10001/r1');
+    await settled(() => expect(get('#review-actions [role="status"]')?.textContent).toBe('Not finished yet'));
+    // The next message is the way on, so the message box has the main button.
+    expect(mains(host)).toEqual(['Continue']);
+    expect(host.querySelector('#stages [aria-current="page"]')?.textContent).toContain('Not finished');
+    snapshot.runs = [started('r1', { status: 'In review', revision: 2, checkouts, standing, fits: ['test_on_dev', 'merge'] })];
+    await root.poll();
+    await settled(() => expect(mains(host)).toEqual(['Test on Dev']));
+    snapshot.runs = [started('r1', { status: 'In review', revision: 3, checkouts, standing, fits: ['merge'] })];
+    await root.poll();
+    await settled(() => expect(mains(host)).toEqual(['Merge to main']));
+    expect(host.querySelector('#stages [aria-current="page"]')?.textContent).not.toContain('Ready to test');
   });
 
   it('merges the pull request from the conversation, and then offers to finish the ticket', async () => {

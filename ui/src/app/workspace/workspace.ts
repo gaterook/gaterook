@@ -13,6 +13,7 @@ import {
   signal,
   untracked,
   viewChild,
+  viewChildren,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import type { AgentModelOption } from '../pages/task/task.data';
@@ -27,7 +28,7 @@ import { GwToasts, Toasts } from '../kit/toast';
 import { cursorModelLabel, cursorModelOption } from '../pages/task/cursor-model';
 import { GwModelPicker } from '../pages/task/model-picker';
 import { NamedTickets } from './tickets/named-tickets';
-import { NewTicket, type CreatedTicket, type TicketOrigin } from './tickets/new-ticket';
+import { NewTicket, type CreatedTicket, type SentTicket, type TicketOrigin } from './tickets/new-ticket';
 import type { TicketName } from './tickets/ticket-name';
 import type { UsualProject } from './tickets/ticket-start';
 import { initials } from './tickets/ticket-icons';
@@ -45,6 +46,7 @@ import { AddContext } from './add-context';
 import { MOST_FILES, TOO_MANY, forMessage, takeFiles } from './attachments';
 import { fileIcon } from './file-view';
 import { codeOf, request } from './client';
+import { fitting } from './fitting';
 import { folderIcon } from './folders';
 import { Questions } from './questions';
 import { Transcript } from './transcript';
@@ -58,6 +60,7 @@ import { RunDetails, type RunRepository } from './run-details';
 import { RunRepos, placement, repositoriesOf, type SaveRepos } from './run-repos';
 import { RemedyButton } from './remedy';
 import { nextStep } from './next-step';
+import { InOrder, Outbox, messageOf, type Outgoing } from './outbox';
 import { Notices, newsOf, resultOf } from './notices';
 import { ReviewActions, type Following } from './review-actions';
 import { RunBar } from './run-bar';
@@ -118,6 +121,33 @@ import {
   type Thread,
 } from './model';
 
+/** A run that has been sent off, as its page shows it until the core has it. */
+export interface Departure {
+  readonly run: Run;
+  readonly thread: Thread;
+  /** What the person waits for. */
+  readonly phase: string;
+  /** The person has stopped the agent before it could begin. */
+  readonly stopped?: boolean;
+}
+/** A window for a new ticket that has closed, and what waits for its ticket. */
+interface SentAway {
+  readonly title: string;
+  /** The notice about it. */
+  readonly notice: number;
+  /** The page where the person has pressed the button. */
+  readonly visits: number;
+  /** The chat that gets a link to the ticket. */
+  readonly chat?: Run;
+  /** Tells the unsent message whether it has got the ticket. */
+  readonly settle?: (made: boolean) => void;
+  /** The unsent message whose words are in the ticket. */
+  readonly draft?: { readonly id: string; readonly text: string };
+  /** What was in the message box before the page showed the new run. */
+  readonly page?: string;
+  /** There is no ticket, so the window waits until no other one is open. */
+  readonly refused?: boolean;
+}
 /** The pages with a name of their own. Projects, tasks and chats have the name of what they show. */
 const titles: Readonly<Record<string, string>> = {
   ...Object.fromEntries(navigation.map(([page, name]) => [page, name])),
@@ -171,6 +201,10 @@ function remembered<T>() {
 
 /** Drafts of new runs carry the id of their ticket. */
 const TASK = 'task/';
+/** The message box of a run whose ticket is on its way. Nothing of it goes to the core yet. */
+const STARTING = 'starting/';
+/** A pause that long ends a stretch of typing. */
+const TYPING_MS = 300;
 /** Conversations stay in memory, so going back to a run shows it at once. */
 const THREADS = 12;
 /** The search is the one window that says nothing about an error, and the one that its own shortcut closes. */
@@ -261,7 +295,7 @@ interface Setup {
   ],
   host: {
     '[class.workspace-desktop]': 'desktopTitlebar',
-    '(window:hashchange)': 'route()',
+    '(window:hashchange)': 'moved()',
     '(window:keydown)': 'key($event)',
     '(window:focus)': 'resumeDiscovery()',
     '(window:online)': 'resumeDiscovery()',
@@ -292,6 +326,7 @@ export class Workspace {
   private readonly toasts = inject(Toasts);
   private readonly announcer = inject(Announcer);
   private readonly injector = inject(Injector);
+  private readonly owner = inject(DestroyRef);
   private readonly taskPage = viewChild(Ticket);
   private readonly dialogs = viewChild(RunDialogs);
   private readonly nextSteps = viewChild(ReviewActions);
@@ -310,10 +345,24 @@ export class Workspace {
     return this.error === this.refused.text ? this.refused.code : '';
   }
   busy = false;
-  /** The draft whose message is on its way. The person can open another conversation meanwhile. */
+  /** The conversation whose answer is on its way. The person can open another one meanwhile. */
   private outgoing = '';
-  /** That takes a moment, as when a run prepares its folders. */
+  /** That takes a moment. */
   private slow = false;
+  /** What the person has sent and the core has not taken yet. */
+  private readonly outbox = inject(Outbox);
+  /** The drafts, the settings and the messages of one conversation reach the core in their order. */
+  private readonly inOrder = new InOrder();
+  /** The runs as the core has told them last. Those on screen have their next words already. */
+  private told: Run[] = [];
+  /** The runs that start on the page of their task, by their unsent message. */
+  private readonly departures = new Map<string, Departure>();
+  /** The run that has just been sent off on this page. It takes the place of the page until the person goes on. */
+  setOff?: Departure;
+  /** How many pages the person has opened. */
+  private visits = 0;
+  /** A ticket on its way for an unsent message. It resolves to whether the message has got it. */
+  making?: { readonly id: string; readonly title: string; readonly done: Promise<boolean> };
   /** The last press on the button of the message box stopped the agent. */
   private stopped = false;
   /** The browser or Details covers the message box, and an error above it with that. */
@@ -341,6 +390,10 @@ export class Workspace {
   attaching = false;
   /** The window for a new ticket, while it is open. */
   creating?: TicketOrigin;
+  /** The tickets on their way. Their windows are closed, and come back when there is no ticket. */
+  private readonly sentTickets = new Map<TicketOrigin, SentAway>();
+  private readonly newTickets = viewChildren(NewTicket);
+  private departed = 0;
   /** A message such as "create a ticket" that the person did not want a ticket for. The next press sends it. */
   private declined = '';
   thread?: Thread;
@@ -374,7 +427,7 @@ export class Workspace {
   /** Where the unsent chat worked before it took a task. */
   private before: { readonly project: string; readonly picked: boolean; readonly setup?: Setup } = { project: '', picked: false };
   /** Reading the branches of the selected project. */
-  branches?: Promise<void>;
+  branches?: Promise<readonly Selection[]>;
   queueID = '';
   queueText = '';
   private branchEpoch = 0;
@@ -391,6 +444,8 @@ export class Workspace {
   private readonly linkedChatsOnce = remembered<Run[]>();
   private readonly repositoriesOnce = remembered<readonly RunRepository[]>();
   private readonly workBranchOnce = remembered<string>();
+  private readonly ticketWindowsOnce = remembered<readonly TicketOrigin[]>();
+  private readonly shownOnce = remembered<Thread | undefined>();
   private readonly placesOnce = remembered<(readonly [path: string, name: string, icon: string, hint: string])[]>();
   private readonly threads = new Map<string, Thread>();
   /** The run opened last for each task. */
@@ -415,8 +470,10 @@ export class Workspace {
   private failedWrites = new Set<string>();
   private dirtyDrafts = new Map<string, number>();
   private drafts = new Map<string, Draft>();
+  private readonly versions = new Map<string, number>();
   private attachments = new Map<string, Attachment[]>();
-  private writes = Promise.resolve();
+  /** Texts that wait for a pause of the person before the core stores them. */
+  private readonly pauses = new Map<string, { readonly timer: number; readonly store: () => void }>();
   private timer?: number;
   private polling?: Promise<void>;
   private queued?: Promise<void>;
@@ -461,6 +518,10 @@ export class Workspace {
       },
     });
     effect(() => {
+      this.outbox.all();
+      untracked(() => this.showSent());
+    });
+    effect(() => {
       this.tickets.issues();
       this.tickets.detail(this.id);
       untracked(() => {
@@ -480,6 +541,12 @@ export class Workspace {
       e.stopPropagation();
     };
     document.addEventListener('keydown', held, true);
+    // A window that waits for its turn comes once the one in front is closed.
+    const closed = () => window.setTimeout(() => this.reopenTicket());
+    document.addEventListener('close', closed, true);
+    // Nobody types in a window that is left, so the text goes to the core before the pause is over.
+    const left = () => [...this.pauses.values()].forEach(({ store }) => store());
+    for (const type of ['blur', 'pagehide']) window.addEventListener(type, left);
     // A connected or disconnected account changes whose workspace this is. The first list comes with the start.
     let listed = false;
     effect(() => {
@@ -512,6 +579,8 @@ export class Workspace {
       window.clearInterval(status);
       window.clearTimeout(this.timer);
       document.removeEventListener('keydown', held, true);
+      document.removeEventListener('close', closed, true);
+      for (const type of ['blur', 'pagehide']) window.removeEventListener(type, left);
       room?.disconnect();
     });
   }
@@ -559,7 +628,10 @@ export class Workspace {
     this.reportTests(state);
     this.notify(state);
     const over = this.justOver(state);
+    this.told = state.runs;
+    this.outbox.settle(state.runs, this.thread);
     this.state = state;
+    this.showSent();
     if (includeModels && this.state.cachedModels) {
       const { cachedModels, ...workspace } = this.state;
       this.state = workspace;
@@ -579,10 +651,22 @@ export class Workspace {
     this.change.markForCheck();
     for (const run of over) void this.afterTurn(run);
   }
+  /** The words that the person has just sent, and their agents at work. */
+  private showSent() {
+    const runs = this.outbox.applied(this.told);
+    if (!this.state || this.state.runs === runs) return;
+    // The button that was pressed is gone now.
+    this.holdSteps();
+    this.state = { ...this.state, runs };
+    this.change.markForCheck();
+  }
+  private toldOf(id: string) {
+    return this.told.find((run) => run.id === id);
+  }
   /** Tells somebody in another app what an agent needs, and where it could not go on. */
   private notify({ runs }: Snapshot) {
     for (const run of runs) {
-      const before = this.state?.runs.find(({ id }) => id === run.id);
+      const before = this.toldOf(run.id);
       const news = before && newsOf(before, run);
       if (news) this.notices.show(run, this.nameOf(run), news);
     }
@@ -595,7 +679,7 @@ export class Workspace {
   /** The runs whose agents have finished since the last snapshot. A test asks for no new work. */
   private justOver({ runs }: Snapshot) {
     return runs.filter((run) => {
-      const before = this.state?.runs.find(({ id }) => id === run.id);
+      const before = this.toldOf(run.id);
       return finished(run) && !!before && active(before) && before.test?.state !== 'running';
     });
   }
@@ -621,7 +705,7 @@ export class Workspace {
     for (const run of runs) {
       const { id, test } = run;
       if (!test || test.state === 'running' || id === this.run?.id) continue;
-      if (this.state?.runs.find((r) => r.id === id)?.test?.state !== 'running') continue;
+      if (this.toldOf(id)?.test?.state !== 'running') continue;
       this.toasts.report(testEnd(test), workTitle(run), test.state === 'passed' ? 'success' : 'warning');
     }
   }
@@ -1223,7 +1307,7 @@ export class Workspace {
   }
   /** Keeps a choice for the next message at once. A run then tells the core. */
   settle(app: Agent, choice: Partial<Choice>) {
-    if (app !== this.pickerApp || (this.busy && !this.configuring)) return;
+    if (app !== this.pickerApp || this.busy) return;
     const { draft } = this;
     if (!this.run) {
       // Pin even the implicit first app so a later sign-in cannot move the selection to another runner.
@@ -1263,19 +1347,17 @@ export class Workspace {
    */
   private configureRun(settings: { mode: string } | (Partial<Choice> & { model: string })) {
     const run = this.run;
-    if (!run || (this.busy && !this.configuring)) return;
+    if (!run || this.busy) return;
     const { id } = run;
-    this.busy = true;
     this.configuring = id;
     if (!('mode' in settings)) Object.assign(this.draft, settings);
-    const change = this.changes.then(async () => {
+    const change = this.inOrder.run(id, async () => {
       await this.attempt(async () => {
-        const revision = this.state?.runs.find((r) => r.id === id)?.revision;
+        const revision = this.toldOf(id)?.revision;
         this.replaceRun(await request<Run>('run.configure', { id, revision, ...settings }));
       });
       if (this.changes !== change) return;
       this.configuring = '';
-      this.busy = false;
       this.permissions = modeRows();
       this.matchRun();
       this.change.markForCheck();
@@ -1285,9 +1367,9 @@ export class Workspace {
   }
   /** Shows what a command answered. A snapshot that was asked for before it does not know that yet. */
   private replaceRun(saved: Run) {
-    if (this.state) this.state.runs = this.state.runs.map((r) => (r.id === saved.id ? saved : r));
+    this.told = this.told.map((r) => (r.id === saved.id ? saved : r));
     this.loaded = this.loads + 1;
-    this.change.markForCheck();
+    this.showSent();
   }
   /** The run works in other repositories from its next message on. */
   readonly saveRepos: SaveRepos = async ({ id, revision }, checkouts) => {
@@ -1423,6 +1505,8 @@ export class Workspace {
     return this.state?.projects.find((p) => p.id === this.draft.project);
   }
   get run() {
+    // The page shows a run that the core does not have yet.
+    if (this.setOff) return undefined;
     const runs = this.state?.runs;
     if (this.page === 'chat') return runs?.find((r) => r.id === this.id);
     return this.page === 'task' ? runs?.find((r) => r.id === this.tab && r.ticket === this.id) : undefined;
@@ -1516,8 +1600,13 @@ export class Workspace {
     const last = this.lastRun.get(this.id);
     return (runs.find((r) => r.id === last) ?? runs.at(-1))?.id ?? 'new';
   }
+  /** The address has changed. A page that has opened with it already stays as it is. */
+  protected moved() {
+    if (location.hash !== '#' + this.path) this.route();
+  }
   route() {
     if (!this.state) return;
+    this.visits++;
     this.close();
     // An error is about the page where it happened.
     this.error = '';
@@ -1525,6 +1614,7 @@ export class Workspace {
     this.creating = undefined;
     this.choosing = false;
     this.usageOf = '';
+    this.setOff = undefined;
     this.panel = false;
     this.panelAsked = false;
     this.browserAsked = false;
@@ -1639,11 +1729,13 @@ export class Workspace {
   }
   /** Shows the latest messages of a run. */
   toEnd() {
+    // The core can answer after the window has closed.
+    if (this.owner.destroyed) return;
     afterNextRender(() => this.showEnd(), { injector: this.injector });
   }
   private showEnd() {
     const thread = document.getElementById('thread');
-    if (!thread || !this.run) return;
+    if (!thread || !(this.run || this.departure)) return;
     const title = document.querySelector('#agent-question, #agent-request');
     const card = title?.closest<HTMLElement>('.gw-card');
     // Messages that load above a card move the scroll position, and the card stays where the person sees it.
@@ -1756,12 +1848,12 @@ export class Workspace {
   }
   /**
    * A task belongs to the page where the person chose it. The next page gets the rest of the unsent chat as it was
-   * before that choice. A message that is already on its way keeps its task.
+   * before that choice.
    */
   private leaveTask() {
     const id = 'launch';
     const draft = this.drafts.get(id);
-    if (!draft?.ticket || this.outgoing === id) return;
+    if (!draft?.ticket) return;
     const { project, picked, setup } = this.before;
     Object.assign(draft, { ticket: '', project });
     if (!picked) this.chosen.delete(id);
@@ -1781,13 +1873,41 @@ export class Workspace {
     if (!this.draft.text.trim()) this.choosing = false;
     this.save(this.draftID, this.draft);
   }
-  private save(id: string, d: Draft) {
+  /** The core stores the whole workspace with each change, so it gets what the person types once they pause. */
+  typed() {
+    if (!this.draft.text.trim()) this.choosing = false;
+    this.save(this.draftID, this.draft, TYPING_MS);
+  }
+  /** Stores a text that still waits for a pause. */
+  private stored(id: string) {
+    this.pauses.get(id)?.store();
+  }
+  /** The version of the unsent text that the core has. The next text of the same conversation takes its place. */
+  private versionOf(id: string) {
+    return this.versions.get(id) ?? this.drafts.get(id)?.revision ?? 0;
+  }
+  /** Nothing of this draft goes to the core any more. */
+  private unsaved(id: string) {
+    window.clearTimeout(this.pauses.get(id)?.timer);
+    this.pauses.delete(id);
+    this.dirtyDrafts.set(id, (this.dirtyDrafts.get(id) ?? 0) + 1);
+  }
+  private save(id: string, d: Draft, pause = 0) {
+    window.clearTimeout(this.pauses.get(id)?.timer);
+    this.pauses.delete(id);
+    if (id.startsWith(STARTING)) return;
+    if (pause) {
+      const store = () => this.save(id, d);
+      this.pauses.set(id, { timer: window.setTimeout(store, pause), store });
+      return;
+    }
     const version = (this.dirtyDrafts.get(id) ?? 0) + 1;
     this.dirtyDrafts.set(id, version);
-    this.writes = this.writes
-      .then(async () => {
+    this.inOrder
+      .run(id, async () => {
         if (this.dirtyDrafts.get(id) !== version) return;
-        d.revision = await request<number>('draft.save', { id, draft: { ...d } });
+        const draft = { ...d, revision: this.versionOf(id) };
+        this.versions.set(id, (d.revision = await request<number>('draft.save', { id, draft })));
         this.failedWrites.delete(id);
       })
       .catch((e) => {
@@ -1871,13 +1991,14 @@ export class Workspace {
     this.stepsHeld = true;
     afterNextRender(() => this.goOn(), { injector: this.injector });
   }
-  /** The keyboard goes on with what is there now. The card of a request loads a moment later, and calls again. */
+  /** The keyboard goes on with what is there now. The card of a request or a test loads a moment later, and calls again. */
   goOn() {
     if (!this.stepsHeld) return;
     const next = document.querySelector<HTMLElement>(
       '#agent-question, #agent-request, #review-check .gw-btn, #next-step .gw-btn--primary',
     );
-    if (!next && this.approval) return;
+    const begins = this.run?.test?.state === 'running' && !document.querySelector('gw-run-check');
+    if (!next && (this.approval || begins)) return;
     this.stepsHeld = false;
     if (document.activeElement !== document.body) return;
     (next ?? document.getElementById('prompt'))?.focus({ preventScroll: true });
@@ -1912,7 +2033,10 @@ export class Workspace {
   private async read() {
     const { id } = this.run ?? {};
     // The state on screen. Another action can have read a newer one already.
-    const { status: before, agent: worker, test } = (this.thread?.run.id === id && this.thread?.run) || { status: '', agent: '' };
+    const { status, agent: worker, test } = (this.thread?.run.id === id && this.thread?.run) || { status: '', agent: '' };
+    // An agent can have finished before its first reading, and the page has shown it at work since the press.
+    const words = this.outbox.of(id ?? '').find(({ queued }) => !queued);
+    const before = words ? 'Running' : status;
     try {
       await this.reload();
       if (this.unread && this.error === this.unread) this.error = '';
@@ -1931,6 +2055,7 @@ export class Workspace {
             const end = !this.thread || this.atEnd;
             this.holdSteps();
             this.thread = t;
+            this.outbox.settle(this.told, t);
             this.showSubagents();
             this.threadFailed = '';
             if (end) this.toEnd();
@@ -1950,7 +2075,7 @@ export class Workspace {
           });
           void this.reviews.readPulls(run);
         }
-        if (over && before === 'Running') void this.tell(run, review, test?.state === 'running');
+        if (over && before === 'Running') void this.tell(run, review, (words?.test ?? test)?.state === 'running');
       }
       await this.leaveRequest();
     } catch (e) {
@@ -2269,8 +2394,10 @@ export class Workspace {
   /** The page of a deleted run leads to what is left: the other runs of its ticket, or the chats. */
   runDeleted(run: Run) {
     const open = this.run?.id === run.id;
-    if (this.state) this.state = { ...this.state, runs: this.state.runs.filter(({ id }) => id !== run.id) };
-    for (const kept of [this.threads, this.drafts, this.dirtyDrafts, this.attachments, this.setups]) kept.delete(run.id);
+    this.told = this.told.filter(({ id }) => id !== run.id);
+    this.showSent();
+    for (const kept of [this.threads, this.drafts, this.versions, this.dirtyDrafts, this.attachments, this.setups])
+      kept.delete(run.id);
     if (open) {
       // Nothing is at its address anymore, so the way back does not lead there.
       history.replaceState(history.state, '', run.ticket ? '#' + TASK + encodeURIComponent(run.ticket) : '#chats');
@@ -2305,23 +2432,33 @@ export class Workspace {
     this.edited();
     void this.loadBranches();
   }
+  /** The repositories for an unsent run that is not on screen. */
+  private async rowsOf(id: string, { project }: Draft): Promise<readonly Selection[]> {
+    const place = this.state?.projects.find((p) => p.id === project);
+    if (!place) return [];
+    const { rows, lost } = await repositoriesOf(place, this.state?.folders ?? {}, this.setups.get(id)?.rows ?? []);
+    if (lost.length) throw Error(`${lost.join(', ')} could not be opened.`);
+    return rows;
+  }
   loadBranches() {
     const epoch = ++this.branchEpoch;
     this.selections = [];
     this.branches = undefined;
     const project = this.selected;
-    if (!project || this.run) return Promise.resolve();
+    if (!project || this.run) return Promise.resolve([]);
     const setup = this.setups.get(this.draftID);
     const kept = setup?.project === project.id ? setup.rows : [];
+    let read: readonly Selection[] = [];
     const reading = this.attempt(async () => {
       const { rows, lost } = await repositoriesOf(project, this.state?.folders ?? {}, kept);
+      read = rows;
       if (this.branchEpoch !== epoch || this.selected?.id !== project.id) return;
       this.selections = rows;
       if (lost.length) throw Error(`${lost.join(', ')} could not be opened. This run goes on without it.`);
     }).finally(() => {
       if (this.branchEpoch === epoch) this.branches = undefined;
       this.change.markForCheck();
-    });
+    }).then(() => read);
     this.branches = reading;
     return reading;
   }
@@ -2361,6 +2498,13 @@ export class Workspace {
   queue(action: string, queuedID: string, text = '') {
     const run = this.run;
     if (!run || this.busy) return;
+    const waiting = run.queued?.find(({ id }) => id === queuedID);
+    if (action === 'send' && waiting) {
+      if (this.isAnswered(run)) return;
+      const ask = ({ revision }: Run) => request<Run>('run.send', { id: run.id, revision, action, queuedID, text });
+      void this.say(run, this.outbox.add(run.id, waiting.text), ask);
+      return;
+    }
     this.busy = true;
     void this.attempt(async () => {
       await request('run.send', { id: run.id, revision: run.revision, action, queuedID, text });
@@ -2457,15 +2601,7 @@ export class Workspace {
   selectIssue(i: Issue) {
     this.close();
     this.choosing = false;
-    if (this.run) {
-      const { id, revision } = this.run;
-      void this.attempt(async () => {
-        await request('chat.link', { id, revision, ticket: i.id });
-        this.toasts.report('Chat linked to ' + i.key);
-        await this.poll();
-      });
-      return;
-    }
+    if (this.run) return void this.linkChat(i, this.run);
     const project = resolveProject(i, this.state?.projects ?? [], this.state?.folders ?? {}, {
       saved: this.state?.assignments[i.id],
       preferred: this.chosen.has(this.draftID) ? this.draft.project : '',
@@ -2478,6 +2614,14 @@ export class Workspace {
     void this.loadBranches();
     this.focus();
     void this.readTicket(i.id);
+  }
+  private async linkChat(i: Issue, run: Run, notice = 0) {
+    await this.attempt(async () => {
+      const { revision } = this.toldOf(run.id) ?? run;
+      await request('chat.link', { id: run.id, revision, ticket: i.id });
+      this.toasts.finish(notice, 'Chat linked to ' + i.key);
+      await this.poll();
+    });
   }
   /** The description of the ticket of a draft. Its title is enough to go on without it. */
   private async readTicket(id: string) {
@@ -2535,67 +2679,154 @@ export class Workspace {
       worker: worker && { agent: worker.id, model: agent === worker.id ? model : '', mode: this.modeName(mode) },
     };
   }
-  created({ issue, another, start, files }: CreatedTicket) {
-    const purpose = this.creating?.purpose;
-    // Before a run, whose first message takes them along.
-    if (files.length && issue.source === 'jira') void this.tickets.attach(issue, files);
-    if (this.page === 'project') this.assign(issue.id, this.id, false);
-    if (!another) this.creating = undefined;
-    // The words of the message, or of a command in a chat, are in the ticket now.
-    if (!another && (purpose === 'attach' || (this.declined && this.draft.text === this.declined))) {
-      this.draft.text = '';
-      this.edited();
-    }
-    if (start) void this.startOn(issue.id, { ...start, files }, purpose === 'attach');
-    else if (!another && purpose !== 'list') this.selectIssue(issue);
-    else {
-      const link = { href: '#' + TASK + encodeURIComponent(issue.id), label: 'Open' };
-      this.toasts.report('Created ' + issue.key, issue.title, 'success', another ? undefined : link);
-    }
+  /** The windows for new tickets. The one in front comes first, so that its labels find its own fields. */
+  get ticketWindows() {
+    const { creating, sentTickets } = this;
+    return this.ticketWindowsOnce([sentTickets.size, creating, ...sentTickets.keys()], () => [
+      ...(creating && !sentTickets.has(creating) ? [creating] : []),
+      ...sentTickets.keys(),
+    ]);
   }
   /**
-   * Starts the work on a new ticket. A message box that has the ticket keeps it, and otherwise the page of the ticket
-   * opens, so a failed start never creates another one.
+   * The window has closed. The page says that its ticket is on its way: the page of the run that starts on it, the
+   * message that gets it, or else a notice.
+   */
+  ticketSent(origin: TicketOrigin, { title, start, next }: SentTicket) {
+    const { visits, run, draftID: id, draft } = this;
+    const own = origin.purpose === 'attach' && id === 'launch';
+    const away = {
+      ...{ title, visits, notice: 0 },
+      ...(origin.purpose === 'link' ? { chat: run } : {}),
+      ...(own ? { draft: { id, text: draft.text } } : {}),
+    };
+    this.creating = next;
+    if (start) {
+      const page = STARTING + ++this.departed;
+      this.sentTickets.set(origin, { ...away, page });
+      this.useDraft(page);
+      const settings = { agent: start.agent, project: start.project, title };
+      this.setOff = this.departing(this.outbox.words(page), settings, 'Creating the ticket…');
+    } else if (own) {
+      let settle!: (made: boolean) => void;
+      const done = new Promise<boolean>((resolve) => (settle = resolve));
+      this.making = { id, title, done };
+      this.sentTickets.set(origin, { ...away, settle });
+    } else this.sentTickets.set(origin, { ...away, notice: this.toasts.work('Creating the ticket…', title) });
+    this.change.markForCheck();
+  }
+  /** There is no ticket, and the window comes back with everything that was in it. */
+  ticketRefused(origin: TicketOrigin, reason: string) {
+    const away = this.sentTickets.get(origin);
+    if (!away) return;
+    away.settle?.(false);
+    if (away.settle) this.making = undefined;
+    if (away.page) this.landAgain(away);
+    const busy = this.creating || document.querySelector('dialog[open]');
+    if (away.notice && !busy) this.toasts.dismiss(away.notice);
+    else if (busy) this.toasts.finish(away.notice, `“${away.title}” was not created`, reason, 'warning');
+    this.sentTickets.set(origin, { ...away, notice: 0, refused: true });
+    this.reopenTicket();
+  }
+  /** The page from before is back, unless the person has gone on to another one. */
+  private landAgain({ page, visits }: SentAway) {
+    const text = this.drafts.get(page!)?.text ?? '';
+    this.drafts.delete(page!);
+    this.outbox.recall(page!);
+    if (visits !== this.visits) return text;
+    this.setOff = undefined;
+    this.useDraft(this.run?.id ?? (this.tab === 'new' ? TASK + this.id : 'launch'));
+    return text;
+  }
+  /** One window at a time. The next one waits until the one in front is closed. */
+  private reopenTicket() {
+    if (this.creating || document.querySelector('dialog[open]')) return;
+    const [origin] = [...this.sentTickets].find(([, { refused }]) => refused) ?? [];
+    if (!origin) return;
+    this.creating = origin;
+    this.sentTickets.delete(origin);
+    this.newTickets()
+      .find((window) => window.origin() === origin)
+      ?.reopen();
+    this.change.markForCheck();
+  }
+  created({ issue, another, start, files }: CreatedTicket, origin = this.creating) {
+    const purpose = origin?.purpose;
+    const away = origin && this.sentTickets.get(origin);
+    if (origin) this.sentTickets.delete(origin);
+    // Another window can be open by now, and its words must not get lost.
+    const here = !away || (away.visits === this.visits && !document.querySelector('dialog[open]'));
+    // Before a run, whose first message takes them along.
+    if (files.length && issue.source === 'jira') void this.tickets.attach(issue, files);
+    if (this.page === 'project' && here) this.assign(issue.id, this.id, false);
+    if (!another && this.creating === origin) this.creating = undefined;
+    // The words of the message, or of a command in a chat, are in the ticket now.
+    const { id, text } = away?.draft ?? { id: this.draftID, text: this.draft.text };
+    const box = this.drafts.get(id);
+    if (!another && box && box.text === text && (purpose === 'attach' || (this.declined && text === this.declined))) {
+      box.text = '';
+      this.save(id, box);
+    }
+    this.making = undefined;
+    const link = { href: '#' + TASK + encodeURIComponent(issue.id), label: 'Open' };
+    if (start) {
+      const typed = away?.page ? this.landAgain(away) : '';
+      if (!here) this.toasts.report('Created ' + issue.key, issue.title, 'success', link);
+      void this.startOn(issue.id, { ...start, files }, { here, attached: purpose === 'attach', typed });
+    } else if (!another && purpose === 'link' && away?.chat) void this.linkChat(issue, away.chat, away.notice);
+    else if (!another && purpose !== 'list' && here) this.selectIssue(issue);
+    else {
+      const [title, words, to] = ['Created ' + issue.key, issue.title, another ? undefined : link] as const;
+      if (away?.notice) this.toasts.finish(away.notice, title, words, 'success', to);
+      else this.toasts.report(title, words, 'success', to);
+    }
+    away?.settle?.(here);
+    this.change.markForCheck();
+  }
+  /**
+   * Starts the work on a new ticket. Its page opens, and the ticket keeps what the person has set up, so a failed start
+   * never creates another one. Somebody who has gone on to another page stays there.
    */
   private async startOn(
     ticket: string,
     { project, rows, files, agent, model, accountId }: NonNullable<CreatedTicket['start']> & Pick<CreatedTicket, 'files'>,
-    here: boolean,
+    { here, attached, typed }: { readonly here: boolean; readonly attached: boolean; readonly typed: string },
   ) {
-    if (here) this.take(ticket, project);
-    else {
-      this.arriving = 'new';
-      this.go(TASK + encodeURIComponent(ticket) + '/new');
-      this.route();
-      this.draft.project = project;
-    }
-    const { draftID: id, path: from, draft } = this;
-    // A pending sign-in must not switch the app after the person chose who gets the ticket.
-    this.selection++;
-    this.pickerTarget = '';
+    const id = TASK + ticket;
+    const chat = this.drafts.get('launch');
+    // The files of the message go along, and so does how the agent of the message box was set up.
+    const own = attached ? (this.attachments.get('launch')?.splice(0) ?? []) : [];
+    const settings = attached && chat ? { mode: chat.mode, effort: chat.effort, fast: chat.fast, ultra: chat.ultra } : {};
+    const draft = Object.assign(this.draftOf(id), settings, { project });
     if (draft.agent !== agent || draft.model !== model) {
       Object.assign(draft, { agent, model, effort: '', fast: false, ultra: false });
       this.inherited.delete(id);
     }
-    // The agent sees what the ticket got.
-    const known = this.files.map((f) => f.id);
-    const all = forMessage([...this.files, ...files.filter((f) => !known.includes(f.id))]);
-    this.files.splice(0, this.files.length, ...all.slice(0, MOST_FILES));
     this.chosen.add(id);
     this.setups.set(id, { project, rows });
-    this.edited();
-    await this.underway(id, async () => {
-      this.busy = true;
-      // The branch gets its name from the ticket.
-      await Promise.all([this.readTicket(ticket), this.loadBranches()]);
-      this.busy = false;
-      if (this.draftID !== id || this.draft.ticket !== ticket || this.error) return;
-      if (!this.app || this.modelAccount(this.app) !== accountId) {
-        this.error = 'The selected account is no longer available. Choose an app to start this ticket.';
-        return;
-      }
-      await this.send(from);
-    });
+    const all = forMessage([...own, ...files.filter((f) => !own.some((o) => o.id === f.id))]);
+    this.attachments.set(id, all.slice(0, MOST_FILES));
+    if (here) {
+      this.arriving = 'new';
+      this.go(TASK + encodeURIComponent(ticket) + '/new');
+      this.route();
+      // A pending sign-in must not switch the app after the person chose who gets the ticket.
+      this.selection++;
+      this.pickerTarget = '';
+    }
+    this.save(id, draft);
+    const app = this.available.find((a) => a.id === agent);
+    if (!app || this.modelAccount(app) !== accountId) {
+      const lost = Error('The selected account is no longer available. Choose an app to start this ticket.');
+      this.report(lost, TASK + encodeURIComponent(ticket) + '/new', here);
+      return;
+    }
+    // The branch gets its name from the ticket.
+    const started = this.start(draft, this.path, { id, app, ready: this.readTicket(ticket) });
+    if (typed) {
+      const box = this.draftOf(id);
+      box.text = typed;
+    }
+    await started;
   }
   paste(e: ClipboardEvent) {
     // The desktop has kept the copied files out of the text.
@@ -2702,20 +2933,20 @@ export class Workspace {
    * `plain` message are no request for a ticket.
    */
   async send(from = this.path, plain = false) {
-    if (this.busy || this.held) return;
-    const pasted = this.pasting.get(this.draftID);
+    if (this.held) return;
+    const pasted = this.pasting.get(this.draftID) ?? (this.making?.id === this.draftID ? this.making.done : undefined);
     if (pasted) {
-      // The message goes with the files that were pasted right before.
+      // The message goes with the files that were pasted right before, and with a ticket that is on its way.
       const id = this.draftID;
       this.held = true;
       const added = await pasted;
       this.held = false;
-      if (!added || id !== this.draftID || this.busy) return;
+      if (!added || id !== this.draftID) return;
     }
     const d = this.draft;
     const id = this.draftID;
     const r = this.run;
-    if (!this.app) return;
+    if (!this.app || (this.busy && !r)) return;
     if (d.project === UNDECIDED) {
       const picker = document.querySelector<HTMLElement>('[aria-controls="pick-repo"]');
       picker?.focus();
@@ -2743,6 +2974,7 @@ export class Workspace {
       this.error = 'Wait for this turn to finish before sending files.';
       return;
     }
+    if (this.departure) return this.sendAfterStart(d);
     const asked = plain || d.text === this.declined;
     const wanted = r?.ticket || r?.linked || d.ticket || asked ? undefined : ticketCommand(d.text);
     if (wanted !== undefined) {
@@ -2758,16 +2990,245 @@ export class Workspace {
       this.askForTicket();
       return;
     }
-    await this.underway(id, async () => {
-      this.busy = true;
-      try {
-        await this.deliver(id, d, r, from);
-      } finally {
-        this.busy = false;
-      }
+    if (r) await this.sendTo(r, d);
+    else await this.start(d, from);
+  }
+  /** The message box is empty again as soon as its message is sent. What the person writes next is a draft of its own. */
+  private emptied(id: string, d: Draft, rest: Partial<Draft> = {}) {
+    const box = { ...d, text: '', ...rest };
+    const files: Attachment[] = [];
+    // Words that came right before the press, as from dictation, have not been drawn yet. The box forgets only what it
+    // has seen.
+    if (id === this.draftID && !this.owner.destroyed) this.change.detectChanges();
+    this.drafts.set(id, box);
+    this.attachments.set(id, files);
+    if (id === this.draftID) [this.draft, this.files] = [box, files];
+    this.declined = '';
+    this.change.markForCheck();
+    return box;
+  }
+  /** Sends a message to a run. */
+  private async sendTo(run: Run, d: Draft) {
+    const { id } = run;
+    const { files, queues } = this;
+    const text = this.continues ? 'Continue' : d.text;
+    this.stored(id);
+    const words = this.outbox.add(id, text, { typed: d.text, files, queued: queues });
+    this.emptied(id, d);
+    await this.say(run, words, async ({ revision }) => {
+      if (this.failedWrites.has(id)) throw Error('Draft not saved. Review your changes before sending.');
+      const saved = await request<Run>('run.send', {
+        ...{ id, revision, draftID: id, draftRevision: this.versionOf(id), text, files: files.map((f) => f.id), queue: queues },
+        // The core has its own record of these.
+        ...{ agent: run.agent, project: d.project, projectRevision: 0, ticket: d.ticket, checkouts: [] },
+        ...{ mode: d.mode, model: run.model, effort: d.effort, fast: !!d.fast, ultra: !!d.ultra },
+      });
+      // The draft has gone with its message.
+      this.versions.set(id, 0);
+      return saved;
     });
   }
-  /** The message box shows that its own message is on its way. Other work only keeps it from sending. */
+  /** What did not go out is unsent again, in front of what the person has written since. */
+  private giveBack(id: string, back: readonly Outgoing[], rest: Partial<Draft> = {}) {
+    const [texts, files] = [back.map(({ typed }) => typed), back.flatMap((words) => words.files)];
+    if (!texts.join('').trim() && !files.length && !Object.keys(rest).length) return;
+    const box = this.draftOf(id);
+    Object.assign(box, rest, { text: [...texts, box.text].filter((text) => text.trim()).join('\n') });
+    const kept = this.attachments.get(id);
+    if (kept) kept.unshift(...files);
+    else this.attachments.set(id, files);
+    this.save(id, box);
+    this.change.markForCheck();
+  }
+
+  /** The run that starts on this page, before the core has it. */
+  get departure() {
+    return (this.page === 'task' && this.tab === 'new' && this.departures.get(TASK + this.id)) || this.setOff;
+  }
+  /** The run that starts on the page of its task. */
+  get taskDeparture() {
+    return this.page === 'task' && this.departure !== this.setOff ? this.departure : undefined;
+  }
+  private depart(id: string, departure: Departure | undefined) {
+    if (id.startsWith(TASK) && departure) this.departures.set(id, departure);
+    else if (id.startsWith(TASK)) this.departures.delete(id);
+    else this.setOff = departure;
+    this.change.markForCheck();
+  }
+  /** What the page of a run shows from the press on, with the words of its first message. */
+  private departing(words: Outgoing, settings: Partial<Run>, phase: string, issue?: Issue, about = ''): Departure {
+    const title = issue ? issue.key + ' · ' + issue.title : settings.title || words.text.trim().slice(0, 90);
+    const run = {
+      ...{ id: '', linked: '', branch: '', base: '', repository: '', revision: 0, messages: 1 },
+      ...{ ticket: '', project: '', agent: '', mode: '', model: '', effort: '' },
+      ...settings,
+      title,
+      status: 'Running',
+      updated: words.time,
+    } as Run;
+    const context = issue && title + '\n' + about;
+    return { run, thread: { run, messages: [{ ...messageOf(words), context }], questions: null }, phase };
+  }
+  private stopDeparture(departure: Departure) {
+    const stopped = { ...departure, stopped: true, phase: 'Stopping…' };
+    if (this.setOff === departure) this.setOff = stopped;
+    for (const [id, other] of this.departures) if (other === departure) this.departures.set(id, stopped);
+  }
+  /** The next message waits until the run is there. */
+  private sendAfterStart(d: Draft) {
+    if (!d.text.trim()) return;
+    this.outbox.add(this.draftID, d.text, { typed: d.text, queued: true });
+    this.emptied(this.draftID, d);
+  }
+
+  /**
+   * Starts a run. Its page is there at once, while the core checks the account and the ticket and prepares the folders.
+   * The person can go on to another page. A refusal brings the message back with everything that they chose for it.
+   */
+  private async start(
+    d: Draft,
+    from: string,
+    { id = this.draftID, app: agent = this.app, ready }: { id?: string; app?: Agent; ready?: Promise<unknown> } = {},
+  ) {
+    const { choosing, visits } = this;
+    if (!agent || this.outbox.of(id).length) return;
+    const setup = this.setups.get(id);
+    const files = this.attachments.get(id) ?? [];
+    const effort = d.effort || this.lastEffort(agent, d.model);
+    const rows = id === this.draftID ? (this.branches ?? Promise.resolve(this.selections)) : this.rowsOf(id, d);
+    this.stored(id);
+    const words = this.outbox.add(id, d.text, { typed: d.text, files });
+    const settings = { agent: agent.id, project: d.project, mode: d.mode, model: d.model, effort, ticket: d.ticket };
+    const show = () => {
+      const issue = this.known(d.ticket);
+      const about = this.tickets.detail(d.ticket)?.description;
+      if (visits !== this.visits && !id.startsWith(TASK)) return;
+      this.depart(id, this.departing(words, settings, `Starting ${agentName(agent.id)}…`, issue, about));
+    };
+    show();
+    this.error = '';
+    this.choosing = false;
+    this.emptied(id, d, id === 'launch' ? { ticket: '' } : {});
+    try {
+      const run = await this.inOrder.run(id, async () => {
+        await ready;
+        if (ready) show();
+        const command = await this.commandOf(d, agent.id, effort, await rows);
+        // A new ticket starts only in all of its repositories.
+        if (ready && this.error) throw Error(this.error);
+        if (this.failedWrites.has(id)) throw Error('Draft not saved. Review your changes before sending.');
+        const input = { ...command, draftID: id, draftRevision: this.versionOf(id), files: files.map((f) => f.id) };
+        const saved = await request<Run>('run.start', input).catch(async (e) => {
+          if (codeOf(e) !== 'STALE') throw e;
+          // Someone committed to a base branch or took the name of the new one. The next press uses what is there now.
+          await this.reload();
+          if (id === this.draftID) void this.loadBranches();
+          throw Error('The project or its repositories changed. Check where this run works, then send it again.');
+        });
+        this.versions.set(id, 0);
+        // What the person has written meanwhile goes to the run, and no draft of this one stays behind.
+        if (id !== 'launch' || visits === this.visits) this.unsaved(id);
+        return saved;
+      });
+      await this.arrive(run, id, from, d, visits);
+    } catch (e) {
+      this.depart(id, undefined);
+      const { text: _text, revision: _version, ...rest } = d;
+      this.giveBack(id, this.outbox.recall(id), rest);
+      if (setup) this.setups.set(id, setup);
+      const here = id === this.draftID;
+      if (here) [this.choosing, this.draft] = [choosing, this.draftOf(id)];
+      if (here && !this.branches && !this.selections.length) void this.loadBranches();
+      this.report(e, id === 'launch' ? 'new' : TASK + encodeURIComponent(d.ticket) + '/new', here);
+      if (here) this.focus();
+    }
+  }
+  /** What the core needs to know about a new run. */
+  private async commandOf(d: Draft, id: string, effort: string, rows: readonly Selection[]) {
+    const { ticket, project, mode } = d;
+    const worker = () => this.available.find((a) => a.id === id);
+    // A list of models gets old while the app is open. Only a new one tells whether the choice still holds.
+    const old = () => (d.model || effort) && modelAge(worker()!) >= MODEL_TTL_MS;
+    if (worker() && old()) await this.refreshModels(id);
+    const agent = worker();
+    if (!agent) throw Error('This app is no longer connected. Choose another one.');
+    if (old()) throw Error('The model list expired. Open the model picker to refresh your selection.');
+    const chosen = rows.filter((row) => row.included);
+    const place = this.state?.projects.find((p) => p.id === project);
+    if (project && (!chosen.length || !place)) throw Error('Check the repository and selected branch.');
+    let model = this.offeredModel(agent, d.model);
+    let modes = { fast: !!d.fast, ultra: !!d.ultra };
+    if ((model && !agent.models?.includes(model)) || (effort && !this.effortsOf(agent, model).includes(effort))) {
+      if (!this.inherited.has(d.ticket ? TASK + d.ticket : 'launch'))
+        throw Error('This app no longer offers the selected model or effort. Review your selection.');
+      // An earlier run used what the app has replaced since. The new one starts with the default of the app.
+      [model, effort, modes] = ['', '', { fast: false, ultra: false }];
+    }
+    const used = model || agent.defaultModel || '';
+    const issue = this.known(ticket);
+    const worktrees = chosen.filter((row) => !row.direct).map((row) => row.repo);
+    return {
+      id: '',
+      revision: 0,
+      agent: id,
+      mode,
+      model,
+      effort,
+      fast: modes.fast && !!agent.fastModels?.includes(used),
+      ultra: modes.ultra && !!agent.ultraModels?.includes(used),
+      project,
+      projectRevision: place?.revision ?? 0,
+      ticket,
+      text: d.text,
+      checkouts: chosen.map(({ id, base, direct, repo }) => ({ id, base, direct, head: repo.heads[base] ?? '' })),
+      branch: issue && worktrees.length ? workBranch(issue, worktrees) : '',
+    };
+  }
+  /** The run is there. Its own page takes the place of the one that has shown it so far. */
+  private async arrive(run: Run, id: string, from: string, d: Draft, visits: number) {
+    const box = this.draftOf(id);
+    if (run.ticket) void this.tickets.begin(run.ticket);
+    this.chosen.delete(id);
+    this.setups.delete(id);
+    // The next chat begins with the settings of this one, wherever the person is by now.
+    const { project, mode, model, effort, fast, ultra } = d;
+    const settings = { agent: run.agent || d.agent, mode, model, effort, fast, ultra };
+    const chat = this.drafts.get('launch');
+    // What the person has written meanwhile is for the run.
+    const [next, text] = [this.outbox.of(id).filter(({ queued }) => queued), box.text];
+    const here = id.startsWith(TASK) ? id === this.draftID : visits === this.visits;
+    if (id !== 'launch') this.drafts.delete(id);
+    else if (here) Object.assign(box, { ...blank(), project, ...settings });
+    if (id === 'launch') this.inherited.add(id);
+    else if (chat && !chat.text && this.inherited.has('launch')) Object.assign(chat, settings);
+    await this.reload();
+    const started = this.toldOf(run.id) ?? run;
+    const read = await request<Thread>('run.items', { id: run.id }).catch(() => undefined);
+    if (read) this.keepThread(read);
+    const mine = text.trim() && (here || id !== 'launch') ? this.draftOf(run.id) : undefined;
+    if (mine) mine.text = text;
+    const stopped = (id.startsWith(TASK) ? this.departures.get(id) : this.setOff)?.stopped;
+    // The person can have gone on to something else, or have a window open.
+    if (here && from === this.path && !document.querySelector('dialog[open]')) {
+      this.arriving = run.id;
+      this.go(runPath(started));
+      this.route();
+    } else if (here) this.useDraft(id);
+    this.depart(id, undefined);
+    for (const words of this.outbox.of(id)) this.outbox.drop(words);
+    if (stopped)
+      await this.attempt(async () => {
+        await request('run.stop', { id: run.id, revision: started.revision });
+        await this.poll();
+      });
+    for (const { text } of next) {
+      const ask = ({ id, revision }: Run) => request<Run>('run.send', { id, revision, text, queue: !stopped });
+      void this.say(started, this.outbox.add(run.id, text, { typed: text, queued: true }), ask);
+    }
+    // The core takes no other message while it has a draft, so the unsent words come after them.
+    if (mine) this.save(run.id, mine);
+  }
+  /** The message box shows that its own answer is on its way. Other work only keeps it from sending. */
   private async underway<T>(id: string, work: () => Promise<T>) {
     this.outgoing = id;
     const timer = window.setTimeout(() => {
@@ -2790,119 +3251,57 @@ export class Workspace {
   get occupied() {
     return this.busy && this.outgoing !== this.draftID;
   }
-  private async deliver(id: string, d: Draft, r: Run | undefined, from: string) {
-    if (!r && this.branches) {
-      await this.branches;
-      // A page without a message box does not read the branches of the same draft.
-      if (id === this.draftID && from !== this.path && !this.selections.length) await this.loadBranches();
-      if (id !== this.draftID) return;
-    }
-    // A list of models gets old while the app is open. Only a new one tells whether the choice still holds.
-    if (!r && (d.model || d.effort) && this.app && modelAge(this.app) >= MODEL_TTL_MS) await this.refreshModels();
-    const agent = this.app;
-    if (!agent || id !== this.draftID) return;
-    if (!r && d.project && (!this.selectedRows.length || !this.selected)) {
-      this.error = 'Check the repository and selected branch.';
-      return;
-    }
-    if (!r && (d.model || d.effort) && modelAge(agent) >= MODEL_TTL_MS) {
-      this.error = 'The model list expired. Open the model picker to refresh your selection.';
-      return;
-    }
-    let model = r ? r.model : this.offeredModel(agent, d.model);
-    if (!r && ((model && !agent.models?.includes(model)) || (d.effort && !this.efforts.includes(d.effort)))) {
-      if (!this.inherited.has(id)) {
-        this.error = 'This app no longer offers the selected model or effort. Review your selection.';
-        return;
-      }
-      // An earlier run used what the app has replaced since. The new one starts with the default of the app.
-      model = '';
-      Object.assign(d, { model, effort: '', fast: false, ultra: false });
-    }
-    const app = agent.id;
-    const command = {
-      id: r?.id || '',
-      revision: r?.revision || 0,
-      draftID: id,
-      agent: app,
-      mode: d.mode,
-      model,
-      effort: r ? d.effort : this.effort,
-      fast: !!this.modeOf(agent, 'fast'),
-      ultra: !!this.modeOf(agent, 'ultra'),
-      project: d.project,
-      projectRevision: this.selected?.revision ?? 0,
-      ticket: d.ticket,
-      text: this.continues ? 'Continue' : d.text,
-      files: this.files.map((f) => f.id),
-      ...(r ? { queue: this.queues } : {}),
-      checkouts: r
-        ? []
-        : this.selectedRows.map(({ id, base, direct, repo }) => ({
-            id,
-            base,
-            direct,
-            head: repo.heads[base] ?? '',
-          })),
-      ...(r ? {} : { branch: this.workBranch }),
-    };
-    await this.attempt(async () => {
-      await this.writes;
-      if (this.failedWrites.has(id)) throw Error('Draft not saved. Review your changes before sending.');
-      const input = { ...command, draftRevision: d.revision };
-      const run = await request<Run>(r ? 'run.send' : 'run.start', input).catch(async (e) => {
-        if (r || e.code !== 'STALE') throw e;
-        // Someone committed to a base branch or took the name of the new one. The next press uses what is there now.
-        await this.reload();
-        await this.loadBranches();
-        throw Error('The project or its repositories changed. Check where this run works, then send it again.');
-      });
-      if (!r && run.ticket) void this.tickets.begin(run.ticket);
-      this.drafts.delete(id);
-      this.attachments.delete(id);
-      this.chosen.delete(id);
-      this.setups.delete(id);
-      this.declined = '';
-      this.choosing = false;
-      // The next chat begins with the settings of this one, wherever the person is by now.
-      const { project, mode, effort, fast, ultra } = d;
-      const settings = { agent: app, mode, model, effort, fast, ultra };
-      const chat = this.drafts.get('launch');
-      if (id === 'launch') {
-        this.drafts.set(id, { ...blank(), project, ...settings });
-        this.inherited.add(id);
-      } else if (!r && chat && !chat.text && this.inherited.has('launch')) Object.assign(chat, settings);
-      await this.reload();
-      if (id !== this.draftID) return;
-      if (r) {
-        this.useDraft(id);
-        await this.poll();
-        this.toEnd();
-        return;
-      }
-      // Folders take a moment to prepare. The person can have gone on to something else meanwhile.
-      if (from !== this.path || document.querySelector('dialog[open]')) {
-        this.useDraft(id);
-        return;
-      }
-      this.arriving = run.id;
-      this.go(runPath(run));
-    });
-  }
   /** Sends what the agent has offered, or lets it go on. The text in the message box stays. */
   goOnWith(label = 'Continue') {
     const { run } = this;
-    if (!run || this.busy || !this.canWork()) return;
-    void this.attempt(async () => {
-      this.busy = true;
-      try {
-        await request('run.next', { id: run.id, revision: run.revision, label });
-      } finally {
-        this.busy = false;
-      }
-      await this.poll();
-      this.toEnd();
-    });
+    if (!run || this.isAnswered(run) || !this.canWork()) return;
+    const ask = ({ revision }: Run) => request<Run>('run.next', { id: run.id, revision, label });
+    void this.say(run, this.outbox.add(run.id, label), ask);
+  }
+  /** An agent works on what it was told last. A second press of the same button says nothing new. */
+  private isAnswered(run: Run) {
+    return this.outbox.of(run.id).some(({ queued }) => !queued);
+  }
+  /**
+   * The words stand in the conversation at once. The core takes them after everything that was sent to this run before,
+   * and it still checks the account and the ticket first. What it refuses is in the message box again, with everything
+   * that was sent after it.
+   */
+  private async say(run: Run, words: Outgoing, ask: (now: Run) => Promise<Run | undefined>) {
+    const { id } = run;
+    let back: readonly Outgoing[] = [];
+    this.error = '';
+    this.showSent();
+    if (id === this.run?.id) this.toEnd();
+    try {
+      await this.inOrder.run(id, async () => {
+        if (!this.outbox.has(words)) return;
+        try {
+          const saved = await ask(this.toldOf(id) ?? run);
+          this.outbox.taken(words, saved);
+          const before = this.toldOf(id);
+          if (before && saved?.revision) this.replaceRun({ ...before, waits: undefined, ...saved });
+        } catch (e) {
+          back = this.outbox.recall(id);
+          throw e;
+        }
+      });
+    } catch (e) {
+      this.giveBack(id, back);
+      this.report(e, runPath(run), id === this.run?.id);
+    }
+    await this.poll();
+    if (id === this.run?.id) this.toEnd();
+  }
+  /** Says why something was not sent: above the message box, or in a notice once the person is on another page. */
+  private report(e: unknown, path: string, here: boolean) {
+    const [message, code] = [e instanceof Error ? e.message : 'Unavailable. Try again.', codeOf(e)];
+    if (code === 'CANCELLED') return;
+    if (here) {
+      this.error = message;
+      this.refused = { text: message, code };
+    } else this.toasts.report('Not sent', message, 'warning', { href: '#' + path, label: 'Open' });
+    this.change.markForCheck();
   }
   /** Another connected app for a run whose own one has used up its plan. */
   get substitute() {
@@ -2936,15 +3335,19 @@ export class Workspace {
       return next && { path: runPath(next), name: this.nameOf(next) };
     });
   }
-  /** Nothing is lost, and the next message goes on from there. */
+  /** Nothing is lost, and the next message goes on from there. A message on its way arrives first. */
   stop() {
-    const { run } = this;
+    const { run, departure } = this;
+    if (departure) return this.stopDeparture(departure);
     if (!run) return;
-    void this.attempt(async () => {
-      if (run.test?.state === 'running') await this.reviews.stopTest(run);
-      else await request('run.stop', { id: run.id, revision: run.revision });
-      await this.poll();
-    });
+    void this.attempt(() =>
+      this.inOrder.run(run.id, async () => {
+        const now = this.toldOf(run.id) ?? run;
+        if (now.test?.state === 'running') await this.reviews.stopTest(now);
+        else await request('run.stop', { id: now.id, revision: now.revision });
+        await this.poll();
+      }),
+    );
   }
   /**
    * Whether the agent of this conversation can work now. Otherwise the keyboard goes to what its AI app lacks. The
@@ -2994,7 +3397,7 @@ export class Workspace {
   /** A message waits for the agent, which works or waits for a decision in GRAI. */
   get queues() {
     const { status, waits } = this.run ?? {};
-    return status === 'Running' || (status === 'Needs you' && !!waits?.request && !waits.question);
+    return !!this.departure || status === 'Running' || (status === 'Needs you' && !!waits?.request && !waits.question);
   }
   /**
    * The agent has stopped, so a message without text tells it to go on. While it works or asks something, an empty
@@ -3009,6 +3412,7 @@ export class Workspace {
   }
   /** The agent works and there is no text to send, so the button of the message box stops the agent. */
   get stops() {
+    if (this.departure) return !this.departure.stopped && !this.draft.text.trim();
     return this.run?.status === 'Running' && !this.draft.text.trim() && this.outgoing !== this.draftID;
   }
   /** Words to send have taken the place of Stop in the message box, so it stands beside the working agent. */
@@ -3025,10 +3429,12 @@ export class Workspace {
   /** The work of the run on screen has a next step here. */
   private get goesOn() {
     if (!this.run || !this.reviewable) return false;
-    if (testOf(this.run, this.thread, this.reviews)?.state === 'failed') return true;
-    const { stage } = nextStep(this.run, this.reviews);
-    if (stage === 'none') return !this.changed && !!this.closing;
-    return stage !== 'merged' || !!this.closing;
+    const test = testOf(this.run, this.thread, this.reviews) ?? undefined;
+    if (test?.state === 'failed') return true;
+    const next = nextStep(this.run, this.reviews);
+    const { first, settled } = fitting(this.run, next, test, this.reviews);
+    if (first || settled) return true;
+    return (next.stage === 'merged' || (next.stage === 'none' && !this.changed)) && !!this.closing;
   }
   /** The agent tests the finished work, or repairs what the test has found. */
   get testing() {
@@ -3060,7 +3466,40 @@ export class Workspace {
   }
   /** The first message of a run on a ticket. */
   get starting() {
-    return !this.run && !!this.draft.ticket;
+    return !this.run && !this.departure && !!this.draft.ticket;
+  }
+  /** The chat on screen, also before the core has it. */
+  get talk() {
+    return this.setOff?.run ?? (this.page === 'chat' ? this.run : undefined);
+  }
+  /** The run on screen waits for its ticket, which has no key yet. */
+  get creatingTicket() {
+    return this.draftID.startsWith(STARTING);
+  }
+  /** The title and the key of a run on a ticket stand apart, as in the heading of its page. */
+  titleOf(run: Run) {
+    return run.ticket ? splitTitle(run.title).title : run.title;
+  }
+  keyOf(run: Run) {
+    return splitTitle(run.title).key;
+  }
+  projectOf(run: Run) {
+    return this.state?.projects.find((p) => p.id === run.project)?.name || 'No project';
+  }
+  /** What waits for the end of the turn. A message that goes out now has left the queue. */
+  queuedOf(run: Run) {
+    const sent = this.outbox.of(run.id).filter(({ queued }) => !queued).map(({ text }) => text);
+    return run.queued?.filter(({ text }) => !sent.includes(text)) ?? [];
+  }
+  /** The conversation on screen, with the words that are on their way to its agent. */
+  get shown() {
+    const { thread } = this;
+    return this.shownOnce([this.outbox.all(), thread], () => thread && this.outbox.shown(thread));
+  }
+  /** What waits for the end of the turn, also when the core does not know about it yet. */
+  get waitingWords() {
+    const id = this.run?.id ?? this.draftID;
+    return this.outbox.of(id).filter(({ queued, taken }) => queued && !(taken && (this.run?.revision ?? 0) >= taken));
   }
   get sendLabel() {
     if (this.queues) return 'Queue message';
@@ -3084,6 +3523,7 @@ export class Workspace {
     return !!agents.length && agents.at(-1)!.role !== this.draft.agent;
   }
   get placeholder() {
+    if (this.departure) return `Message ${agentName(this.departure.run.agent)}…`;
     // An answer goes to the agent that asked, any other message to the one that is next.
     if (this.run) {
       const name = agentName(this.question ? this.run.agent : this.draft.agent);

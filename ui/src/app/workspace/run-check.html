@@ -27,21 +27,12 @@
     </div>
   }
 </header>
-@if (error() || shown.list) {
+@if (error() || shown.rows) {
   <div class="gw-card__body">
     @if (error()) {
       <p class="gw-field__error gw-wrap-anywhere" role="alert">{{ error() }}</p>
     }
-    @if (shown.list === 'plan') {
-      <details class="studio-disclosure">
-        <summary>What {{ agent() }} checks</summary>
-        <ul class="studio-bullets">
-          @for (title of plan(); track $index) {
-            <li>{{ title }}</li>
-          }
-        </ul>
-      </details>
-    } @else if (shown.list) {
+    @if (shown.rows) {
       <ol class="studio-check-list">
         @for (row of rows(); track $index) {
           <li>

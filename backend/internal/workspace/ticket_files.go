@@ -58,18 +58,37 @@ func (f attachment) open() (io.ReadCloser, error) {
 	return file, nil
 }
 
-// trackerAccounts returns the connected ticket systems, with a fresh sign-in for the account of the ticket. A file can take
-// long, and nothing else waits for it.
-func (s *Service) trackerAccounts(ctx context.Context, ticket string) ([]trackers.Binding, error) {
+// trackerAccounts returns the connected ticket systems, with a fresh sign-in for the account of the ticket. An answer or a
+// file can take long, and nothing else waits for it. Only a renewal does, because everybody needs its new token.
+func (s *Service) trackerAccounts(ctx context.Context, id string) ([]trackers.Binding, error) {
+	var list []trackers.Binding
+	if _, err := s.DB.Get("bindings", &list); err != nil {
+		return nil, err
+	}
+	if trackers.Fresh(list, id) {
+		return list, nil
+	}
 	s.trackersMu.Lock()
 	defer s.trackersMu.Unlock()
-	var list []trackers.Binding
+	list = nil
 	rev, err := s.DB.Get("bindings", &list)
 	if err != nil {
 		return nil, err
 	}
-	_, err = s.refreshTracker(ctx, list, rev, ticket)
+	_, err = s.refreshTracker(ctx, list, rev, id)
 	return list, err
+}
+
+// sameAccount refuses an answer when the account that gave it was disconnected or changed in the meantime.
+func (s *Service) sameAccount(before []trackers.Binding, id string) error {
+	var now []trackers.Binding
+	if _, err := s.DB.Get("bindings", &now); err != nil {
+		return err
+	}
+	if !trackers.Same(before, now, id) {
+		return stale
+	}
+	return nil
 }
 
 type uploader func(ctx context.Context, bindings []trackers.Binding, ticket string, files []trackers.Upload) ([]error, error)

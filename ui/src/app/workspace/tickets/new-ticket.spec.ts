@@ -2,7 +2,8 @@ import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { workspaceIcons } from '../icons';
 import type { ModelCatalog, Project } from '../model';
-import { NewTicket, headline, type CreatedTicket, type TicketOrigin } from './new-ticket';
+import { NewTicket, headline, type CreatedTicket,
+  type SentTicket, type TicketOrigin } from './new-ticket';
 import type { Proposal } from './ticket-draft';
 import { TicketsStore, type Binding } from './tickets-store';
 
@@ -152,6 +153,10 @@ describe('New ticket', () => {
     fixture.componentRef.setInput('usual', () => usual);
     const created: CreatedTicket[] = [];
     fixture.componentInstance.created.subscribe((ticket) => created.push(ticket));
+    const sent: SentTicket[] = [];
+    fixture.componentInstance.sent.subscribe((ticket) => sent.push(ticket));
+    const refused: string[] = [];
+    fixture.componentInstance.refused.subscribe((reason) => refused.push(reason));
     const host = fixture.nativeElement as HTMLElement;
     const settle = async () => {
       fixture.detectChanges();
@@ -193,6 +198,9 @@ describe('New ticket', () => {
       window: fixture.componentInstance,
       host,
       created,
+      sent,
+      refused,
+      open: () => fixture.componentInstance.dialog().isOpen(),
       find,
       press,
       type,
@@ -323,31 +331,53 @@ describe('New ticket', () => {
     expect(t.form()[1]).toMatch(/at night\.\n\nMore\nlines$/);
   });
 
-  it('is ready for the title of the next ticket after "Create another"', async () => {
+  it('closes with the press, and offers a window for the next ticket after "Create another"', async () => {
     const t = await open({ apps: [] });
-    document.body.append(t.host);
     t.find('.gw-dialog__footer input').click();
     await t.type('#summary', 'Retry refund webhooks');
-    const confirm = t.find('#ticket-create');
-    confirm.focus();
+    t.window.fields.update((fields) => ({ ...fields, assignees: ['jo'] }));
+    const fields = t.window.fields();
     let answer = () => {};
     const value = { id: 'j.1.1.1', key: 'PAY-400', source: 'jira', scope: 'PAY', title: 'T' };
     create.mockReturnValueOnce(new Promise((done) => (answer = () => done({ value }))));
+    const confirm = t.find('#ticket-create');
     await t.press('#ticket-create');
-    expect(confirm.getAttribute('aria-busy')).toBe('true');
-    expect(document.activeElement).toBe(confirm);
+    expect(t.open()).toBe(false);
     confirm.click();
     expect(create).toHaveBeenCalledOnce();
+    expect(t.created).toEqual([]);
+    const { next, ...sent } = t.sent[0];
+    expect(sent).toEqual({ title: 'Retry refund webhooks', files: [] });
     answer();
     await vi.waitFor(() =>
       expect(t.created).toMatchObject([{ issue: { key: 'PAY-400' }, another: true }]),
     );
-    await vi.waitFor(async () => {
-      await t.settle();
-      expect(document.activeElement).toBe(t.find('#summary'));
-    });
-    expect(t.form()).toEqual(['', '']);
-    t.host.remove();
+    // The next one is empty and goes to the same place with the same fields.
+    const like = { account: 'j', scope: 'PAY', fields: { ...fields, type: '' } };
+    expect(next).toMatchObject({ text: '', files: [], like });
+    const second = await open(next);
+    expect(second.form()).toEqual(['', '']);
+    expect(second.window.another).toBe(true);
+    expect([second.window.scope(), second.window.fields()]).toEqual(['PAY', fields]);
+  });
+
+  it('comes back as it was when there is no ticket', async () => {
+    create.mockResolvedValueOnce({ error: 'REFUSED' });
+    const t = await open({ apps: [] });
+    await t.type('#summary', 'Retry refund webhooks');
+    await t.type('#description', 'They fail at night.');
+    await t.press('#ticket-create');
+    await vi.waitFor(() => expect(t.refused).toHaveLength(1));
+    expect([t.open(), t.created]).toEqual([false, []]);
+    t.window.reopen();
+    await t.settle();
+    expect(t.open()).toBe(true);
+    expect(t.form()).toEqual(['Retry refund webhooks', 'They fail at night.']);
+    expect(t.find('[role="alert"]').textContent).toContain(t.refused[0]);
+    // The next press sends the same words again.
+    await t.press('#ticket-create');
+    await vi.waitFor(() => expect(t.created).toHaveLength(1));
+    expect(create.mock.calls[1]).toEqual(create.mock.calls[0]);
   });
 
   describe('with an AI app', () => {
@@ -689,22 +719,20 @@ describe('New ticket', () => {
       t.find('.gw-dialog__footer input').click();
       await t.press('#ticket-create');
       expect(t.created[0].another).toBe(true);
-      await vi.waitFor(() => expect(document.activeElement).toBe(t.find('#ticket-request')));
-      expect(t.find<HTMLTextAreaElement>('#ticket-request').value).toBe('');
-      expect(t.host.textContent).toContain('Created PAY-400');
-      await t.type('#ticket-request', 'Second');
+      t.host.remove();
+      const next = await open(t.sent[0].next);
+      expect(next.find<HTMLTextAreaElement>('#ticket-request').value).toBe('');
+      await next.type('#ticket-request', 'Second');
       // The app starts early for this one as well.
       expect(early).toHaveBeenCalledTimes(2);
-      await t.press('#ticket-manual');
+      await next.press('#ticket-manual');
       // The type of the first ticket came from its draft.
-      expect(t.find('#value-type').textContent).toBe('Task');
-      await t.press('#ticket-create');
+      expect(next.find('#value-type').textContent).toBe('Task');
+      await next.press('#ticket-create');
       expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Second' }));
-      await vi.waitFor(async () => {
-        await t.settle();
-        expect(document.activeElement).toBe(t.find('#summary'));
-      });
-      t.host.remove();
+      // The form is where the person wrote this one.
+      const third = await open(next.sent[0].next);
+      expect(third.form()).toEqual(['', '']);
     });
 
     it('can be used before the ticket systems have answered, and asks for one without any', async () => {
@@ -1054,7 +1082,7 @@ describe('New ticket', () => {
       await t.type('#summary', 'Export stops');
       await t.press('#ticket-create');
       expect(t.created[0]).toMatchObject({ another: true, files: [trace] });
-      expect(t.window.files()).toEqual([]);
+      expect(t.sent[0].next?.files).toEqual([]);
     });
   });
 

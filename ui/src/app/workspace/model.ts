@@ -136,7 +136,14 @@ export interface Run extends Choice, Share {
   standing?: Standing;
   /** How far the plan of its agent is, once there is one. */
   steps?: Progress;
+  /**
+   * What fits the finished work next, as its agent sees it, the most useful first. There is nothing in it while the agent has
+   * something left to do, and it is missing when the agent has not said anything about the work as it is.
+   */
+  fits?: readonly Fitting[];
 }
+/** What GateRook can do with finished work, by the names that an agent uses. A name grants nothing. */
+export type Fitting = 'test_on_dev' | 'merge' | 'pull_request' | 'code_review' | 'push' | 'check_production';
 /** What Git says about finished work, without the changes themselves. */
 export interface Standing {
   readonly files: number;

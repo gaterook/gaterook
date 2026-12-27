@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-func TestAnAgentOffersNextSteps(t *testing.T) {
-	var got []NextStep
+func TestAnAgentSaysWhatFitsNext(t *testing.T) {
+	var got Next
 	req := Request{Agent: "codex", Directories: []string{t.TempDir()}, team: newTeam(func(Event) {})}
 	call := func(r Request, args string) (string, error) {
 		result, err := invokeTool(t.Context(), r, nil, NextTool, json.RawMessage(args))
@@ -19,12 +19,13 @@ func TestAnAgentOffersNextSteps(t *testing.T) {
 	if _, err := call(req, valid); !errors.Is(err, noSteps) {
 		t.Fatal("took steps that nobody asked for", err)
 	}
-	req.Suggest = func(steps []NextStep) error {
-		got = steps
+	req.Suggest = func(next Next) error {
+		got = next
 		return nil
 	}
 	for _, bad := range []string{
-		``, `null`, `{}`, `{"steps":[]}`, `{"steps":[{"label":""}]}`, `{"steps":[{"label":" \n\u202e "}]}`, `{"steps":[{"detail":"x"}]}`, `{"steps":["Run the tests"]}`,
+		``, `null`, `{}`, `{"steps":[]}`, `{"actions":[]}`, `{"actions":[],"steps":[]}`, `{"actions":["merge","merge"]}`, `{"actions":["deploy"]}`, `{"actions":["Merge"]}`,
+		`{"actions":"merge"}`, `{"actions":["test_on_dev","merge","pull_request","code_review"]}`, `{"actions":["merge"],"steps":[{"label":""}]}`, `{"steps":[{"label":""}]}`, `{"steps":[{"label":" \n\u202e "}]}`, `{"steps":[{"detail":"x"}]}`, `{"steps":["Run the tests"]}`,
 		`{"steps":[{"label":"Test it"},{"label":"test it"}]}`, `{"steps":[{"label":"1"},{"label":"2"},{"label":"3"},{"label":"4"}]}`,
 		`{"steps":[{"label":"Test it","command":"rm -rf ."}]}`,
 	} {
@@ -32,15 +33,22 @@ func TestAnAgentOffersNextSteps(t *testing.T) {
 			t.Error("took", bad, err)
 		}
 	}
-	if got != nil {
+	if got.Steps != nil || got.Actions != nil {
 		t.Fatal(got)
 	}
 	long := strings.Repeat("ж", maxNextLabel+20)
 	if _, err := call(req, `{"steps":[{"label":" Run the\nwindow tests\u202e ","detail":"Opens\tthe app"},{"label":"`+long+`"}]}`); err != nil {
 		t.Fatal(err)
 	}
-	if want := []NextStep{{"Run the window tests", "Opens the app"}, {Label: strings.Repeat("ж", maxNextLabel-1) + "…"}}; !slices.Equal(got, want) {
+	if want := []NextStep{{"Run the window tests", "Opens the app"}, {Label: strings.Repeat("ж", maxNextLabel-1) + "…"}}; !slices.Equal(got.Steps, want) || got.Actions != nil {
 		t.Fatalf("%+v", got)
+	}
+	// The agent of a conversation from before knows no actions. An empty list says something else.
+	if _, err := call(req, `{"actions":["pull_request","code_review"]}`); err != nil || !slices.Equal(got.Actions, []string{"pull_request", "code_review"}) || len(got.Steps) != 0 {
+		t.Fatal(got, err)
+	}
+	if _, err := call(req, `{"actions":[],"steps":[{"label":"Go on with the metrics"}]}`); err != nil || got.Actions == nil || len(got.Actions) != 0 || len(got.Steps) != 1 {
+		t.Fatal(got, err)
 	}
 	// A helper sees only its part of the work.
 	req.team.start("helper", "Read the tests")
@@ -48,7 +56,7 @@ func TestAnAgentOffersNextSteps(t *testing.T) {
 	if text, err := call(req.by("call"), valid); !errors.Is(err, mainOnly) || text != mainOnly.Error() {
 		t.Fatal("a subagent offered steps", text, err)
 	}
-	if _, err := call(req.by("other"), valid); err != nil || got[0].Label != "Run the window tests" {
+	if _, err := call(req.by("other"), valid); err != nil || got.Steps[0].Label != "Run the window tests" {
 		t.Fatal(got, err)
 	}
 	req.ReadOnly = true
@@ -59,7 +67,7 @@ func TestAnAgentOffersNextSteps(t *testing.T) {
 
 func TestAnAgentShowsItsPlan(t *testing.T) {
 	var got []PlanStep
-	req := Request{Agent: claudeID, Directories: []string{t.TempDir()}, Suggest: func([]NextStep) error { return nil }, team: newTeam(func(Event) {})}
+	req := Request{Agent: claudeID, Directories: []string{t.TempDir()}, Suggest: func(Next) error { return nil }, team: newTeam(func(Event) {})}
 	call := func(r Request, args string) error {
 		_, err := invokeTool(t.Context(), r, nil, PlanTool, json.RawMessage(args))
 		return err
@@ -115,7 +123,7 @@ func TestStepsAreOfferedForWorkOnFiles(t *testing.T) {
 	has := func(r Request, tool string) bool {
 		return slices.ContainsFunc(r.offered(1), func(f fields) bool { return f["name"] == tool })
 	}
-	take := func([]NextStep) error { return nil }
+	take := func(Next) error { return nil }
 	folder := []string{t.TempDir()}
 	for _, app := range []string{"codex", claudeID, "cursor", "copilot", "antigravity"} {
 		r := Request{Agent: app, Directories: folder, Suggest: take}
