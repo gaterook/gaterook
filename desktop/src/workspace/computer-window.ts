@@ -1,6 +1,6 @@
 // The channel between the page and the apps that agents use. The page names a run and a decision. What a decision is
 // about, which window is in use and what macOS allows is known here.
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage } from 'electron';
 import { join } from 'node:path';
 import { isAppPage } from '../main/app-protocol.ts';
 import { ComputerHelper } from '../main/computer-helper.ts';
@@ -12,6 +12,9 @@ import { nameOf } from './runner.ts';
 
 const channel = 'workspace:computer';
 type Input = Record<string, unknown>;
+/** How large the page gets the icon of an app. It shows it at 24 pixels, and a screen can have two or three for each. */
+const ICON = 64;
+const within = (value: unknown, least: number, most: number) => Math.min(most, Math.max(least, Number(value) || 0));
 const ofRun = new Set(['state', 'question', 'answer', 'watch', 'front', 'stop']);
 
 export function installComputer(
@@ -30,8 +33,13 @@ export function installComputer(
   const tell = (news: AppNews) => {
     if (owner(news.run)) page.send('workspace:computer:news', news);
   };
+  const iconOf = async (place: string) => {
+    const icon = await nativeImage.createThumbnailFromPath(place, { width: ICON, height: ICON });
+    return icon.isEmpty() ? '' : icon.resize({ width: ICON, height: ICON, quality: 'best' }).toDataURL();
+  };
   // The helper starts with the first use of an app. Without one, the desk only takes answers.
-  const desk: ComputerDesk = new ComputerDesk({ core, helper: new ComputerHelper(path, (event) => desk.hear(event)), nameOf, tell, copy });
+  const helper = new ComputerHelper(path, (event) => desk.hear(event));
+  const desk: ComputerDesk = new ComputerDesk({ core, helper, nameOf, tell, iconOf, copy });
   if (mac) void desk.listen();
   /** The run whose window the page shows live. */
   let shown = '';
@@ -85,7 +93,7 @@ export function installComputer(
       case 'watch': {
         const side = Number(data['side']);
         shown = side > 0 ? run : '';
-        return desk.watch(shown || undefined, Math.min(1600, Math.max(320, Math.round(side) || 0)));
+        return desk.watch(shown || undefined, Math.round(within(side, 320, 1600)), within(data['fps'], 0.5, 4));
       }
       case 'front':
         return desk.front(run);

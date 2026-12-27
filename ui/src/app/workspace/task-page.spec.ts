@@ -838,7 +838,7 @@ describe('Task page', () => {
       address: 'https://example.org/',
     };
     const call = vi.fn(async (name: string, _input: { runId: string }) => ({
-      value: name === 'show' || name === 'status' ? page : null,
+      value: name === 'show' ? page : null,
     }));
     vi.stubGlobal('workspaceBrowser', call);
     const { root, host, get, settled } = await open('#task/b.10001/r1');

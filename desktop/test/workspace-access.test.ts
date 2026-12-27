@@ -27,6 +27,7 @@ function setup(t: TestContext) {
     next: undefined as Record<string, unknown> | undefined,
     results: [] as Record<string, unknown>[],
     issued: false,
+    changed: [] as string[],
   };
   const host: AccessHost = {
     core: {
@@ -51,6 +52,7 @@ function setup(t: TestContext) {
     },
     allowed: (id) => state.allowed && id === 'run',
     tabPairing: true,
+    changed: (id) => void state.changed.push(id),
     async copy(link) {
       state.clipboard = link;
       return () => {
@@ -69,7 +71,12 @@ function setup(t: TestContext) {
     const url = new URL(link);
     return fetch(url.origin + '/attach', {
       method: 'POST',
-      headers: { authorization: 'Bearer ' + url.hash.slice(1), origin: extension, 'content-type': 'application/json' },
+      headers: {
+        authorization: 'Bearer ' + url.hash.slice(1),
+        origin: extension,
+        'content-type': 'application/json',
+        'sec-ch-ua': '"Chromium";v="143", "Google Chrome";v="143"',
+      },
       body: JSON.stringify({ origin: site, ...values }),
     });
   };
@@ -103,6 +110,22 @@ test('the pairing secret never reaches the renderer and only the approved origin
   await send('revoke');
   assert.equal(await send('shareState'), null);
   assert(state.calls.includes('private.access.stop'));
+});
+
+test('the conversation can name the shared tab for as long as its run has it', async (t) => {
+  const { state, send, attach, access } = setup(t);
+  await send('access');
+  await send('pair', { origin }, true);
+  assert.equal(access.tab('run'), undefined, 'nobody shares it yet');
+  assert.deepEqual(state.changed, []);
+  assert.equal((await attach(origin)).status, 200);
+  for (let n = 0; n < 100 && !access.tab('run'); n++) await delay(5);
+  assert.deepEqual(access.tab('run'), { origin, browser: 'Chrome' });
+  assert.deepEqual(state.changed, ['run']);
+  assert.equal(access.tab('other'), undefined);
+  await send('revoke');
+  assert.equal(access.tab('run'), undefined);
+  assert.deepEqual(state.changed, ['run', 'run']);
 });
 
 test('a tab is shared only after a fresh review of the current turn', async (t) => {

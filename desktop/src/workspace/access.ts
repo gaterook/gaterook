@@ -23,6 +23,8 @@ export interface AccessHost {
   allowed(id: string): boolean;
   tabPairing: boolean;
   copy(link: string): Promise<() => void>;
+  /** The agent of a run has got a tab of the person's own browser, or has lost it. */
+  changed?(id: string): void;
 }
 
 function check(ok: unknown): asserts ok {
@@ -83,6 +85,12 @@ export class PersonalAccess {
       this.release(s);
       throw new Error('STALE');
     }
+    this.host.changed?.(s.review.id);
+  }
+  /** The tab of the person's own browser that the agent of this run has now. */
+  tab(id: string) {
+    const s = this.active;
+    return s?.grant && s.review.id === id && this.ready(s) ? { origin: s.origin, browser: s.tab.browser } : undefined;
   }
   private release(s: Session) {
     if (s.grant) {
@@ -105,6 +113,7 @@ export class PersonalAccess {
     s.tab.close();
     s.clipboard?.();
     this.release(s);
+    this.host.changed?.(s.review.id);
   }
   private async execute(s: Session, c: Action) {
     check(

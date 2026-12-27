@@ -20,6 +20,16 @@ export type Preferences = Partial<Record<'theme' | 'language', string>>;
 export type ImportPreferences = (origin: string, values: Preferences, signal: AbortSignal, authorized: () => boolean) => Promise<void>;
 type PairingPrompt = (link: string, signal: AbortSignal) => Promise<void>;
 
+/** The browsers that say who they are. Each of them says Chromium as well. */
+const BRANDS = new Map([['Google Chrome', 'Chrome'], ['Microsoft Edge', 'Edge'], ['Brave', 'Brave'], ['Opera', 'Opera'], ['Vivaldi', 'Vivaldi']]);
+
+/** The name of the browser that shares a tab, as far as it tells it. It is only shown, and nothing is decided by it. */
+export function browserName(brands: unknown, extension: string): string {
+  if (FIREFOX.test(extension)) return 'Firefox';
+  const said = typeof brands === 'string' ? [...brands.matchAll(/"([^"]{1,40})";v=/g)] : [];
+  return said.map(([, brand]) => BRANDS.get(brand!)).find((name) => name) ?? '';
+}
+
 function object(x: unknown): x is Fields { return typeof x === 'object' && x !== null && !Array.isArray(x); }
 
 export function preferences(x: unknown): Preferences | null {
@@ -100,6 +110,8 @@ interface Pending {
 export class UserTabShare {
   readonly stopped = new AbortController();
   origin: string | null = null;
+  /** Empty when the browser does not tell its name. */
+  browser = '';
   private extension: string | null = null;
   private attaching = false;
   private readonly pairKey = randomBytes(32).toString('base64url');
@@ -207,6 +219,7 @@ export class UserTabShare {
         if (!this.live() || !this.allowed(origin)) return reply(res, 410);
         this.origin = origin;
         this.extension = extension;
+        this.browser = browserName(req.headers['sec-ch-ua'], extension);
         this.lastSeen = Date.now();
         this.expires = Math.min(this.deadline, this.lastSeen + LIFETIME);
         this.attached?.();
