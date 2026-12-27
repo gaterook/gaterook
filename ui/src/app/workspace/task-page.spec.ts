@@ -271,7 +271,7 @@ describe('Task page', () => {
     const { root, host, settled } = await open('#task/b.10001/r1');
     const quick = () => Array.from(host.querySelectorAll('[aria-label="Quick actions"] > button'), (part) => part.textContent.trim());
     const stage = () => host.querySelector('[gwStageStepper] [aria-current]')!.textContent.trim().replace(/^\d\s+/, '');
-    await settled(() => expect(quick()).toEqual(['Move to In Review', 'Code review']));
+    await settled(() => expect(quick()).toEqual(['Move to In Review', 'Test on Dev', 'Code review']));
     expect(stage()).toBe('In progress');
     expect(move).not.toHaveBeenCalled();
     step(host, 'Move to In Review').focus();
@@ -279,13 +279,13 @@ describe('Task page', () => {
     await settled(() => expect(stage()).toBe('In review'));
     expect(move).toHaveBeenCalledExactlyOnceWith({ id: row.id, revision: '2026-01-01T09:00:00Z', status: '21' });
     // The button is gone, and a second Enter merges nothing.
-    await settled(() => expect(quick()).toEqual(['Code review']));
-    await vi.waitFor(() => expect(document.activeElement?.textContent).toContain('Code review'));
+    await settled(() => expect(quick()).toEqual(['Test on Dev', 'Code review']));
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toContain('Test on Dev'));
 
     // The agent has changed the work since. Its ticket stays where it is until the person moves it.
     snapshot.runs = [started('r1', { status: 'In review', revision: 2, checkouts, standing: { ...standing, since: '2026-01-01T12:00:00Z' } })];
     await root.poll();
-    await settled(() => expect(quick()).toEqual(['Move back to In Progress', 'Code review']));
+    await settled(() => expect(quick()).toEqual(['Move back to In Progress', 'Test on Dev', 'Code review']));
     expect(stage()).toBe('In review');
     expect(move).toHaveBeenCalledOnce();
   });
@@ -1270,8 +1270,29 @@ describe('Task page', () => {
     expect(step(host, 'Merge to main')).toBeUndefined();
     expect(mains(host)).toEqual(['Continue']);
     expect(get('#review-actions [role="status"]').textContent).toBe('Merged into main');
-    expect(get('#check-title').textContent).toBe('Verify on Production');
+    expect(step(host, 'Verify on Production')).toBeTruthy();
     expect(get('.gw-stepper [aria-current="step"]').textContent).toContain('To do');
+  });
+
+  it('has the button that the agent finds fitting, and none while it has not finished', async () => {
+    Object.assign(window.workspace!, {
+      'review.diff': async () => ({ value: committed() }),
+      'workspace.snapshot': async () => ({ value: structuredClone(snapshot) }),
+    });
+    const standing = { files: 1, added: 3, removed: 0, committed: true };
+    snapshot.runs = [started('r1', { status: 'In review', checkouts, standing, fits: [] })];
+    const { root, host, get, settled } = await open('#task/b.10001/r1');
+    await settled(() => expect(get('#review-actions [role="status"]')?.textContent).toBe('Not finished yet'));
+    // The next message is the way on, so the message box has the main button.
+    expect(mains(host)).toEqual(['Continue']);
+    expect(host.querySelector('#stages [aria-current="page"]')?.textContent).toContain('Not finished');
+    snapshot.runs = [started('r1', { status: 'In review', revision: 2, checkouts, standing, fits: ['test_on_dev', 'merge'] })];
+    await root.poll();
+    await settled(() => expect(mains(host)).toEqual(['Test on Dev']));
+    snapshot.runs = [started('r1', { status: 'In review', revision: 3, checkouts, standing, fits: ['merge'] })];
+    await root.poll();
+    await settled(() => expect(mains(host)).toEqual(['Merge to main']));
+    expect(host.querySelector('#stages [aria-current="page"]')?.textContent).not.toContain('Ready to test');
   });
 
   it('merges the pull request from the conversation, and then offers to finish the ticket', async () => {

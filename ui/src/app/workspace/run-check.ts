@@ -15,11 +15,11 @@ import {
 import { Announcer } from '../kit/announcer';
 import { GwIcon } from '../kit/icons';
 import { Toasts } from '../kit/toast';
-import type { Check, Environment, Run } from './model';
+import type { Check, Run } from './model';
 import { BusyButton, agentName, meantFor } from './parts';
 import { RunReviews } from './run-reviews';
 import { workTitle } from './run-view';
-import { environments, type TestNow, type TestState } from './test-state';
+import { checksOf, environments, type Shown, type TestNow } from './test-state';
 
 type Action = 'start' | 'stop';
 interface Button {
@@ -34,23 +34,9 @@ interface View {
   readonly text: string;
   /** The first one stays the same element in every state, so it keeps the focus. */
   readonly buttons: readonly Button[];
-  /** What the agent is about to check, or what it has reported. */
-  readonly list?: 'plan' | 'rows';
+  /** What the agent has reported. */
+  readonly rows?: boolean;
 }
-
-/** What has to be true when no ticket says it. Production is only read, so its list is always this one. */
-const general: Readonly<Record<Environment, readonly string[]>> = {
-  Dev: [
-    'The changed behavior works as expected',
-    'Edge cases work without duplicate effects or regressions',
-  ],
-  Production: [
-    'Existing records show the expected outcome',
-    'Errors and duplicate events stay at the level before the release',
-  ],
-};
-/** The core takes one check less than forty from the page and adds the first one. */
-const MOST = 39;
 
 /** The time of today, or the day as well. */
 function moment(time: string) {
@@ -59,8 +45,8 @@ function moment(time: string) {
 }
 
 /**
- * Lets the agent of a run test its finished work with one press, and shows what it reports. A report
- * is no proof, so the card always says whose word it is.
+ * Shows the test of finished work from its start on, and what the agent reports. A report is no proof, so the card always
+ * says whose word it is. The bar above the message box starts the first test, because there may be no need for one.
  */
 @Component({
   selector: 'gw-run-check',
@@ -106,23 +92,8 @@ export class RunCheck {
     computation: () => '',
   });
 
-  /** All that the agent is about to check. The core sets the first line by the same rule. */
-  protected readonly plan = computed<readonly string[]>(() => {
-    const run = this.run();
-    const { environment } = this.test();
-    if (environment === 'Production')
-      return ['The release contains the merged commits', ...general.Production];
-    const loose =
-      this.reviews.repos(run).some((r) => r.dirty) || run.checkouts?.some((c) => !c.base);
-    const criteria = (this.criteria() ?? [])
-      .map((text) => text.replace(/\.$/, ''))
-      .filter(Boolean)
-      .slice(0, MOST);
-    return [
-      `Dev runs the reviewed ${loose ? 'changes' : 'commits'}`,
-      ...(criteria.length ? criteria : general.Dev),
-    ];
-  });
+  /** All that another test checks. */
+  private readonly plan = computed(() => checksOf(this.run(), this.test().environment, this.criteria(), this.reviews));
   protected readonly agent = computed(() => agentName(this.run().agent));
   private readonly checks = computed<readonly Check[]>(() => this.test().last?.checks ?? []);
   protected readonly rows = computed(() => {
@@ -137,8 +108,8 @@ export class RunCheck {
     });
   });
   protected readonly view = computed<View>(() => {
-    const { environment, state, last, unread } = this.test();
-    const { title, name, noun, icon, tone, plan, busy, blocked } = environments[environment];
+    const { environment, state, last } = this.test();
+    const { name, noun, icon, tone, busy, blocked } = environments[environment];
     const worker = agentName(last?.agent ?? this.run().agent);
     const checks = this.checks();
     const reported = checks.filter((c) => c.result);
@@ -152,22 +123,14 @@ export class RunCheck {
       label: environment === 'Dev' ? 'Test again' : 'Check again',
       icon: 'rotate-cw',
     };
-    const views: Readonly<Record<TestState, View>> = {
-      idle: {
-        tone,
-        icon,
-        title,
-        text: `${this.agent()} runs ${this.plan().length} checks ${plan}.`,
-        buttons: [{ action: 'start', label: 'Start ' + noun, icon: 'play' }],
-        list: 'plan',
-      },
+    const views: Readonly<Record<Shown, View>> = {
       running: {
         tone,
         icon,
         title: `${worker} ${busy}`,
         text: of(reported.length) + ' done',
         buttons: [{ action: 'stop', label: 'Stop ' + noun, icon: 'square' }],
-        list: 'rows',
+        rows: true,
       },
       passed: {
         tone: 'success',
@@ -175,7 +138,7 @@ export class RunCheck {
         title: name + ' passed',
         text: told,
         buttons: [again],
-        list: 'rows',
+        rows: true,
       },
       failed: {
         tone: 'danger',
@@ -184,7 +147,7 @@ export class RunCheck {
         text: told,
         // The bar above the message box offers both a fix and a rerun.
         buttons: [],
-        list: 'rows',
+        rows: true,
       },
       fixing: {
         tone: 'neutral',
@@ -193,16 +156,6 @@ export class RunCheck {
         text: problems.length > 1 ? of(problems.length) + ' failed.' : (problems[0]?.finding ?? ''),
         buttons: [],
       },
-      outdated: {
-        tone: 'neutral',
-        icon: 'history',
-        title: name + (unread ? ' may be out of date' : ' is out of date'),
-        text: unread
-          ? 'GateRook could not read the changes, so it cannot tell whether this result still counts.'
-          : `The code changed after the last ${noun}.`,
-        buttons: [again],
-        list: 'plan',
-      },
       blocked: {
         tone: 'warning',
         icon: 'triangle-alert',
@@ -210,7 +163,7 @@ export class RunCheck {
         text: last?.why ?? '',
         buttons: [{ ...again, label: 'Try again' }],
         // Without a result there is nothing to list.
-        list: good ? 'rows' : undefined,
+        rows: good > 0,
       },
       stopped: {
         tone: 'neutral',
@@ -218,10 +171,10 @@ export class RunCheck {
         title: name + ' stopped',
         text: of(reported.length) + ' finished. The rest did not run.',
         buttons: [again],
-        list: 'rows',
+        rows: true,
       },
     };
-    return views[state];
+    return views[state as Shown];
   });
 
   constructor() {

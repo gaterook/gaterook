@@ -1285,7 +1285,7 @@
           [allowed]="canWork"
           [refresh]="refresh"
           (failed)="error = $event"
-          (ready)="follow()"
+          (ready)="follow(); goOn()"
         />
       } @else if (!r.ticket && !active(r) && !changed) {
         <div class="gw-toolbar">
@@ -1463,6 +1463,7 @@
           [closing]="closing"
           [moving]="moving"
           [closedTicket]="closedTicket"
+          [criteria]="criteria"
           [allowed]="canWork"
           [refresh]="refresh"
           [following]="following"

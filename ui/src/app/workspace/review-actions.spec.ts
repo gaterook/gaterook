@@ -350,7 +350,8 @@ describe('Next step in the conversation', () => {
     block.fixture.componentRef.setInput('moving', undefined);
     moved();
     await settled(block, () => expect(document.activeElement).toBe(review));
-    expect(block.main()!.getAttribute('aria-disabled')).toBeNull();
+    await settled(block, () => expect(block.main()!.getAttribute('aria-disabled')).toBeNull());
+    expect(document.activeElement).toBe(review);
     block.fixture.componentRef.setInput('moving', { ...next, label: 'Move back to In Progress', back: true, busy: true });
     block.fixture.detectChanges();
     expect(block.quick()).toEqual(['Move back to In Progress', 'Code review']);
@@ -703,6 +704,127 @@ describe('Next step in the conversation', () => {
       return { ...block, set, now: () => block.fixture.componentInstance.test() };
     }
 
+    it('has the actions that the agent finds fitting, and the others in the menu', () => {
+      reviews.rows.set([repo('api', { dirty: true })]);
+      const moving = { label: 'Move to In Review', says: 'Jira says In Progress', busy: false, run: vi.fn() };
+      const block = showWith(undefined);
+      const hint = () => block.main()?.title;
+      // Without its word GateRook goes by its own rules.
+      expect([block.title(), block.label(), hint()]).toEqual(['Ready to test', 'Merge to main', 'Where the run started from']);
+      expect([block.quick(), block.more()]).toEqual([['Test on Dev', 'Code review'], ['Create PR', 'Merge to…', 'Review changes']]);
+      // The person has asked for a test on Dev, and the agent has done it. The status of the ticket is no choice of the agent.
+      block.fixture.componentRef.setInput('moving', moving);
+      block.set(undefined, { fits: ['merge', 'pull_request'] });
+      expect([block.title(), block.label()]).toEqual(['Ready for review', 'Merge to main']);
+      expect(block.quick()).toEqual(['Move to In Review', 'Create PR']);
+      expect(block.more()).toEqual(['Test on Dev', 'Merge to…', 'Review changes', 'Code review']);
+      block.set(undefined, { fits: ['test_on_dev', 'merge', 'pull_request'] });
+      expect([block.title(), block.label(), hint()]).toEqual(['Ready to test', 'Test on Dev', 'Codex runs 3 checks with test data']);
+      expect(block.quick()).toEqual(['Move to In Review', 'Merge to main', 'Create PR']);
+      expect(block.main()!.getAttribute('aria-haspopup')).toBeNull();
+      block.set(undefined, { fits: ['pull_request', 'code_review'] });
+      expect([block.label(), block.main()!.getAttribute('aria-haspopup')]).toEqual(['Create PR', 'dialog']);
+      block.main()!.click();
+      expect(block.steps).toEqual([{ kind: 'pull' }]);
+      block.act('Code review');
+      expect(block.inspect).toHaveBeenCalledOnce();
+      // Nothing that only drafts a request is the main button.
+      block.set(undefined, { fits: ['code_review'] });
+      expect([block.label(), block.quick()]).toEqual([undefined, ['Move to In Review', 'Code review']]);
+      expect(block.more()).toEqual(['Merge to main', 'Create PR', 'Test on Dev', 'Merge to…', 'Review changes']);
+    });
+
+    it('says when the agent has not finished, and keeps every action within reach', () => {
+      reviews.rows.set([repo('api', { dirty: true })]);
+      const block = showWith(undefined, { fits: [] });
+      expect([block.title(), block.note()]).toEqual(['Not finished yet', '1 file +2−1']);
+      expect([block.offered(), block.quick()]).toEqual([['More'], []]);
+      expect(block.host.querySelector('.studio-next-row > .gw-fg-warning')).not.toBeNull();
+      expect(block.more()).toEqual(['Merge to main', 'Create PR', 'Test on Dev', 'Merge to…', 'Review changes', 'Code review']);
+      block.pick('Merge to main');
+      expect(reviews.merge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'r1' }), { api: 'main' });
+      // It can have committed the first part.
+      reviews.rows.set([repo('api')]);
+      block.fixture.detectChanges();
+      expect([block.title(), block.note()]).toEqual(['Not finished yet', '1 file +2−1 · Committed, but not in main']);
+    });
+
+    it('starts what the agent has named only with a press, which was meant for it', async () => {
+      reviews.rows.set([repo('api', { dirty: true })]);
+      const block = showWith(undefined, { fits: ['test_on_dev', 'merge'] });
+      const refresh = vi.fn(async () => undefined);
+      block.fixture.componentRef.setInput('refresh', refresh);
+      block.fixture.componentRef.setInput('criteria', ['Support sees the reason.']);
+      block.fixture.detectChanges();
+      const announce = vi.spyOn(TestBed.inject(Announcer), 'announce');
+      expect([reviews.test, reviews.merge].map((call) => call.mock.calls.length)).toEqual([0, 0]);
+      let answer!: () => void;
+      reviews.test.mockReturnValueOnce(new Promise<void>((done) => (answer = done)));
+      block.main()!.click();
+      block.fixture.detectChanges();
+      expect(block.main()!.getAttribute('aria-busy')).toBe('true');
+      // One request at a time.
+      block.act('Merge to main');
+      block.main()!.click();
+      expect(reviews.test).toHaveBeenCalledOnce();
+      expect(reviews.test.mock.calls[0].slice(1, 3)).toEqual(['Dev', ['Support sees the reason']]);
+      expect(reviews.merge).not.toHaveBeenCalled();
+      answer();
+      await settled(block, () => expect(refresh).toHaveBeenCalledOnce());
+      expect(announce).toHaveBeenLastCalledWith('Codex is testing on Dev.');
+      await settled(block, () => expect(block.main()!.getAttribute('aria-busy')).toBeNull());
+
+      // The merge stands below, and its own button shows that it is on its way.
+      const merge = () => block.host.querySelector<HTMLButtonElement>('[aria-label="Quick actions"] > button')!;
+      reviews.merge.mockReturnValueOnce(new Promise((done) => (answer = () => done(undefined))));
+      merge().click();
+      block.fixture.detectChanges();
+      expect([merge().getAttribute('aria-busy'), block.main()!.getAttribute('aria-busy')]).toEqual(['true', null]);
+      expect(reviews.merge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'r1' }), { api: 'main' });
+      answer();
+      await settled(block, () => expect(merge().getAttribute('aria-busy')).toBeNull());
+
+      // The agent has found something else fitting under the hand of the person.
+      pace = 0;
+      block.set(undefined, { fits: ['merge', 'test_on_dev'] });
+      block.main()!.click();
+      block.act('Test on Dev');
+      expect([reviews.test, reviews.merge].map((call) => call.mock.calls.length)).toEqual([1, 1]);
+    });
+
+    it('checks Production first when the agent says so, and then ends the ticket', () => {
+      reviews.rows.set([repo('api', { merged: true, done: true })]);
+      const closing = { label: 'Move PAY-318 to Done', still: 'Jira still says In Review', busy: false, run: vi.fn(async () => undefined) };
+      const block = showWith(undefined, { status: 'Merged' });
+      block.fixture.componentRef.setInput('closing', closing);
+      block.fixture.detectChanges();
+      expect([block.label(), block.quick()]).toEqual(['Move PAY-318 to Done', ['Verify on Production']]);
+      block.set(undefined, { status: 'Merged', fits: ['check_production'] });
+      expect([block.label(), block.quick()]).toEqual(['Verify on Production', ['Move PAY-318 to Done']]);
+      expect(block.main()!.title).toBe('Codex runs 3 checks without changing anything');
+      block.act('Move PAY-318 to Done');
+      expect(closing.run).toHaveBeenCalledOnce();
+      expect(reviews.test).not.toHaveBeenCalled();
+    });
+
+    it('says that a test is out of date only while another one fits', () => {
+      reviews.rows.set([repo('api', { dirty: true })]);
+      reviews.covered.set(false);
+      const block = showWith({ Dev: tested('passed') });
+      expect([block.title(), block.note()]).toEqual(['Ready to test', '1 file +2−1 · Dev test is out of date']);
+      // The agent has tested the change by itself.
+      block.set({ Dev: tested('passed') }, { fits: ['merge'] });
+      expect([block.title(), block.note()]).toEqual(['Ready for review', '1 file +2−1']);
+      reviews.covered.set(true);
+      block.fixture.detectChanges();
+      expect(block.note()).toBe('1 file +2−1 · Dev test passed');
+      // The changes cannot be read, so nobody can tell.
+      reviews.covered.set(undefined);
+      reviews.failures.set({ '': 'UNAVAILABLE' });
+      block.set({ Dev: tested('passed') });
+      expect(block.note()).toBe('1 file +2−1 · Dev test may be out of date');
+    });
+
     it('leaves the page to the card while the agent tests or repairs', () => {
       reviews.rows.set([repo('api')]);
       reviews.pulls.set({ api: { ...pull, draft: true } });
@@ -721,7 +843,7 @@ describe('Next step in the conversation', () => {
       reviews.rows.set([repo('api')]);
       const block = showWith({ Dev: tested('passed') });
       block.main()!.focus();
-      block.set({ Dev: tested('running') }, { status: 'Running' });
+      block.set({ Dev: tested('failed', { fixing: true }) }, { status: 'Running' });
       await settled(block, () => expect(document.activeElement).toBe(prompt));
     });
 

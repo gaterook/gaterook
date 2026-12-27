@@ -104,7 +104,6 @@ describe('Test of the finished work', () => {
       offered: () => buttons().map(words),
       main: () => words(host.querySelector('.gw-btn--primary')),
       tile: () => host.querySelector('.gw-icon-tile')!.className.split('--')[1],
-      plan: () => Array.from(host.querySelectorAll('.studio-bullets li'), words),
       rows: () => Array.from(host.querySelectorAll('.studio-check-list li'), words),
       alert: () => words(host.querySelector('[role="alert"]')),
       press: async (index = 0) => {
@@ -115,54 +114,11 @@ describe('Test of the finished work', () => {
     };
   }
 
-  it('says what the agent is about to check', () => {
-    const card = show({ environment: 'Dev', state: 'idle' }, {}, [
-      'Support sees the reason.',
-      'Old refunds stay as they are',
-    ]);
+  it('starts the test again with all that has to be true now, once', async () => {
+    const card = show(now('passed', { checks: [first, second] }), {}, ['Support sees the reason.', 'Old refunds stay']);
     expect(card.host.getAttribute('role')).toBe('region');
     expect(card.host.getAttribute('aria-labelledby')).toBe(card.host.querySelector('h2')!.id);
-    expect(card.title()).toBe('Test on Dev');
-    expect(card.text()).toBe('Codex runs 3 checks with test data.');
-    expect(card.offered()).toEqual(['Start test']);
-    // The next step of the work is the main one.
-    expect(card.main()).toBeUndefined();
-    expect(words(card.host.querySelector('summary'))).toBe('What Codex checks');
-    expect(card.plan()).toEqual([
-      'Dev runs the reviewed commits',
-      'Support sees the reason',
-      'Old refunds stay as they are',
-    ]);
     expect(card.ready).toHaveBeenCalledOnce();
-  });
-  const words = (at: Element | null) => at?.textContent?.trim();
-
-  it('has checks of its own for work without acceptance criteria', () => {
-    reviews.dirty = true;
-    const dev = show({ environment: 'Dev', state: 'idle' });
-    expect(dev.plan()).toEqual([
-      'Dev runs the reviewed changes',
-      'The changed behavior works as expected',
-      'Edge cases work without duplicate effects or regressions',
-    ]);
-    // Nothing may be changed there, so what a ticket asks for cannot be tried out.
-    const production = show({ environment: 'Production', state: 'idle' }, { status: 'Merged' }, [
-      'Support sees the reason',
-    ]);
-    expect(production.title()).toBe('Verify on Production');
-    expect(production.text()).toBe('Codex runs 3 checks without changing anything.');
-    expect(production.offered()).toEqual(['Start check']);
-    expect(production.plan()).toEqual([
-      'The release contains the merged commits',
-      'Existing records show the expected outcome',
-      'Errors and duplicate events stay at the level before the release',
-    ]);
-  });
-
-  it('starts the test that the card describes, once', async () => {
-    const many = Array.from({ length: 60 }, (_, i) => `Case ${i}.`);
-    const card = show({ environment: 'Dev', state: 'idle' }, {}, many);
-    expect(card.text()).toBe('Codex runs 40 checks with test data.');
     let answer!: () => void;
     reviews.test.mockReturnValue(new Promise((resolve) => (answer = () => resolve(undefined))));
     const announce = vi.spyOn(TestBed.inject(Announcer), 'announce');
@@ -172,7 +128,7 @@ describe('Test of the finished work', () => {
     expect(reviews.test).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ id: 'r1', revision: 1 }),
       'Dev',
-      card.plan().slice(1),
+      ['Support sees the reason', 'Old refunds stay'],
       expect.stringMatching(/^Dev runs the reviewed/),
     );
     expect(announce).not.toHaveBeenCalledWith('Codex is testing on Dev.');
@@ -183,7 +139,7 @@ describe('Test of the finished work', () => {
   });
 
   it('shows how far the agent is, and leaves the focus on the button', async () => {
-    const card = show({ environment: 'Dev', state: 'idle' });
+    const card = show(now('stopped'));
     await card.press();
     card.set(now('running', { checks: [first, second, waits, waits] }), { status: 'Running' });
     expect(card.title()).toBe('Codex is testing on Dev');
@@ -247,24 +203,6 @@ describe('Test of the finished work', () => {
     expect(document.activeElement).toBe(card.buttons()[0]);
   });
 
-  it('counts nothing after a change of the code', () => {
-    const card = show(now('outdated'));
-    expect(card.title()).toBe('Dev test is out of date');
-    expect(card.text()).toBe('The code changed after the last test.');
-    expect(card.offered()).toEqual(['Test again']);
-    // The next test has its own list, and the results of the last one are gone.
-    expect(card.rows()).toEqual([]);
-    expect(card.plan()[0]).toBe('Dev runs the reviewed commits');
-    // A repository that cannot be read hides whether anything has changed.
-    card.set({ ...now('outdated', { state: 'passed' }), unread: true });
-    expect([card.title(), card.tile()]).toEqual(['Dev test may be out of date', 'neutral']);
-    expect(card.text()).toBe(
-      'GateRook could not read the changes, so it cannot tell whether this result still counts.',
-    );
-    expect(card.offered()).toEqual(['Test again']);
-    expect(card.rows()).toEqual([]);
-  });
-
   it('says what the agent repairs, and offers nothing meanwhile', () => {
     const card = show(now('fixing', { checks: [first, second, broken] }), { status: 'Running' });
     expect(card.title()).toBe('Codex is fixing the problem');
@@ -294,11 +232,11 @@ describe('Test of the finished work', () => {
   });
 
   it('takes nothing from the test on Dev into the check of Production', async () => {
-    const card = show({ environment: 'Dev', state: 'idle' });
+    const card = show(now('stopped'));
     reviews.test.mockRejectedValueOnce(refusal('BUSY'));
     await card.press();
     expect(card.alert()).toBe('Text of the client');
-    card.set({ environment: 'Production', state: 'idle' }, { status: 'Merged' });
+    card.set(now('blocked', { environment: 'Production' }), { status: 'Merged' });
     expect(card.alert()).toBeUndefined();
     // The button was still about Dev when the person reached for it.
     clock -= 700;
@@ -315,7 +253,7 @@ describe('Test of the finished work', () => {
   });
 
   it('starts nothing without the AI app', async () => {
-    const card = show({ environment: 'Dev', state: 'idle' });
+    const card = show(now('stopped'));
     card.allowed.mockReturnValue(false);
     await card.press();
     expect(reviews.test).not.toHaveBeenCalled();
@@ -328,7 +266,7 @@ describe('Test of the finished work', () => {
 
   it('says why nothing was started', async () => {
     const text = 'by-hand.ts changed in the meantime. Check the changes, then try again.';
-    const card = show({ environment: 'Dev', state: 'idle' });
+    const card = show(now('stopped'));
     const announce = vi.spyOn(TestBed.inject(Announcer), 'announce');
     reviews.test.mockRejectedValueOnce(refusal('STALE', text));
     await card.press();
@@ -337,7 +275,7 @@ describe('Test of the finished work', () => {
     expect(announce).not.toHaveBeenCalledWith('Codex is testing on Dev.');
     expect(card.buttons()[0].getAttribute('aria-busy')).toBeNull();
     // What is new on the page does not hide it, and the next test does.
-    card.set(now('outdated'));
+    card.set(now('blocked'));
     expect(card.alert()).toBe(text);
     card.set(now('running'));
     expect(card.alert()).toBeUndefined();
@@ -355,13 +293,13 @@ describe('Test of the finished work', () => {
   });
 
   it('tells about a failure when the person is in another run already', async () => {
-    const card = show({ environment: 'Dev', state: 'idle' });
+    const card = show(now('stopped'));
     let fail!: () => void;
     reviews.test.mockReturnValue(
       new Promise((_, reject) => (fail = () => reject(refusal('BUSY')))),
     );
     await card.press();
-    card.set({ environment: 'Dev', state: 'idle' }, { id: 'r2' });
+    card.set(now('stopped'), { id: 'r2' });
     expect(card.buttons()[0].getAttribute('aria-busy')).toBeNull();
     fail();
     await card.settle();
@@ -372,7 +310,7 @@ describe('Test of the finished work', () => {
   });
 
   it('tells about a failure when the person has left the page', async () => {
-    const card = show({ environment: 'Dev', state: 'idle' });
+    const card = show(now('stopped'));
     let fail!: () => void;
     reviews.test.mockReturnValue(
       new Promise((_, reject) => (fail = () => reject(refusal('BUSY')))),
@@ -387,11 +325,7 @@ describe('Test of the finished work', () => {
 
   it('shows the words of the agent and of the ticket as plain text', () => {
     const text = '<img src=x onerror=alert(1)> **bold** [link](https://example.com)';
-    const card = show({ environment: 'Dev', state: 'idle' }, {}, [text]);
-    expect(card.plan()[1]).toBe(text);
-    card.set(
-      now('blocked', { why: text, checks: [first, { ...second, title: text, finding: text }] }),
-    );
+    const card = show(now('blocked', { why: text, checks: [first, { ...second, title: text, finding: text }] }));
     expect(card.text()).toBe(text);
     expect(card.rows()[1]).toBe(`Passed: ${text} ${text}`);
     expect(card.host.querySelector('img, a, strong')).toBeNull();

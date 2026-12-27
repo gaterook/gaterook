@@ -234,11 +234,13 @@ type runView struct {
 	AccountMismatch bool      `json:"accountMismatch,omitempty"`
 	// How far the plan of unfinished work is.
 	Steps *progress `json:"steps,omitempty"`
+	// The actions of GateRook that fit the finished work, as its agent sees it.
+	Fits []string `json:"fits,omitzero"`
 }
 
 func (st *state) view(r *run, accounts map[string]string) runView {
 	answers, binding := r.next()
-	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(), Waits: r.waits(), Test: r.lastTest(), Steps: r.progress(),
+	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(), Waits: r.waits(), Test: r.lastTest(), Steps: r.progress(), Fits: r.fitting(),
 		AccountMismatch: st.Connected[answers.Agent] && binding != "" && binding != st.Bindings[answers.Agent],
 		Unmeasured:      r.Next != nil || r.Previous != nil || len(r.Parts) > 0 && r.Tokens == 0 && r.Cost == nil && r.Usage == nil}
 	for _, away := range r.Removed {

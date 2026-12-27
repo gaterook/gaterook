@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   Component,
   DestroyRef,
@@ -17,7 +18,8 @@ import { Announcer } from '../kit/announcer';
 import { GwIcon } from '../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../kit/menu';
 import { Toasts } from '../kit/toast';
-import type { Run, Thread } from './model';
+import { fitting, unpushed } from './fitting';
+import type { Environment, Fitting, Run, Thread } from './model';
 import { NextBar } from './next-bar';
 import { lag, nextStep, waitsFor, type Stage } from './next-step';
 import { BusyButton, agentName, meantFor } from './parts';
@@ -25,7 +27,7 @@ import { RemedyButton } from './remedy';
 import { DiffStats, changedPull, problem, type Problem, type ReviewStep } from './run-review';
 import { RunReviews, type Pull } from './run-reviews';
 import { joined, plural, workTitle } from './run-view';
-import { environments, repairOf, testOf, testSignal } from './test-state';
+import { checksOf, environments, repairOf, testOf, testSignal } from './test-state';
 
 /** The change that finishes the ticket of a run. The person makes it, and no merge does. */
 export interface Closing {
@@ -59,23 +61,32 @@ export interface Following {
   readonly path: string;
   readonly name: string;
 }
-type Action = 'main' | 'rerun' | 'move';
+type Action = 'main' | 'rerun' | 'move' | 'close' | Fitting;
 interface Main {
   readonly label: string;
   readonly icon: string;
+  /** What a press does, or why the action is there. */
+  readonly hint?: string;
   /** A window opens first. */
   readonly opens?: boolean;
 }
-/** The label and the icon of the main button in each stage. A merge names its branches as well. */
+interface Quick extends Main {
+  readonly name: Action;
+  /** Another change of the ticket is on its way. */
+  readonly waits?: boolean;
+}
+/** More quick actions than that are a list to read. */
+const MOST = 3;
+/** Where the keyboard goes on when a quick action is gone. The main button is no part of it, so a second Enter merges nothing. */
+const BELOW = ['.studio-offer', '.studio-next-actions [aria-haspopup="menu"]'];
+/** The main button in the stages that have one of their own, whatever else fits. */
 const buttons: Readonly<Partial<Record<Stage, readonly [label: string, icon: string]>>> = {
-  create: ['Create PR', 'git-pull-request'],
   away: ['Manage repos', 'folder-plus'],
   reading: ['Checking PR', 'git-pull-request'],
   merge: ['Merge PR', 'git-merge'],
   update: ['Update PR', 'git-pull-request'],
   view: ['View PR', 'git-pull-request'],
   several: ['Pull requests', 'git-pull-request'],
-  local: ['Merge to', 'git-merge'],
 };
 /** What a pull request waits for, after its number. */
 function stateOfPull(pull: Pull) {
@@ -86,14 +97,14 @@ function stateOfPull(pull: Pull) {
 const [SOON, LATER, TRIES] = [4_000, 30_000, 5];
 
 /**
- * The bar of a finished run: where its work stands, one main button that takes it to the next stage, and the rest in a menu.
- * Below stands what else is useful right now, first the next status of the ticket. Details has the changes, so the bar does
- * not repeat them. After a failed test the person can ask for a fix or rerun the same checks.
- * While the agent tests, its card has all there is to do.
+ * The bar of a finished run: where its work stands, one main button that takes it on, and the rest in a menu. Below stands
+ * what else is useful right now, first the next status of the ticket. The agent says what fits, because it knows what the
+ * person asked for and what it has done already. Details has the changes, so the bar does not repeat them. After a failed
+ * test the person can ask for a fix or rerun the same checks. While the agent tests, its card has all there is to do.
  */
 @Component({
   selector: 'gw-review-actions',
-  imports: [BusyButton, DiffStats, GwIcon, GwMenu, GwMenuTrigger, NextBar, RemedyButton],
+  imports: [BusyButton, DiffStats, GwIcon, GwMenu, GwMenuTrigger, NextBar, NgTemplateOutlet, RemedyButton],
   templateUrl: './review-actions.html',
   host: { id: 'review-actions', '[style.display]': "atWork() ? 'none' : 'block'" },
 })
@@ -104,6 +115,8 @@ export class ReviewActions {
   readonly closing = input<Closing>();
   readonly moving = input<Moving>();
   readonly closedTicket = input<ClosedTicket>();
+  /** The acceptance criteria of the ticket, which a test checks. */
+  readonly criteria = input<readonly string[]>();
   /** Whether the AI app of the run can work. The page shows what it lacks. */
   readonly allowed = input<() => boolean>(() => true);
   /** Reads the run again. */
@@ -162,20 +175,8 @@ export class ReviewActions {
   });
   /** The branches that a merge on this computer goes to. */
   protected readonly targets = computed(() => joined(this.next().merges.map((repo) => repo.base)));
-  /** The branches here that have the work, and GitHub does not. */
-  protected readonly unpushed = computed(() => {
-    const repos = this.repos();
-    const { unpushed, into = [] } = this.run().standing ?? {};
-    // No changes are left once the branch of the run has moved on with the merge.
-    if (!repos.length) return unpushed ? into : [];
-    return [...new Set(repos.flatMap((r) => (r.unpushed ? (r.into ?? r.base) : [])))];
-  });
-  /** A new pull request is one more way on, before a merge on this computer and after it. */
-  protected readonly pullable = computed(
-    () =>
-      (this.next().stage === 'create' && this.lead() !== 'create') ||
-      (this.lead() === 'merged' && this.repos().some((r) => this.reviews.lacks(this.run(), r))),
-  );
+  /** What can be done with the work now, and what of it fits. */
+  protected readonly fits = computed(() => fitting(this.run(), this.next(), this.test(), this.reviews));
   /** Open pull requests of work that a merge on this computer has already. They go on beside the ticket. */
   protected readonly opened = computed(() =>
     this.lead() !== 'merged'
@@ -193,17 +194,81 @@ export class ReviewActions {
       return broken.environment === 'Dev'
         ? { label: `Ask ${this.agent()} to fix it`, icon: 'wrench' }
         : { label: 'Fix in a new ' + (this.run().ticket ? 'run' : 'chat'), icon: 'git-branch-plus' };
-    const stage = this.lead();
-    if (stage === 'merged' || (stage === 'none' && !this.files().length)) {
+    const { first } = this.fits();
+    if (first) return this.acts()[first];
+    if (this.ends()) {
       const label = this.closing()?.label;
       return label ? { label, icon: 'ticket-check' } : undefined;
     }
+    const stage = this.lead();
     const [text, icon] = buttons[stage] ?? [];
     if (!text || !icon) return undefined;
-    if (stage === 'local') return { label: `${text} ${this.targets()}`, icon };
     const { work } = this.next();
     const label = text + (work ? ' #' + work.number : '') + (stage === 'reading' ? '…' : '');
     return { label, icon, opens: stage !== 'several' };
+  });
+  /** Nothing is left but the ticket. */
+  private readonly ends = computed(
+    () => this.lead() === 'merged' || (this.lead() === 'none' && !this.files().length),
+  );
+  /** What GateRook can do, in its own words. The agent has only named it. */
+  private readonly acts = computed<Readonly<Record<Fitting, Main>>>(() => {
+    const [run, agent] = [this.run(), this.agent()];
+    const drafts = 'Drafts a request for ' + agent;
+    const test = (environment: Environment) => {
+      const { title, icon, plan } = environments[environment];
+      const { length } = checksOf(run, environment, this.criteria(), this.reviews);
+      return { label: title, icon, hint: `${agent} runs ${length} checks ${plan}` };
+    };
+    return {
+      merge: {
+        label: `Merge to ${this.targets()}`,
+        icon: 'git-merge',
+        hint: this.broken() ? 'Although the test failed' : 'Where the run started from',
+      },
+      pull_request: {
+        label: 'Create PR',
+        icon: 'git-pull-request',
+        hint: this.lead() === 'merged' ? 'For a review on GitHub' : 'Instead of a merge on this computer',
+        opens: true,
+      },
+      test_on_dev: test('Dev'),
+      check_production: test('Production'),
+      code_review: { label: 'Code review', icon: 'scan-text', hint: drafts },
+      push: { label: 'Push ' + unpushed(run, this.repos()).join(' and '), icon: 'upload', hint: drafts },
+    };
+  });
+  private readonly named = (name: Fitting): Quick => ({ name, ...this.acts()[name] });
+  /**
+   * What stands below the main button. The next status of the ticket comes first and does not depend on the agent, because
+   * only the person moves a ticket.
+   */
+  protected readonly quick = computed<readonly Quick[]>(() => {
+    // A failed test comes before everything else.
+    if (this.broken() || this.followed()) return [];
+    const { first, others } = this.fits();
+    const [closing, moving] = [first && this.ends() ? this.closing() : undefined, this.moving()];
+    const ticket: Quick[] = [];
+    if (closing)
+      ticket.push({ name: 'close', label: closing.label, icon: 'ticket-check', hint: closing.still, waits: closing.busy });
+    if (moving)
+      ticket.push({
+        name: 'move',
+        label: moving.label,
+        icon: moving.back ? 'arrow-left' : 'arrow-right',
+        hint: moving.says,
+        waits: moving.busy,
+      });
+    return [...ticket, ...others.map(this.named)].slice(0, MOST);
+  });
+  /** What is possible and does not fit now. The menu has it, so nothing is out of reach. */
+  protected readonly rest = computed(() => {
+    const { possible, first } = this.fits();
+    const shown = new Set<Action | undefined>(this.quick().map(({ name }) => name));
+    if (!this.broken()) shown.add(first);
+    const list = possible.filter((name) => !shown.has(name)).map(this.named);
+    const asks = (name: Action) => name === 'code_review' || name === 'push';
+    return { ways: list.filter(({ name }) => !asks(name)), asks: list.filter(({ name }) => asks(name)) };
   });
   /** What the bar says: its icon with a tone, the title, and the facts apart from the size of the change. */
   protected readonly view = computed(() => {
@@ -226,22 +291,23 @@ export class ReviewActions {
       const open = this.opened().map(({ pull }) => stateOfPull(pull));
       facts.push(
         ...open,
-        this.pushable() ? 'GitHub does not have it yet' : open.length ? '' : pulls,
+        this.fits().possible.includes('push') ? 'GitHub does not have it yet' : open.length ? '' : pulls,
         this.closing()?.still ?? '',
       );
       return say('git-merge', 'success', branches ? 'Merged into ' + branches : 'Merged');
     }
+    const { unfinished } = this.fits();
     if (stage === 'none') {
       facts.push(repos.length ? '' : 'No files changed', note);
-      return repos.length
-        ? say('git-pull-request', 'brand', this.ready())
-        : say('circle-check', 'success', `${this.agent()} has finished`);
+      if (!repos.length) return say('circle-check', 'success', `${this.agent()} has finished`);
+      return unfinished ? say('list-checks', 'warning', this.ready()) : say('git-pull-request', 'brand', this.ready());
     }
     const named = work ? `PR #${work.number} ` : '';
     // Work that somebody has committed waits only for its merge.
     const committed = stage === 'local' && this.next().merges.every((r) => !r.dirty && !r.merged);
     const { over = false, says = '' } = this.closedTicket() ?? {};
-    if (stage === 'local') facts.push(committed ? `Committed, but not in ${this.targets()}` : over ? '' : this.tested());
+    if (stage === 'local')
+      facts.push(committed ? `Committed, but not in ${this.targets()}` : '', over ? '' : this.tested());
     // A part of the work is merged, or all of it into another branch.
     if (into.length && stage !== 'several') facts.push('in ' + joined(into));
     facts.push(note, says);
@@ -253,28 +319,37 @@ export class ReviewActions {
       update: named + 'is out of date',
       view: named + (work?.pull?.draft ? 'is a draft' : 'has to wait'),
     };
+    const left = unfinished && !headings[stage] && !over;
     return say(
-      stage === 'away' ? 'folder-plus' : 'git-pull-request',
-      committed || over ? 'warning' : 'brand',
-      headings[stage] ?? (over ? 'Not merged' : committed ? 'Not merged yet' : this.ready()),
+      stage === 'away' ? 'folder-plus' : left ? 'list-checks' : 'git-pull-request',
+      committed || over || left ? 'warning' : 'brand',
+      headings[stage] ?? (over ? 'Not merged' : committed && !left ? 'Not merged yet' : this.ready()),
     );
   });
-  /** Work waits for its test first, and again after each change. */
+  /** Work waits for its test first, and again after each change, unless the agent finds that this needs none. */
   private ready() {
-    return ['idle', 'outdated'].includes(this.test()?.state ?? 'idle') ? 'Ready to test' : 'Ready for review';
+    const { chosen, unfinished, tests } = this.fits();
+    if (unfinished) return 'Not finished yet';
+    const waits = chosen ? tests : ['idle', 'outdated'].includes(this.test()?.state ?? 'idle');
+    return waits ? 'Ready to test' : 'Ready for review';
   }
   private tested() {
-    const state = this.test()?.state;
-    return state === 'passed' ? 'Dev test passed' : state === 'outdated' ? 'Dev test is out of date' : '';
+    const { state, unread } = this.test() ?? {};
+    if (state === 'passed') return 'Dev test passed';
+    // That matters only as long as another test fits.
+    if (state !== 'outdated' || !this.fits().tests) return '';
+    return unread ? 'Dev test may be out of date' : 'Dev test is out of date';
   }
   private readonly meant = meantFor(computed(() => this.run().id + '/' + this.main()?.label));
-  private readonly moveMeant = meantFor(computed(() => this.run().id + '/' + this.moving()?.label));
+  private readonly quickMeant = meantFor(
+    computed(() => [this.run().id, ...this.quick().map(({ label }) => label)].join('/')),
+  );
   protected readonly busy = computed<Action | undefined>(() => {
     const request = this.asking();
     if (request?.id === this.run().id) return request.action;
     const { stage, work } = this.next();
-    const pending = stage === 'merged' ? this.closing()?.busy : work && this.reviews.doing(this.run(), work.repo.id);
-    return pending ? 'main' : undefined;
+    if (stage === 'merged') return this.closing()?.busy ? (this.fits().first ? 'close' : 'main') : undefined;
+    return work && this.reviews.doing(this.run(), work.repo.id) ? 'main' : undefined;
   });
   /** What the main button could not do. Another stage says itself what is in the way. */
   protected readonly error = linkedSignal<string, Problem | undefined>({
@@ -289,19 +364,15 @@ export class ReviewActions {
   protected readonly unconnected = computed(() =>
     this.repos().some((r) => !r.direct && !r.github && this.reviews.hosted(r.id)),
   );
-  /** The agent can review the code while no branch has it. */
-  protected readonly inspectable = computed(() => this.files().length > 0 && this.lead() !== 'merged');
-  /** GitHub does not have what a merge on this computer brought here. An open pull request takes it there in its own way. */
-  protected readonly pushable = computed(
-    () => this.lead() === 'merged' && this.unpushed().length > 0 && (!this.opened().length || this.pullable()),
-  );
-  /** A test failed, so its fix comes before everything else. Merged work has offers only then. */
-  protected readonly failing = computed(() => !!this.broken() || (this.lead() === 'merged' && !!this.offers()?.length));
+  /** The agent has reported a failed test itself. Merged work has offers only then, and they come before everything else. */
+  private readonly followed = computed(() => this.lead() === 'merged' && !!this.offers()?.length);
   /** The menu has something to offer. */
-  protected readonly more = computed(
-    () =>
-      this.files().length > 0 || this.pullable() || this.opened().length > 0 || this.mergeable() || this.unconnected(),
-  );
+  protected readonly more = computed(() => {
+    const { ways, asks } = this.rest();
+    return (
+      ways.length + asks.length + this.files().length + this.opened().length > 0 || this.mergeable() || this.unconnected()
+    );
+  });
 
   constructor() {
     // Somebody can have merged the last of the work on GitHub. The core ends the run with that.
@@ -312,12 +383,13 @@ export class ReviewActions {
       if (over()) untracked(() => this.changed.emit());
     });
     const steps = computed(() =>
-      [!!this.main(), this.pullable(), !!this.files().length, this.lead()].join(),
+      [!!this.main(), ...this.quick().map(({ name }) => name), !!this.files().length, this.lead()].join(),
     );
     effect(() => {
       steps();
       // The one with the focus can go away with what has just been read.
-      if (this.host.contains(document.activeElement)) this.settle();
+      const at = document.activeElement;
+      if (this.host.contains(at)) this.settle(at?.closest('.studio-offers') ? BELOW : undefined);
     });
     const id = computed(() => this.run().id);
     const open = computed(() =>
@@ -354,21 +426,12 @@ export class ReviewActions {
     if (this.busy() || !this.meant()) return;
     const broken = this.broken();
     if (broken) return broken.environment === 'Dev' ? void this.repair() : this.startOver.emit(repairOf(broken.found));
-    if (stage === 'reading') return;
-    switch (stage) {
-      case 'create':
-        return this.show.emit({ kind: 'pull' });
-      case 'local':
-        return this.mergeHome();
-      case 'away':
-        return this.manage.emit(back);
-      case 'several':
-        return this.pulls.emit();
-      case 'merged':
-      case 'none':
-        return void this.act(run, () => this.closing()?.run());
-    }
-    if (!work) return;
+    const { first } = this.fits();
+    if (first) return this.begin(first, 'main');
+    if (this.ends()) return void this.act(run, () => this.closing()?.run());
+    if (stage === 'away') return this.manage.emit(back);
+    if (stage === 'several') return this.pulls.emit();
+    if (stage === 'reading' || !work) return;
     const { repo, number } = work;
     const window = { kind: 'view', folder: repo.id } as const;
     // Changes says why GitHub did not answer, and what helps.
@@ -385,38 +448,56 @@ export class ReviewActions {
       this.announcer.announce(`PR #${number} has the latest changes`);
     });
   }
+  protected pick(name: Action) {
+    if (this.busy() || !this.quickMeant()) return;
+    if (name === 'move') return void this.changeTicket('move', this.moving());
+    if (name === 'close') return void this.changeTicket('close', this.closing());
+    this.begin(name as Fitting, name);
+  }
+  /** Carries out an action of GateRook. Whoever has named it, the person pressed it. */
+  protected begin(name: Fitting, action: Action = name) {
+    if (name === 'merge')
+      // Into the branches that the run started from.
+      return void this.merge(Object.fromEntries(this.next().merges.map(({ id, base }) => [id, base])), action);
+    if (name === 'pull_request') return this.show.emit({ kind: 'pull' });
+    if (name === 'code_review') return this.inspect.emit();
+    if (name === 'push') return this.push.emit(unpushed(this.run(), this.repos()));
+    void this.check(action);
+  }
   /**
    * Asks the agent to merge into these branches, by folder. It goes on in the conversation like after
    * a message, so the person can write, look elsewhere or stop it meanwhile.
    */
-  async merge(targets: Readonly<Record<string, string>>) {
-    await this.ask(this.run(), (run) => this.reviews.merge(run, targets));
+  async merge(targets: Readonly<Record<string, string>>, action: Action = 'main') {
+    await this.ask(this.run(), (run) => this.reviews.merge(run, targets), action);
   }
-  /** Into the branches that the run started from. */
-  protected mergeHome() {
-    void this.merge(Object.fromEntries(this.next().merges.map(({ id, base }) => [id, base])));
+  /** Gives the work to the agent for its test. A card shows it from then on. */
+  private async check(action: Action) {
+    const [run, test] = [this.run(), this.test()];
+    if (!test || !['idle', 'outdated'].includes(test.state)) return;
+    const { environment } = test;
+    const checks = checksOf(run, environment, this.criteria(), this.reviews);
+    await this.ask(run, () => this.start(run, environment, checks), action);
   }
   protected async rerun() {
     const run = this.run();
     const test = testOf(run, this.thread(), this.reviews);
     if (!this.meant() || test?.state !== 'failed' || !test.last) return;
     // The core adds the build check. Repeat the other checks even if the ticket has changed.
-    const [first, ...checks] = test.last.checks.map((check) => check.title);
-    await this.ask(
-      run,
-      async () => {
-        await this.reviews.test(run, test.environment, checks, first);
-        this.announcer.announce(`${this.agent()} ${environments[test.environment].busy}.`);
-      },
-      'rerun',
-    );
+    const checks = test.last.checks.map((check) => check.title);
+    await this.ask(run, () => this.start(run, test.environment, checks), 'rerun');
   }
-  /** Moves the ticket on. The button is gone afterwards, and a second press must not merge anything. */
-  protected async moveTicket() {
-    const [run, move] = [this.run(), this.moving()];
-    if (!move || move.busy || this.busy() || !this.moveMeant()) return;
-    this.asking.set({ id: run.id, action: 'move' });
-    await this.act(run, move.run, ['.studio-offer', '.studio-next-actions [aria-haspopup="menu"]']);
+  /** The page shows all of the checks at once, and the core sets the first one by itself. */
+  private async start(run: Run, environment: Environment, [first, ...checks]: readonly string[]) {
+    await this.reviews.test(run, environment, checks, first);
+    this.announcer.announce(`${agentName(run.agent)} ${environments[environment].busy}.`);
+  }
+  /** Moves the ticket. The button is gone afterwards, and a second press must not merge anything. */
+  private async changeTicket(action: Action, change?: Pick<Moving, 'busy' | 'run'>) {
+    if (!change || change.busy) return;
+    const run = this.run();
+    this.asking.set({ id: run.id, action });
+    await this.act(run, change.run, BELOW);
     if (this.asking()?.id === run.id) this.asking.set(undefined);
   }
   private async repair() {
@@ -459,7 +540,8 @@ export class ReviewActions {
   private settle(places: readonly string[] = ['.gw-btn--primary, .studio-offer']) {
     afterNextRender(
       () => {
-        if (document.activeElement !== document.body) return;
+        // The card of a test takes the place of the bar, and the page takes the keyboard there.
+        if (document.activeElement !== document.body || this.test()?.state === 'running') return;
         const next = places.map((place) => this.host.querySelector<HTMLElement>(place)).find((found) => found);
         (next ?? document.getElementById('prompt'))?.focus({ preventScroll: true });
       },

@@ -779,7 +779,7 @@ func TestNextStepsFollowTheLastAnswer(t *testing.T) {
 			d.Fatal(err)
 		}
 		req := d.begun()
-		if req.Suggest == nil || req.Suggest(steps) != nil || offered() != nil {
+		if req.Suggest == nil || req.Suggest(agents.Next{Steps: steps}) != nil || offered() != nil {
 			d.Fatal("offered while the agent works", offered())
 		}
 		d.finish()

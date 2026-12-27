@@ -1,15 +1,15 @@
-import { Component, inject, input, output } from '@angular/core';
+import { Component, computed, inject, input, output } from '@angular/core';
 import type { Run, Thread } from './model';
 import { RunCheck } from './run-check';
 import { RunReviews } from './run-reviews';
-import { testSignal } from './test-state';
+import { begun, testSignal } from './test-state';
 
-/** The test that the work of a run can have now, at the end of its conversation. */
+/** The test of the finished work at the end of its conversation, once it has begun. Until then the bar offers it. */
 @Component({
   selector: 'gw-run-test',
   imports: [RunCheck],
   template: `@defer (on immediate) {
-    @if (test(); as now) {
+    @if (shown(); as now) {
       <gw-run-check
         [run]="run()"
         [test]="now"
@@ -31,5 +31,9 @@ export class RunTest {
   readonly refresh = input.required<() => Promise<void>>();
   readonly failed = output<string>();
   readonly ready = output<void>();
-  protected readonly test = testSignal(this.run, this.thread, inject(RunReviews));
+  private readonly test = testSignal(this.run, this.thread, inject(RunReviews));
+  protected readonly shown = computed(() => {
+    const test = this.test();
+    return test && begun(test) ? test : undefined;
+  });
 }

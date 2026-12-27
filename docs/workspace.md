@@ -37,7 +37,7 @@ The first window opens maximized within the available work area. This developmen
 
    The name at the bottom of the sidebar comes from the first Jira account. Without one, it comes from the first GitHub account. For Jira it is your name, with your site and the email address that Jira shows there. For GitHub it is your login and the owner of the selected repositories. An account that you have not confirmed gives no name, and disconnecting removes it.
 4. Add a project with one or more folders. [Any folder works](#folders-git-and-github), and the first one is primary. When you choose a folder for the first time, GateRook asks whether you [trust it](#trust-folders). A Git repository starts in a separate worktree unless you explicitly allow direct local edits. The optional encrypted index stores committed file names. Disable it to stop reads and hide results. **Edit** on the page of a project also has **Delete project**. Its tasks and chats stay, and nothing on the disk changes.
-5. Start a chat or launch work from a ticket. Once the agent has stopped, for example after you switch to another AI app, press Enter in the empty message box to send **Continue**. A system window asks once before an agent may [edit text or run commands](workspace-ai-apps.md#choose-what-an-agent-may-do) on its own, and each time before a run works in an original folder. The managed file tools support text. The embedded browser is available in the conversation, and an agent reaches only the sites that you allow there. Personal tab sharing and Mac app control require a live turn, an explicit grant and a supported local environment.
+5. Start a chat or launch work from a ticket. Once the agent has stopped, for example after you switch to another AI app, press Enter in the empty message box to send **Continue**. A system window asks once before an agent may [edit text or run commands](workspace-ai-apps.md#choose-what-an-agent-may-do) on its own, and each time before a run works in an original folder. The managed file tools support text. The embedded browser is available in the conversation, and an agent can use every site there that you have not [blocked](workspace-ai-apps.md#web-pages-that-agents-can-use). Personal tab sharing and Mac app control require a live turn, an explicit grant and a supported local environment.
 6. Inspect the changes for each repository. When the agent has finished, the main button above the message box takes them to [the next step](#finish-the-work-of-a-run). A file or a commit of the run can change outside GateRook, for example in your editor or a terminal. The next commit, pull request or [test](#let-the-agent-test-the-work) then stops first and says what changed. Your next confirmation applies to these changes. GateRook commits nothing while the folder of the run has staged changes, so commit or unstage them first. **Merge to main** asks the agent to [merge its work](#merge-on-this-computer) into the branch that the run started from. Nothing is pushed. The conversation can go on after a merge. If the work went into the branch that the run started from, **Changes** then shows only what is new. Work that went into another branch can still go into that one. A pull request and [the test](#let-the-agent-test-the-work) stay available after every merge. A GitHub pull request requires a [GitHub sign-in](#folders-git-and-github). If GitHub does not have the reviewed commit yet, GateRook [pushes the branch](#push-the-branch-of-a-run) first. Review the exact head, base, title and body before confirming. The confirmation also says how many earlier commits of the branch the base on GitHub does not have. The run remembers its pull request, and **Changes** in Details shows the state that GitHub reports. GateRook reads it again when the window regains focus. An open pull request offers **Merge PR** and, in **Changes**, **Convert to draft**. Each one needs a system confirmation and applies only while the project folder, the branch and GitHub have the same commit. If the run has newer work, [update the pull request](#push-the-branch-of-a-run) first. GitHub enforces the reviews and checks that the repository requires. GateRook uses a merge commit, or squashes or rebases when the repository allows only that. The agent can [test the work](#let-the-agent-test-the-work) before the merge and check the release after it. GateRook deploys nothing.
 
 ### Test GateRook in GateRook
@@ -95,12 +95,12 @@ One scale says where a task stands. The list beside a task, **Home**, **Tasks**,
 | **In review** | Its ticket has a status about a review or a test |
 | **Done** | Its ticket is closed. A chat is done with its answer, and a day after it ended without one |
 
-A ticket says the stage of its task, so GateRook and [Jira](#keep-a-task-and-its-jira-ticket-together) always agree. What happens to the work is said on the task itself: **Ready to test** and **Ready for review** once the agent has finished, and **Merged** once the branch that the run started from has the work.
+A ticket says the stage of its task, so GateRook and [Jira](#keep-a-task-and-its-jira-ticket-together) always agree. What happens to the work is said on the task itself: **Ready to test** or **Ready for review** once the agent has finished, **Not finished** when it says that something is left to do, and **Merged** once the branch that the run started from has the work.
 
 A task needs you when the agent asks something, a request waits in GRAI, a run failed or was cut off, or the last test on Dev failed. It stays in its stage, comes first there and says so. **Home** and the bell have the number of these tasks and list them. On macOS and Linux the icon of GateRook has the number too.
 
 - Your open work stands by stage in a list beside a task or a chat, so you go from one to the next with one press. The names of all stages stay in sight with their numbers, and only the tasks scroll between them. A name whose tasks are out of sight leads to them, and one beside its tasks folds them. A stage shows all tasks that need you, its five newest others and a button for the rest. A folded one says how many of its tasks need you. **To do** starts folded. Once several tasks of a stage are merged, **Move 2 merged to Done** beside its name closes their tickets, and a window names them first. The open task is always in the list, and so is a closed one while an agent works on it or asks something.
-- Each task in that list is a card. Its first line has the title and what the task waits for: a spinner while an agent works, a badge when the next step is yours, such as **Needs you**, **Ready to test**, **Merged** or **Not merged**, and otherwise the size of the change. The tip of **Needs you** has the question or the connection. The second line has the key, the type and the status of the ticket, and **AI plan** with the steps that are done, such as 2/4.
+- Each task in that list is a card. Its first line has the title and what the task waits for: a spinner while an agent works, a badge when the next step is yours, such as **Needs you**, **Ready to test**, **Not finished** or **Merged**, and otherwise the size of the change. The tip of **Needs you** has the question or the connection. The second line has the key, the type and the status of the ticket, and **AI plan** with the steps that are done, such as 2/4.
 - The quick filters above the list, **In progress**, **In review** and **To do**, show one stage alone and whole. The same press again brings everything back. The menu beside them has **All** and **Done**.
 - **Find task…** looks through every task and chat by title, key, repository and project. ↓ leads into the results, Enter opens the first one, and Escape brings your work back. The / key leads there from a task or a chat.
 - Drag the edge of the list, or the one of **Details** on the right, to give a part more room. A double click brings the usual width back. With the keyboard, use the arrow keys on the edge, and Enter for the usual width. GateRook keeps both widths. In a small window the list makes way for the conversation.
@@ -126,7 +126,7 @@ The bar above the message box offers the status that the work suggests. One pres
 
 | The work | You can choose |
 | --- | --- |
-| Is finished, and the ticket is in progress | **Move to In Review** |
+| Is finished, and the ticket is in progress | **Move to In Review**, unless the agent says that [something is left to do](#what-the-agent-finds-fitting) |
 | Has changed since the ticket went to its review or was closed | **Move back to In Progress** |
 | Is merged | **Move APP-12 to Done**, and **Move to In Review** while the ticket is in progress |
 
@@ -182,30 +182,46 @@ If something does not go through, GateRook takes it back and says why. Your word
 
 ### Finish the work of a run
 
-When the agent has finished, the bar above the message box says where the work stands. Its main button takes the work to its next stage:
+When the agent has finished, the bar above the message box says where the work stands. Its main button takes the work on:
 
 | The work | Main button |
 | --- | --- |
-| Is not merged and has no pull request yet | **Merge to main**, or to another branch that the run started from |
+| Is not merged and has no pull request yet | What [the agent finds most fitting](#what-the-agent-finds-fitting): **Merge to main**, **Create PR** or **Test on Dev**. If it has not said anything, **Merge to main**, or to another branch that the run started from |
+| Is not finished, as the agent says | None. Send one of the [steps that it offers](workspace-ai-apps.md#follow-the-plan-and-the-next-steps), or a message of your own |
 | Failed its last [test on Dev](#let-the-agent-test-the-work) | **Ask Codex to fix it**, with **Rerun test** beside it |
 | Is in an open pull request | **Merge PR** |
 | Has changes that the open pull request lacks | **Update PR** |
 | Waits for something on GitHub | **View PR** |
 | Is in several repositories, and some have a pull request | **Pull requests**, which opens **Changes** |
 | Is in a repository that left the run | **Manage repos** |
-| Is merged | **Move APP-12 to Done** or **Close issue** |
+| Is merged | **Move APP-12 to Done** or **Close issue**. **Verify on Production** takes its place when the agent names it |
 
 The bar also says what is missing, for example a running check, an approving review or a conflict. GateRook asks GitHub again while checks run. It offers no merge that only an administrator could force.
 
 **Merge to main** is a [merge on this computer](#merge-on-this-computer), without a pull request.
 
-Below stands what else is useful at this moment:
+Below stands what else fits at this moment, up to three actions:
 
-- **Move to In Review** or **Move back to In Progress** [moves the ticket](#keep-a-task-and-its-jira-ticket-together).
+- **Move to In Review** or **Move back to In Progress** [moves the ticket](#keep-a-task-and-its-jira-ticket-together). It always comes first and does not depend on the agent, because only you move a ticket.
+- **Merge to main**, **Create PR** or **Test on Dev**, while another one is on the main button.
 - **Code review** drafts a request for the agent, as long as no branch has the work.
 - **Push main** appears after a merge on this computer, while GitHub does not have the work. It drafts a request, and you send it.
+- **Verify on Production** lets the agent [check the release](#let-the-agent-test-the-work) once GitHub has the merged work.
 
-**Changes** in **Details** on the right has the files of the run. **More** has the other ways to go on:
+#### What the agent finds fitting
+
+The agent chooses these actions at the end of its turn, because it knows what you asked for and what it has done already. For example, if you asked it to test the change on Dev and it has done that, the bar offers the merge or a pull request and no other test. If you want a pull request, that is the main button.
+
+- The agent names up to three actions from a fixed list, and GateRook shows them only while they are possible. A name starts nothing. Each action waits for your press and asks what it always asks.
+- What the agent leaves out is under **More**, so you can still choose it.
+- The choice counts for the work as it is. A question in between keeps it. New changes and a merge end it, and the agent chooses again.
+- If the agent has not said anything, the bar has the merge, the test on Dev and the code review. An older Codex conversation keeps the tools that it began with and names no actions.
+- An open pull request, a repository that left the run and a failed test keep the main button from the table.
+- The agent can also say that something is left to do, for example after the first of two parts. The bar then says **Not finished yet**, and all actions are under **More**.
+
+#### Other ways to go on
+
+**Changes** in **Details** on the right has the files of the run. Besides the actions that the agent left out, **More** has these:
 
 - **Create PR** opens a pull request in place of a merge on this computer, or after one. **View PR** takes its place then, and the bar says what the pull request waits for. Both are missing for work that cannot go to GitHub, because its origin is somewhere else or nobody is signed in.
 - **Merge to…** opens a window in which you choose another local branch for each repository.
@@ -256,11 +272,11 @@ The tokens and costs of a deleted run leave **Usage & limits** as well.
 
 ### Let the agent test the work
 
-At the end of the conversation, finished work has a card for its test: **Test on Dev** before the merge and **Verify on Production** once GitHub has the merged work. The agent of the run carries it out, and only after you choose **Start test** or **Start check**. **Start test** also begins the review: until then the task and [its Jira ticket](#keep-a-task-and-its-jira-ticket-together) are in progress.
+**Test on Dev** lets the agent of the run test finished work before the merge, and **Verify on Production** lets it check the work once GitHub has the merged commits. Both are in [the bar above the message box](#finish-the-work-of-a-run), and the agent begins only after your press. If the work needs no test, for example because you asked for one in your message and the agent has made it, the action is under **More**. A test leaves [the Jira ticket](#keep-a-task-and-its-jira-ticket-together) where it is.
 
-The first check finds out whether the environment runs exactly this work. GateRook deploys nothing, so bring the branch to Dev yourself first. For a desktop application, Dev is a build that runs on this computer: start it, and allow it when the agent [asks for the app](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac). GateRook itself is tested on [a page of the GateRook that is running](#test-gaterook-in-gaterook). The other checks on Dev are the acceptance criteria of the ticket. A chat, a ticket without criteria and Production have a short general list. Open **What Codex checks** to read the list before you start.
+The first check finds out whether the environment runs exactly this work. GateRook deploys nothing, so bring the branch to Dev yourself first. For a desktop application, Dev is a build that runs on this computer: start it, and allow it when the agent [asks for the app](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac). GateRook itself is tested on [a page of the GateRook that is running](#test-gaterook-in-gaterook). The other checks on Dev are the acceptance criteria of the ticket. A chat, a ticket without criteria and Production have a short general list. The tip of the button says how many checks there are.
 
-The card shows each result as soon as the agent reports it. You can leave the page, and a notice then says how the test ended. While it runs you can read the changes in **Details** and queue a message. The bar with the next step comes back when it is over. **Stop test** ends it at once.
+From the start of the test on, a card at the end of the conversation lists the checks and shows each result as soon as the agent reports it. You can leave the page, and a notice then says how the test ended. While it runs you can read the changes in **Details** and queue a message. The bar with the next step comes back when it is over. **Stop test** ends it at once.
 
 | Result | What you can do |
 | --- | --- |
@@ -268,7 +284,7 @@ The card shows each result as soon as the agent reports it. You can leave the pa
 | **Failed** | In the bar above the message box, **Rerun test** or **Rerun check** repeats the same checks in the same environment. On Dev, **Ask Codex to fix it** starts work in the run’s approval mode. On Production, **Fix in a new run** or **Fix in a new chat** prepares a request for you to review and send |
 | **Couldn’t test** | Read the reason in the card. The environment runs other work, an approval was missing, or the agent did not finish. Then choose **Try again** |
 | **Stopped** | Choose **Test again**, which starts from the beginning |
-| **Out of date** | The code changed after the test. GateRook also says so when it cannot read the changes. Test the work again before you merge |
+| **Out of date** | The code changed after the test, so its card is gone. The conversation keeps the result, and the bar says that it is out of date as long as another test fits. GateRook also says so when it cannot read the changes. Choose **Test on Dev** again before you merge |
 
 If you ask for a test in a message and the agent opens its reply with a verdict such as **Live test failed**, GateRook offers **Fix the issue** and **Rerun the test**. Each sends a message in the same conversation, even after a local merge. Your draft stays in the message box. These requests use the run’s normal permissions.
 

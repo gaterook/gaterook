@@ -116,7 +116,7 @@ type run struct {
 	Session, Directory, Root, Folder, BaseSHA string
 	Messages                                  []message
 	Plan                                      []agents.PlanStep
-	// What the agent offered as next steps, and after which message of the developer.
+	// What the agent said last about what the developer can do next.
 	Offered   offered `json:",omitzero"`
 	Subagents []agents.Subagent
 	// When the run began to need the developer.
@@ -720,10 +720,24 @@ func (r *run) progress() *progress {
 	return p
 }
 
-// offered has the next steps of one turn. Any later message of the developer makes them old.
+// offered is what an agent said at the end of a turn. Any later message of the developer makes
+// the steps old. The actions hold for as long as the work stays the same.
 type offered struct {
-	Round int
-	Steps []agents.NextStep
+	Round   int
+	Steps   []agents.NextStep
+	Actions []string `json:",omitzero"`
+	// The digest of the work that the actions are about, once Git was asked after the turn.
+	Work string `json:",omitempty"`
+}
+
+// fitting names the actions of GateRook that fit the finished work, as its agent sees it. The
+// agent knows what the developer asked for and what it has done already. Nil means that it has
+// not said anything about the work as it is now.
+func (r *run) fitting() []string {
+	if o := r.Offered; r.finished() && (o.Round == r.rounds() || o.Work != "" && o.Work == r.Work) {
+		return o.Actions
+	}
+	return nil
 }
 
 // A test requested in conversation has no check IDs or environment. Only an explicit
@@ -1006,8 +1020,10 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 					return s.contact(call, peer, target, text)
 				}}
 			}
-			req.Suggest = func(steps []agents.NextStep) error {
-				edit(func(entry *run) { entry.Offered = offered{Round: entry.rounds(), Steps: steps} })
+			req.Suggest = func(next agents.Next) error {
+				edit(func(entry *run) {
+					entry.Offered = offered{Round: entry.rounds(), Steps: next.Steps, Actions: next.Actions}
+				})
 				return ctx.Err()
 			}
 		}

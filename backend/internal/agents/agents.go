@@ -256,8 +256,8 @@ type Request struct {
 	// Found takes what the agent saw in one check, and answers it. It is nil unless a
 	// test of the developer is running.
 	Found func(Finding) (string, error)
-	// Suggest takes what the agent offers as the next steps of the developer.
-	Suggest func([]NextStep) error
+	// Suggest takes what the agent finds fitting for the developer to do next.
+	Suggest func(Next) error
 	// ReadOnly lets the turn only read, whatever the mode of its run is. It holds where
 	// a tool runs, so also for subagents and for a tool that the app still knows.
 	ReadOnly bool
