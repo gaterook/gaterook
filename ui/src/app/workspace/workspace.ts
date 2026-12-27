@@ -3234,19 +3234,6 @@ export class Workspace {
     document.getElementById('browser-toggle')?.focus();
     this.open('Task browsers are off');
   }
-  showComments() {
-    this.taskPage()?.showComments();
-  }
-  /** The task page reads its issue. Details only show how that went. */
-  get readingIssue() {
-    return this.page === 'task' && !!this.taskPage()?.loading();
-  }
-  get issueFailed() {
-    return this.page === 'task' && !!this.taskPage()?.failed();
-  }
-  readIssue() {
-    void this.taskPage()?.reload();
-  }
   briefOf(text = '') {
     return briefOf(text);
   }

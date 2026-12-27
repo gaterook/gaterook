@@ -1396,10 +1396,6 @@
     <aside
       gwRunDetails
       [run]="run"
-      [issueID]="run ? run.ticket || run.linked : draft.ticket"
-      [task]="page === 'task'"
-      [reading]="readingIssue"
-      [unread]="issueFailed"
       [plan]="thread?.plan"
       [subagents]="thread?.subagents ?? []"
       [stoppable]="!!thread?.stoppable"
@@ -1409,9 +1405,6 @@
       [mode]="modeLabel"
       [body]="pullBody"
       (dismiss)="showDetails(false)"
-      (comments)="showComments()"
-      (retry)="readIssue()"
-      (link)="open('Link a ticket')"
       (manage)="manageRepos()"
       (show)="show($event)"
       (changed)="poll()"

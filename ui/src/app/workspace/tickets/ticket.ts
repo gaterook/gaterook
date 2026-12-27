@@ -414,11 +414,6 @@ export class Ticket {
       { injector: this.injector },
     );
   }
-  /** Opens the discussion from a run. */
-  showComments() {
-    this.open.emit('issue');
-    this.focus('#comments-heading');
-  }
   /** Continues an edit that is not saved yet, or starts one. */
   edit(i: Issue) {
     const draft = this.store.draft(i.id);

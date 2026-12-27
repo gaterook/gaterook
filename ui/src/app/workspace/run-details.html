@@ -9,14 +9,48 @@
     <svg class="gw-icon" lucideIcon="x"></svg>
   </button>
 </div>
+<!-- What belongs to the run. A task has a tab for its ticket, and a chat links to it in its heading. -->
 @if (run(); as r) {
   @if (plan()?.length || awaitsPlan(r)) {
     <section gwRunPlan [run]="r" [steps]="plan() ?? []"></section>
   }
-}
-<!-- Below the plan, finished work begins with what there is to review. Before that the ticket says what it is about. -->
-<ng-container *ngTemplateOutlet="reviewed() ? changes : ticket" />
-@if (run(); as r) {
+  @if (hasChanges()) {
+    <section
+      gwRunChanges
+      [run]="r"
+      [body]="body()"
+      (show)="show.emit($event)"
+      (changed)="changed.emit()"
+    ></section>
+  } @else if (changesFailed(); as code) {
+    <section class="gw-section">
+      <h2 class="gw-text-h3">Changes</h2>
+      @if (hasRemedy(code)) {
+        <p class="gw-text-small gw-fg-muted">The changes did not load. They need Git.</p>
+        <gw-remedy [code]="code" (done)="reread()" />
+      } @else {
+        <p class="gw-text-small gw-fg-muted">
+          The changes did not load. Check that the run’s folder and branch are still there.
+        </p>
+        <div>
+          <button type="button" class="gw-btn gw-btn--sm" (click)="reread()">
+            <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>Try again
+          </button>
+        </div>
+      }
+    </section>
+  }
+  @if (unlisted(); as names) {
+    <section class="gw-section" id="unlisted-changes">
+      @if (!hasChanges() && !changesFailed()) {
+        <h2 class="gw-text-h3">Changes</h2>
+      }
+      <p class="gw-text-small gw-fg-muted gw-wrap-anywhere">
+        GateRook cannot list changes in {{ names }}. Without a Git branch there is nothing to
+        compare with.
+      </p>
+    </section>
+  }
   @if (subagents().length) {
     <section
       gwRunSubagents
@@ -27,7 +61,17 @@
     ></section>
   }
 }
-<ng-container *ngTemplateOutlet="reviewed() ? ticket : changes" />
+@if (chats().length) {
+  <section class="gw-section">
+    <h2 class="gw-text-h3">Linked chats</h2>
+    @for (chat of chats(); track chat.id) {
+      <a class="gw-link studio-meta gw-text-small" [href]="'#' + runPath(chat)"
+        ><svg class="gw-icon gw-icon--sm" lucideIcon="message-square"></svg
+        ><span class="gw-wrap-anywhere">{{ chat.title }}</span></a
+      >
+    }
+  </section>
+}
 <section class="gw-section">
   <h2 class="gw-text-h3">Environment</h2>
   @if (project()) {
@@ -76,135 +120,3 @@
     >
   }
 </section>
-
-<ng-template #lines>
-  @for (line of brief().text.split('\n'); track $index) {
-    <p class="gw-text-body-read"><gw-linked [text]="line" /></p>
-  }
-</ng-template>
-<ng-template #bullets>
-  <ul class="studio-bullets gw-text-small">
-    @for (item of brief().criteria; track $index) {
-      <li><gw-linked [text]="item" /></li>
-    }
-  </ul>
-</ng-template>
-<ng-template #ticket>
-  <section class="gw-section">
-    <div class="gw-toolbar">
-      <h2 class="gw-text-h3">{{ heading() }}</h2>
-    </div>
-    @if (!issueID()) {
-      <p class="gw-text-small gw-fg-muted">No issue linked</p>
-      <button type="button" class="gw-btn gw-btn--sm" (click)="link.emit()">
-        <svg class="gw-icon gw-icon--sm" lucideIcon="link-2"></svg>Link issue
-      </button>
-    } @else {
-      @if (!task() && issue(); as i) {
-        <div class="gw-toolbar">
-          <gw-source-mark [source]="i.source" /><a
-            class="gw-link"
-            [href]="'#task/' + encode(i.id) + '/issue'"
-            >{{ i.key }}</a
-          ><span class="gw-text-small gw-fg-muted">{{ i.status }}</span>
-        </div>
-      }
-      @if (full(); as i) {
-        @if (brief().text || (i.rich && !brief().criteria.length)) {
-          <gw-formatted
-            part="text"
-            [source]="i.source"
-            [ticket]="i.id"
-            [text]="i.description || ''"
-            [rich]="i.rich"
-            [lines]="lines"
-          />
-        } @else if (!brief().criteria.length) {
-          <p class="gw-text-small gw-fg-muted">No description yet.</p>
-        }
-        @if (brief().criteria.length) {
-          <details class="studio-disclosure">
-            <summary>Acceptance criteria ({{ brief().criteria.length }})</summary>
-            <gw-formatted
-              part="criteria"
-              size="gw-text-small"
-              [source]="i.source"
-              [ticket]="i.id"
-              [text]="i.description || ''"
-              [rich]="i.rich"
-              [lines]="bullets"
-            />
-          </details>
-        }
-        @if (task()) {
-          <button type="button" class="gw-btn gw-btn--sm" (click)="comments.emit()">
-            <svg class="gw-icon gw-icon--sm" lucideIcon="messages-square"></svg>Comments ({{
-              i.comments?.length || 0
-            }})
-          </button>
-        }
-      } @else if (limit()) {
-        <p class="gw-text-small gw-fg-muted" role="status">
-          {{ limit() }} The description then loads by itself.
-        </p>
-      } @else if (waiting()) {
-        <p class="gw-sr-only" role="status">Loading the description</p>
-        <gw-loading [lines]="3" />
-      } @else if (failed()) {
-        <p class="gw-text-small gw-fg-muted">The description did not load.</p>
-        <div>
-          <button type="button" class="gw-btn gw-btn--sm" (click)="again()">
-            <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>Try again
-          </button>
-        </div>
-      }
-    }
-    @for (chat of chats(); track chat.id) {
-      <a class="gw-link studio-meta gw-text-small" [href]="'#' + runPath(chat)"
-        ><svg class="gw-icon gw-icon--sm" lucideIcon="message-square"></svg
-        ><span class="gw-wrap-anywhere">{{ chat.title }}</span></a
-      >
-    }
-  </section>
-</ng-template>
-<ng-template #changes>
-  @if (run(); as r) {
-    @if (hasChanges()) {
-      <section
-        gwRunChanges
-        [run]="r"
-        [body]="body()"
-        (show)="show.emit($event)"
-        (changed)="changed.emit()"
-      ></section>
-    } @else if (changesFailed(); as code) {
-      <section class="gw-section">
-        <h2 class="gw-text-h3">Changes</h2>
-        @if (hasRemedy(code)) {
-          <p class="gw-text-small gw-fg-muted">The changes did not load. They need Git.</p>
-          <gw-remedy [code]="code" (done)="reread()" />
-        } @else {
-          <p class="gw-text-small gw-fg-muted">
-            The changes did not load. Check that the run’s folder and branch are still there.
-          </p>
-          <div>
-            <button type="button" class="gw-btn gw-btn--sm" (click)="reread()">
-              <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>Try again
-            </button>
-          </div>
-        }
-      </section>
-    }
-    @if (unlisted(); as names) {
-      <section class="gw-section" id="unlisted-changes">
-        @if (!hasChanges() && !changesFailed()) {
-          <h2 class="gw-text-h3">Changes</h2>
-        }
-        <p class="gw-text-small gw-fg-muted gw-wrap-anywhere">
-          GateRook cannot list changes in {{ names }}. Without a Git branch there is nothing to
-          compare with.
-        </p>
-      </section>
-    }
-  }
-</ng-template>
