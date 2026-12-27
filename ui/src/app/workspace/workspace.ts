@@ -707,11 +707,12 @@ export class Workspace {
   }
   /**
    * Compares finished runs with Git, or only the one that has just finished. Somebody can have merged or changed their
-   * work in the meantime, and the lists show that although nobody has opened the runs.
+   * work in the meantime, and the lists show that although nobody has opened the runs. The page of the run that has just
+   * finished asks Git as well. If its answer was first, the core has no news here, and the window reads the runs all the same.
    */
   private async survey(id = '') {
     try {
-      if (await request<boolean>('runs.survey', id ? { id } : {})) await this.reload();
+      if ((await request<boolean>('runs.survey', id ? { id } : {})) || id) await this.reload();
     } catch {
       // The lists keep what they know. The page of a run says why its changes cannot be read.
     }

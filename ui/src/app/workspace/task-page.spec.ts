@@ -974,6 +974,24 @@ describe('Task page', () => {
     expect(move).not.toHaveBeenCalled();
   });
 
+  it('knows how finished work stands also when the page of the run has asked Git first', async () => {
+    const standing = { files: 1, added: 3, removed: 0, since: '2026-01-01T10:00:00Z' };
+    // The answer to the page is stored already, so the comparison finds nothing new.
+    const survey = vi.fn(async (_input: object) => {
+      snapshot.runs = [{ ...snapshot.runs[0], standing }];
+      return { value: false };
+    });
+    Object.assign(window.workspace!, {
+      'runs.survey': survey,
+      'workspace.snapshot': async () => ({ value: structuredClone(snapshot) }),
+    });
+    snapshot.runs = [started('r1', { status: 'Running' })];
+    const { root, settled } = await open('#task/b.10001/issue');
+    snapshot.runs = [started('r1', { status: 'In review', revision: 2 })];
+    await root.poll();
+    await settled(() => expect(root.state?.runs[0].standing).toEqual(standing));
+  });
+
   it('says in the heading that closed work is in no branch, and lets it be merged', async () => {
     window.workspace!['workspace.snapshot'] = async () => ({ value: structuredClone(snapshot) });
     const standing = { files: 1, added: 3, removed: 0, since: '2026-01-01T10:00:00Z' };
