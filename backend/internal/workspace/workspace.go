@@ -514,7 +514,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 	case "check.stop":
 		return s.stopTest(b)
 	case "run.configure":
-		return s.configure(ctx, b, agents.InspectApp)
+		return s.configure(ctx, b, s.inspectAccount)
 	case "run.checkouts.set":
 		return s.setCheckouts(ctx, b)
 	case "run.delete.preview":

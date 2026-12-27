@@ -81,8 +81,7 @@ func (c CachedModels) attach(app *App) bool {
 	return true
 }
 
-// AttachACP supplements a live ACP identity check. Codex and Claude
-// perform fresh model validation during run preflight.
+// AttachACP supplements a live ACP identity check, which has no catalog.
 func (c CachedModels) AttachACP(app *App) bool {
 	_, acp := providers[app.ID]
 	return acp && app.Ready && c.attach(app)
