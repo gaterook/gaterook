@@ -11,12 +11,13 @@ import (
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/git"
+	"github.com/gaterook/gaterook/backend/internal/git/gittest"
 )
 
 type inspection = func(context.Context, string, ...string) agents.App
 
 // startable is a workspace with a project of one repository, and what the window sends to start a run there.
-func startable(t *testing.T, runs ...run) (*Service, string, command) {
+func startable(t *testing.T) (*Service, string, command) {
 	t.Helper()
 	s := twoApps(t, run{})
 	t.Cleanup(s.jobs.Wait)
@@ -26,7 +27,7 @@ func startable(t *testing.T, runs ...run) (*Service, string, command) {
 		t.Fatal(err)
 	}
 	rewrite(t, s, func(st *state) {
-		st.Runs = runs
+		st.Runs = nil
 		st.Roots["one"] = folder{Path: root, Name: "One", Identity: repository.Identity()}
 		st.Projects = []Project{{ID: "project", Name: "Example", Revision: 1, Folders: []string{"one"}}}
 	})
@@ -68,6 +69,7 @@ func neverStarts(t *testing.T) func(context.Context, agents.Request, func(agents
 // Nothing that the window or anybody else changes while the checks and Git are at work gets past them. A run that does
 // not start leaves no worktree, no branch and no record, and the agent hears nothing.
 func TestARefusedStartLeavesNothing(t *testing.T) {
+	gittest.Full(t)
 	during := func(fn func(t *testing.T, s *Service)) func(*testing.T, *Service) inspection {
 		return func(t *testing.T, s *Service) inspection {
 			return func(ctx context.Context, id string, selected ...string) agents.App {
@@ -118,6 +120,7 @@ func TestARefusedStartLeavesNothing(t *testing.T) {
 
 // The preparation of a run takes the lock of the workspace itself, so a start that held it would never end here.
 func TestAStartedRun(t *testing.T) {
+	gittest.Full(t)
 	s, root, start := startable(t)
 	started := make(chan agents.Request, 1)
 	begin := func(_ context.Context, req agents.Request, emit func(agents.Event)) error {
@@ -161,7 +164,7 @@ func TestARefusedMessageIsNotTaken(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := earlier
 			r.Ticket = test.ticket
-			s, _, _ := startable(t, r)
+			s := twoApps(t, r)
 			rewrite(t, s, func(st *state) { st.Drafts["run"] = draft{Text: "And the refund", Revision: 3} })
 			send := command{ID: "run", Revision: 4, DraftID: "run", DraftRevision: 3, Text: "And the refund"}
 			if _, err := s.direct(t.Context(), "run.send", encodeRun(t, send), oneModel(test.account), neverStarts(t)); err == nil || err.Error() != denied.Error() {

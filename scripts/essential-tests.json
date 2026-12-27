@@ -87,6 +87,7 @@
       "TestThePageOfGateRookNeedsTheDeveloper",
       "TestTheDeveloperDecidesAboutTicketsOnThePage",
       "TestQueueDispatchAndInterruption",
+      "TestARefusedMessageIsNotTaken",
       "TestDraftOwnershipAndRestart",
       "TestTranscriptKeepsTheDevelopersWords"
     ]
@@ -152,6 +153,10 @@
     ],
     "src/app/workspace/browser/browser.spec.ts": [
       "allows the exact site after a question that names the app and the account"
+    ],
+    "src/app/workspace/outbox.spec.ts": [
+      "stands in the conversation at once, and is there once",
+      "comes back in front of everything that was written after it"
     ],
     "src/app/workspace/questions.spec.ts": [
       "sends the answer as the agent wrote it, and explains each one",
