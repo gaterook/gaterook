@@ -42,6 +42,7 @@ type githubIssue struct {
 	ID, Number         json.Number
 	PullRequest        json.RawMessage `json:"pull_request"`
 	Updated            string          `json:"updated_at"`
+	Closed             string          `json:"closed_at"`
 	Title, Body, State string
 	User               person
 	Assignees          []person
@@ -93,6 +94,21 @@ type jiraFields struct {
 	Parent                  *jiraRef
 	Subtasks                []jiraRef
 	IssueLinks              []jiraIssueLink
+	// Jira says only when the category of a status changed, not when the status did.
+	StatusCategoryChangeDate string
+}
+
+// jiraTime is how Jira writes a time.
+const jiraTime = "2006-01-02T15:04:05.000-0700"
+
+// moment writes the time of a tracker in the one way that every reader of an issue knows. A
+// time that nobody can read is as good as none.
+func moment(layout, text string) string {
+	at, err := time.Parse(layout, text)
+	if err != nil {
+		return ""
+	}
+	return at.UTC().Format(time.RFC3339)
 }
 
 type jiraStatus struct {
@@ -143,6 +159,7 @@ func (c *client) github(g githubIssue, summary bool) (Issue, error) {
 	if g.State == "closed" {
 		i.Status = "Closed"
 		i.Phase = "done"
+		i.Moved = moment(time.RFC3339, g.Closed)
 	}
 	for _, a := range g.Assignees {
 		i.Assignees = append(i.Assignees, a.name(c.Principal))
@@ -171,6 +188,7 @@ func (c *client) jira(j jiraIssue, summary bool, sprint string) (Issue, error) {
 	}
 	i := Issue{ID: strings.Join([]string{c.ID, c.container, j.ID, j.ID}, "."), Source: "jira", Scope: c.scope, Key: j.Key, Title: f.Summary, Revision: f.Updated, Phase: f.Status.phase(), Status: f.Status.Name, Type: f.IssueType.Name, Priority: f.Priority.Name, Reporter: f.Reporter.name(c.Principal), Labels: f.Labels}
 	i.Project = f.Project.Name
+	i.Moved = moment(jiraTime, f.StatusCategoryChangeDate)
 	i.now = Fields{Types: known(f.IssueType), Priorities: known(f.Priority), Assignees: []Option{{unassigned, "Unassigned"}}, Components: f.Components, Versions: f.FixVersions}
 	if f.Assignee.identity() != "" {
 		i.Assignees = []string{f.Assignee.name(c.Principal)}
@@ -504,7 +522,7 @@ func (c *client) issueRows(at issuePosition, sprint string) ([]Issue, issuePosit
 // search asks Jira for one page and returns the token of the next one. The
 // caller checks that each row belongs to a selected project.
 func (c *client) search(jql, token, sprint string) ([]jiraIssue, string, error) {
-	params := url.Values{"jql": {jql}, "maxResults": {"100"}, "fields": {"summary,updated,project,assignee,reporter,status,issuetype,priority,labels,components"}}
+	params := url.Values{"jql": {jql}, "maxResults": {"100"}, "fields": {"summary,updated,project,assignee,reporter,status,statuscategorychangedate,issuetype,priority,labels,components"}}
 	if sprint != "" {
 		params.Set("fields", params.Get("fields")+","+sprint)
 	}

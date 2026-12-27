@@ -59,7 +59,7 @@
             <gw-loading width="calc(3 * var(--gw-space-10))" />
           }
           @if (key()) {
-            <ol gwStageStepper [stage]="stage()" [name]="key()"></ol>
+            <ol gwStageStepper [stage]="stage()" [name]="key()" [unmerged]="unmerged()"></ol>
           }
           @if (i) {
             @let options = statuses(i);

@@ -22,7 +22,7 @@ export const looks: Readonly<Record<Group, readonly [icon: string, tone: string]
 /** An empty group says what brings work there. */
 export const nothing: Readonly<Record<string, string>> = {
   'Needs you': 'Nothing waits for you',
-  'In progress': 'No agent is at work',
+  'In progress': 'Nothing in progress',
   'In review': 'Nothing to review',
   Merged: 'No merged work with an open ticket',
   'To do': 'Nothing left to do',
@@ -30,12 +30,12 @@ export const nothing: Readonly<Record<string, string>> = {
 };
 
 /** Ticket systems have words of their own for work that somebody looks at or tests. */
-export const inReview = /review|\bqa\b/i;
+export const inReview = /review|\bqa\b|\btest|\bverif/i;
 
 /** What the stage of a run depends on. */
 export type Worked = Pick<Run, 'status' | 'agent' | 'ticket'> &
   Partial<Pick<Run, 'id' | 'test' | 'waits' | 'standing' | 'steps' | 'checkouts' | 'updated'>>;
-type Tracked = Pick<Issue, 'phase' | 'status'>;
+type Tracked = Pick<Issue, 'phase' | 'status' | 'moved'>;
 
 export const atWork = (run?: Pick<Worked, 'status'>) => run?.status === 'Running';
 const testing = ({ status, test }: Worked) =>
@@ -44,11 +44,37 @@ const testing = ({ status, test }: Worked) =>
 const leaves = ({ standing }: Worked) =>
   !!standing && (standing.files > 0 || !!standing.committed || !!standing.unread);
 
+const finished = ['In review', 'Merged'];
+/** Finished work that is in no branch that counts, so a merge is still to come. */
+export const unmerged = (run?: Worked) => run?.status === 'In review' && leaves(run);
+
+const time = (text?: string) => Date.parse(text ?? '');
+/** When the work of a run got as it is now. The core does not know that for every run. */
+const worked = (run: Worked) =>
+  time(finished.includes(run.status) || testing(run) ? run.standing?.since : run.updated);
+/** Somebody has begun to test or to review the work as it is now. Later changes have to be tested again. */
+const begun = ({ test, standing, checkouts }: Worked) =>
+  (test?.environment === 'Dev' && !(time(test.ended) < time(standing?.since))) || !!checkouts?.some(({ pull }) => pull);
+
+/**
+ * The stage that the ticket gives a task whose agent rests, where the ticket has the last word: somebody has closed it, put it
+ * back or opened it again after the agent last changed something. GateRook does none of that by itself.
+ */
+function decided(run: Worked, issue?: Tracked): Stage | undefined {
+  if (!issue || run.status === 'Needs you' || (atWork(run) && !testing(run))) return undefined;
+  const [work, moved] = [worked(run), time(issue.moved)];
+  // The end of a ticket counts unless something is known to have come after it.
+  if (issue.phase === 'done') return moved < work ? undefined : 'Done';
+  if (!run.ticket || !(moved > work)) return undefined;
+  if (issue.phase === 'todo') return 'To do';
+  return run.status === 'Merged' ? stageOf(undefined, issue) : undefined;
+}
+
 const DAY = 86_400_000;
 const ended = ['Failed', 'Interrupted', 'Stopped'];
 /** Nobody closes a chat, so one that ended without an answer is over after a day. */
 const forgotten = ({ ticket, status, updated }: Worked) =>
-  !ticket && ended.includes(status) && Date.now() - Date.parse(updated ?? '') > DAY;
+  !ticket && ended.includes(status) && Date.now() - time(updated) > DAY;
 
 /** The run cannot go on without the person: it asks, it has ended without a result, or its test failed. */
 export const needsYou = (run?: Worked) =>
@@ -57,8 +83,8 @@ export const needsYou = (run?: Worked) =>
     (run.status === 'In review' && !!run.standing?.failed));
 
 /**
- * The stage of a task by its run, or by its ticket while there is none. A person who stops an agent knows about it, so
- * that work stays in progress.
+ * The stage of a task by its ticket and its run. Work is in progress until somebody begins to test or to review it. Jira has a status
+ * for that, and GateRook moves the ticket there, so both say the same. Without such a status the run knows it alone.
  */
 export function stageOf(run?: Worked, issue?: Tracked): Stage {
   const closed = issue?.phase === 'done';
@@ -67,25 +93,28 @@ export function stageOf(run?: Worked, issue?: Tracked): Stage {
     if (issue?.phase !== 'active') return 'To do';
     return inReview.test(issue.status) ? 'In review' : 'In progress';
   }
-  // A test asks for no new work, so its task keeps the stage that it had.
+  const word = decided(run, issue);
+  if (word) return word;
+  const { status, ticket } = run;
   const environment = testing(run);
-  const status = environment ? (environment === 'Production' ? 'Merged' : 'In review') : run.status;
-  const chat = !run.ticket;
-  if (status === 'Merged') return closed || (chat && !issue) ? 'Done' : 'Merged';
-  if (status === 'In review') {
-    if (environment || leaves(run)) return 'In review';
+  if (status === 'Merged' || environment === 'Production') return closed || (!ticket && !issue) ? 'Done' : 'Merged';
+  // The ticket system learns a moment later that a test has begun.
+  if (environment) return 'In review';
+  if (status === 'In review' && !leaves(run)) {
     // A chat that only answered says nothing about the ticket that it is linked to.
-    if (chat) return issue ? stageOf(undefined, issue) : 'Done';
-    return closed ? 'Done' : 'In review';
+    if (!ticket) return issue ? stageOf(undefined, issue) : 'Done';
+    if (closed) return 'Done';
   }
-  return (closed && ended.includes(status)) || forgotten(run) ? 'Done' : 'In progress';
+  if ((closed && ended.includes(status)) || forgotten(run)) return 'Done';
+  // An agent at work is no review, whatever the ticket says meanwhile.
+  if (atWork(run) || status === 'Needs you') return 'In progress';
+  return (issue?.phase === 'active' ? inReview.test(issue.status) : begun(run)) ? 'In review' : 'In progress';
 }
 export function groupOf(run?: Worked, issue?: Tracked): Group {
   const stage = stageOf(run, issue);
-  return stage !== 'Done' && needsYou(run) ? 'Needs you' : stage;
+  return stage !== 'Done' && run && needsYou(run) && !decided(run, issue) ? 'Needs you' : stage;
 }
 
-const finished = ['In review', 'Merged'];
 /**
  * The run that says how its task stands: one that asks something, then one at work, then the latest with a result. An
  * attempt that failed says nothing about a task that another run has finished. Of equal ones the person sees the one
@@ -140,18 +169,23 @@ export function reasonOf(run?: Worked, issue?: Tracked): Reason | undefined {
     return { text: `Step ${at} of ${steps.total}` };
   }
   if (status === 'Stopped') return group === 'Done' ? undefined : { text: 'Stopped', warns: true };
-  if (group === 'In review') {
+  if (status === 'Merged' && group !== 'Merged' && group !== 'Done') return { text: 'Opened again' };
+  if (status === 'In review' && (group === 'In progress' || group === 'In review')) {
     // A run without folders can have no list at all.
     const pull = run.checkouts?.find((checkout) => checkout.pull)?.pull;
     if (pull) return { text: `PR #${pull}` };
     if (standing?.unread) return { text: 'Changes not readable', warns: true };
+    if (group === 'In progress' && leaves(run) && !begun(run)) return { text: 'Ready to test' };
     if (standing?.committed) return { text: 'Not merged yet', warns: true };
     const { added = 0, removed = 0, files = 0 } = standing ?? {};
     if (files) return { text: '', change: { added, removed } };
+    if (group === 'In progress') return { text: 'No changes' };
     // Work without changes stands here for a reason of the team, such as "Ready for QA".
     const word = issue?.status ?? '';
     return inReview.test(word) && word.toLowerCase() !== 'in review' ? { text: word } : undefined;
   }
+  // The ticket is closed or put back, and nobody should learn later that no branch has the work.
+  if ((group === 'Done' || group === 'To do') && unmerged(run)) return { text: 'Not merged', warns: true };
   if (group === 'Merged') return { text: standing?.into?.length ? 'in ' + branches(standing.into) : '' };
   return undefined;
 }

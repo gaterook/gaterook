@@ -886,7 +886,7 @@
                     }
                     <span class="gw-text-caption gw-fg-muted">Quick chat</span>
                     @if (['Needs you', 'Failed', 'Interrupted', 'Stopped'].includes(r.status) || (finished(r) && changed)) {
-                      <gw-run-state [status]="r.status" />
+                      <gw-run-state [status]="r.status === 'In review' ? stageOf(r) : r.status" />
                     }
                     <div class="gw-toolbar__end">
                       <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="go('new')"
@@ -1368,7 +1368,7 @@
       @if (issue; as ticket) {
         <p class="gw-text-caption gw-fg-muted">{{
           ticket.source === 'jira'
-            ? 'Jira follows the run: In progress when it starts, In review when it is done.'
+            ? 'Jira follows the run: In Progress when it starts, In Review once you start its test or open a pull request.'
             : 'The issue stays open on GitHub until you close it.'
         }}</p>
       }
@@ -1466,6 +1466,7 @@
           [run]="run"
           [thread]="thread"
           [closing]="closing"
+          [closedTicket]="closedTicket"
           [allowed]="canWork"
           [refresh]="refresh"
           [following]="following"

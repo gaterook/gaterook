@@ -86,6 +86,8 @@ class Reviews {
   readonly hosted = (folder: string) => !this.local().includes(folder);
   readonly published = (changed: Run, { id }: RepoChanges) =>
     !!this.pullNumber(changed, id) && this.open()[id]?.state !== 'closed';
+  readonly lacks = (changed: Run, one: RepoChanges) =>
+    !!one.unpushed && !!one.github && !this.published(changed, one);
   /** What GitHub is asked to do now, by folder. */
   readonly acts = signal<Readonly<Record<string, PullAct>>>({});
   readonly doing = (_run: Run, folder: string) => this.acts()[folder];
@@ -815,6 +817,24 @@ describe('Finished run', () => {
       expect(install).toHaveBeenCalledExactlyOnceWith({ id: 'gh' });
       expect(reviews.publish.mock.calls.map(([, { id }]) => id)).toEqual(['api', 'api']);
       await vi.waitFor(() => expect(dialog.open).toBe(false));
+    });
+
+    it('offers a pull request for merged work until GitHub has it', async () => {
+      const merged = { merged: true, into: 'main', done: true, github: true, unpushed: true };
+      reviews.rows.set([
+        repo('api', merged),
+        repo('web', { ...merged, unpushed: false }),
+        repo('docs', merged),
+      ]);
+      reviews.open.set({ docs: pull });
+      const { dialog, confirm, send } = await show({ kind: 'pull' });
+      // GitHub has the work of web already, and docs has its pull request.
+      expect(dialog.querySelector('fieldset')?.textContent).toContain('api');
+      expect(dialog.querySelector('fieldset')?.textContent).not.toMatch(/web|docs/);
+      expect([confirm().textContent?.trim(), confirm().disabled]).toEqual(['Create PR', false]);
+      await send();
+      await vi.waitFor(() => expect(dialog.open).toBe(false));
+      expect(reviews.publish.mock.calls.map(([, { id }]) => id)).toEqual(['api']);
     });
 
     it('says how many pull requests are new, and nothing about the ones that were open', async () => {

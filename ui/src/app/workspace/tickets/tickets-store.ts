@@ -112,6 +112,8 @@ export interface Issue {
   rich?: readonly Token[];
   status: string;
   phase: 'todo' | 'active' | 'done';
+  /** When its phase changed last, where the ticket system says so. */
+  moved?: string;
   type: string;
   priority?: string;
   assignees?: string[];
@@ -760,19 +762,24 @@ export class TicketsStore {
   }
   /**
    * Jira follows the work of a run up to its review. A run can start before the ticket page has loaded the transitions.
-   * Only a person closes a ticket.
+   * With `again` a ticket in review goes back to work, because the agent has changed something since. Only a person closes
+   * a ticket.
    */
-  async follow(id: string, stage: 'In Progress' | 'In Review') {
+  async follow(id: string, stage: 'In Progress' | 'In Review', again = false) {
     const { busy, unknown } = this.change(id);
     if (busy || unknown || this.binding(id)?.provider !== 'jira') return;
     try {
       await this.advance(id, (issue) => {
         const begins = stage === 'In Progress';
-        // A ticket that is further already, or in a state of its own, stays where the team has put it.
-        if (issue.phase === 'done' || (begins ? issue.phase !== 'todo' : inReview.test(issue.status))) return undefined;
+        const review = (name: string) => /\breview\b/i.test(name);
+        // A ticket that is further already, or in a state of its own such as "Ready for QA", stays where the team has put it.
+        const stays = begins
+          ? issue.phase !== 'todo' && !(again && review(issue.status))
+          : inReview.test(issue.status);
+        if (issue.phase === 'done' || stays) return undefined;
         const steps = (issue.transitions ?? []).filter((t) => !t.phase || t.phase === 'active');
         const named = (name: string) => steps.find((t) => t.name.trim().toLowerCase() === name.toLowerCase());
-        return named(stage) ?? (begins ? undefined : steps.find((t) => /\breview\b/i.test(t.name)));
+        return named(stage) ?? (begins ? undefined : steps.find((t) => review(t.name)));
       });
     } catch (e) {
       if (!this.binding(id)) return;

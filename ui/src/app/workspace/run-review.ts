@@ -356,8 +356,10 @@ export class RunDialogs {
     return open(this.repos()).filter(
       (r) =>
         (!this.folder() || r.id === this.folder()) &&
-        // GitHub has nothing to compare in a repository whose work is merged already.
-        (kind !== 'pull' || (this.reviews.hosted(r.id) && (!!this.folder() || !r.done))),
+        // GitHub has nothing to compare in a repository whose work it has already.
+        (kind !== 'pull' ||
+          (this.reviews.hosted(r.id) &&
+            (!!this.folder() || !r.done || this.reviews.lacks(this.run(), r)))),
     );
   });
   protected readonly chosen = computed(() =>

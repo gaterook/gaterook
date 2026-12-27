@@ -50,7 +50,7 @@ export class StageReason {
   selector: 'ol[gwStageStepper]',
   imports: [GwIcon],
   template: `@for (name of stages; track name) {
-    @let done = $index < at() || at() === stages.length - 1;
+    @let done = ($index < at() || at() === stages.length - 1) && !(unmerged() && name === 'Merged');
     <li
       class="gw-stepper__step"
       [title]="name"
@@ -66,8 +66,8 @@ export class StageReason {
       >
       <span class="gw-stepper__label"
         >{{ name }}
-        @if (done && $index < at()) {
-          <span class="gw-sr-only">, completed</span>
+        @if ($index < at()) {
+          <span class="gw-sr-only">{{ done ? ', completed' : ', left out' }}</span>
         }
       </span>
     </li>
@@ -78,6 +78,8 @@ export class StageStepper {
   readonly stage = input.required<Stage>();
   /** The key of the task. */
   readonly name = input.required<string>();
+  /** The task is done, and no branch has its work. */
+  readonly unmerged = input(false);
   protected readonly stages = stages;
   protected readonly at = computed(() => stages.indexOf(this.stage()));
 }

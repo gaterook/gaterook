@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Review, Run } from './model';
 import { RunReviews, type Pull } from './run-reviews';
 import type { ChangedFile } from './run-view';
+import { TicketsStore } from './tickets/tickets-store';
 
 interface Repo {
   name: string;
@@ -627,6 +628,44 @@ describe('RunReviews', () => {
       await expect(start()).rejects.toMatchObject({ code: 'BUSY' });
       expect(calls).toEqual(['read api']);
     });
+  });
+
+  it('moves the ticket to its review with a test on Dev, a pull request and its update', async () => {
+    const follow = vi.spyOn(TestBed.inject(TicketsStore), 'follow').mockResolvedValue();
+    const task = () => ({ ...run(), ticket: 'jira.PAY-1' });
+    await reviews.load(task());
+    await reviews.test(task(), 'Production', ['It works']);
+    expect(follow).not.toHaveBeenCalled();
+    failing = { 'test api': 'BUSY' };
+    await expect(reviews.test(task(), 'Dev', ['It works'])).rejects.toThrow();
+    // The review has not begun, so the ticket stays where it is.
+    expect(follow).not.toHaveBeenCalled();
+    failing = {};
+    await reviews.test(task(), 'Dev', ['It works']);
+    expect(follow.mock.calls).toEqual([['jira.PAY-1', 'In Review']]);
+    await reviews.publish(task(), reviews.repos(task())[0], {
+      title: 'Retry refunds',
+      body: '',
+      draft: false,
+    });
+    expect(follow).toHaveBeenCalledTimes(2);
+    found = { ...pull, number: 7, pushable: true };
+    await reviews.update(task(), reviews.repos(task())[0]);
+    expect(follow).toHaveBeenCalledTimes(3);
+    // A chat has no ticket of its own.
+    await reviews.test(run(), 'Dev', ['It works']);
+    expect(follow).toHaveBeenCalledTimes(3);
+  });
+
+  it('knows which merged work GitHub still lacks', async () => {
+    await reviews.load(run());
+    const [api] = reviews.repos(run());
+    const lacks = (over: Partial<typeof api>) => reviews.lacks(run(), { ...api, ...over });
+    expect([lacks({}), lacks({ unpushed: true }), lacks({ unpushed: true, github: true })]).toEqual(
+      [false, false, true],
+    );
+    opened = { api: 7 };
+    expect(lacks({ unpushed: true, github: true })).toBe(false);
   });
 
   it('creates a pull request, or shows the one that is open already', async () => {

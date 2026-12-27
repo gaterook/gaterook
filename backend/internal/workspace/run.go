@@ -121,6 +121,9 @@ type run struct {
 	Subagents []agents.Subagent
 	// When the run began to need the developer.
 	Waiting time.Time `json:",omitzero"`
+	// The digest of the finished work at the last look. It tells a turn that changed something
+	// from one that only answered.
+	Work string `json:",omitempty"`
 	// Repositories that the developer took out of the run.
 	Removed []removed `json:",omitempty"`
 	// The ones whose folder lacks the work of its branch. Only the present turn needs them.

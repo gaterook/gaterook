@@ -334,7 +334,7 @@ describe('The window around the pages', () => {
       const rows = () => root.results.map(([path, name, , hint]) => [path, name, hint]);
       expect(rows().slice(0, 3)).toEqual([
         ['chat/r3', 'Why is the build slow?', 'In progress'],
-        ['task/b.7', 'PAY-7  An older ticket', 'In review'],
+        ['task/b.7', 'PAY-7  An older ticket', 'In progress'],
         ['new', 'New chat', ''],
       ]);
       // Nothing stands there twice, and what is done stays below.

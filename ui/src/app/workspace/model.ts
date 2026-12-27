@@ -154,6 +154,8 @@ export interface Standing {
   readonly unread?: boolean;
   /** The last test on Dev was about exactly this work, and it failed. */
   readonly failed?: boolean;
+  /** When the agent last changed this work, or a merge took it. It is unknown for older runs. */
+  readonly since?: string;
 }
 export interface Progress {
   readonly done: number;

@@ -19,11 +19,11 @@ import { GwMenu, GwMenuTrigger } from '../kit/menu';
 import { Toasts } from '../kit/toast';
 import type { Run, Thread } from './model';
 import { NextBar } from './next-bar';
-import { lag, nextStep, type Stage } from './next-step';
+import { lag, nextStep, waitsFor, type Stage } from './next-step';
 import { BusyButton, agentName, meantFor } from './parts';
 import { RemedyButton } from './remedy';
 import { DiffStats, changedPull, problem, type Problem, type ReviewStep } from './run-review';
-import { RunReviews } from './run-reviews';
+import { RunReviews, type Pull } from './run-reviews';
 import { joined, plural, workTitle } from './run-view';
 import { environments, repairOf, testSignal } from './test-state';
 
@@ -36,7 +36,14 @@ export interface Closing {
   readonly busy: boolean;
   readonly run: () => Promise<void>;
 }
-/** The next work that waits for a review. */
+/** A ticket that is closed although no merge has the work of its run. */
+export interface ClosedTicket {
+  /** It was closed with this work. Otherwise the agent has changed something since. */
+  readonly over: boolean;
+  /** The same in words, such as "Jira says Done". */
+  readonly says: string;
+}
+/** The next work that waits for a test or a review. */
 export interface Following {
   readonly path: string;
   readonly name: string;
@@ -58,6 +65,11 @@ const buttons: Readonly<Partial<Record<Stage, readonly [label: string, icon: str
   several: ['Pull requests', 'git-pull-request'],
   local: ['Merge to', 'git-merge'],
 };
+/** What a pull request waits for, after its number. */
+function stateOfPull(pull: Pull) {
+  const waits = waitsFor(pull);
+  return `PR #${pull.number} ` + (pull.draft ? 'is a draft' : waits ? 'waits: ' + waits : 'is open on GitHub');
+}
 /** How soon to ask GitHub again: whether it can merge takes seconds, and its checks take minutes. */
 const [SOON, LATER, TRIES] = [4_000, 30_000, 5];
 
@@ -77,6 +89,7 @@ export class ReviewActions {
   /** The conversation, which has the results of the tests. */
   readonly thread = input<Thread>();
   readonly closing = input<Closing>();
+  readonly closedTicket = input<ClosedTicket>();
   /** Whether the AI app of the run can work. The page shows what it lacks. */
   readonly allowed = input<() => boolean>(() => true);
   /** Reads the run again. */
@@ -141,7 +154,16 @@ export class ReviewActions {
   protected readonly pullable = computed(
     () =>
       (this.next().stage === 'create' && this.lead() !== 'create') ||
-      (this.lead() === 'merged' && this.repos().some((r) => r.unpushed && r.github)),
+      (this.lead() === 'merged' && this.repos().some((r) => this.reviews.lacks(this.run(), r))),
+  );
+  /** Open pull requests of work that a merge on this computer has already. They go on beside the ticket. */
+  protected readonly opened = computed(() =>
+    this.lead() !== 'merged'
+      ? []
+      : this.repos().flatMap((repo) => {
+          const pull = this.reviews.pull(this.run(), repo.id);
+          return pull?.state === 'open' ? { id: repo.id, pull } : [];
+        }),
   );
   protected readonly main = computed<Main | undefined>(() => {
     if (this.atWork()) return undefined;
@@ -181,22 +203,25 @@ export class ReviewActions {
       const branches = joined(into.length ? into : (run.standing?.into ?? []));
       // The title says already that the work is merged and where.
       const pulls = note.replace(/ (is|are) merged.*$/, '');
-      facts.push(this.unpushed().length ? 'GitHub does not have it yet' : pulls, this.closing()?.still ?? '');
+      const open = this.opened().map(({ pull }) => stateOfPull(pull));
+      const lacking = this.unpushed().length && (!open.length || this.pullable());
+      facts.push(...open, lacking ? 'GitHub does not have it yet' : open.length ? '' : pulls, this.closing()?.still ?? '');
       return say('git-merge', 'success', branches ? 'Merged into ' + branches : 'Merged');
     }
     if (stage === 'none') {
       facts.push(repos.length ? '' : 'No files changed', note);
       return repos.length
-        ? say('git-pull-request', 'brand', 'Ready for review')
+        ? say('git-pull-request', 'brand', this.ready())
         : say('circle-check', 'success', `${this.agent()} has finished`);
     }
     const named = work ? `PR #${work.number} ` : '';
     // Work that somebody has committed waits only for its merge.
     const committed = stage === 'local' && this.next().merges.every((r) => !r.dirty && !r.merged);
-    if (stage === 'local') facts.push(committed ? `Committed, but not in ${this.targets()}` : this.tested());
+    const { over = false, says = '' } = this.closedTicket() ?? {};
+    if (stage === 'local') facts.push(committed ? `Committed, but not in ${this.targets()}` : over ? '' : this.tested());
     // A part of the work is merged, or all of it into another branch.
     if (into.length && stage !== 'several') facts.push('in ' + joined(into));
-    facts.push(note);
+    facts.push(note, says);
     const headings: Readonly<Partial<Record<Stage, string>>> = {
       away: 'A repository is missing',
       several: 'Pull requests are open',
@@ -207,13 +232,17 @@ export class ReviewActions {
     };
     return say(
       stage === 'away' ? 'folder-plus' : 'git-pull-request',
-      committed ? 'warning' : 'brand',
-      committed ? 'Not merged yet' : (headings[stage] ?? 'Ready for review'),
+      committed || over ? 'warning' : 'brand',
+      headings[stage] ?? (over ? 'Not merged' : committed ? 'Not merged yet' : this.ready()),
     );
   });
+  /** Work waits for its test first, and again after each change. */
+  private ready() {
+    return ['idle', 'outdated'].includes(this.test()?.state ?? 'idle') ? 'Ready to test' : 'Ready for review';
+  }
   private tested() {
     const state = this.test()?.state;
-    return state === 'passed' ? 'Dev test passed' : state === 'outdated' ? 'Dev test is out of date' : 'not tested on Dev';
+    return state === 'passed' ? 'Dev test passed' : state === 'outdated' ? 'Dev test is out of date' : '';
   }
   private readonly meant = meantFor(computed(() => this.run().id + '/' + this.main()?.label));
   protected readonly busy = computed(() => {

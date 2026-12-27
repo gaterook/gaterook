@@ -60,3 +60,70 @@ func TestASurveyFindsWhatHappenedOutside(t *testing.T) {
 		t.Fatal("a look too soon", got, err)
 	}
 }
+
+// A ticket that was closed after the last change is closed with this work. So an answer, a
+// build in the folder or a look at it may not pass for a change of the agent.
+func TestWorkKnowsWhenItsAgentLastChangedIt(t *testing.T) {
+	p := publishedRun(t)
+	worktree := p.run.directories()[0]
+	edit := func(change func(*run)) {
+		t.Helper()
+		st, n, err := p.s.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		change(st.find(p.run.ID))
+		if err := p.s.DB.Put("state", n, st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A turn moves only the time of the run. Whether it changed the work is for Git to say.
+	turn := func(at time.Time, text string) {
+		t.Helper()
+		if text != "" {
+			if err := os.WriteFile(filepath.Join(worktree, "work"), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		edit(func(r *run) { r.Updated = at })
+	}
+	since := func() time.Time {
+		t.Helper()
+		p.s.surveyed = time.Time{}
+		if _, err := p.s.survey(t.Context(), []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+		return stored(t, p.s, p.run.ID).Standing.Since
+	}
+	first := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
+	edit(func(r *run) { r.Updated, r.Standing, r.Work = first, nil, "" })
+	if got := since(); !got.Equal(first) {
+		t.Fatal("the first turn", got)
+	}
+	turn(first.Add(time.Hour), "")
+	if got := since(); !got.Equal(first) {
+		t.Fatal("an answer", got)
+	}
+	// The change is as large as before, and still another one.
+	turn(first.Add(2*time.Hour), "Word")
+	changed := since()
+	turn(first.Add(3*time.Hour), "Work")
+	if got := since(); !changed.Equal(first.Add(2*time.Hour)) || !got.Equal(first.Add(3*time.Hour)) {
+		t.Fatal("changes", changed, got)
+	}
+	// A run from an earlier version keeps no time until its agent works again.
+	edit(func(r *run) { r.Standing.Since, r.Work = time.Time{}, "" })
+	if got := since(); !got.IsZero() {
+		t.Fatal("an older run", got)
+	}
+	turn(first.Add(4*time.Hour), "More")
+	if got := since(); !got.Equal(first.Add(4 * time.Hour)) {
+		t.Fatal("an older run that goes on", got)
+	}
+	p.commit("Final")
+	before := time.Now().Add(-time.Second)
+	p.Git(p.root, "merge", "--no-ff", "-m", "by hand", p.run.Checkouts[0].Branch)
+	if got := since(); got.Before(before) {
+		t.Fatal("a merge", got)
+	}
+}

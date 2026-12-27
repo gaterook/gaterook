@@ -103,7 +103,7 @@ describe('Lists of work', () => {
       expect(removal.run()).toBe('a');
     }
   });
-  it('updates the tracker status in recent work while the run stays in review', () => {
+  it('puts recent work where its ticket is, and shows the word of the tracker', () => {
     const store = TestBed.inject(TicketsStore);
     const issue: Issue = {
       id: 'b.1.1.1',
@@ -134,13 +134,19 @@ describe('Lists of work', () => {
     fixture.componentRef.setInput('runs', [run('r', 1, { ticket: issue.id, standing })]);
     fixture.detectChanges();
     const subject = host.querySelector('.studio-subject')!;
+    const stage = () => host.querySelector('gw-stage-mark')?.textContent?.trim();
     expect(subject.textContent).toContain('In progress');
+    expect(stage()).toBe('In progress');
+
+    store.saved({ ...issue, status: 'Code Review', revision: '2026-01-01T00:01:00Z' });
+    fixture.detectChanges();
+    expect([subject.textContent!.includes('Code Review'), stage()]).toEqual([true, 'In review']);
 
     store.saved({ ...issue, status: 'Done', phase: 'done', revision: '2026-01-01T00:02:00Z' });
     fixture.detectChanges();
     expect(subject.textContent).toContain('Done');
     expect(subject.textContent).not.toContain('In progress');
-    expect(host.querySelector('gw-stage-mark')?.textContent).toContain('In review');
+    expect(stage()).toBe('Done');
   });
 
   it('lists unstarted, closed and merged tickets in their task tabs', () => {
@@ -173,6 +179,7 @@ describe('Lists of work', () => {
       run('busy', 2, { ticket: 'b.PAY-4', status: 'Running' }),
       run('chat', 3),
       run('patch', 4, { standing }),
+      run('tested', 0, { standing, test: { environment: 'Dev', state: 'passed', done: 2, total: 2 } }),
       run('other', 5, { ticket: 'b.PAY-7', status: 'Running' }),
       run('unknown', 6, { ticket: 'b.PAY-9', status: 'Running' }),
     ]);
@@ -188,13 +195,14 @@ describe('Lists of work', () => {
       expect(count).toBe(rows.length + (rows.length === 1 ? ' task' : ' tasks'));
       return rows;
     };
-    expect(host.querySelectorAll('.studio-row')).toHaveLength(4);
+    expect(host.querySelectorAll('.studio-row')).toHaveLength(5);
     expect(select('To do').sort()).toEqual(['#task/b.PAY-1', '#task/b.PAY-8']);
     // The ticket of merged work is still open. A chat is done with its answer.
     expect(select('Merged')).toEqual(['#task/b.PAY-3/merged']);
     expect(select('Done')).toEqual(['#chat/chat', '#task/b.PAY-2']);
-    expect(select('In progress')).toEqual(['#task/b.PAY-4/busy']);
-    expect(select('In review')).toEqual(['#chat/patch']);
+    // Work stays in progress until somebody begins to test it.
+    expect(select('In progress')).toEqual(['#chat/patch', '#task/b.PAY-4/busy']);
+    expect(select('In review')).toEqual(['#chat/tested']);
   });
 
   it('shows five entries of recent work and all of them with a status', () => {
@@ -232,7 +240,7 @@ describe('Lists of work', () => {
     expect(host.querySelector('.gw-empty__title')?.textContent).toBe('No other work');
     fixture.componentRef.setInput('runs', list);
     fixture.detectChanges();
-    expect(tab('In review').getAttribute('aria-selected')).toBe('true');
+    expect(tab('In progress').getAttribute('aria-selected')).toBe('true');
     expect(titles(host)).toHaveLength(6);
     tab('Merged');
     expect(host.querySelector('.gw-empty')?.textContent?.trim()).toBe('No merged work with an open ticket');

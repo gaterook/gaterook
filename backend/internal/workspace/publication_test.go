@@ -435,3 +435,28 @@ func TestAPushSaysWhatElseGoesAlong(t *testing.T) {
 		t.Fatal(number)
 	}
 }
+
+// A merge on this computer ends the work, and GitHub does not have it. A pull request can
+// still bring it there for a review.
+func TestMergedWorkCanGetAPullRequest(t *testing.T) {
+	p := publishedRun(t)
+	head := p.Git(p.run.directories()[0], "rev-parse", "HEAD")
+	p.Git(p.root, "merge", "--no-ff", "--quiet", "-m", "by hand", "update/safe123")
+	if row := p.shown(); !row.Done || !row.Unpushed || !row.GitHub || stored(t, p.s, p.run.ID).Status != "Merged" {
+		t.Fatal("a local merge", row)
+	}
+	id, plan, err := p.preview()
+	if err != nil || !plan.Push || plan.Number != 0 || plan.Base != "main" || plan.HeadSHA != head || plan.Earlier != 0 {
+		t.Fatal(plan, err)
+	}
+	if _, err := p.create(id, true); err != nil {
+		t.Fatal(err)
+	}
+	r := stored(t, p.s, p.run.ID)
+	if r.Status != "Merged" || r.Checkouts[0].Pull != 15 || !strings.Contains(p.remote(), "update/safe123 "+head) {
+		t.Fatal(r.Status, r.Checkouts[0].Pull, p.remote())
+	}
+	if pull := p.read(); pull.State != "open" || pull.Number != 15 {
+		t.Fatal(pull)
+	}
+}

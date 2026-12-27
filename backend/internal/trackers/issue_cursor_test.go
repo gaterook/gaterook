@@ -185,3 +185,46 @@ func TestAssigneeLabelsReserveSelfAndUnassigned(t *testing.T) {
 		}
 	}
 }
+
+// The end of a ticket is told apart from work that came after it.
+func TestATicketSaysWhenItsPhaseChanged(t *testing.T) {
+	jira := &client{Binding: Binding{Account: Account{ID: "j", Provider: "jira"}}, scope: "APP", container: "12"}
+	at := func(text string) string {
+		t.Helper()
+		var row jiraIssue
+		if err := json.Unmarshal([]byte(`{"id":"1","key":"APP-1","fields":{"project":{"id":"12","key":"APP"},"updated":"today","statuscategorychangedate":`+text+`}}`), &row); err != nil {
+			t.Fatal(err)
+		}
+		issue, err := jira.jira(row, true, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return issue.Moved
+	}
+	if got := at(`"2026-12-27T11:33:05.123+0100"`); got != "2026-12-27T10:33:05Z" {
+		t.Fatal(got)
+	}
+	// Some sites leave it out, and nobody guesses then.
+	if at("null") != "" || at(`"yesterday"`) != "" {
+		t.Fatal("a time that Jira did not give")
+	}
+	asked := ""
+	jira.ctx, jira.transport = t.Context(), transport(func(r *http.Request) (*http.Response, error) {
+		asked = r.URL.Query().Get("fields")
+		return ok(`{"issues":[]}`)
+	})
+	if _, _, err := jira.search("project = 12", "", ""); err != nil || !strings.Contains(asked, ",statuscategorychangedate,") {
+		t.Fatal("the lists do not ask for it", asked, err)
+	}
+	github := &client{Binding: Binding{Account: Account{ID: "g", Provider: "github"}}, scope: "example/app", container: "3"}
+	closed := githubIssue{ID: "8", Number: "1", Updated: "a", State: "closed", Closed: "2026-12-27T10:33:05Z"}
+	issue, err := github.github(closed, true)
+	if err != nil || issue.Phase != "done" || issue.Moved != closed.Closed {
+		t.Fatal(issue.Moved, err)
+	}
+	// GitHub has no time for an issue that somebody opened again.
+	closed.State, closed.Closed = "open", ""
+	if issue, err = github.github(closed, true); err != nil || issue.Phase != "todo" || issue.Moved != "" {
+		t.Fatal(issue.Moved, err)
+	}
+}
