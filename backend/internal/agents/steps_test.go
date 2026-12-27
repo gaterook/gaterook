@@ -57,7 +57,7 @@ func TestAnAgentOffersNextSteps(t *testing.T) {
 	}
 }
 
-func TestAnAppWithoutItsOwnPlanKeepsOne(t *testing.T) {
+func TestAnAgentShowsItsPlan(t *testing.T) {
 	var got []PlanStep
 	req := Request{Agent: claudeID, Directories: []string{t.TempDir()}, Suggest: func([]NextStep) error { return nil }, team: newTeam(func(Event) {})}
 	call := func(r Request, args string) error {
@@ -86,6 +86,31 @@ func TestAnAppWithoutItsOwnPlanKeepsOne(t *testing.T) {
 	}
 }
 
+func TestTheDeveloperFollowsOnePlan(t *testing.T) {
+	var got []string
+	others, planned := onePlan(func(ev Event) {
+		name := ev.Kind
+		if len(ev.Plan) > 0 {
+			name = ev.Plan[0].Text
+		}
+		got = append(got, name)
+	})
+	plan := func(text string) []PlanStep { return []PlanStep{{text, "current"}} }
+	// The list that an app reports itself counts until the agent shows a plan.
+	others(Event{Kind: "plan", Plan: plan("its own list")})
+	if err := planned(plan("the plan")); err != nil {
+		t.Fatal(err)
+	}
+	others(Event{Kind: "plan", Plan: plan("its own list")})
+	others(Event{Kind: "message", Text: "Done"})
+	if err := planned(plan("the plan, one step on")); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"its own list", "the plan", "message", "the plan, one step on"}; !slices.Equal(got, want) {
+		t.Fatal(got)
+	}
+}
+
 func TestStepsAreOfferedForWorkOnFiles(t *testing.T) {
 	has := func(r Request, tool string) bool {
 		return slices.ContainsFunc(r.offered(1), func(f fields) bool { return f["name"] == tool })
@@ -94,9 +119,8 @@ func TestStepsAreOfferedForWorkOnFiles(t *testing.T) {
 	folder := []string{t.TempDir()}
 	for _, app := range []string{"codex", claudeID, "cursor", "copilot", "antigravity"} {
 		r := Request{Agent: app, Directories: folder, Suggest: take}
-		// Codex and Cursor report the plan that they keep themselves.
-		if own := app == "codex" || app == "cursor"; !has(r, NextTool) || has(r, PlanTool) == own {
-			t.Error(app, "has the wrong tools")
+		if !has(r, NextTool) || !has(r, PlanTool) {
+			t.Error(app, "cannot show its plan or offer steps")
 		}
 	}
 	for name, r := range map[string]Request{

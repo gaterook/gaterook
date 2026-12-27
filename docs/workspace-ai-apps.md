@@ -160,7 +160,7 @@ An agent can ask up to 12 questions at once, with up to 16 answers each. GateRoo
 
 ## Follow the plan and the next steps
 
-Before an agent changes a file, GateRook asks it for a short plan. **Details** shows the plan with its finished steps, and the lists and the end of the conversation show how far the agent is, for example **Step 3 of 4**. Codex and Cursor report a plan of their own. For every other app GateRook has a tool that keeps it. A chat without folders needs no plan.
+Before an agent changes a file, GateRook asks it for a short plan. **AI plan** at the top of **Details** shows its steps, the one at hand and how much is done, and the lists and the end of the conversation show how far the agent is, for example **Step 3 of 4**. Press the number to fold the steps. Finished plans are folded already. A tool of GateRook keeps the plan for every app. If an app reports a list of its own as well, the plan from the tool counts. A chat without folders needs no plan. An older Codex conversation keeps the tools that it began with, so it shows no plan until you start a new run.
 
 At the end of a turn an agent can offer up to three next steps, for example a check that it could not run. They stand above the message box. One press sends a step as your message, and the text that you are writing stays where it is. Any later message replaces them. An agent offers no commits, merges, pushes or pull requests, because [the main button](workspace.md#finish-the-work-of-a-run) is for these. An older Codex conversation keeps the tools that it began with, so it offers no steps.
 

@@ -113,6 +113,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"git-pull-request","size":24,"node":[["circle",{"cx":"18","cy":"18","r":"3","key":"1xkwt0"}],["circle",{"cx":"6","cy":"6","r":"3","key":"1lh9wr"}],["path",{"d":"M13 6h3a2 2 0 0 1 2 2v7","key":"1yeb86"}],["line",{"x1":"6","x2":"6","y1":"9","y2":"21","key":"rroup"}]]},
   // LucideGlobe
   {"name":"globe","size":24,"node":[["circle",{"cx":"12","cy":"12","r":"10","key":"1mglay"}],["path",{"d":"M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20","key":"13o1zl"}],["path",{"d":"M2 12h20","key":"9i4pu4"}]]},
+  // LucideHourglass
+  {"name":"hourglass","size":24,"node":[["path",{"d":"M5 22h14","key":"ehvnwv"}],["path",{"d":"M5 2h14","key":"pdyrp9"}],["path",{"d":"M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22","key":"1d314k"}],["path",{"d":"M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2","key":"1vvvr6"}]]},
   // LucideHouse
   {"name":"house","size":24,"node":[["path",{"d":"M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8","key":"5wwlr5"}],["path",{"d":"M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z","key":"r6nss1"}]],"aliases":["home"]},
   // LucideInbox
