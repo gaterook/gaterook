@@ -96,3 +96,34 @@ func TestCriteriaOfADescription(t *testing.T) {
 		}
 	}
 }
+
+func TestEachLevelAddsToTheOneBefore(t *testing.T) {
+	for i, low := range levels {
+		for j, high := range levels {
+			if high.Reaches(low) != (j >= i) || low.Lower(high) != levels[min(i, j)] {
+				t.Error(low, high)
+			}
+		}
+	}
+	// Nothing unknown gives a right.
+	if Level("everything").Reaches(Ideas) || Level("").Reaches(Ideas) || Merging.Lower("") != Merging || Merging.Lower("everything") != Merging {
+		t.Error("an unknown level counts")
+	}
+}
+
+func TestWhenAutopilotTakesNothingNew(t *testing.T) {
+	for name, c := range map[string]struct {
+		line Line
+		want string
+	}{
+		"nothing is in the way": {Line{Waiting: MaxWaiting - 1, Ready: MaxReady - 1, Lost: MaxLost - 1}, ""},
+		"too much waits":        {Line{Waiting: 5}, "while 5 things wait for you"},
+		"a broken branch":       {Line{Failing: "Orders", Waiting: 9}, "until Orders passes its checks"},
+		"a release is due":      {Line{Ready: 12}, "12 changes are ready"},
+		"tasks that go nowhere": {Line{Lost: 3, Failing: "Orders"}, "the last 3 tasks"},
+	} {
+		if got := Brake(c.line); c.want == "" && got != "" || !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}

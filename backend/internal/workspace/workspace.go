@@ -49,6 +49,8 @@ type Service struct {
 	drafts       drafting
 	driver       driver
 	driving      sync.Once
+	pilot        pilot
+	desk         ticketDesk
 	mapping      *draftJob
 	DB           *store.Store
 	Root, Legacy string
@@ -149,7 +151,7 @@ func (s *Service) Recover() error {
 	s.turns = make(map[string]*turn)
 	s.files = make(map[string]attachment)
 	s.sites, s.computer = newSiteDesk(), newComputerDesk()
-	s.driver = newDriver()
+	s.driver, s.pilot = newDriver(), newPilot()
 	st, n, e := s.read()
 	if e != nil {
 		return e
@@ -365,6 +367,9 @@ func (s *Service) binding(ctx context.Context, method string, raw json.RawMessag
 
 // issue reads a ticket, which also proves that its account can still see it.
 func (s *Service) issue(ctx context.Context, id string) (trackers.Issue, error) {
+	if s.desk.read != nil {
+		return s.desk.read(ctx, id)
+	}
 	list, err := s.trackerAccounts(ctx, id)
 	if err != nil {
 		return trackers.Issue{}, err
@@ -549,7 +554,10 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			})
 			s.watchLeft()
 			s.jobs.Go(s.refreshAgents)
-			s.driving.Do(func() { s.jobs.Go(func() { s.drive(s.Ctx, s.inspectAccount, agents.Run) }) })
+			s.driving.Do(func() {
+				s.jobs.Go(func() { s.drive(s.Ctx, s.inspectAccount, agents.Run) })
+				s.jobs.Go(func() { s.pilots(s.Ctx, s.inspectAccount, agents.Run) })
+			})
 			return true, nil
 		case "migration.inspect":
 			return migration.WithResults(s.DB, migration.Inspect(ctx, s.Legacy))
@@ -562,6 +570,12 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.stopTest(b)
 	case "run.assist":
 		return s.letAssist(b)
+	case "assist.get":
+		return s.getAssistance(b)
+	case "assist.save":
+		return s.saveAssistance(b)
+	case "assist.take":
+		return s.takeOrder(b)
 	case "run.configure":
 		return s.configure(ctx, b, s.inspectAccount)
 	case "run.checkouts.set":
@@ -700,6 +714,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		snap["indexed"] = s.indexStatus(st)
 		snap["savedEfforts"] = s.savedEfforts(st)
 		snap["memories"] = s.known(st)
+		// The window reads Assist again when this has changed.
+		snap["assist"] = s.pilot.version
 		var bindings []trackers.Binding
 		// The workspace opens without a name as well.
 		if _, err := s.DB.Get("bindings", &bindings); err == nil {

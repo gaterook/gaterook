@@ -1,0 +1,239 @@
+package workspace
+
+import (
+	"encoding/json"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gaterook/gaterook/backend/internal/agents"
+	"github.com/gaterook/gaterook/backend/internal/assist"
+	"github.com/gaterook/gaterook/backend/internal/ipc"
+	"github.com/gaterook/gaterook/backend/internal/trackers"
+)
+
+const assistKey = "assist-v1"
+
+// assistance is what the developer has decided about Assist. It has a record of its own, so the
+// state of the workspace does not carry it along.
+type assistance struct {
+	Revision int64 `json:"revision"`
+	// Ready is true once the developer has answered the questions of its first start.
+	Ready bool         `json:"ready"`
+	On    bool         `json:"on"`
+	Level assist.Level `json:"level"`
+	// Projects holds what differs for one of them, by its ID.
+	Projects map[string]assistedProject `json:"projects"`
+	// Source names the tickets that Autopilot takes, and Slots how many tasks at a time.
+	Source string `json:"source"`
+	Slots  int    `json:"slots"`
+	// Own lets Autopilot take its own ideas once no ticket is left.
+	Own bool `json:"own"`
+	// Guards are the kinds of changes that the developer merges themselves.
+	Guards []string `json:"guards"`
+	// Tester is the app that tests, or empty for another one than the work was written with.
+	Tester choice `json:"tester"`
+	// Keep is the part of a plan, in percent, that Assist leaves to the developer.
+	Keep int `json:"keep"`
+	// Kinds are the ideas that it looks for.
+	Kinds []string `json:"kinds"`
+}
+
+type assistedProject struct {
+	// Assist goes no further than this here.
+	Level assist.Level `json:"level,omitempty"`
+	// How the project is tested and released, in the words of the developer.
+	Tests   string `json:"tests,omitempty"`
+	Release string `json:"release,omitempty"`
+}
+
+// maxGuide is how long such words can be.
+const maxGuide = 4000
+
+func newAssistance() assistance {
+	return assistance{Level: assist.Review, Projects: map[string]assistedProject{}, Source: trackers.QueueMine, Slots: 2, Guards: assist.Usual(), Keep: 25, Kinds: assist.Kinds()}
+}
+
+// assistance reads what the developer has decided. Without a record nothing is on.
+func (s *Service) assistance() (assistance, int64, error) {
+	a := newAssistance()
+	n, err := s.DB.Get(assistKey, &a)
+	if err != nil {
+		return newAssistance(), 0, err
+	}
+	if a.Projects == nil {
+		a.Projects = map[string]assistedProject{}
+	}
+	a.Revision = n
+	return a, n, nil
+}
+
+// levelOf is how far Assist goes in a project.
+func (a assistance) levelOf(project string) assist.Level {
+	return a.Level.Lower(a.Projects[project].Level)
+}
+
+// reaches tells whether Assist does something by itself in a project.
+func (a assistance) reaches(project string, level assist.Level) bool {
+	return a.On && a.levelOf(project).Reaches(level)
+}
+
+func (a assistance) valid(st *state) bool {
+	if !a.Level.Valid() || a.Slots < 1 || a.Slots > 3 || a.Keep < 0 || a.Keep > 90 || a.On && !a.Ready ||
+		!slices.Contains([]string{trackers.QueueMine, trackers.QueueSprint, trackers.QueueLabel}, a.Source) ||
+		a.Tester.Agent != "" && !agents.Supported(a.Tester.Agent) || len(a.Tester.Model) > 128 || len(a.Tester.Effort) > 24 {
+		return false
+	}
+	known := func(list, of []string) bool {
+		for i, id := range list {
+			if !slices.Contains(of, id) || slices.Contains(list[:i], id) {
+				return false
+			}
+		}
+		return true
+	}
+	for id, p := range a.Projects {
+		if st.project(id) == nil || p.Level != "" && !p.Level.Valid() || len(p.Tests) > maxGuide || len(p.Release) > maxGuide {
+			return false
+		}
+	}
+	return known(a.Guards, assist.Usual()) && known(a.Kinds, assist.Kinds())
+}
+
+// saveAssistance takes over what the developer has decided. The desktop has asked them before
+// anything that lets Assist do more by itself.
+func (s *Service) saveAssistance(raw json.RawMessage) (any, error) {
+	next := assistance{}
+	if len(raw) > 128<<10 || ipc.Decode(raw, &next) != nil {
+		return nil, invalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, _, err := s.read()
+	if err != nil {
+		return nil, err
+	}
+	before, n, err := s.assistance()
+	if err != nil {
+		return nil, err
+	}
+	// A project can have been deleted since.
+	maps.DeleteFunc(next.Projects, func(id string, p assistedProject) bool { return st.project(id) == nil || p == (assistedProject{}) })
+	if !next.valid(st) {
+		return nil, invalid
+	}
+	if next.Revision != before.Revision {
+		return nil, stale
+	}
+	next.Revision = 0
+	if err := s.DB.Put(assistKey, n, next); err != nil {
+		return nil, err
+	}
+	if before.On && !next.On {
+		if err := s.restAssist(); err != nil {
+			return nil, err
+		}
+	}
+	if before.Source != next.Source {
+		s.pilot.queue = nil
+	}
+	s.pilot.read = time.Time{}
+	s.pilot.touch()
+	s.wakeAssist()
+	return s.viewAssistance()
+}
+
+// restAssist ends everything that Assist has begun. The turns of the developer go on, and all
+// messages and changes stay. The caller holds s.mu.
+func (s *Service) restAssist() error {
+	st, n, err := s.read()
+	if err != nil {
+		return err
+	}
+	for i := range st.Runs {
+		r := &st.Runs[i]
+		begun := r.Driven.Step != "" || r.Taken || r.Kind != ""
+		if t := s.turns[r.ID]; t != nil && begun {
+			t.end()
+		}
+		if r.Driven.Going {
+			r.Driven = driven{Held: "Assist is off."}
+			r.Revision++
+		}
+	}
+	return s.DB.Put("state", n, st)
+}
+
+// assistView is all that the window shows of Assist, apart from the runs.
+type assistView struct {
+	assistance
+	// Held says why Autopilot takes nothing new.
+	Held  string         `json:"held,omitempty"`
+	Queue []queuedTicket `json:"queue"`
+}
+
+// viewAssistance is for the window. The caller holds s.mu.
+func (s *Service) viewAssistance() (any, error) {
+	a, _, err := s.assistance()
+	if err != nil {
+		return nil, err
+	}
+	view := assistView{assistance: a, Queue: []queuedTicket{}}
+	if a.On && a.Level == assist.Autopilot {
+		view.Held = s.pilot.held
+		view.Queue = append(view.Queue, s.pilot.queue...)
+	}
+	return view, nil
+}
+
+// getAssistance answers the window.
+func (s *Service) getAssistance(raw json.RawMessage) (any, error) {
+	if ipc.Decode(raw, &struct{}{}) != nil {
+		return nil, invalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.viewAssistance()
+}
+
+// merges tells whether Assist may merge the work of a run. A mode that the developer has chosen
+// for a single task says so itself. While Assist is on, its level decides.
+func (s *Service) merges(r *run) bool {
+	a, _, err := s.assistance()
+	return err == nil && (!a.On || a.reaches(r.Project, assist.Merging))
+}
+
+// guards names the kinds of changes that the developer keeps to themselves.
+func (s *Service) guards() []string {
+	a, _, err := s.assistance()
+	if err != nil {
+		return assist.Usual()
+	}
+	return a.Guards
+}
+
+// tester is the app that the developer has chosen for tests.
+func (s *Service) tester() choice {
+	a, _, _ := s.assistance()
+	return a.Tester
+}
+
+// kept is the part of a plan, in percent, that Assist leaves to the developer.
+func (s *Service) kept() int {
+	a, _, err := s.assistance()
+	if err != nil || !a.On {
+		return 0
+	}
+	return a.Keep
+}
+
+// guide is what the developer has written about the tests of a project, for the agent that tests.
+func (s *Service) guide(project string) string {
+	a, _, _ := s.assistance()
+	words := strings.TrimSpace(a.Projects[project].Tests)
+	if words == "" {
+		return ""
+	}
+	return "How the developer wants this project to be tested:\n" + words + "\n"
+}

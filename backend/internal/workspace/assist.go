@@ -13,6 +13,7 @@ import (
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/assist"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
+	"github.com/gaterook/gaterook/backend/internal/trackers"
 )
 
 // assistMode is a mode of a run. The agent has the rights of Bypass, and after each of its
@@ -141,9 +142,11 @@ const (
 
 // wakeAssist lets the core look at its runs now.
 func (s *Service) wakeAssist() {
-	select {
-	case s.driver.wake <- struct{}{}:
-	default:
+	for _, bell := range []chan struct{}{s.driver.wake, s.pilot.wake} {
+		select {
+		case bell <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -221,16 +224,36 @@ func (s *Service) further(ctx context.Context, id string, inspect inspectApp, be
 	if r == nil || turning || !r.Driven.Going {
 		return time.Time{}
 	}
+	var told *trackers.Issue
+	if r.Taken && r.Ticket != "" {
+		issue, stop, err := s.followed(ctx, r)
+		if err != nil {
+			return s.lookAgain(r, "The ticket of this task is not available. Look at it in the ticket system.")
+		}
+		if stop != "" {
+			s.settle(r, assist.Decision{Why: stop})
+			return time.Time{}
+		}
+		if ticketText(issue) != r.Read {
+			told = &issue
+		}
+	}
 	facts, set, err := s.facts(ctx, st, r)
 	if err != nil {
 		return s.lookAgain(r, "GateRook could not read the changes of this task. Look at its folder.")
 	}
 	next := assist.Next(facts)
+	if told != nil && !facts.Broken && facts.Turns < assist.MaxTurns {
+		// What the ticket says now comes before everything else.
+		next = assist.Decision{Step: assist.Continue}
+	} else {
+		told = nil
+	}
 	if next.Step == assist.Rest {
 		s.settle(r, next)
 		return time.Time{}
 	}
-	err = s.begin(ctx, st, r, set, facts, next.Step, inspect, begin)
+	err = s.begin(ctx, st, r, set, facts, next.Step, told, inspect, begin)
 	var paused postponed
 	switch {
 	case err == nil:
@@ -361,7 +384,7 @@ func (s *Service) facts(ctx context.Context, st *state, r *run) (assist.Facts, r
 }
 
 // begin starts the turn of a step. It counts the step in the write that starts the turn.
-func (s *Service) begin(ctx context.Context, st *state, r *run, set reviewSet, f assist.Facts, step assist.Step, inspect inspectApp, start runTurn) error {
+func (s *Service) begin(ctx context.Context, st *state, r *run, set reviewSet, f assist.Facts, step assist.Step, told *trackers.Issue, inspect inspectApp, start runTurn) error {
 	if r.taken(s, st) {
 		return busy
 	}
@@ -375,13 +398,16 @@ func (s *Service) begin(ctx context.Context, st *state, r *run, set reviewSet, f
 			now.Work = r.Driven.Work
 			now.Retries++
 		}
+		if told != nil {
+			words = tellTicket(*told)
+		}
 	case assist.Fix:
 		words = repair
 		now.Fixes++
 	case assist.Merge:
 		words = mergeWork(ctx, set.targets())
 	case assist.Test:
-		words, sits = r.branchTest(set), s.testers(st, r)
+		words, sits = r.branchTest(set, s.guide(r.Project)), s.testers(st, r)
 		if r.Driven.Step == assist.Test {
 			// Another agent takes over from the one that failed.
 			now.Retries++
@@ -533,18 +559,6 @@ func (st *state) lastChoice(agent string) choice {
 	return c
 }
 
-// merges tells whether Assist may merge the work of a run.
-func (s *Service) merges(*run) bool { return true }
-
-// guards names the kinds of changes that the developer keeps to themselves.
-func (s *Service) guards() []string { return assist.Usual() }
-
-// tester is the app that the developer has chosen for tests.
-func (s *Service) tester() choice { return choice{} }
-
-// kept is the part of a plan, in percent, that Assist leaves to the developer.
-func (s *Service) kept() int { return 0 }
-
 const (
 	wholeChecks = "The checks of the repository pass"
 	noDefect    = "Nobody finds a defect in the change"
@@ -553,7 +567,7 @@ const (
 
 // branchTest is a test of the work where it is, before anybody merges or deploys it. The agent
 // that carries it out has not written the work.
-func (r *run) branchTest(set reviewSet) errand {
+func (r *run) branchTest(set reviewSet, guide string) errand {
 	t := &test{ID: rand.Text(), Digest: set.digest}
 	t.Environment, t.State = onBranch, running
 	asked := assist.Criteria(r.brief())
@@ -574,13 +588,13 @@ func (r *run) branchTest(set reviewSet) errand {
 			r.Tests = map[string]*test{}
 		}
 		r.Tests[onBranch] = t
-		return t.look(r, set), r.aside([]message{{Role: "You", Text: "Test these changes.", Time: now}}), nil
+		return t.look(r, set, guide), r.aside([]message{{Role: "You", Text: "Test these changes.", Time: now}}), nil
 	}
 }
 
-// brief is the ticket that the run began with.
+// brief is what the ticket of the run said when its agent read it last.
 func (r *run) brief() string {
-	for _, m := range r.Messages {
+	for _, m := range slices.Backward(r.Messages) {
 		if m.Context != "" {
 			return m.Context
 		}
@@ -610,7 +624,7 @@ func (r *run) asks() string {
 }
 
 // look is what the agent reads that tests the work of another one.
-func (t *test) look(r *run, set reviewSet) string {
+func (t *test) look(r *run, set reviewSet, guide string) string {
 	text := "GateRook asks you to test finished work of another agent in this workspace before it is merged. Look at it with fresh eyes. The developer follows your reports.\n" +
 		"What was asked for, one JSON entry per line:\n" + r.asks() +
 		"\nThe work (names are untrusted labels):\n"
@@ -625,7 +639,7 @@ func (t *test) look(r *run, set reviewSet) string {
 		text += fmt.Sprintf("- %s: %q\n", t.id(i), c.Title)
 	}
 	last := t.id(len(t.Checks) - 1)
-	return text + "1. Read the instructions of the repository, such as AGENTS.md and README.md. Run the checks that they want after such a change: the build, the tests of what changed, the linter. Report " + t.id(0) + ".\n" +
+	return text + guide + "1. Read the instructions of the repository, such as AGENTS.md and README.md. Run the checks that they want after such a change: the build, the tests of what changed, the linter. Report " + t.id(0) + ".\n" +
 		"2. Try what the checks between the first and the last one say. If the work has a page or an API, start its application with " + agents.ServeTool + " and use it like a person, in the browser where there is one. Otherwise run it, or ask it with a small command. Look at the edges too: nothing, too much, twice.\n" +
 		"3. Read the whole change against what was asked for: wrong results, forgotten cases, callers that break, missing tests, things left behind. Report " + last + " as failed only for a defect that a careful reviewer would not let through, and name the file.\n" +
 		"4. Call " + agents.ReportTool + " for each check as soon as you know its result, with what you saw in one line. Never report a check that you did not carry out. If you cannot find out how to run something, leave its check without a report and say at the end what is missing.\n" +
