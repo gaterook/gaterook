@@ -165,7 +165,9 @@ An agent can ask up to 12 questions at once, with up to 16 answers each. GateRoo
 
 Before an agent changes a file, GateRook asks it for a short plan. **AI plan** at the top of **Details** shows its steps, the one at hand and how much is done, and the lists and the end of the conversation show how far the agent is, for example **Step 3 of 4**. Press the number to fold the steps. Finished plans are folded already. A tool of GateRook keeps the plan for every app. If an app reports a list of its own as well, the plan from the tool counts. A chat without folders needs no plan. An older Codex conversation keeps the tools that it began with, so it shows no plan until you start a new run.
 
-At the end of a turn an agent can offer up to three next steps, for example a check that it could not run. They stand above the message box. One press sends a step as your message, and the text that you are writing stays where it is. Any later message replaces them. An agent offers no commits, merges, pushes or pull requests, because [the main button](workspace.md#finish-the-work-of-a-run) is for these. An older Codex conversation keeps the tools that it began with, so it offers no steps.
+At the end of a turn an agent says what you can do next. It names [the actions of GateRook that fit](workspace.md#what-the-agent-finds-fitting), such as the merge, a pull request or a test on Dev, and the bar above the message box shows them. It can also offer up to three next steps of its own, for example a check that it could not run. One press sends a step as your message, and the text that you are writing stays where it is. Any later message replaces the steps. An agent offers no commits, merges, pushes or pull requests as steps, because these are actions.
+
+An older Codex conversation keeps the tools that it began with, so it can lack the steps or the actions. The bar then goes by the rules of GateRook.
 
 When an account has used up its plan, the bar says when its limit renews. **Switch to Claude Desktop**, or to another connected app, chooses that app for your next message. It [reads the conversation first](#change-the-agent-of-a-conversation). **Try again** goes on with the same one.
 
@@ -206,7 +208,7 @@ In a [test](workspace.md#let-the-agent-test-the-work) the agent has fewer rights
 - The list of checks is fixed before the agent begins. A report counts only during this test, for a check of its list, and only once the first check has passed. A failed check stays failed.
 - What the agent does not report never counts as passed. If the app fails, an approval expires or GateRook closes, the test ends with the results that it has.
 - In **Bypass**, a command on Dev can still change files. The result is then **Out of date**. GateRook cannot tell this for a folder without Git.
-- The agent that the card names carries out the test. If you choose another one for the run before that, the card names the new one. Its app has to be connected.
+- The agent of the run carries out the test. If you choose another one for the run before that, the tip of the button names the new one. Its app has to be connected.
 - An older Codex conversation starts a new session for its first test, because it keeps the tools that it began with. The new session reads the conversation so far.
 
 ## Draft a ticket

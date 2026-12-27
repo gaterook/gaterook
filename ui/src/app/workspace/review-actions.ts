@@ -319,11 +319,11 @@ export class ReviewActions {
       update: named + 'is out of date',
       view: named + (work?.pull?.draft ? 'is a draft' : 'has to wait'),
     };
-    const left = unfinished && !headings[stage];
+    const left = unfinished && !headings[stage] && !over;
     return say(
       stage === 'away' ? 'folder-plus' : left ? 'list-checks' : 'git-pull-request',
       committed || over || left ? 'warning' : 'brand',
-      headings[stage] ?? (over ? 'Not merged' : committed ? 'Not merged yet' : this.ready()),
+      headings[stage] ?? (over ? 'Not merged' : committed && !left ? 'Not merged yet' : this.ready()),
     );
   });
   /** Work waits for its test first, and again after each change, unless the agent finds that this needs none. */

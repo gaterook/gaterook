@@ -1271,6 +1271,27 @@ describe('Task page', () => {
     expect(get('.gw-stepper [aria-current="step"]').textContent).toContain('To do');
   });
 
+  it('has the button that the agent finds fitting, and none while it has not finished', async () => {
+    Object.assign(window.workspace!, {
+      'review.diff': async () => ({ value: committed() }),
+      'workspace.snapshot': async () => ({ value: structuredClone(snapshot) }),
+    });
+    const standing = { files: 1, added: 3, removed: 0, committed: true };
+    snapshot.runs = [started('r1', { status: 'In review', checkouts, standing, fits: [] })];
+    const { root, host, get, settled } = await open('#task/b.10001/r1');
+    await settled(() => expect(get('#review-actions [role="status"]')?.textContent).toBe('Not finished yet'));
+    // The next message is the way on, so the message box has the main button.
+    expect(mains(host)).toEqual(['Continue']);
+    expect(host.querySelector('#stages [aria-current="page"]')?.textContent).toContain('Not finished');
+    snapshot.runs = [started('r1', { status: 'In review', revision: 2, checkouts, standing, fits: ['test_on_dev', 'merge'] })];
+    await root.poll();
+    await settled(() => expect(mains(host)).toEqual(['Test on Dev']));
+    snapshot.runs = [started('r1', { status: 'In review', revision: 3, checkouts, standing, fits: ['merge'] })];
+    await root.poll();
+    await settled(() => expect(mains(host)).toEqual(['Merge to main']));
+    expect(host.querySelector('#stages [aria-current="page"]')?.textContent).not.toContain('Ready to test');
+  });
+
   it('merges the pull request from the conversation, and then offers to finish the ticket', async () => {
     const done = { id: '31', name: 'Done', phase: 'done' as const };
     const transitions = [{ id: '11', name: 'In progress', phase: 'active' as const }, done];

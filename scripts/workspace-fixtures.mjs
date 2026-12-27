@@ -373,11 +373,18 @@ const views = {
     ready: "#review-actions .gw-btn--primary",
     pull: "open",
   },
-  // A test of finished work by its agent, in each state that it can be in.
+  // A test of finished work by its agent, in each state that it can be in. One about earlier work has no card any more.
   ...Object.fromEntries(
     ["running", "passed", "failed", "blocked", "stopped", "outdated"].map((state) => [
       "test-" + state + "-populated",
-      { task: "ORD-482", query: "test=" + state, ready: ".studio-check" },
+      { task: "ORD-482", query: "test=" + state, ready: state === "outdated" ? "#review-actions" : ".studio-check" },
+    ]),
+  ),
+  // What the agent finds fitting next, by what the developer has asked for.
+  ...Object.fromEntries(
+    ["test", "pull", "risk", "part"].map((asked) => [
+      "chosen-" + asked + "-populated",
+      { task: "ORD-482", query: "asked=" + asked, ready: "#review-actions" },
     ]),
   ),
   "check-failed-populated": {
@@ -697,16 +704,17 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
       answer,
     };
   }
-  // The kit keeps its tests to itself, so this is what it shows of the one on screen.
+  // The kit keeps its tests to itself, so this is what it shows of the one on screen. A test whose work has changed since
+  // has no card any more, and the bar says so.
   const card = document.querySelector(".studio-check");
-  const { status: shown, check: place } = card?.dataset ?? {};
-  const test = card &&
-    shown !== "idle" && {
+  const late = !card && !!document.querySelector("#review-actions")?.textContent.includes("test is out of date");
+  const { status: shown = late ? "outdated" : undefined, check: place } = card?.dataset ?? {};
+  const test = shown && {
       environment: place === "prod" ? "Production" : "Dev",
       // The core knows how a test ended and whether the work has changed since.
       state: shown === "outdated" ? "passed" : shown,
       checks: Array.from(
-        card.querySelectorAll(".studio-check-list .gw-text-small, .studio-bullets li"),
+        card?.querySelectorAll(".studio-check-list .gw-text-small") ?? [],
         (line) => {
           const result = line.previousElementSibling?.textContent.toLowerCase().slice(0, -1);
           return {
@@ -834,6 +842,8 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
               ...(status === "Merged" ? { into: ["main"] } : {}),
               failed: !!own && own.state === "failed" && own.environment === "Dev",
             },
+            // What the agent finds fitting next.
+            ...(i.fits ? { fits: i.fits } : {}),
           }
         : at < 0
           ? {}
