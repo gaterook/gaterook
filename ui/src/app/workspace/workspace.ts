@@ -61,7 +61,7 @@ import { nextStep } from './next-step';
 import { Notices, newsOf, resultOf } from './notices';
 import { ReviewActions, type Following } from './review-actions';
 import { RunBar } from './run-bar';
-import { DiffStats, RunDialogs, revisionsOf, type ReviewStep } from './run-review';
+import { RunDialogs, revisionsOf, type ReviewStep } from './run-review';
 import { RunTest } from './run-test';
 import { RunReviews } from './run-reviews';
 import {
@@ -75,7 +75,6 @@ import {
   wide,
   workBranch,
   workTitle,
-  type ChangedFile,
 } from './run-view';
 import { TaskPicker } from './task-picker';
 import { testEnd, testOf } from './test-state';
@@ -93,7 +92,7 @@ import { WaitingRows } from './work/waiting-rows';
 import { Arrival, type Part } from './work/arrival';
 import { Finishing, FinishWindow } from './work/finish-window';
 import { StageList } from './work/stage-list';
-import { needsYou, signOf, stageOf, unmerged } from './work/stages';
+import { inWork, needsYou, signOf, stageOf, unmerged } from './work/stages';
 import { waitingOf, workOf } from './work/work';
 import {
   blank,
@@ -206,7 +205,6 @@ interface Setup {
     AppPane,
     AppRequest,
     AppWindow,
-    DiffStats,
     FinishWindow,
     Formatted,
     Linked,
@@ -393,7 +391,6 @@ export class Workspace {
   private readonly linkedChatsOnce = remembered<Run[]>();
   private readonly repositoriesOnce = remembered<readonly RunRepository[]>();
   private readonly workBranchOnce = remembered<string>();
-  private readonly changedFilesOnce = remembered<ChangedFile[]>();
   private readonly placesOnce = remembered<(readonly [path: string, name: string, icon: string, hint: string])[]>();
   private readonly threads = new Map<string, Thread>();
   /** The run opened last for each task. */
@@ -602,15 +599,11 @@ export class Workspace {
       return finished(run) && !!before && active(before) && before.test?.state !== 'running';
     });
   }
-  /**
-   * What the agent has left is compared with Git at once. A ticket in review goes back to work when the agent has changed
-   * something, because that has to be tested again.
-   */
-  private async afterTurn({ id, standing: before }: Run) {
+  /** What the agent has left is compared with Git at once. */
+  private async afterTurn({ id }: Run) {
     await this.survey(id);
     const run = this.state?.runs.find((r) => r.id === id);
     if (run && finished(run)) this.notices.show(run, this.nameOf(run), resultOf(run));
-    if (run?.ticket && unmerged(run) && run.standing?.since !== before?.since) void this.tickets.follow(run.ticket, 'In Progress', true);
   }
   /**
    * Compares finished runs with Git, or only the one that has just finished. Somebody can have merged or changed their
@@ -2048,7 +2041,7 @@ export class Workspace {
       // What is in work comes before the pages, with its stage. The lists below leave it out.
       const begun = workOf(state?.runs ?? []).flatMap(({ run }) => {
         const issue = this.known(run.ticket);
-        if (['Done', 'To do'].includes(stageOf(run, issue))) return [];
+        if (!inWork(stageOf(run, issue))) return [];
         const [icon, , sign] = signOf(run, issue);
         const { key, title } = run.ticket ? (issue ?? splitTitle(run.title)) : { key: '', title: run.title };
         const path = run.ticket ? TASK + encodeURIComponent(run.ticket) : runPath(run);
@@ -2864,7 +2857,7 @@ export class Workspace {
         await this.loadBranches();
         throw Error('The project or its repositories changed. Check where this run works, then send it again.');
       });
-      if (!r && run.ticket) void this.tickets.follow(run.ticket, 'In Progress');
+      if (!r && run.ticket) void this.tickets.begin(run.ticket);
       this.drafts.delete(id);
       this.attachments.delete(id);
       this.chosen.delete(id);
@@ -2938,7 +2931,7 @@ export class Workspace {
       const next = workOf(runs ?? [], this.lastRun).find(({ id, run: other }) => {
         const issue = this.known(other.ticket);
         if (id === task || !unmerged(other) || needsYou(other, issue)) return false;
-        return ['In progress', 'In review'].includes(stageOf(other, issue));
+        return inWork(stageOf(other, issue));
       })?.run;
       return next && { path: runPath(next), name: this.nameOf(next) };
     });
@@ -3050,6 +3043,10 @@ export class Workspace {
   get closedTicket() {
     return this.page === 'task' ? this.taskPage()?.closedTicket() : undefined;
   }
+  /** The next status that the work of the run on screen suggests for its ticket. */
+  get moving() {
+    return this.page === 'task' ? this.taskPage()?.moving() : undefined;
+  }
   /** What finishes the ticket of the run on screen. */
   get closing() {
     return this.page === 'task' ? this.taskPage()?.closing() : undefined;
@@ -3131,10 +3128,6 @@ export class Workspace {
     return (
       !!run && finished(run) && (this.changed || reviews.unread(run).length > 0 || (!!run.ticket && reviews.ready(run)))
     );
-  }
-  get changedFiles() {
-    const repos = this.reviews.repos(this.run);
-    return this.changedFilesOnce([repos], () => repos.flatMap((r) => r.files));
   }
   /** What a review is about: the task and the exact revisions. */
   private get subject() {

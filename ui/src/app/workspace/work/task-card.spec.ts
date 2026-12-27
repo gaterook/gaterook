@@ -131,7 +131,7 @@ describe('The card of a task', () => {
     [
       'merged work',
       { issue: issue(), run: run('Merged', { standing: { ...work, files: 0, into: ['main'] } }) },
-      ['Retry refunds in main', 'PAY-1 Bug In Progress'],
+      ['Retry refunds Merged: Merged into main', 'PAY-1 Bug In Progress'],
     ],
     // The badge of the ticket says its status already.
     [

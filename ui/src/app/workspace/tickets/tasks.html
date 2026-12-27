@@ -268,16 +268,17 @@
                   >
                 }
               </button>
-              @if (g.stage === 'Merged') {
+              @let done = merged().get(g.id) ?? [];
+              @if (done.length > 1) {
                 <button
                   type="button"
                   class="gw-btn gw-btn--ghost gw-btn--sm"
                   data-stage-done
                   [gwBusy]="store.finishing()"
                   aria-haspopup="dialog"
-                  (click)="finishing.finish(merged())"
+                  (click)="finishing.finish(done)"
                 >
-                  Move all to Done
+                  Move {{ done.length }} merged to Done
                 </button>
               }
             </h2>

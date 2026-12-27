@@ -201,7 +201,7 @@ describe('Work that waits for the person', () => {
     expect(recent()).toEqual(['#task/b.PAY-311/r2', '#chat/c2']);
     expect(
       Array.from(host.querySelectorAll('[role=tab]'), (tab) => tab.firstChild!.textContent!.trim()),
-    ).toEqual(['Recent work', 'In progress', 'In review', 'Merged', 'To do', 'Done']);
+    ).toEqual(['Recent work', 'In progress', 'In review', 'To do', 'Done']);
     // Nothing is answered in the list, so no row has a button of its own.
     expect(host.querySelector('.studio-waiting button, #waiting .gw-btn--primary')).toBeNull();
     click(bell);

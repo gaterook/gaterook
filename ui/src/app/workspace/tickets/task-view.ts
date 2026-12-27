@@ -42,7 +42,11 @@ export function taskUsage(run?: TaskRun) {
 
 export const tabs: readonly string[] = ['All', ...stageGroups];
 /** Tabs that are gone, with the one that has their tasks now. Saved filters can still name them. */
-const formerly: Readonly<Record<string, string>> = { Running: 'In progress', 'Needs you': 'In progress' };
+const formerly: Readonly<Record<string, string>> = {
+  Running: 'In progress',
+  'Needs you': 'In progress',
+  Merged: 'In review',
+};
 export const facets = [
   ['scope', 'Project'],
   ['assignees', 'Assignee'],

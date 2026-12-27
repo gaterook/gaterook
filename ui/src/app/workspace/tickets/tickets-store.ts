@@ -4,7 +4,6 @@ import type { Token } from 'marked';
 import { Toasts } from '../../kit/toast';
 import { codeOf, request } from '../client';
 import type { Attachment } from '../model';
-import { inReview } from '../work/stages';
 import type { DraftChoice } from './ticket-draft';
 import type { Metadata, TicketEdit } from './ticket-edit';
 import { issueURL, ticketNames, type TicketName } from './ticket-name';
@@ -361,8 +360,6 @@ export class TicketsStore {
   private readonly loads = new Map<string, Promise<Issue>>();
   /** Files on their way to a ticket. Each one changes it when it arrives. */
   private readonly uploads = new Map<string, Promise<unknown>>();
-  /** The last move of a ticket that GateRook made by itself. The next one waits for it. */
-  private readonly moves = new Map<string, Promise<void>>();
   private epoch = 0;
   private readonly toasts = inject(Toasts);
   private dirty = false;
@@ -771,34 +768,20 @@ export class TicketsStore {
     return issue;
   }
   /**
-   * Jira follows the work of a run up to its review. A run can start before the ticket page has loaded the transitions.
-   * With `again` a ticket in review goes back to work, because the agent has changed something since. Only a person closes
-   * a ticket.
+   * Work on a ticket has started, so a ticket in To do goes to In Progress. GateRook makes no other move by itself: the person
+   * makes every later one. A run can start before the ticket page has loaded the transitions. A ticket that is further already
+   * stays where the team has put it.
    */
-  follow(id: string, stage: 'In Progress' | 'In Review', again = false) {
-    const move = Promise.resolve(this.moves.get(id)).then(() => this.bring(id, stage, again));
-    this.moves.set(id, move);
-    return move;
-  }
-  private async bring(id: string, stage: 'In Progress' | 'In Review', again: boolean) {
+  async begin(id: string) {
     const { busy, unknown } = this.change(id);
     if (busy || unknown || this.binding(id)?.provider !== 'jira') return;
     try {
-      await this.advance(id, (issue) => {
-        const begins = stage === 'In Progress';
-        const review = (name: string) => /\breview\b/i.test(name);
-        // A ticket that is further already, or in a state of its own such as "Ready for QA", stays where the team has put it.
-        const stays = begins
-          ? issue.phase !== 'todo' && !(again && review(issue.status))
-          : inReview.test(issue.status);
-        if (issue.phase === 'done' || stays) return undefined;
-        const steps = (issue.transitions ?? []).filter((t) => !t.phase || t.phase === 'active');
-        const named = (name: string) => steps.find((t) => t.name.trim().toLowerCase() === name.toLowerCase());
-        return named(stage) ?? (begins ? undefined : steps.find((t) => review(t.name)));
-      });
+      await this.advance(id, ({ phase, transitions = [] }) =>
+        phase === 'todo' ? transitions.find(({ name }) => name.trim().toLowerCase() === 'in progress') : undefined,
+      );
     } catch (e) {
       if (!this.binding(id)) return;
-      this.toasts.report(`Could not confirm ${stage} in Jira`, failure(e), 'warning');
+      this.toasts.report('Could not confirm In Progress in Jira', failure(e), 'warning');
     }
   }
   /** The tickets that `finish` is closing. */

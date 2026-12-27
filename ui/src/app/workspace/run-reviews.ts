@@ -3,7 +3,6 @@ import { codeOf, request } from './client';
 import { Origins } from './folders';
 import type { Environment, Review, Run } from './model';
 import { changedSince, plural, repoChanges, type ChangedFile, type RepoChanges } from './run-view';
-import { TicketsStore } from './tickets/tickets-store';
 
 /** A pull request that a run opened, as GitHub had it when it was read last. */
 export interface Pull {
@@ -160,7 +159,6 @@ const access = (code: string) => (code === 'DENIED' ? 'GITHUB_ACCESS' : code);
 @Injectable({ providedIn: 'root' })
 export class RunReviews {
   private readonly origins = inject(Origins);
-  private readonly tickets = inject(TicketsStore);
   private readonly readings = signal<ReadonlyMap<string, Reading>>(new Map());
   private readonly pulls = signal<ReadonlyMap<string, Pull>>(new Map());
   /** What is on its way, by pull request. */
@@ -403,12 +401,7 @@ export class RunReviews {
     const [{ pull, isNew }] = await this.act(run, [repo], () =>
       this.send(run, repo, text, publishRefusals),
     );
-    this.begin(run);
     return isNew ? pull : undefined;
-  }
-  /** A test on Dev and a pull request begin the review of the work, and the ticket says so from then on. */
-  private begin({ ticket }: Run) {
-    if (ticket) void this.tickets.follow(ticket, 'In Review');
   }
   /**
    * Pushes the newest commits of a run to its open pull request and returns it. The system asks the
@@ -419,7 +412,6 @@ export class RunReviews {
       const { pull } = await this.during(run.id + '/' + repo.id, 'update', () =>
         this.send(run, repo, { update: true }, updateRefusals),
       );
-      this.begin(run);
       return pull;
     } catch (e) {
       const code = codeOf(e);
@@ -473,7 +465,6 @@ export class RunReviews {
       const { folder, digest, revision } = reading;
       if (revision !== run.revision) throw outdated();
       await request('check.start', { id: run.id, revision, environment, folder, digest, checks });
-      if (environment === 'Dev') this.begin(run);
     } catch (e) {
       const reason = notStarted(run, e);
       if (codeOf(reason) !== 'STALE') throw reason;

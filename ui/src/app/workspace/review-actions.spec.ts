@@ -5,7 +5,7 @@ import { Announcer } from '../kit/announcer';
 import { Toasts } from '../kit/toast';
 import { workspaceIcons } from './icons';
 import type { Run, Tested, Thread } from './model';
-import { ReviewActions, type Closing } from './review-actions';
+import { ReviewActions, type Closing, type Moving } from './review-actions';
 import type { ReviewStep } from './run-review';
 import { RunReviews, type Pull, type PullAct } from './run-reviews';
 import type { RepoChanges } from './run-view';
@@ -105,10 +105,11 @@ describe('Next step in the conversation', () => {
     document.body.replaceChildren();
     delete window.workspace;
   });
-  function show(closing?: Closing) {
+  function show(closing?: Closing, moving?: Moving) {
     const fixture = TestBed.createComponent(ReviewActions);
     fixture.componentRef.setInput('run', run);
     fixture.componentRef.setInput('closing', closing);
+    fixture.componentRef.setInput('moving', moving);
     const { componentInstance: block } = fixture;
     const steps: ReviewStep[] = [];
     const [inspect, startOver, push, sent, pulls, manage, changed, failed] = Array.from({ length: 8 }, () => vi.fn());
@@ -146,6 +147,12 @@ describe('Next step in the conversation', () => {
       /** The buttons of the bar, without the items of its menu. */
       offered: () =>
         Array.from(host.querySelectorAll<HTMLElement>('.studio-next-actions .gw-btn'), (b) => words(b) || b.title),
+      /** What else is useful at this moment. */
+      quick: () => Array.from(host.querySelectorAll<HTMLElement>('[aria-label="Quick actions"] > button'), words),
+      act: (name: string) =>
+        Array.from(host.querySelectorAll<HTMLElement>('[aria-label="Quick actions"] > button'))
+          .find((button) => words(button) === name)!
+          .click(),
       more: () =>
         Array.from(host.querySelectorAll('#review-more [role="menuitem"]'), (item) =>
           words(item.querySelector('.gw-menu__label')?.firstChild as Element),
@@ -187,7 +194,8 @@ describe('Next step in the conversation', () => {
     const block = show();
     expect(block.host.querySelectorAll('.gw-btn--primary')).toHaveLength(1);
     expect(block.label()).toBe(label);
-    expect(block.offered()).toEqual(['Review changes', label, 'More']);
+    expect(block.offered()).toEqual([label, 'More']);
+    expect(block.quick()).toEqual(['Code review']);
     expect(block.main()!.getAttribute('aria-haspopup')).toBe(opens ? 'dialog' : null);
     block.main()!.click();
     expect(block.steps).toEqual([step]);
@@ -234,17 +242,17 @@ describe('Next step in the conversation', () => {
   it('puts a merge on this computer first and a new pull request under More', async () => {
     reviews.rows.set([repo('api', { dirty: true })]);
     const block = show();
-    expect(block.offered()).toEqual(['Review changes', 'Merge to main', 'More']);
+    expect(block.offered()).toEqual(['Merge to main', 'More']);
     expect(block.title()).toBe('Ready to test');
     expect(block.note()).toBe('1 file +2−1');
-    expect(block.more()).toEqual(['Create PR', 'Merge to…', 'Code review']);
+    expect(block.more()).toEqual(['Create PR', 'Merge to…', 'Review changes']);
     block.pick('Create PR');
     expect(block.steps).toEqual([{ kind: 'pull' }]);
     reviews.pulls.set({ api: pull });
     reviews.rows.set([repo('api')]);
-    await settled(block, () => expect(block.offered()).toEqual(['Review changes', 'Merge PR #7', 'More']));
+    await settled(block, () => expect(block.offered()).toEqual(['Merge PR #7', 'More']));
     expect(block.title()).toBe('PR #7 is ready to merge');
-    expect(block.more()).toEqual(['Merge to…', 'Code review']);
+    expect(block.more()).toEqual(['Merge to…', 'Review changes']);
   });
 
   it('says that committed work is not merged yet', () => {
@@ -292,7 +300,7 @@ describe('Next step in the conversation', () => {
     expect(block.title()).toBe('A repository is missing');
     expect(block.note()).toContain('Add api back to the run to finish its changes.');
     // A merge could not take its work either.
-    expect(block.more()).toEqual(['Code review']);
+    expect(block.more()).toEqual(['Review changes']);
     block.main()!.click();
     expect(block.manage).toHaveBeenCalledExactlyOnceWith(['api']);
   });
@@ -302,11 +310,8 @@ describe('Next step in the conversation', () => {
     reviews.pulls.set({ api: pull });
     const block = show();
     const menu = () => block.host.querySelector('#review-more')?.textContent;
-    expect(block.more()).toEqual(['Merge to…', 'Code review']);
-    expect(menu()).toContain('Drafts a request for Codex');
-    block.pick('Code review');
-    expect(block.inspect).toHaveBeenCalledOnce();
-    block.host.querySelector<HTMLElement>('.studio-next-actions .gw-btn')!.click();
+    expect(block.more()).toEqual(['Merge to…', 'Review changes']);
+    block.pick('Review changes');
     block.pick('Merge to…');
     expect(block.steps).toEqual([{ kind: 'changes' }, { kind: 'merge' }]);
     expect(menu()).toContain('Local branches, without a pull request');
@@ -316,12 +321,52 @@ describe('Next step in the conversation', () => {
     block.fixture.detectChanges();
     expect(block.label()).toBe('Merge to main');
     expect(menu()).toContain('Choose another local branch');
-    expect(block.more()).toEqual(['Merge to…', 'Code review', 'Connect GitHub']);
+    expect(block.more()).toEqual(['Merge to…', 'Review changes', 'Connect GitHub']);
     block.pick('Connect GitHub');
     expect(block.steps.at(-1)).toEqual({ kind: 'pull' });
     reviews.rows.set([repo('local', { github: false })]);
     block.fixture.detectChanges();
-    expect(block.more()).toEqual(['Merge to…', 'Code review']);
+    expect(block.more()).toEqual(['Merge to…', 'Review changes']);
+  });
+
+  it('has below what else is useful at this moment, and first the next status of the ticket', async () => {
+    reviews.rows.set([repo('api')]);
+    let moved!: () => void;
+    const go = vi.fn(() => new Promise<void>((done) => (moved = done)));
+    const next = { label: 'Move to In Review', says: 'Jira says In Progress', busy: false, run: go };
+    const block = show(undefined, next);
+    expect(block.quick()).toEqual(['Move to In Review', 'Code review']);
+    const [move, review] = block.host.querySelectorAll<HTMLButtonElement>('[aria-label="Quick actions"] > button');
+    expect([move.title, review.title]).toEqual(['Jira says In Progress', 'Drafts a request for Codex']);
+    review.click();
+    expect(block.inspect).toHaveBeenCalledOnce();
+    move.focus();
+    move.click();
+    move.click();
+    block.fixture.detectChanges();
+    expect(go).toHaveBeenCalledOnce();
+    expect([move.getAttribute('aria-busy'), block.main()!.getAttribute('aria-disabled')]).toEqual(['true', 'true']);
+    // Once it has moved, its button is gone, and a second Enter merges nothing.
+    block.fixture.componentRef.setInput('moving', undefined);
+    moved();
+    await settled(block, () => expect(document.activeElement).toBe(review));
+    expect(block.main()!.getAttribute('aria-disabled')).toBeNull();
+    block.fixture.componentRef.setInput('moving', { ...next, label: 'Move back to In Progress', back: true, busy: true });
+    block.fixture.detectChanges();
+    expect(block.quick()).toEqual(['Move back to In Progress', 'Code review']);
+    // Somebody moves the ticket in the heading at this moment.
+    block.act('Move back to In Progress');
+    expect(go).toHaveBeenCalledOnce();
+    // Without anything else to press, the keyboard goes to the menu.
+    reviews.rows.set([repo('api', { merged: true, done: true })]);
+    block.fixture.componentRef.setInput('moving', next);
+    block.fixture.detectChanges();
+    expect(block.quick()).toEqual(['Move to In Review']);
+    block.host.querySelector<HTMLElement>('[aria-label="Quick actions"] > button')!.focus();
+    block.act('Move to In Review');
+    block.fixture.componentRef.setInput('moving', undefined);
+    moved();
+    await settled(block, () => expect(document.activeElement?.getAttribute('aria-label')).toBe('More review actions'));
   });
 
   it('ends the work with a merge on this computer, and drafts the push that GitHub lacks', () => {
@@ -330,9 +375,10 @@ describe('Next step in the conversation', () => {
     const block = show({ label: 'Move PAY-318 to Done', still: 'Jira still says In Review', busy: false, run: vi.fn() });
     expect(block.title()).toBe('Merged into main');
     expect(block.note()).toBe('GitHub does not have it yet · Jira still says In Review');
-    expect(block.offered()).toEqual(['Review changes', 'Move PAY-318 to Done', 'More']);
-    expect(block.more()).toEqual(['Create PR', 'Push main', 'Code review']);
-    block.pick('Push main');
+    expect(block.offered()).toEqual(['Move PAY-318 to Done', 'More']);
+    expect(block.more()).toEqual(['Create PR', 'Review changes']);
+    expect(block.quick()).toEqual(['Push main']);
+    block.act('Push main');
     expect(block.push).toHaveBeenCalledExactlyOnceWith(['main']);
     // The branch of the run has moved on with the merge, so no changes are left to show.
     reviews.rows.set([]);
@@ -341,14 +387,15 @@ describe('Next step in the conversation', () => {
     block.fixture.detectChanges();
     expect(block.title()).toBe('Merged into main');
     expect(block.note()).toBe('GitHub does not have it yet · Jira still says In Review');
-    expect(block.offered()).toEqual(['Move PAY-318 to Done', 'More']);
-    expect(block.more()).toEqual(['Push main', 'Code review']);
+    expect(block.offered()[0]).toBe('Move PAY-318 to Done');
+    expect([block.quick(), block.more()]).toEqual([['Push main'], []]);
+    expect(block.host.querySelector<HTMLElement>('.studio-next-actions > .gw-menu-host')!.hidden, 'No empty menu').toBe(true);
     block.fixture.componentRef.setInput('run', run);
     // Another branch than the one that the run started from has the work.
     reviews.rows.set([repo('local', { github: false, merged: true, into: 'develop', done: true })]);
     block.fixture.detectChanges();
     expect(block.title()).toBe('Merged into develop');
-    expect(block.more()).toEqual(['Merge to…', 'Code review']);
+    expect(block.more()).toEqual(['Merge to…', 'Review changes']);
   });
 
   it('shows the pull request of merged work in place of a new one', () => {
@@ -359,13 +406,13 @@ describe('Next step in the conversation', () => {
     block.fixture.detectChanges();
     // The other repository has none yet.
     expect(block.note()).toBe('PR #7 is open on GitHub · GitHub does not have it yet · Jira still says In Review');
-    expect(block.more()).toEqual(['Create PR', 'View PR #7', 'Push main', 'Code review']);
+    expect([block.more(), block.quick()]).toEqual([['Create PR', 'View PR #7', 'Review changes'], ['Push main']]);
     reviews.rows.set([local]);
     block.fixture.detectChanges();
     expect(block.title()).toBe('Merged into main');
     expect(block.note()).toBe('PR #7 is open on GitHub · Jira still says In Review');
     expect(block.label()).toBe('Move PAY-318 to Done');
-    expect(block.more()).toEqual(['View PR #7', 'Push main', 'Code review']);
+    expect([block.more(), block.quick()]).toEqual([['View PR #7', 'Review changes'], ['Push main']]);
     block.pick('View PR #7');
     expect(block.steps).toEqual([{ kind: 'view', folder: 'api' }]);
     reviews.pulls.set({ api: { ...pull, waits: ['review'] } });
@@ -405,13 +452,14 @@ describe('Next step in the conversation', () => {
   it('sends what the agent has offered with one press, while the work is not merged', () => {
     reviews.rows.set([repo('api')]);
     const block = show();
-    const offers = () => Array.from(block.host.querySelectorAll<HTMLElement>('.studio-offer'), (b) => b.textContent!.trim());
+    const all = () => Array.from(block.host.querySelectorAll<HTMLElement>('[aria-label="What the agent offers"] > button'));
+    const offers = () => all().map((b) => b.textContent!.trim());
     const next = [{ label: 'Add a test for the timeout', detail: 'Only the retry has one.' }, { label: 'Update the runbook' }];
     block.fixture.componentRef.setInput('thread', { run, next });
     block.fixture.detectChanges();
     expect(offers()).toEqual(['Add a test for the timeout', 'Update the runbook']);
-    expect(block.host.querySelector<HTMLElement>('.studio-offer')!.title).toBe('Only the retry has one.');
-    block.host.querySelector<HTMLElement>('.studio-offer')!.click();
+    expect(all()[0].title).toBe('Only the retry has one.');
+    all()[0].click();
     expect(block.sent).toHaveBeenCalledExactlyOnceWith('Add a test for the timeout');
     reviews.rows.set([repo('api', { merged: true, done: true })]);
     block.fixture.detectChanges();
@@ -437,12 +485,12 @@ describe('Next step in the conversation', () => {
   it('offers a review of direct edits and of a run without changes, and nothing to publish', () => {
     reviews.rows.set([repo('api', { direct: true, github: false })]);
     const block = show();
-    expect(block.offered()).toEqual(['Review changes', 'More']);
+    expect(block.offered()).toEqual(['More']);
     expect(block.title()).toBe('Ready to test');
-    expect(block.more()).toEqual(['Code review']);
+    expect([block.quick(), block.more()]).toEqual([['Code review'], ['Review changes']]);
     reviews.rows.set([]);
     block.fixture.detectChanges();
-    expect(block.offered()).toEqual(['More']);
+    expect([block.quick(), block.more()]).toEqual([[], []]);
     expect(block.title()).toBe('Codex has finished');
     expect(block.note()).toBe('No files changed');
   });
@@ -659,7 +707,7 @@ describe('Next step in the conversation', () => {
       reviews.rows.set([repo('api')]);
       reviews.pulls.set({ api: { ...pull, draft: true } });
       const block = showWith({ Dev: tested('passed') });
-      expect(block.offered()).toEqual(['Review changes', 'View PR #7', 'More']);
+      expect(block.offered()).toEqual(['View PR #7', 'More']);
       expect(block.title()).toBe('PR #7 is a draft');
       for (const work of [tested('running'), tested('failed', { fixing: true })]) {
         block.set({ Dev: work }, { status: 'Running' });
@@ -687,10 +735,11 @@ describe('Next step in the conversation', () => {
       const refresh = vi.fn(async () => undefined);
       block.fixture.componentRef.setInput('refresh', refresh);
       block.fixture.detectChanges();
-      expect(block.offered()).toEqual(['Review changes', 'Rerun test', 'Ask Codex to fix it', 'More']);
+      expect(block.offered()).toEqual(['Rerun test', 'Ask Codex to fix it', 'More']);
+      expect(block.quick(), 'The fix comes first').toEqual([]);
       expect(block.title()).toBe('Dev test failed');
       expect(block.note()).toBe('1 of 2 checks passed · Order 90212 stayed pending.');
-      expect(block.more()).toEqual(['Merge to main', 'Create PR', 'Merge to…', 'Code review']);
+      expect(block.more()).toEqual(['Merge to main', 'Create PR', 'Merge to…', 'Review changes', 'Code review']);
       block.main()!.click();
       await settled(block, () => expect(refresh).toHaveBeenCalledOnce());
       expect(reviews.repair).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'r1' }));

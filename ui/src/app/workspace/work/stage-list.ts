@@ -20,20 +20,22 @@ import type { Project, Run } from '../model';
 import { runPath, splitTitle } from '../run-view';
 import { NamedTickets } from '../tickets/named-tickets';
 import { TicketsStore, hasError, type Issue } from '../tickets/tickets-store';
-import { groups, needsFirst, needsYou, nothing, stageOf, type Stage } from './stages';
+import { busy, groups, inWork, needsFirst, needsYou, nothing, stageOf, unclosed, type Stage } from './stages';
 import { TaskCard } from './task-card';
 import { found, placeOf, placeOfRun, wordsOf, workOf } from './work';
 
 /** A stage begins with all that needs the person and with its newest other rows. */
 const NEWEST = 5;
-const working = groups.slice(0, 3);
-/** What nobody has begun waits behind the work. Only a filter and a search lead to finished tasks. */
-const open = groups.slice(0, 4);
+/**
+ * What nobody has begun waits behind the work. A finished task is here only while its agent works or asks. A filter and a
+ * search lead to the others.
+ */
+const open = groups.slice(0, 3);
 /** One stage of the list, or all open work. */
 type View = Stage | '';
 /** The quick filters on their line, and what stands in the menu at its end. */
 const quick: readonly Stage[] = ['In progress', 'In review', 'To do'];
-const others: readonly View[] = ['', 'Merged', 'Done'];
+const others: readonly View[] = ['', 'Done'];
 /** Tickets of runs that the loaded lists leave out come one by one, and not all of them. */
 const EXTRA = 30;
 
@@ -78,7 +80,7 @@ export class StageList {
   protected readonly query = signal('');
   protected readonly searching = computed(() => !!this.query().trim());
   protected readonly named = new NamedTickets(() => this.query());
-  private readonly folded = signal<ReadonlySet<Stage>>(new Set(['Merged', 'To do']));
+  private readonly folded = signal<ReadonlySet<Stage>>(new Set(['To do']));
   private readonly unfolded = signal<ReadonlySet<Stage>>(new Set());
 
   protected readonly quick = quick;
@@ -106,7 +108,7 @@ export class StageList {
       begun.add(id);
       const group = stageOf(run, issue);
       // Only the ticket tells whether merged work is over. It can still be on its way.
-      const sure = group !== 'Merged' || !!issue;
+      const sure = run.status !== 'Merged' || !run.ticket || !!issue;
       if (sure || this.current() === id) rows.push(this.row(id, group, asked, run, issue));
     }
     const latest = [...listed.values()]
@@ -141,7 +143,7 @@ export class StageList {
     // A chat stands here only while it is in work.
     return this.rows().filter(
       ({ id, group, run }) =>
-        id === current || (working.includes(group) ? !!run : !!run?.ticket) || mine(id),
+        id === current || (inWork(group) ? !!run : !!run?.ticket) || mine(id),
     );
   });
   protected readonly counts = computed(() => {
@@ -158,7 +160,7 @@ export class StageList {
     const [view, current] = [this.view(), this.current()];
     if (view) return this.found().filter(({ group }) => group === view);
     if (this.searching()) return this.found();
-    return this.found().filter(({ id, group }) => id === current || open.includes(group));
+    return this.found().filter(({ id, group, run }) => id === current || open.includes(group) || busy(run));
   });
   protected readonly sections = computed(() => {
     const [current, searching] = [this.current(), this.searching()];
@@ -185,7 +187,8 @@ export class StageList {
         fewer: !whole && !shut && every && all.length > most,
         /** So many of its rows are folded away although they need the person. */
         waiting: shut ? waiting : 0,
-        merged: !searching && group === 'Merged' ? all.flatMap(({ id }) => this.store.known(id) ?? []) : [],
+        /** The conversation of a single one closes its ticket. */
+        merged: searching ? [] : unclosed(all),
       };
     });
   });

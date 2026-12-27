@@ -142,17 +142,17 @@ describe('Workspace task filters', () => {
     expect(placed(issue, [done, chat])).toEqual(['In progress', 'one']);
     expect(placed(issue, [chat])).toEqual(['In progress', 'chat']);
   });
-  it('keeps merged work apart until its ticket is closed', () => {
+  it('keeps merged work in its review until its issue is closed', () => {
     const closed: Issue = { ...issue, phase: 'done' };
     expect(placed(issue, [])).toEqual(['To do', undefined]);
     expect(placed(closed, [])).toEqual(['Done', undefined]);
-    expect(placed(issue, [work('one', 'Merged')])).toEqual(['Merged', 'one']);
+    expect(placed(issue, [work('one', 'Merged')])).toEqual(['In review', 'one']);
     expect(placed(closed, [work('one', 'Merged')])).toEqual(['Done', 'one']);
     expect(placed(closed, [work('one', 'Stopped')])).toEqual(['Done', 'one']);
     expect(placed(issue, [work('one', 'Stopped')])).toEqual(['In progress', 'one']);
-    // An agent at work, or its question, brings a closed ticket back.
+    // An agent at work, or its question, opens no closed ticket.
     for (const status of ['Needs you', 'Running'])
-      expect(placed(closed, [work('one', 'Merged'), work('two', status)])).toEqual(['In progress', 'two']);
+      expect(placed(closed, [work('one', 'Merged'), work('two', status)])).toEqual(['Done', 'two']);
   });
   it('puts the tasks that need the person first in their stage', () => {
     const issues = ['g.1', 'g.2', 'g.3'].map((id) => ({ ...issue, id }));
