@@ -14,7 +14,7 @@ import (
 // but most of them share it with nobody.
 const PlanTool = "workspace_plan"
 
-// NextTool lets an agent offer what the developer can ask for next with one click.
+// NextTool lets an agent say what the developer can do next with one click.
 const NextTool = "workspace_next"
 
 // NextStep is one offer. The label is the message that a click sends.
@@ -22,6 +22,18 @@ type NextStep struct {
 	Label  string `json:"label"`
 	Detail string `json:"detail,omitempty"`
 }
+
+// Next is what an agent says about the time after its turn.
+type Next struct {
+	Steps []NextStep
+	// Actions names what GateRook can do that fits now, the most useful first. It is nil when
+	// the agent did not say, and empty while its work is not ready for any of them.
+	Actions []string
+}
+
+// The actions that an agent can name. A name grants nothing: the window shows an action only
+// while it is possible, and each waits for a press of the developer and has checks of its own.
+var nextActions = []string{"test_on_dev", "merge", "pull_request", "code_review", "push", "check_production"}
 
 // More offers than that are a list to read and no quick way on.
 const maxNext, maxNextLabel, maxNextDetail = 3, 120, 200
@@ -49,11 +61,13 @@ func onePlan(emit func(Event)) (others func(Event), planned func([]PlanStep) err
 	return others, planned
 }
 
-// NextGuide says when to offer next steps. A conversation of Codex keeps the tools that it began with.
-const NextGuide = " When you finish work and something useful is left, such as a check that you could not run, call " + NextTool +
-	" near the end of your turn with up to three next steps. The developer sends one with a click, so write each as a short request to you, " +
-	"in the language of the conversation. Leave out commits, merges, pushes and pull requests, because GateRook offers them itself. " +
-	"Offer nothing when nothing is left. If you have no " + NextTool + ", go on without it."
+// NextGuide says when to name what fits next. A conversation of Codex keeps the tools that it began with.
+const NextGuide = " At the end of each turn that changed, tested or merged the work, call " + NextTool + " once. " +
+	"In actions name the buttons of GateRook that fit now, by what the developer asked for and what you have done already. " +
+	"For example, leave out test_on_dev after you have tested the work on Dev, and put pull_request first if they want one. " +
+	"In steps offer what else is useful, such as a check that you could not run. The developer sends a step with a click, so write each as a short request to you, " +
+	"in the language of the conversation. Leave out commits, merges, pushes and pull requests there, because they are actions. " +
+	"If " + NextTool + " takes no actions, give it only steps. If you have no " + NextTool + ", go on without it."
 
 // guided tells whether the turn is work on files, which has a plan and next steps.
 func (r Request) guided() bool {
@@ -61,8 +75,9 @@ func (r Request) guided() bool {
 }
 
 var (
-	badPlan  = errors.New("Check the arguments: steps has at least one entry, and each has a step in words and a status of pending, in_progress or completed. The plan stays as it was.")
-	badNext  = errors.New("Check the arguments: steps has one to three entries, and each has a label of its own in one short line. Nothing was offered.")
+	badPlan = errors.New("Check the arguments: steps has at least one entry, and each has a step in words and a status of pending, in_progress or completed. The plan stays as it was.")
+	badNext = errors.New("Check the arguments: actions has up to three different names from its list, and steps up to three entries, each with a label of its own in one short line. " +
+		"Without an action, name in steps what is left. The developer sees nothing of it.")
 	noSteps  = errors.New("This turn has no plan and no next steps. Go on without them.")
 	mainOnly = errors.New("Only the main agent keeps the plan and offers next steps. Put it in your answer instead.")
 )
@@ -81,9 +96,17 @@ func nextTool(add func(name, desc string, props fields, required ...string)) {
 		"label":  fields{"type": "string", "minLength": 1, "maxLength": maxNextLabel},
 		"detail": fields{"type": "string", "maxLength": maxNextDetail},
 	}}
-	add(NextTool, "Offer the developer up to three next steps below your last message. A click sends the label to you as the developer's message. "+
-		"detail says in one line what the step does. Call it once, near the end of your turn.",
-		fields{"steps": fields{"type": "array", "items": step, "minItems": 1, "maxItems": maxNext}}, "steps")
+	add(NextTool, "Say what the developer can do next. Call it once, near the end of your turn. "+
+		"actions names up to three buttons of GateRook that fit now, the most useful first. The first one becomes the main button, and the ones that you leave out stay in a menu. "+
+		"An empty list says that the work is not ready for any of them, so name in steps what is left. "+
+		"steps has up to three requests to you. A click sends the label to you as the developer's message, and detail says in one line what the step does.",
+		fields{
+			"actions": fields{"type": "array", "items": fields{"type": "string", "enum": nextActions}, "maxItems": maxNext, "description": "test_on_dev: you test the work on Dev. It fits when Dev can show something that you have not tested there yet. " +
+				"merge: you merge the work into the local branch that the run started from. pull_request: the developer opens a pull request. " +
+				"code_review: you read the changes once more for risks. It fits a large or delicate change. push: you push merged work to its remote. " +
+				"check_production: you check work that is released on Production, by reading only."},
+			"steps": fields{"type": "array", "items": step, "maxItems": maxNext},
+		}, "actions")
 }
 
 // keepPlan shows the plan that the agent sent.
@@ -110,15 +133,20 @@ func keepPlan(req Request, args json.RawMessage) (string, error) {
 	return "The developer sees the plan.", req.planned(steps)
 }
 
-// offerNext hands the offers to the run. The developer reads them as plain text, so each
-// has one line and no characters that could disguise it.
+// offerNext hands what fits next to the run. The developer reads the steps as plain text, so
+// each has one line and no characters that could disguise it. An action is only a name.
 func offerNext(req Request, args json.RawMessage) (string, error) {
-	var p struct{ Steps []NextStep }
+	var p Next
 	if !req.guided() {
 		return "", noSteps
 	}
-	if ipc.Decode(args, &p) != nil || len(p.Steps) == 0 || len(p.Steps) > maxNext {
+	if ipc.Decode(args, &p) != nil || len(p.Steps)+len(p.Actions) == 0 || len(p.Steps) > maxNext || len(p.Actions) > maxNext {
 		return "", badNext
+	}
+	for i, name := range p.Actions {
+		if !slices.Contains(nextActions, name) || slices.Contains(p.Actions[:i], name) {
+			return "", badNext
+		}
 	}
 	known := map[string]bool{}
 	for i, step := range p.Steps {
@@ -128,5 +156,5 @@ func offerNext(req Request, args json.RawMessage) (string, error) {
 		}
 		known[strings.ToLower(step.Label)], p.Steps[i] = true, step
 	}
-	return "The developer sees them when your turn ends.", req.Suggest(p.Steps)
+	return "The developer sees them when your turn ends.", req.Suggest(p)
 }

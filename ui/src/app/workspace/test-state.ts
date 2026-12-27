@@ -2,6 +2,35 @@ import { linkedSignal, type Signal } from '@angular/core';
 import type { Check, Environment, Run, Tested, Thread } from './model';
 import type { RunReviews } from './run-reviews';
 
+/** What has to be true when no ticket says it. Production is only read, so its list is always this one. */
+const general: Readonly<Record<Environment, readonly string[]>> = {
+  Dev: [
+    'The changed behavior works as expected',
+    'Edge cases work without duplicate effects or regressions',
+  ],
+  Production: [
+    'Existing records show the expected outcome',
+    'Errors and duplicate events stay at the level before the release',
+  ],
+};
+/** The core takes one check less than forty from the page and adds the first one. */
+const MOST = 39;
+/** All that the agent checks in a test that starts now. The core sets the first line by the same rule. */
+export function checksOf(
+  run: Run,
+  environment: Environment,
+  criteria: readonly string[] | undefined,
+  reviews: Pick<RunReviews, 'repos'>,
+): readonly string[] {
+  if (environment === 'Production') return ['The release contains the merged commits', ...general.Production];
+  const loose = reviews.repos(run).some((r) => r.dirty) || run.checkouts?.some((c) => !c.base);
+  const asked = (criteria ?? [])
+    .map((text) => text.replace(/\.$/, ''))
+    .filter(Boolean)
+    .slice(0, MOST);
+  return [`Dev runs the reviewed ${loose ? 'changes' : 'commits'}`, ...(asked.length ? asked : general.Dev)];
+}
+
 interface Words {
   readonly title: string;
   readonly name: string;
@@ -52,6 +81,9 @@ export function repairOf(found: readonly Check[]) {
 }
 
 export type TestState = Tested['state'] | 'idle' | 'fixing' | 'outdated';
+/** A test that has begun, about the work as it is. The conversation shows it. */
+export type Shown = Exclude<TestState, 'idle' | 'outdated'>;
+export const begun = ({ state }: TestNow) => state !== 'idle' && state !== 'outdated';
 /** The test that the work of a run can have now, with its last result. */
 export interface TestNow {
   readonly environment: Environment;

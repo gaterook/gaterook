@@ -45,6 +45,7 @@ import { AddContext } from './add-context';
 import { MOST_FILES, TOO_MANY, forMessage, takeFiles } from './attachments';
 import { fileIcon } from './file-view';
 import { codeOf, request } from './client';
+import { fitting } from './fitting';
 import { folderIcon } from './folders';
 import { Questions } from './questions';
 import { Transcript } from './transcript';
@@ -1871,13 +1872,14 @@ export class Workspace {
     this.stepsHeld = true;
     afterNextRender(() => this.goOn(), { injector: this.injector });
   }
-  /** The keyboard goes on with what is there now. The card of a request loads a moment later, and calls again. */
+  /** The keyboard goes on with what is there now. The card of a request or a test loads a moment later, and calls again. */
   goOn() {
     if (!this.stepsHeld) return;
     const next = document.querySelector<HTMLElement>(
       '#agent-question, #agent-request, #review-check .gw-btn, #next-step .gw-btn--primary',
     );
-    if (!next && this.approval) return;
+    const begins = this.run?.test?.state === 'running' && !document.querySelector('gw-run-check');
+    if (!next && (this.approval || begins)) return;
     this.stepsHeld = false;
     if (document.activeElement !== document.body) return;
     (next ?? document.getElementById('prompt'))?.focus({ preventScroll: true });
@@ -3025,10 +3027,12 @@ export class Workspace {
   /** The work of the run on screen has a next step here. */
   private get goesOn() {
     if (!this.run || !this.reviewable) return false;
-    if (testOf(this.run, this.thread, this.reviews)?.state === 'failed') return true;
-    const { stage } = nextStep(this.run, this.reviews);
-    if (stage === 'none') return !this.changed && !!this.closing;
-    return stage !== 'merged' || !!this.closing;
+    const test = testOf(this.run, this.thread, this.reviews) ?? undefined;
+    if (test?.state === 'failed') return true;
+    const next = nextStep(this.run, this.reviews);
+    const { first, settled } = fitting(this.run, next, test, this.reviews);
+    if (first || settled) return true;
+    return (next.stage === 'merged' || (next.stage === 'none' && !this.changed)) && !!this.closing;
   }
   /** The agent tests the finished work, or repairs what the test has found. */
   get testing() {

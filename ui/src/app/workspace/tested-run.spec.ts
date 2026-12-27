@@ -283,7 +283,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
       },
     };
     await settled(() => expect(root.app?.id).toBe('codex'));
-    await settled(() => expect(card()).toBeTruthy());
+    await settled(() => expect(card() ?? host.querySelector('#review-actions .gw-btn')).toBeTruthy());
     return page;
   }
   const said = () => vi.spyOn(TestBed.inject(Announcer), 'announce');
@@ -293,10 +293,11 @@ describe('A run under test', { timeout: 20_000 }, () => {
     const page = await open('#task/b.10001/r1');
     const announce = said();
     page.root.draft.text = 'Not sent yet';
-    await page.settled(() => expect(page.title()).toBe('Test on Dev'));
-    expect(page.text()).toBe('Codex runs 3 checks with test data.');
+    // There may be no need for a test, so no card asks for one.
+    expect(page.card()).toBeNull();
+    expect(page.named('Test on Dev').title).toBe('Codex runs 3 checks with test data');
     expect(page.mains()).toEqual(['Merge to main']);
-    page.press('Start test');
+    page.press('Test on Dev');
     await page.settled(() => expect(page.title()).toBe('Codex is testing on Dev'));
     expect(core.calls).toEqual([
       [
@@ -308,7 +309,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
       ],
     ]);
     expect(announce).toHaveBeenLastCalledWith('Codex is testing on Dev.');
-    expect(document.activeElement).toBe(page.named('Stop test'));
+    await vi.waitFor(() => expect(document.activeElement).toBe(page.named('Stop test')));
     // Nothing else can be done with the work now, and the next message waits for the end.
     expect(page.mains()).toEqual(['Queue message']);
     // The card says what the agent does, so nothing stands above the message box.
@@ -342,7 +343,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
   it('belongs to its run and tells how it ended on another page', async () => {
     plays();
     const page = await open('#task/b.10001/r1');
-    page.press('Start test');
+    page.press('Test on Dev');
     await page.settled(() => expect(page.title()).toBe('Codex is testing on Dev'));
     await page.go('home');
     expect(page.card()).toBeNull();
@@ -367,7 +368,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
     async (place) => {
       plays();
       const page = await open('#task/b.10001/r1');
-      page.press('Start test');
+      page.press('Test on Dev');
       await page.settled(() => expect(page.title()).toBe('Codex is testing on Dev'));
       const { checks } = core.tests.Dev!;
       core.report('Dev', { checks: [good(checks[0]), checks[1], checks[2]] });
@@ -426,7 +427,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
   ])('leads the keyboard to %s during the test', async (_what, asks, waits, id) => {
     plays();
     const page = await open('#task/b.10001/r1');
-    page.press('Start test');
+    page.press('Test on Dev');
     await page.settled(() => expect(page.title()).toBe('Codex is testing on Dev'));
     await vi.waitFor(() => expect(document.activeElement).toBe(page.named('Stop test')));
     core.asks = asks;
@@ -442,7 +443,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
     plays(over);
     core.pull = pull;
     const page = await open('#task/b.10001/r1');
-    page.press('Start test');
+    page.press('Test on Dev');
     await page.settled(() => expect(page.title()).toBe('Codex is testing on Dev'));
     const [build, reason, old] = core.tests.Dev!.checks;
     const checks = [good(build), bad(reason), good(old)];
@@ -483,18 +484,19 @@ describe('A run under test', { timeout: 20_000 }, () => {
     await page.root.poll();
     await page.settled(() => {
       titles.add(page.title());
-      expect(page.title()).toBe('Dev test is out of date');
+      expect(page.card()).toBeNull();
+      expect(page.words(page.host.querySelector('#next-step-note'))).toContain('Dev test is out of date');
     });
     // The old result does not show again on the way.
     expect(titles).not.toContain('Dev test failed');
-    expect(page.text()).toBe('The code changed after the last test.');
     expect(page.mains()).toEqual(['Merge to main']);
     await vi.waitFor(() =>
       expect(announce).toHaveBeenLastCalledWith(
         'Codex has finished. Changes are ready for review.',
       ),
     );
-    page.press('Test again');
+    await page.settled(() => expect(page.named('Test on Dev')).toBeTruthy());
+    page.press('Test on Dev');
     await page.settled(() => expect(page.title()).toBe('Codex is testing on Dev'));
   });
 
@@ -508,7 +510,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
     await page.settled(() => expect(page.title()).toBe('Codex is fixing the problem'));
     core.commit('bbb');
     core.report('Dev', { fixing: false }, 'In review');
-    await page.reads('Dev test is out of date');
+    await page.root.poll();
     await page.settled(() => expect(page.mains()).toEqual(['Update PR #7']));
     expect(page.host.querySelector('#next-step-note')?.textContent).toContain(
       'PR #7 doesn’t have the latest changes yet.',
@@ -518,7 +520,8 @@ describe('A run under test', { timeout: 20_000 }, () => {
     expect(core.pull?.headSHA).toBe('bbb');
     expect(page.host.querySelector('#next-step-note')?.textContent).not.toContain('PR #7');
     // GitHub has the fix now, and nobody has tested it yet.
-    expect(page.title()).toBe('Dev test is out of date');
+    expect(page.card()).toBeNull();
+    expect(page.named('Test on Dev')).toBeTruthy();
   });
 
   it('stops a fix as any other work', async () => {
@@ -541,9 +544,9 @@ describe('A run under test', { timeout: 20_000 }, () => {
     plays({ status: 'Merged' });
     const page = await open('#task/b.10001/r1');
     const announce = said();
-    await page.settled(() => expect(page.title()).toBe('Verify on Production'));
-    expect(page.text()).toBe('Codex runs 3 checks without changing anything.');
-    page.press('Start check');
+    expect(page.card()).toBeNull();
+    expect(page.named('Verify on Production').title).toBe('Codex runs 3 checks without changing anything');
+    page.press('Verify on Production');
     await page.settled(() => expect(page.title()).toBe('Codex is checking Production'));
     expect(core.calls[0][1]).toMatchObject({ environment: 'Production' });
     const why = 'The release does not contain these commits yet. Try again after it is deployed.';
@@ -565,7 +568,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
   async function broken(over: Partial<Run>, hash: string) {
     plays({ status: 'Merged', ...over });
     const page = await open(hash);
-    page.press('Start check');
+    page.press('Verify on Production');
     await page.settled(() => expect(page.title()).toBe('Codex is checking Production'));
     const [release, ...rest] = core.tests.Production!.checks;
     const checks = [good(release), bad(rest[0]), good(rest[1])];
@@ -642,11 +645,11 @@ describe('A run under test', { timeout: 20_000 }, () => {
     snapshot.connected = {};
     await page.root.poll();
     await page.settled(() => expect(page.host.querySelector('#app-needed')).toBeTruthy());
-    page.press('Start test');
+    page.press('Test on Dev');
     await page.settled(() =>
       expect(document.activeElement?.closest('#app-needed') ?? null).not.toBeNull(),
     );
     expect(core.calls).toEqual([]);
-    expect(page.title()).toBe('Test on Dev');
+    expect(page.card()).toBeNull();
   });
 });

@@ -3,6 +3,7 @@ package workspace
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -59,6 +60,57 @@ func TestASurveyFindsWhatHappenedOutside(t *testing.T) {
 	if got, err := p.s.survey(t.Context(), []byte(`{}`)); err != nil || got != false {
 		t.Fatal("a look too soon", got, err)
 	}
+}
+
+// The agent said which actions fit the work that it had done. That is still true after a question,
+// and says nothing about work that has changed since.
+func TestActionsFitTheWorkThatTheAgentSaw(t *testing.T) {
+	p := publishedRun(t)
+	worktree := p.run.directories()[0]
+	named := []string{"merge", "pull_request"}
+	fit := func(why string, want []string) {
+		t.Helper()
+		if _, err := p.s.survey(t.Context(), encodeRun(t, map[string]any{"id": p.run.ID})); err != nil {
+			t.Fatal(err)
+		}
+		st, _, err := p.s.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := st.view(st.find(p.run.ID), nil).Fits; !slices.Equal(got, want) || (got == nil) != (want == nil) {
+			t.Fatalf("%s: %q", why, got)
+		}
+	}
+	say := func(role, text string) {
+		change(t, p.s, func(st *state) {
+			r := st.find(p.run.ID)
+			r.Messages = append(r.Messages, message{Role: role, Text: text})
+		})
+	}
+	offer := func(actions []string) {
+		change(t, p.s, func(st *state) {
+			r := st.find(p.run.ID)
+			r.Offered = offered{Round: r.rounds(), Actions: actions}
+		})
+	}
+	fit("an agent that said nothing", nil)
+	say("You", "Test it on Dev too")
+	offer(named)
+	fit("the turn that named them", named)
+	say("You", "Why two retries?")
+	fit("an answer", named)
+	change(t, p.s, func(st *state) { st.find(p.run.ID).Status = "Running" })
+	fit("the agent at work", nil)
+	change(t, p.s, func(st *state) { st.find(p.run.ID).Status = "In review" })
+	if err := os.WriteFile(filepath.Join(worktree, "later.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fit("new work", nil)
+	// Work that is not finished has no action. That is more than an agent that says nothing.
+	offer([]string{})
+	fit("unfinished work", []string{})
+	say("You", "Go on")
+	fit("a question about it", []string{})
 }
 
 // A ticket that was closed after the last change is closed with this work. So an answer, a

@@ -350,7 +350,8 @@ describe('Next step in the conversation', () => {
     block.fixture.componentRef.setInput('moving', undefined);
     moved();
     await settled(block, () => expect(document.activeElement).toBe(review));
-    expect(block.main()!.getAttribute('aria-disabled')).toBeNull();
+    await settled(block, () => expect(block.main()!.getAttribute('aria-disabled')).toBeNull());
+    expect(document.activeElement).toBe(review);
     block.fixture.componentRef.setInput('moving', { ...next, label: 'Move back to In Progress', back: true, busy: true });
     block.fixture.detectChanges();
     expect(block.quick()).toEqual(['Move back to In Progress', 'Code review']);
@@ -721,7 +722,7 @@ describe('Next step in the conversation', () => {
       reviews.rows.set([repo('api')]);
       const block = showWith({ Dev: tested('passed') });
       block.main()!.focus();
-      block.set({ Dev: tested('running') }, { status: 'Running' });
+      block.set({ Dev: tested('failed', { fixing: true }) }, { status: 'Running' });
       await settled(block, () => expect(document.activeElement).toBe(prompt));
     });
 

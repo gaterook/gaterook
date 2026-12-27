@@ -271,7 +271,7 @@ describe('Task page', () => {
     const { root, host, settled } = await open('#task/b.10001/r1');
     const quick = () => Array.from(host.querySelectorAll('[aria-label="Quick actions"] > button'), (part) => part.textContent.trim());
     const stage = () => host.querySelector('[gwStageStepper] [aria-current]')!.textContent.trim().replace(/^\d\s+/, '');
-    await settled(() => expect(quick()).toEqual(['Move to In Review', 'Code review']));
+    await settled(() => expect(quick()).toEqual(['Move to In Review', 'Test on Dev', 'Code review']));
     expect(stage()).toBe('In progress');
     expect(move).not.toHaveBeenCalled();
     step(host, 'Move to In Review').focus();
@@ -279,13 +279,13 @@ describe('Task page', () => {
     await settled(() => expect(stage()).toBe('In review'));
     expect(move).toHaveBeenCalledExactlyOnceWith({ id: row.id, revision: '2026-01-01T09:00:00Z', status: '21' });
     // The button is gone, and a second Enter merges nothing.
-    await settled(() => expect(quick()).toEqual(['Code review']));
-    await vi.waitFor(() => expect(document.activeElement?.textContent).toContain('Code review'));
+    await settled(() => expect(quick()).toEqual(['Test on Dev', 'Code review']));
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toContain('Test on Dev'));
 
     // The agent has changed the work since. Its ticket stays where it is until the person moves it.
     snapshot.runs = [started('r1', { status: 'In review', revision: 2, checkouts, standing: { ...standing, since: '2026-01-01T12:00:00Z' } })];
     await root.poll();
-    await settled(() => expect(quick()).toEqual(['Move back to In Progress', 'Code review']));
+    await settled(() => expect(quick()).toEqual(['Move back to In Progress', 'Test on Dev', 'Code review']));
     expect(stage()).toBe('In review');
     expect(move).toHaveBeenCalledOnce();
   });
@@ -1267,7 +1267,7 @@ describe('Task page', () => {
     expect(step(host, 'Merge to main')).toBeUndefined();
     expect(mains(host)).toEqual(['Continue']);
     expect(get('#review-actions [role="status"]').textContent).toBe('Merged into main');
-    expect(get('#check-title').textContent).toBe('Verify on Production');
+    expect(step(host, 'Verify on Production')).toBeTruthy();
     expect(get('.gw-stepper [aria-current="step"]').textContent).toContain('To do');
   });
 

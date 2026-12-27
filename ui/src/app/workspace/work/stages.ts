@@ -34,7 +34,7 @@ export const inReview = /review|\bqa\b|\btest|\bverif/i;
 
 /** What the stage of a run depends on. */
 export type Worked = Pick<Run, 'status' | 'agent' | 'ticket'> &
-  Partial<Pick<Run, 'id' | 'test' | 'waits' | 'standing' | 'steps' | 'checkouts' | 'updated'>>;
+  Partial<Pick<Run, 'id' | 'test' | 'waits' | 'standing' | 'steps' | 'checkouts' | 'updated' | 'fits'>>;
 type Tracked = Pick<Issue, 'source' | 'phase' | 'status' | 'moved'>;
 
 export const atWork = (run?: Pick<Worked, 'status'>) => run?.status === 'Running';
@@ -52,6 +52,12 @@ export const unmerged = (run?: Worked) => run?.status === 'In review' && leaves(
 /** The tickets of merged work that are still open. */
 export const unclosed = (rows: readonly { readonly run?: Worked; readonly issue?: Issue }[]) =>
   rows.flatMap(({ run, issue }) => (run?.status === 'Merged' && issue && issue.phase !== 'done' ? issue : []));
+
+/** The agent says that something is left to do before anybody tests, reviews or merges its work. */
+const unfinished = (run: Worked) => unmerged(run) && run.fits?.length === 0;
+/** The agent has said what fits the work now, and a test on Dev is not among it. It can have made one already. */
+const untested = ({ fits = [] }: Worked) =>
+  !fits.includes('test_on_dev') && fits.some((name) => name !== 'push' && name !== 'check_production');
 
 const time = (text?: string) => Date.parse(text ?? '');
 /** Somebody has begun to test or to review the work as it is now. Later changes have to be tested again. */
@@ -175,8 +181,9 @@ export function reasonOf(run?: Worked, issue?: Tracked): Reason | undefined {
     const pull = run.checkouts?.find((checkout) => checkout.pull)?.pull;
     if (pull) return looked ? { text: `PR #${pull}` } : success(`PR #${pull}`, 'git-pull-request', 'Ready for review');
     if (standing?.unread) return warning('Changes not readable', 'circle-alert');
+    if (unfinished(run)) return warning('Not finished yet', 'list-checks', 'Not finished');
     // The person tests in a review as well, so only new changes ask for another test there.
-    if (leaves(run) && !begun(run) && (!looked || run.test?.environment === 'Dev'))
+    if (leaves(run) && !begun(run) && !untested(run) && (!looked || run.test?.environment === 'Dev'))
       return success('Ready to test', 'flask-conical');
     if (standing?.committed) return warning('Not merged yet', 'git-pull-request');
     if (!looked && leaves(run)) return success('Ready for review', 'git-pull-request');
@@ -211,7 +218,9 @@ export function suggested(run: Worked, issue: Issue): Suggestion | undefined {
   const named = (name: string) => steps.find((step) => step.name.trim().toLowerCase() === name);
   const others = steps.filter(({ name }) => !inReview.test(name));
   const work = named('in progress') ?? (others.length === 1 ? others[0] : undefined);
-  const review = named('in review') ?? steps.find(({ name }) => /\breview\b/i.test(name)) ?? steps.find(({ name }) => inReview.test(name));
+  const looked = named('in review') ?? steps.find(({ name }) => /\breview\b/i.test(name)) ?? steps.find(({ name }) => inReview.test(name));
+  // Nobody reviews what the agent has not finished.
+  const review = unfinished(run) ? undefined : looked;
   if (phase === 'todo') return run.status === 'Merged' ? review : (work ?? review);
   if (phase === 'active' && !inReview.test(status)) return review;
   // It has to be tested again, so its review begins anew.
