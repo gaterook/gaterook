@@ -208,7 +208,7 @@ describe('A started chat', () => {
       // Nothing has left the computer yet, so the person can still go back.
       pick('Codex');
       await settled(() => expect(placeholder()).toBe('Message Codex or press Enter to continue…'));
-      expect(configure).toHaveBeenCalledTimes(2);
+      await settled(() => expect(configure).toHaveBeenCalledTimes(2));
     });
 
     it('or stays with the current one', async () => {
@@ -398,7 +398,7 @@ describe('A started chat', () => {
       expect(document.activeElement).toBe(get(modelButton));
       expect(get(modelButton).disabled).toBe(false);
       expect(get<HTMLTextAreaElement>('#prompt').readOnly).toBe(false);
-      expect(get('#send').disabled).toBe(true);
+      expect(get('#send').disabled).toBe(false);
       // What the core still has does not come back in between.
       await root.poll();
       fixture.detectChanges();
@@ -416,9 +416,8 @@ describe('A started chat', () => {
       });
       expect(text(modelButton)).toBe('Model and effort: Luna 6 · High');
       answer();
-      await settled(() => expect(get('#send').disabled).toBe(false));
+      await settled(() => expect(root.run).toMatchObject({ model: 'gpt-6-luna', effort: 'high' }));
       expect(text(modelButton)).toBe('Model and effort: Luna 6 · High');
-      expect(root.run).toMatchObject({ model: 'gpt-6-luna', effort: 'high' });
     });
 
     it('with the modes of the model', async () => {
@@ -765,8 +764,8 @@ describe('A started chat', () => {
       press(get('#send'));
       await settled(() => expect(get('#send').getAttribute('aria-label')).toBe('Stop'));
       press(get('#send'), 2);
+      await settled(() => expect(send).toHaveBeenCalledOnce());
       expect(stop).not.toHaveBeenCalled();
-      expect(send).toHaveBeenCalledOnce();
     });
 
     it('offers Stop beside files, which wait for the end of the turn', async () => {

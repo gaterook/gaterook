@@ -8,7 +8,7 @@
   [gwDialogGuard]="busy"
   class="gw-dialog gw-dialog--lg"
   aria-labelledby="new-ticket-title"
-  (closed)="$event === 'created' || dismiss.emit()"
+  (closed)="$event === 'sent' || dismiss.emit()"
 >
   <header class="gw-dialog__header">
     <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
@@ -260,9 +260,6 @@
       }
       @if (error() && !asks()) {
         <p role="alert" class="gw-field__error">{{ error() }}</p>
-      }
-      @if (notice()) {
-        <p role="status" class="gw-fg-success">{{ notice() }}</p>
       }
     </div>
   </div>

@@ -401,13 +401,12 @@ export class ReviewActions {
     const test = testOf(run, this.thread(), this.reviews);
     if (!this.meant() || test?.state !== 'failed' || !test.last) return;
     // The core adds the build check. Repeat the other checks even if the ticket has changed.
-    const checks = test.last.checks.slice(1).map((check) => check.title);
+    const [first, ...checks] = test.last.checks.map((check) => check.title);
     await this.ask(
       run,
       async () => {
-        await this.reviews.test(run, test.environment, checks);
-        if (this.run().id === run.id && !this.destroyRef.destroyed)
-          this.announcer.announce(`${this.agent()} ${environments[test.environment].busy}.`);
+        await this.reviews.test(run, test.environment, checks, first);
+        this.announcer.announce(`${this.agent()} ${environments[test.environment].busy}.`);
       },
       'rerun',
     );
@@ -421,8 +420,11 @@ export class ReviewActions {
     if (this.asking()?.id === run.id) this.asking.set(undefined);
   }
   private async repair() {
-    await this.ask(this.run(), (run) => this.reviews.repair(run));
-    if (this.atWork()) this.announcer.announce(`${this.agent()} is fixing the problem.`);
+    const { last } = testOf(this.run(), this.thread(), this.reviews) ?? {};
+    await this.ask(this.run(), async (run) => {
+      await this.reviews.repair(run, last);
+      this.announcer.announce(`${this.agent()} is fixing the problem.`);
+    });
   }
   private async ask(run: Run, turn: (run: Run) => Promise<void>, action: Action = 'main') {
     if (this.busy() || !this.allowed()()) return;

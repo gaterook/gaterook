@@ -115,8 +115,6 @@ describe('Changes of a ticket', () => {
     TestBed.inject(Toasts)
       .all()
       .map(({ title }) => title);
-  const working = (host: HTMLElement) =>
-    Array.from(host.querySelectorAll('button[aria-busy="true"]'), (b) => b.textContent!.trim());
 
   it('saves an edit into its own ticket although another one is open by then', async () => {
     const { host, one, settled, go, type, press, store } = await open();
@@ -130,11 +128,14 @@ describe('Changes of a ticket', () => {
       .mockReturnValueOnce(refusal.reply)
       .mockResolvedValueOnce({ value: { ...now['j.1'], revision: 'r3', title: 'Renamed' } });
     press('Save changes');
-    await settled(() => expect(working(host)).toEqual(['Save changes']));
+    // The form is closed, and the page has the new title before the tracker has.
+    await settled(() => expect(one('h1').textContent?.trim()).toBe('Renamed'));
+    expect(one('#summary')).toBeNull();
     await go('j.2');
-    expect(working(host)).toEqual([]);
+    expect(one('h1').textContent?.trim()).toBe('Ticket 2');
     refusal.answer({ error: 'STALE' });
-    await settled(() => expect(store.detail('j.1')?.title).toBe('Renamed'));
+    await settled(() => expect(toasts()).toEqual(['Updated PAY-1']));
+    expect(store.detail('j.1')?.title).toBe('Renamed');
     expect(sent()).toEqual([
       { id: 'j.1', revision: 'r1', title: 'Renamed' },
       { id: 'j.1', revision: 'r2', title: 'Renamed' },
@@ -150,17 +151,20 @@ describe('Changes of a ticket', () => {
     send.mockReturnValueOnce(posting.reply);
     type('Second');
     press('Add comment');
-    await settled(() => expect(working(host)).toEqual(['Add comment']));
+    const comments = () =>
+      Array.from(host.querySelectorAll('.studio-comment'), (c) => c.textContent!.replace(/\s+/g, ' ').trim());
+    await settled(() => expect(comments().at(-1)).toMatch(/You Sending….*Second$/));
+    expect(box().value).toBe('');
     await go('j.2');
     expect(box().value).toBe('');
     expect(box().disabled).toBe(false);
     type('For the other ticket');
-    // Back before the tracker has answered. The text is still there, but it is on its way.
+    // Back before the tracker has answered. The comment is still on its way, and the next one waits for it.
     const early = later();
     get.mockReturnValueOnce(early.reply);
     f.componentRef.setInput('ticketId', 'j.1');
-    await settled(() => expect(box().value).toBe('Second'));
-    expect(box().disabled).toBe(true);
+    await settled(() => expect(comments().at(-1)).toMatch(/You Sending….*Second$/));
+    type('Third');
     one('#comment-form').dispatchEvent(new Event('submit'));
     posting.answer({
       value: ticket('1', {
@@ -168,12 +172,12 @@ describe('Changes of a ticket', () => {
         comments: [comment('c1', 'First'), comment('c2', 'Second')],
       }),
     });
-    await settled(() => expect(box().value).toBe(''));
+    await settled(() => expect(comments().at(-1)).not.toContain('Sending'));
     // An answer from before the change does not hide it.
     early.answer({ value: ticket('1') });
     await Promise.resolve();
-    await settled(() => expect(box().disabled).toBe(false));
-    expect(f.nativeElement.querySelectorAll('.studio-comment')).toHaveLength(2);
+    await settled(() => expect(comments()).toHaveLength(2));
+    expect(box().value).toBe('Third');
     expect(send).toHaveBeenCalledTimes(1);
     expect(store.draft('j.2').comment).toBe('For the other ticket');
     expect(toasts()).toEqual(['Comment added']);

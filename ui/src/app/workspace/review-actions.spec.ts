@@ -742,7 +742,10 @@ describe('Next step in the conversation', () => {
       expect(block.more()).toEqual(['Merge to main', 'Create PR', 'Merge to…', 'Review changes', 'Code review']);
       block.main()!.click();
       await settled(block, () => expect(refresh).toHaveBeenCalledOnce());
-      expect(reviews.repair).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'r1' }));
+      expect(reviews.repair).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id: 'r1' }),
+        expect.objectContaining({ state: 'failed' }),
+      );
       block.pick('Merge to main');
       expect(reviews.merge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'r1' }), { api: 'main' });
       block.set({ Dev: tested('passed') });
@@ -776,7 +779,9 @@ describe('Next step in the conversation', () => {
       again.click();
       block.main()!.click();
       expect(reviews.repair).not.toHaveBeenCalled();
-      expect(reviews.test).toHaveBeenCalledExactlyOnceWith(run, 'Dev', ['The next order syncs', 'Old orders still work']);
+      expect(reviews.test).toHaveBeenCalledExactlyOnceWith(
+        run, 'Dev', ['The next order syncs', 'Old orders still work'], 'Dev runs the reviewed commits',
+      );
       refuse();
       await settled(block, () => expect(block.alert()).toBe('Review the changes again.'));
       expect(again.getAttribute('aria-busy')).toBeNull();

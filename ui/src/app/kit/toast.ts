@@ -18,7 +18,9 @@ interface Toast {
   readonly id: number;
   readonly title: string;
   readonly body: string;
-  readonly tone: 'success' | 'warning';
+  readonly tone: 'success' | 'warning' | 'neutral';
+  /** It is about work on its way, and stays until that is over. */
+  readonly busy?: boolean;
   /** Leads to what the toast is about. */
   readonly link?: ToastLink;
 }
@@ -43,6 +45,17 @@ export class Toasts {
   report(title: string, body = '', tone: Toast['tone'] = 'success', link?: ToastLink) {
     this.list.update((all) => [...all.slice(1 - MOST), { id: ++this.last, title, body, tone, link }]);
   }
+  /** Says what is on its way. `finish` puts the result in its place. */
+  work(title: string, body = '') {
+    const id = ++this.last;
+    this.list.update((all) => [...all.slice(1 - MOST), { id, title, body, tone: 'neutral', busy: true }]);
+    return id;
+  }
+  finish(id: number, title: string, body = '', tone: Toast['tone'] = 'success', link?: ToastLink) {
+    const result = { id: ++this.last, title, body, tone, link };
+    if (!this.list().some((toast) => toast.id === id)) return this.report(title, body, tone, link);
+    this.list.update((all) => all.map((toast) => (toast.id === id ? result : toast)));
+  }
   dismiss(id: number) {
     this.list.update((all) => all.filter((toast) => toast.id !== id));
   }
@@ -65,6 +78,8 @@ export class GwToast {
   readonly gwToast = input.required<number>();
   /** Behind a window that opened later. */
   readonly waits = input(false);
+  /** What it is about is not over yet. */
+  readonly busy = input(false);
   private readonly toasts = inject(Toasts);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   private left = SHOWN_MS;
@@ -85,7 +100,7 @@ export class GwToast {
     this.left -= Date.now() - this.since;
   }
   protected resume() {
-    if (this.timer || (!this.waits() && this.host.matches(':hover, :focus-within'))) return;
+    if (this.timer || this.busy() || (!this.waits() && this.host.matches(':hover, :focus-within'))) return;
     this.since = Date.now();
     this.timer = setTimeout(() => this.toasts.dismiss(this.gwToast()), this.left);
   }
@@ -100,11 +115,20 @@ export class GwToast {
   imports: [GwIcon, GwToast],
   template: `
     @for (toast of toasts.all(); track toast.id) {
-      <div [gwToast]="toast.id" [waits]="toast.id <= before()" [class]="'gw-toast--' + toast.tone">
-        <svg
-          class="gw-icon gw-toast__icon"
-          [lucideIcon]="toast.tone === 'success' ? 'circle-check' : 'triangle-alert'"
-        ></svg>
+      <div
+        [gwToast]="toast.id"
+        [waits]="toast.id <= before()"
+        [busy]="!!toast.busy"
+        [class]="'gw-toast--' + toast.tone"
+      >
+        @if (toast.busy) {
+          <span class="gw-spinner gw-spinner--sm gw-toast__icon" aria-hidden="true"></span>
+        } @else {
+          <svg
+            class="gw-icon gw-toast__icon"
+            [lucideIcon]="toast.tone === 'success' ? 'circle-check' : 'triangle-alert'"
+          ></svg>
+        }
         <div class="gw-toast__content">
           <p class="gw-toast__title">{{ toast.title }}</p>
           @if (toast.body) {

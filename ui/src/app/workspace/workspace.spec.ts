@@ -2069,7 +2069,7 @@ describe('Workspace', () => {
       root.created({ issue: reply as Issue, files: [], another: false, start });
       await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
       expect(send.mock.calls[0][0]).toMatchObject({
-        draftID: 'launch', agent: claude.id, model: 'model-two', effort: '', fast: false, ultra: false,
+        draftID: 'task/' + issue.id, agent: claude.id, model: 'model-two', effort: '', fast: false, ultra: false,
       });
     });
     it('starts a ticket from the list with the app and model picked in the form', async () => {

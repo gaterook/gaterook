@@ -80,10 +80,25 @@ export interface TicketOrigin {
   readonly setup?: StartSetup;
   /** Who starts to work on the ticket, and how. Without a connected app nobody can. */
   readonly worker?: { readonly agent: string; readonly model: string; readonly mode: string };
+  /** The ticket before this one. The next of several begins the way that one did. */
+  readonly like?: {
+    readonly account: string;
+    readonly scope: string;
+    readonly fields: Picks;
+    readonly manual: boolean;
+  };
+}
+/** What the window sends off. It closes with the press, and the ticket system answers later. */
+export interface SentTicket {
+  readonly title: string;
+  readonly files: readonly Attachment[];
+  readonly start?: CreatedTicket['start'];
+  /** The window for the next of several tickets. */
+  readonly next?: TicketOrigin;
 }
 export interface CreatedTicket {
   readonly issue: Issue;
-  /** The window stays open for the next one. */
+  /** The next one is being written already. */
   readonly another: boolean;
   /** What the person added. Jira gets the files, and so does an agent that starts on the ticket. */
   readonly files: readonly Attachment[];
@@ -170,7 +185,11 @@ export class NewTicket {
   readonly folders = input<Readonly<Record<string, string>>>({});
   /** The project that the last work on a ticket of the same tracker project went to. */
   readonly usual = input<UsualProject>(() => '');
+  /** The window has closed and waits for the answer. */
+  readonly sent = output<SentTicket>();
   readonly created = output<CreatedTicket>();
+  /** There is no ticket. The window has everything that was in it, for `reopen`. */
+  readonly refused = output<string>();
   readonly settings = output<void>();
   readonly dismiss = output<void>();
 
@@ -181,8 +200,8 @@ export class NewTicket {
 
   /** The form is on screen. Until then the person tells an app what the ticket is about. */
   readonly form = linkedSignal(() => {
-    const { apps, text } = this.origin();
-    return !apps.length || text.trim().length > REQUEST_LIMIT;
+    const { apps, text, like } = this.origin();
+    return !apps.length || !!like?.manual || text.trim().length > REQUEST_LIMIT;
   });
   /** A key that comes right after this change was meant for what was there before. */
   private readonly meant = meantFor(this.form);
@@ -303,7 +322,6 @@ export class NewTicket {
   protected readonly longest = computed(() => TITLES[this.selected()]);
   readonly scope = signal('');
   readonly error = signal('');
-  readonly notice = signal('');
   readonly loading = signal(false);
   private reading = Promise.resolve();
   /** The button whose work is under way. */
@@ -333,10 +351,12 @@ export class NewTicket {
     effect(() => {
       const bindings = this.store.bindings();
       untracked(() => {
-        if (begun && this.binding()?.scopes.includes(this.scope())) return;
+        if (this.saving() || (begun && this.binding()?.scopes.includes(this.scope()))) return;
         const { binding, scope } = this.first(bindings) ?? {};
         if (!binding) return;
         this.switchProvider(binding, scope);
+        const { like } = this.origin();
+        if (!begun && like?.account === binding.id && like.scope === scope) this.resume(like);
         if (!begun) this.begin();
         begun = true;
       });
@@ -356,7 +376,7 @@ export class NewTicket {
         ? !!this.body().trim() || this.summary().length >= ROUGH
         : this.askable();
       const proposal = this.proposal();
-      if (this.draft.busy() || choice === this.early || !choice.agent) return;
+      if (this.draft.busy() || choice === this.early || !choice.agent || this.saving()) return;
       if (proposal ? !proposal.question : !rough) return;
       this.early = choice;
       this.draft.prepare(choice);
@@ -385,7 +405,6 @@ export class NewTicket {
     if (this.working() || !this.askable()) return;
     const choice = this.choice();
     this.early = choice;
-    this.notice.set('');
     this.held.set(true);
     const added = (await this.added()?.settled()) ?? true;
     // The person has stopped it or closed the window.
@@ -596,8 +615,23 @@ export class NewTicket {
     this.subject.set({ source: this.selected(), scope, key: scope, title: this.summary() });
   }
 
+  /** The next of several tickets goes to the same place, with the same people and labels. */
+  private resume({ fields, manual }: NonNullable<TicketOrigin['like']>) {
+    const metadata = this.metadata();
+    [this.another, this.manual, this.typed] = [true, manual, !!fields.type];
+    if (!metadata) return;
+    // A type that an app has chosen was about the ticket before.
+    this.fields.set({
+      ...this.still(metadata, fields),
+      ...(fields.type ? {} : { type: this.kind(metadata) }),
+    });
+  }
   /** The project in front decides first, then the place of the last new ticket. */
   private first(bindings: Binding[]) {
+    const { like } = this.origin();
+    const same =
+      like && bindings.find((b) => b.id === like.account && b.scopes.includes(like.scope));
+    if (same) return { binding: same, scope: like.scope };
     const usual = this.store.usual();
     const options = usual
       ? [usual.binding, ...bindings.filter((b) => b !== usual.binding)]
@@ -697,57 +731,60 @@ export class NewTicket {
     this.draft.cancel();
     this.saving.set(how);
     this.error.set('');
-    this.notice.set('');
+    const [title, files, another] = [this.summary().trim(), this.files(), this.another && !start];
+    const begin = start &&
+      choice && { start: { project: start.project(), rows: start.rows(), ...choice } };
+    // Nobody waits in front of the window while the ticket system works.
+    this.dialog().close('sent');
+    this.sent.emit({ title, files, ...begin, ...(another ? { next: this.next() } : {}) });
     try {
       await this.reading;
       const id = this.binding()?.id;
-      if (!id || !this.metadata()) return;
+      if (!id || !this.metadata())
+        throw new Error(this.error() || 'This project did not say what a ticket needs.');
       const issue = await request<Issue>('issue.create', {
         id,
         scope: this.scope(),
-        title: this.summary().trim(),
+        title,
         description: this.body(),
         ...this.fields(),
       });
       this.store.saved(issue);
       this.store.prefer(id, this.scope());
-      const another = this.another && !start;
-      const files = this.files();
-      if (another) this.again(issue);
-      else this.dialog().close('created');
-      this.created.emit({
-        issue,
-        another,
-        files,
-        ...(start && choice
-          ? { start: { project: start.project(), rows: start.rows(), ...choice } }
-          : {}),
-      });
+      if (!this.owner.destroyed) this.created.emit({ issue, another, files, ...begin });
     } catch (e) {
+      if (this.owner.destroyed) return;
       this.error.set(failure(e));
       if (hasError(e, 'OUTCOME_UNKNOWN')) this.uncertain.set(true);
       // The tracker may offer something else by now.
       if (hasError(e, 'INVALID_INPUT')) void this.read(this.scope(), ++this.revision, 0);
-    } finally {
       this.saving.set(undefined);
+      this.refused.emit(this.error());
     }
   }
-  /** The next ticket begins the way this one did. */
-  private again(issue: Issue) {
-    this.notice.set('Created ' + issue.key);
-    this.forget();
-    this.fill({ title: '', body: '' });
-    this.request.set('');
-    this.files.set([]);
-    this.early = undefined;
-    this.form.set(!this.app() || this.manual);
-    // The form enables its fields again just after it was drawn.
-    afterNextRender(
-      () =>
-        queueMicrotask(() =>
-          this.dialog().element.querySelector<HTMLElement>('#ticket-request, #summary')?.focus(),
-        ),
-      { injector: this.injector },
-    );
+  /** Shows the window again as the person has left it, with the reason why there is no ticket. */
+  reopen() {
+    this.dialog().openAfterRender();
+  }
+  /** The next of several tickets begins the way this one does. */
+  private next(): TicketOrigin {
+    const { origin, start } = this;
+    const app = this.runApp();
+    const place = start();
+    const fields = { ...this.fields(), ...(this.typed ? {} : { type: '' }) };
+    return {
+      ...origin(),
+      ...{ text: '', files: [], drafted: false },
+      ...(place ? { setup: { project: place.project(), picked: true, rows: place.rows() } } : {}),
+      ...(app
+        ? { worker: { agent: app.id, model: this.runModel(), mode: origin().worker?.mode ?? '' } }
+        : {}),
+      like: {
+        account: this.account(),
+        scope: this.scope(),
+        fields,
+        manual: !this.app() || this.manual,
+      },
+    };
   }
 }
