@@ -10,6 +10,7 @@
   "agent.open": "write",
   "agent.switch": "write",
   "assist.get": "read",
+  "assist.release": "write",
   "assist.save": "write",
   "assist.take": "write",
   "chat.link": "write",

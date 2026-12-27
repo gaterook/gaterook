@@ -256,7 +256,7 @@ type command struct {
 	Files                                                                      []string
 	Answers                                                                    map[string]string
 	// Only the core sets these. No answer of the window reaches them.
-	kind, title string
+	kind, title, words string
 }
 
 const (
@@ -563,6 +563,7 @@ func (s *Service) carry(ctx context.Context, m string, p command, own errand, si
 	if first.Assist = assisted; p.title != "" {
 		title = p.title
 	}
+	prompt += p.words
 	first.Context += enclosed.line()
 	if prompt == "" && own == nil || len(prompt) > 128000 {
 		return nil, invalid
@@ -1122,6 +1123,9 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			own, id := r, test.ID
 			req.Found = func(f agents.Finding) (string, error) { return s.found(ctx, &own, t, id, f) }
 			test.limit(&req)
+		}
+		if r.Kind != "" {
+			s.confine(&req, &r, services, test == nil)
 		}
 		before := r.spent()
 		var err error

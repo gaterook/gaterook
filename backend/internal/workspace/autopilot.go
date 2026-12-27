@@ -30,6 +30,8 @@ type pilot struct {
 	held    string
 	// skipped are tickets that could not begin, until when.
 	skipped map[string]time.Time
+	// due are the projects whose release the developer wants to have prepared.
+	due map[string]bool
 }
 
 // ticketDesk stands in for the ticket systems in a test.
@@ -41,7 +43,7 @@ type ticketDesk struct {
 
 func newPilot() pilot {
 	// A later start of the core has higher numbers than this one.
-	return pilot{wake: make(chan struct{}, 1), version: time.Now().UnixMilli(), skipped: map[string]time.Time{}}
+	return pilot{wake: make(chan struct{}, 1), version: time.Now().UnixMilli(), skipped: map[string]time.Time{}, due: map[string]bool{}}
 }
 
 func (p *pilot) touch() { p.version++ }
@@ -293,6 +295,21 @@ func (s *Service) line(st *state) (l assist.Line, working int) {
 			break
 		}
 		l.Lost++
+	}
+	a, _, err := s.assistance()
+	all, _, e := s.releases()
+	if err != nil || e != nil {
+		return l, working
+	}
+	for _, p := range st.Projects {
+		if !a.reaches(p.ID, assist.Autopilot) || a.Projects[p.ID].Unreleased {
+			continue
+		}
+		if rel := all.Now[p.ID]; rel != nil && rel.State == relBroken {
+			l.Failing = p.Name
+		}
+		tasks, _ := a.due(st, p.ID, all)
+		l.Ready = max(l.Ready, len(tasks))
 	}
 	return l, working
 }
@@ -608,7 +625,11 @@ func (r *run) firstLook() string {
 func (s *Service) pilots(ctx context.Context, inspect inspectApp, begin runTurn) {
 	for {
 		var later <-chan time.Time
-		if next := s.takeTasks(ctx, inspect, begin); !next.IsZero() {
+		next := s.takeTasks(ctx, inspect, begin)
+		if at := s.tendReleases(ctx, inspect, begin); !at.IsZero() && (next.IsZero() || at.Before(next)) {
+			next = at
+		}
+		if !next.IsZero() {
 			later = time.After(max(time.Until(next), time.Second))
 		}
 		select {

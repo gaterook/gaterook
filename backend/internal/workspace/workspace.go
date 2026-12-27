@@ -34,23 +34,25 @@ var (
 )
 
 type Service struct {
-	hub          serviceMonitor
-	indexMu      sync.Mutex
-	indexing     map[string]*indexJob
-	modelProbes  sync.Map
-	models       modelCache
-	usageRead    map[string]time.Time
-	publishing   map[string]bool
-	surveyed     time.Time
-	released     chan struct{}
-	trackersMu   sync.Mutex
-	tickets      knownTickets
-	pending      publication
-	drafts       drafting
-	driver       driver
-	driving      sync.Once
-	pilot        pilot
-	desk         ticketDesk
+	hub         serviceMonitor
+	indexMu     sync.Mutex
+	indexing    map[string]*indexJob
+	modelProbes sync.Map
+	models      modelCache
+	usageRead   map[string]time.Time
+	publishing  map[string]bool
+	surveyed    time.Time
+	released    chan struct{}
+	trackersMu  sync.Mutex
+	tickets     knownTickets
+	pending     publication
+	drafts      drafting
+	driver      driver
+	driving     sync.Once
+	pilot       pilot
+	desk        ticketDesk
+	// step runs one command of a release. A test has its own.
+	step         func(ctx context.Context, private []string, dir, command string) (string, error)
 	mapping      *draftJob
 	DB           *store.Store
 	Root, Legacy string
@@ -152,6 +154,12 @@ func (s *Service) Recover() error {
 	s.files = make(map[string]attachment)
 	s.sites, s.computer = newSiteDesk(), newComputerDesk()
 	s.driver, s.pilot = newDriver(), newPilot()
+	if s.step == nil {
+		s.step = agents.RunStep
+	}
+	if err := s.recoverReleases(); err != nil {
+		return err
+	}
 	st, n, e := s.read()
 	if e != nil {
 		return e
@@ -576,6 +584,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.saveAssistance(b)
 	case "assist.take":
 		return s.takeOrder(b)
+	case "assist.release":
+		return s.actOnRelease(ctx, b)
 	case "run.configure":
 		return s.configure(ctx, b, s.inspectAccount)
 	case "run.checkouts.set":

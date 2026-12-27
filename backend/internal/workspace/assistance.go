@@ -38,6 +38,8 @@ type assistance struct {
 	Keep int `json:"keep"`
 	// Kinds are the ideas that it looks for.
 	Kinds []string `json:"kinds"`
+	// Since is when the developer turned it on first. What was merged before is no news.
+	Since time.Time `json:"since,omitzero"`
 }
 
 type assistedProject struct {
@@ -46,6 +48,8 @@ type assistedProject struct {
 	// How the project is tested and released, in the words of the developer.
 	Tests   string `json:"tests,omitempty"`
 	Release string `json:"release,omitempty"`
+	// Unreleased is true when GateRook has nothing to do with its releases.
+	Unreleased bool `json:"unreleased,omitempty"`
 }
 
 // maxGuide is how long such words can be.
@@ -127,6 +131,9 @@ func (s *Service) saveAssistance(raw json.RawMessage) (any, error) {
 		return nil, stale
 	}
 	next.Revision = 0
+	if next.Since = before.Since; next.On && next.Since.IsZero() {
+		next.Since = time.Now().UTC()
+	}
 	if err := s.DB.Put(assistKey, n, next); err != nil {
 		return nil, err
 	}
@@ -169,8 +176,9 @@ func (s *Service) restAssist() error {
 type assistView struct {
 	assistance
 	// Held says why Autopilot takes nothing new.
-	Held  string         `json:"held,omitempty"`
-	Queue []queuedTicket `json:"queue"`
+	Held     string         `json:"held,omitempty"`
+	Queue    []queuedTicket `json:"queue"`
+	Releases []releaseView  `json:"releases"`
 }
 
 // viewAssistance is for the window. The caller holds s.mu.
@@ -179,7 +187,16 @@ func (s *Service) viewAssistance() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	view := assistView{assistance: a, Queue: []queuedTicket{}}
+	view := assistView{assistance: a, Queue: []queuedTicket{}, Releases: []releaseView{}}
+	st, _, err := s.read()
+	if err != nil {
+		return nil, err
+	}
+	if a.Ready {
+		if view.Releases, err = s.releaseViews(st, a); err != nil {
+			return nil, err
+		}
+	}
 	if a.On && a.Level == assist.Autopilot {
 		view.Held = s.pilot.held
 		view.Queue = append(view.Queue, s.pilot.queue...)

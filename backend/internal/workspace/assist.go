@@ -12,6 +12,7 @@ import (
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/assist"
+	"github.com/gaterook/gaterook/backend/internal/grai"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 	"github.com/gaterook/gaterook/backend/internal/trackers"
 )
@@ -656,4 +657,21 @@ func (r *run) expects() string {
 	return "\nThe developer lets GateRook finish this task. After your turn another agent tests your work and reads the change, you get what it finds, and tested work is merged then. " +
 		"So do not commit, merge or push before GateRook asks for it, and do not offer these steps. Run the tests of what you changed yourself. " +
 		"Decide small things on your own, and ask only what the ticket, the code and the documents do not answer and what changes the result.\n"
+}
+
+// confine gives one of Assist's own conversations what it needs and no more. Nobody reads along
+// there, so it can ask nothing, changes no files and calls only services for tests.
+func (s *Service) confine(req *agents.Request, r *run, services *grai.Client, works bool) {
+	req.Confirm, req.Suggest, req.Threads, req.Computer = nil, nil, nil, nil
+	req.Ask = func(context.Context, []agents.Question) (map[string]string, error) {
+		return nil, errors.New("Nobody answers questions in this conversation. Go on with what you can find out, and write down what is open.")
+	}
+	if !works {
+		return
+	}
+	services.Environments = []string{"dev", "stage"}
+	if r.Kind == kindRelease {
+		project, id := r.Project, r.ID
+		req.Release = func(plan agents.ReleasePlan) error { return s.planRelease(project, id, plan) }
+	}
 }

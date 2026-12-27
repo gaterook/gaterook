@@ -687,7 +687,7 @@ func (s *session) answer(ctx context.Context, req Request, files roots, f frame,
 
 // offer names the tools beside those of GRAI and of the folders that a turn has.
 type offer struct {
-	personal, sites, computer, commands, trusted, reports, plan, next, threads, memory bool
+	personal, sites, computer, commands, trusted, reports, plan, next, threads, memory, release bool
 }
 
 func tools(count int, has offer) []fields {
@@ -736,6 +736,9 @@ func tools(count int, has offer) []fields {
 	}
 	if has.memory {
 		memoryTool(add)
+	}
+	if has.release {
+		releaseTool(add, count)
 	}
 	if has.personal {
 		add("workspace_user_tab", "Use only a personal tab the developer shared with this run. For open_link supply a ref from links.", fields{"action": fields{"type": "string", "enum": tabActions}, "ref": text}, "action")
@@ -826,6 +829,8 @@ func invokeTool(ctx context.Context, req Request, files roots, tool string, args
 		text, err = runCommand(ctx, req, args)
 	} else if tool == ServeTool {
 		text, err = serve(ctx, req, args)
+	} else if tool == ReleaseTool {
+		text, err = passRelease(req, args)
 	} else if tool == TrustedTool {
 		text, step, err = useTrusted(ctx, req, args)
 		shown = step.Kind != ""
