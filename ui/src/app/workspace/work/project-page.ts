@@ -263,7 +263,7 @@ export class ProjectPage {
       if (this.loading()) return;
       const asked = projects.get(this.id()) ?? new Set<string>();
       projects.set(this.id(), asked);
-      const missing = this.own().filter((id) => !asked.has(id) && !this.store.known(id));
+      const missing = this.own().filter((id) => !asked.has(id) && !this.store.told(id));
       untracked(() => {
         for (const id of missing.slice(0, EXTRA - asked.size)) {
           asked.add(id);

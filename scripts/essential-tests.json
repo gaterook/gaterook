@@ -90,6 +90,7 @@
       "TestQueueDispatchAndInterruption",
       "TestARefusedMessageIsNotTaken",
       "TestDraftOwnershipAndRestart",
+      "TestKnownTicketsGoWithTheirAccess",
       "TestTranscriptKeepsTheDevelopersWords"
     ]
   },
@@ -158,6 +159,9 @@
     "src/app/workspace/outbox.spec.ts": [
       "stands in the conversation at once, and is there once",
       "comes back in front of everything that was written after it"
+    ],
+    "src/app/workspace/shell.spec.ts": [
+      "lets no old work ask for something at a start, and gives the icon of the app the number of the bell"
     ],
     "src/app/workspace/questions.spec.ts": [
       "sends the answer as the agent wrote it, and explains each one",

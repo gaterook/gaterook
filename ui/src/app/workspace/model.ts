@@ -1,3 +1,4 @@
+import type { Issue } from './tickets/tickets-store';
 export interface Project {
   id: string;
   name: string;
@@ -295,6 +296,8 @@ export interface Migration {
 export interface Snapshot {
   appVersion?: string;
   cachedModels?: Agent[];
+  /** What the ticket systems said last about the tickets of runs. Only the first answer has it. */
+  knownTickets?: Record<string, Issue>;
   indexed?: Record<string, boolean>;
   capabilities?: { browserAuth?: boolean; simulated?: boolean; serviceCount?: number };
   /** Who works here, as the connected ticket system names them. */

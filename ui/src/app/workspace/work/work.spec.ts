@@ -10,7 +10,7 @@ import {
   scopesOf,
   sourcesOf,
 } from './sources';
-import { age, found, placeOf, placeOfRun, waitingOf, wordsOf, workOf } from './work';
+import { age, found, placeOf, placeOfRun, undecided, waitingOf, wordsOf, workOf } from './work';
 
 const project = (id: string, over: Partial<Project> = {}): Project => ({
   id,
@@ -242,10 +242,20 @@ describe('A list of work', () => {
       run('done', { ticket: 'b.PAY-4', status: 'In review', updated: at(5) }),
       run('late', { ticket: 'b.PAY-4', status: 'Failed', updated: at(6) }),
     ];
-    expect(ids(waitingOf(runs))).toEqual(['broken', 'cut', 'tested']);
+    const open = (id: string) => issue(id.slice(2), { phase: 'active' });
+    expect(ids(waitingOf(runs, open))).toEqual(['broken', 'cut', 'tested']);
     // Nobody waits for a ticket that is closed.
-    const closed = (id: string) => (id === 'b.PAY-1' ? issue('PAY-1', { phase: 'done' }) : undefined);
+    const closed = (id: string) => (id === 'b.PAY-1' ? issue('PAY-1', { phase: 'done' }) : open(id));
     expect(ids(waitingOf(runs, closed))).toEqual(['cut', 'tested']);
+    // Nobody can say yet whether the others are over.
+    const some = (id: string) => (id === 'b.PAY-1' ? open(id) : undefined);
+    expect(ids(waitingOf(runs, some))).toEqual(['broken', 'cut']);
+    expect(undecided(runs, some)).toEqual(['b.PAY-2']);
+    expect(undecided(runs, open)).toEqual([]);
+    // A question waits in any case, so its ticket decides nothing.
+    const asks = run('asks', { ticket: 'b.PAY-5', status: 'Needs you' });
+    expect(ids(waitingOf([asks]))).toEqual(['asks']);
+    expect(undecided([asks], () => undefined)).toEqual([]);
   });
   it('says where the work belongs', () => {
     const projects = [

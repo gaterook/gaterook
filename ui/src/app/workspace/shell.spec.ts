@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Toasts } from '../kit/toast';
 import { workspaceIcons } from './icons';
 import { type Agent, blank, type Project, type Run, type Snapshot } from './model';
-import type { Binding, Issue } from './tickets/tickets-store';
+import { TicketsStore, type Binding, type Issue } from './tickets/tickets-store';
 import { Workspace } from './workspace';
 
 type Reply = { value: unknown } | { error: string };
@@ -162,6 +162,54 @@ describe('The window around the pages', () => {
     target.dispatchEvent(event);
     return event.defaultPrevented;
   };
+
+  it('lets no old work ask for something at a start, and gives the icon of the app the number of the bell', async () => {
+    const tell = vi.fn();
+    vi.stubGlobal('workspaceNotices', tell);
+    vi.stubGlobal('onWorkspaceNotices', () => () => undefined);
+    const ticket = (n: number, phase: Issue['phase']): Issue => ({
+      ...older,
+      ...{ id: 'b.' + n, key: 'PAY-' + n, title: 'Ticket ' + n, assignees: ['You'] },
+      ...{ phase, status: phase === 'done' ? 'Done' : 'In Progress' },
+    });
+    const failed = (n: number) =>
+      run('f' + n, { title: `PAY-${n} · Ticket ${n}`, ticket: 'b.' + n, status: 'Failed', updated: `2026-01-0${n}T00:00:00Z` });
+    snapshot.runs = [7, 8, 9, 6].map(failed);
+    // GateRook knew that one was closed and one was open when it ended. It has heard nothing about the others.
+    const knownTickets = { 'b.7': ticket(7, 'done'), 'b.8': ticket(8, 'active') };
+    const reads = vi.fn(async (input: object) => ({
+      value: { ...snapshot, ...('includeModels' in input ? { knownTickets } : {}) },
+    }));
+    window.workspace!['workspace.snapshot'] = reads;
+    let answer!: (reply: Reply) => void;
+    window.workspace!['issue.list'] = () => new Promise<Reply>((resolve) => (answer = resolve));
+    const { host, settled, get, text, fixture } = await open();
+    const waits = () =>
+      Array.from(host.querySelectorAll('#waiting .studio-subject .gw-mono'), (key) => key.textContent);
+    expect(waits()).toEqual(['PAY-8']);
+    expect(get('[data-action="inbox"]').getAttribute('aria-label')).toBe('Notifications, 1 waiting');
+    expect(Array.from(host.querySelectorAll('#work-list .studio-row .gw-mono'), (key) => key.textContent)).toEqual(['PAY-7']);
+    expect(host.querySelector('.gw-tabs__count')).toBeNull();
+    // No other number was there before.
+    expect(tell.mock.calls).toEqual([['count', 1]]);
+
+    // Somebody has closed one while GateRook was not running. The list has only the latest tickets, so it asks for the rest.
+    const ask = vi.fn(async (_input: object): Promise<Reply> => ({ value: ticket(6, 'active') }));
+    window.workspace!['issue.get'] = ask;
+    const before = reads.mock.calls.length;
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+    answer({ value: { issues: [ticket(7, 'done'), ticket(8, 'done'), ticket(9, 'done')], partial: false, next: '3' } });
+    await settled(() => expect(waits()).toEqual(['PAY-6']));
+    expect(ask.mock.calls).toEqual([[{ id: 'b.6' }]]);
+    expect(text('.gw-tabs__count')).toBe('1 task');
+    TestBed.inject(TicketsStore).keep(ticket(6, 'done'));
+    fixture.detectChanges();
+    expect(waits()).toEqual([]);
+    expect(get('[data-action="inbox"]').getAttribute('aria-label')).toBe('Notifications');
+    // The runs are the same all the time, and the icon follows the tickets.
+    expect(reads.mock.calls.length).toBe(before);
+    expect(tell.mock.calls.at(-1)).toEqual(['count', 0]);
+  });
 
   it('leads from the title bar to a new ticket, from the sidebar to the pages, and to a new chat with its keys', async () => {
     const { fixture, root, host, get, settled } = await open();
