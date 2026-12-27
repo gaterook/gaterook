@@ -175,3 +175,72 @@ func TestModelCacheExpiresWithItsSettingsAndNeverCrossesAccounts(t *testing.T) {
 		t.Fatal("expired or foreign model options")
 	}
 }
+
+func TestAntigravityRefreshesMissingModelsBeforePrompt(t *testing.T) {
+	const empty = `{"sessionId":"same","configOptions":[{"id":"mode","type":"select","currentValue":"default"}]}`
+	const models = `{"sessionId":"same","configOptions":[{"id":"model","type":"select","currentValue":"gemini","options":[{"value":"gemini","name":"Gemini"}]}]}`
+	session := func(last string) (*acpSession, *output) {
+		s, sent := acpTranscript("antigravity", acpReply(1, empty), acpReply(2, "{}"), acpReply(3, last), acpReply(4, `{"stopReason":"end_turn"}`))
+		s.hello.AgentCapabilities.SessionCapabilities.Close = json.RawMessage("{}")
+		s.hello.AgentCapabilities.SessionCapabilities.Resume = json.RawMessage("{}")
+		s.req.current = func() bool { return true }
+		return s, sent
+	}
+	t.Run("picker", func(t *testing.T) {
+		s, sent := session(models)
+		app := App{ID: "antigravity", Ready: true}
+		s.refreshModels(t.Context(), "/isolated", &app)
+		if !slices.Equal(app.Models, []string{"gemini"}) || app.DefaultModel != "gemini" || app.Opened != "same" || app.ModelsCheckedAt == 0 {
+			t.Fatal(app)
+		}
+		if strings.Count(sent.String(), "session/new") != 1 || strings.Contains(sent.String(), "prompt") {
+			t.Fatal(sent.String())
+		}
+	})
+	t.Run("continue", func(t *testing.T) {
+		s, sent := session(models)
+		b, _, err := openBridge(t.Context(), Request{current: s.req.current}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.bridge = b
+		b.initialized = true
+		b.reach(b.toolsListed())
+		state, err := s.open(t.Context(), "/isolated", b.endpoint(), "same")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b.reach(b.toolsListed()) {
+			t.Fatal("reused the old worker's tool channel")
+		}
+		b.initialized = true
+		b.reach(b.toolsListed())
+		s.req.Model = "gemini"
+		if err := s.configure(t.Context(), state); err != nil {
+			t.Fatal(err)
+		}
+		var result struct{ StopReason string }
+		if err := s.call(t.Context(), "session/prompt", fields{"sessionId": s.id}, &result); err != nil || result.StopReason != "end_turn" {
+			t.Fatal(err, result)
+		}
+		wire := sent.String()
+		if strings.Count(wire, "session/resume") != 2 || strings.Count(wire, b.endpoint()) != 2 ||
+			strings.Count(wire, "session/prompt") != 1 || strings.Contains(wire, "session/new") {
+			t.Fatal(wire)
+		}
+	})
+	t.Run("bounded", func(t *testing.T) {
+		s, sent := session(empty)
+		catalog, err := s.catalog(t.Context(), "/isolated")
+		if err != nil || len(catalog.Models) != 0 || strings.Count(sent.String(), "session/close") != 1 {
+			t.Fatal(err, sent.String())
+		}
+	})
+	t.Run("account changed", func(t *testing.T) {
+		s, sent := session(models)
+		s.req.current = func() bool { return s.seq == 1 }
+		if _, err := s.catalog(t.Context(), "/isolated"); err != accountChanged || strings.Contains(sent.String(), "session/resume") {
+			t.Fatal(err, sent.String())
+		}
+	})
+}
