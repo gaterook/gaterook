@@ -140,6 +140,58 @@ test('an import refreshes each open browser once with the new cookies and only f
   assert.deepEqual(seen, [first, first, [['example.com', 'www.example.com'], 'synthetic-new', 'synthetic-a']]);
 });
 
+test('a browser still opening cannot overwrite a fresh import after its tabs refresh', async (t) => {
+  const { make, dir } = setup(t);
+  const s = make();
+  const selection = { profile: 'chrome:Default', sites: ['example.com'] };
+  await s.action('import', selection);
+  const db = new DatabaseSync(join(dir, 'Cookies'));
+  db.exec("UPDATE cookies SET value = 'synthetic-new' WHERE name IN ('sid', 'm')");
+  db.close();
+
+  const jar = new Jar();
+  const set = jar.cookies.set;
+  const started = Promise.withResolvers<void>();
+  jar.cookies.set = async details => {
+    jar.cookies.set = set;
+    await set(details);
+    started.resolve();
+    // The browser has applied the first cookie but has yet to acknowledge it.
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+  const values = () => [jar.value('sid'), jar.value('m')];
+  const seen: (string | undefined)[][] = [];
+  const opening = s.attach(jar, matches => {
+    if (matches('mail.example.com')) seen.push(values());
+  });
+  await started.promise;
+  await Promise.all([opening, s.action('import', selection)]);
+  assert.deepEqual(seen, [['synthetic-new', 'synthetic-new']]);
+  assert.deepEqual(values(), seen[0]);
+});
+
+test('a browser opened during import starts once with the new cookies unless it closed while waiting', async (t) => {
+  const { make } = setup(t);
+  const s = make();
+  const active = new Jar(), closed = new Jar();
+  const writes: string[] = [];
+  const set = active.cookies.set;
+  active.cookies.set = async details => {
+    writes.push(details.name);
+    await set(details);
+  };
+  let refreshes = 0;
+  const importing = s.action('import', { profile: 'chrome:Default', sites: ['example.com'] });
+  const opening = s.attach(active, () => refreshes++);
+  const cancelled = s.attach(closed, () => refreshes++);
+  s.detach(closed);
+  await Promise.all([importing, opening, cancelled]);
+  assert.deepEqual(writes.sort(), ['m', 'sid']);
+  assert.equal(active.value('sid'), 'synthetic-a');
+  assert.equal(refreshes, 0);
+  assert.equal(closed.store.size, 0);
+});
+
 test('closing a browser while an import is applying cookies stops later writes and the refresh', async (t) => {
   const { make } = setup(t);
   const s = make();

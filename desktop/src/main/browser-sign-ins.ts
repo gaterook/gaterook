@@ -81,6 +81,7 @@ export type RefreshImportedSites = (matches: (host: string) => boolean) => void;
 interface LiveSession {
   readonly jar: CookieJar;
   readonly refresh?: RefreshImportedSites;
+  ready: boolean;
   /** A removal made by GateRook while replacing cookies, which is not a sign-out by the site. */
   removing?: string;
   /** Origins given their Local Storage. A dropped origin grew past what GateRook keeps for this session. */
@@ -456,10 +457,19 @@ export class BrowserSignIns {
 
   /** A run's browser starts: its session gets the imported cookies, and keeps what its sites change of them. */
   async attach(jar: CookieJar, refresh?: RefreshImportedSites): Promise<void> {
-    // Live at once: an import made while the run's browser is open reaches it, and a detach before the store opened wins.
+    // Register now so detach wins, but order the initial writes with imports. Otherwise a slow first
+    // seed can overwrite the new cookies after the pages have already refreshed.
     this.watch(jar);
-    const session: LiveSession = { jar, refresh, delivered: new Map() };
+    const session: LiveSession = { jar, refresh, ready: false, delivered: new Map() };
     this.live.set(jar, session);
+    await this.serial(async () => {
+      if (!this.current(session)) return;
+      await this.seedSaved(session);
+      session.ready = true;
+    });
+  }
+
+  private async seedSaved(session: LiveSession): Promise<void> {
     if (this.meta.sites.length === 0 && !existsSync(join(this.o.dir, STORE))) return;
     const store = await this.load();
     if (!this.current(session)) return;
@@ -645,7 +655,8 @@ export class BrowserSignIns {
 
   private async everyLive(work: (session: LiveSession) => Promise<void> | void): Promise<void> {
     for (const session of [...this.live.values()]) {
-      if (!this.current(session)) continue;
+      // A browser queued behind this import will start with the updated store.
+      if (!session.ready || !this.current(session)) continue;
       try {
         await work(session);
       } catch (e) {
