@@ -231,7 +231,7 @@ func (s *Service) further(ctx context.Context, id string, inspect inspectApp, be
 		return time.Time{}
 	}
 	err = s.begin(ctx, st, r, set, facts, next.Step, inspect, begin)
-	var paused pause
+	var paused postponed
 	switch {
 	case err == nil:
 		delete(s.driver.failed, id)
@@ -261,14 +261,14 @@ func (s *Service) lookAgain(r *run, why string) time.Time {
 	return at
 }
 
-// pause is a reason to go on later: the plan of an app is used up, or what is left of it is
+// postponed is a reason to go on later: the plan of an app is used up, or what is left of it is
 // for the developer.
-type pause struct {
+type postponed struct {
 	until time.Time
 	why   string
 }
 
-func (p pause) Error() string { return p.why }
+func (p postponed) Error() string { return p.why }
 
 // amend changes what a waiting run shows. The run is as it was when the core decided.
 func (s *Service) amend(r *run, change func(*driven)) {
@@ -294,7 +294,7 @@ func (s *Service) settle(r *run, end assist.Decision) {
 	})
 }
 
-func (s *Service) postpone(r *run, p pause) {
+func (s *Service) postpone(r *run, p postponed) {
 	if !r.Driven.After.Equal(p.until) || r.Driven.Waits != p.why {
 		s.amend(r, func(d *driven) { d.After, d.Waits = p.until, p.why })
 	}
@@ -412,11 +412,11 @@ func (s *Service) begin(ctx context.Context, st *state, r *run, set reviewSet, f
 			_, err = s.carry(ctx, "assist."+string(step), command{ID: r.ID, Revision: r.Revision}, own, sat, inspect, start)
 		}
 		// An app whose sign-in has ended, or whose plan is used up, leaves its place to the next.
-		var paused pause
+		var paused postponed
 		if !errors.Is(err, denied) && !errors.As(err, &paused) {
 			return err
 		}
-		if early := new(pause); rest == nil || errors.As(rest, early) && paused.until.Before(early.until) && !paused.until.IsZero() {
+		if early := new(postponed); rest == nil || errors.As(rest, early) && paused.until.Before(early.until) && !paused.until.IsZero() {
 			rest = err
 		}
 	}
@@ -430,7 +430,7 @@ func (r *run) taken(s *Service, st *state) bool {
 	return slices.ContainsFunc(r.Grants, func(g grant) bool { return s.reserved(st, r.ID, g.Directory) })
 }
 
-// rested returns a pause while an account has nothing left for Assist. A plan that is used up
+// rested returns a reason to wait while an account has nothing left for Assist. A plan that is used up
 // counts only after an error, because some accounts can go on for money.
 func (s *Service) rested(agent, binding string, broken bool) error {
 	kept := s.kept()
@@ -466,9 +466,9 @@ func (s *Service) rested(agent, binding string, broken bool) error {
 	case until.IsZero():
 		return nil
 	case left == 0:
-		return pause{until, "The plan of " + agents.Name(agent) + " is used up."}
+		return postponed{until, "The plan of " + agents.Name(agent) + " is used up."}
 	}
-	return pause{until, fmt.Sprintf("%d%% of the plan of %s is left, and that is for you.", left, agents.Name(agent))}
+	return postponed{until, fmt.Sprintf("%d%% of the plan of %s is left, and that is for you.", left, agents.Name(agent))}
 }
 
 // carryOn lets the agent go on: after an error from where it stopped, otherwise with the first

@@ -77,11 +77,20 @@ func TestAPatchTellsWhatTheDeveloperKeeps(t *testing.T) {
 }
 
 func TestCriteriaOfADescription(t *testing.T) {
-	text := "Show the reason.\n\n## Acceptance criteria\n- The reason shows on the page.\n* An empty one says None.\n\n3) Support sees both"
-	if got := Criteria(text); !slices.Equal(got, []string{"The reason shows on the page", "An empty one says None", "Support sees both"}) {
-		t.Errorf("%q", got)
+	want := []string{"The reason shows on the page", "An empty one says None", "Support sees both"}
+	list := "- The reason shows on the page.\n* An empty one says None.\n\n3) Support sees both"
+	for name, text := range map[string]string{
+		"a list at the end":        "Show the reason.\n\n## Acceptance criteria\n" + list,
+		"text after the list":      "Acceptance criteria\n" + list + "\nRefunds before May have no reason.\nCode\n- D1",
+		"a sentence before it":     "**Acceptance criteria:**\nAll of this has to be true:\n" + list,
+		"boxes to tick":            "### Acceptance Criteria\r\n- [ ] The reason shows on the page\r\n- [x] An empty one says None\r\n- [X] Support sees both\r\n",
+		"another section after it": "Acceptance criteria:\n" + list + "\n## Notes\n- Not one of them",
+	} {
+		if got := Criteria(text); !slices.Equal(got, want) {
+			t.Errorf("%s: %q", name, got)
+		}
 	}
-	for _, text := range []string{"", "Only words", "Acceptance criteria:\n- One\nand a sentence", "Acceptance criteria"} {
+	for _, text := range []string{"", "Only words", "- A list\n- without its heading", "Acceptance criteria", "Acceptance criteria\n# Notes\n- Something else"} {
 		if got := Criteria(text); len(got) != 0 {
 			t.Errorf("%q: %q", text, got)
 		}
