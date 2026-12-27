@@ -1,4 +1,4 @@
-import { Component, booleanAttribute, computed, input } from '@angular/core';
+import { Component, computed, input } from '@angular/core';
 import { GwIcon } from '../../kit/icons';
 import { DiffStats } from '../run-review';
 import { atWork, looks, stages, type Group, type Reason, type Stage, type Worked } from './stages';
@@ -24,14 +24,14 @@ export class StageMark {
   protected readonly working = computed(() => atWork(this.run()));
 }
 
-/** Why a task stands in its group. `short` leaves only what fits beside a title. */
+/** Why a task stands in its group. */
 @Component({
   selector: 'gw-stage-reason',
   imports: [DiffStats],
   template: `@if (reason(); as why) {
     @if (why.change; as change) {
       <gw-diff-stats [files]="[change]" />
-    } @else if (short() ? why.short : why.text; as text) {
+    } @else if (why.text; as text) {
       <span class="gw-truncate" [class.gw-fg-warning]="why.warns">{{ text }}</span>
     }
   }`,
@@ -43,7 +43,6 @@ export class StageMark {
 })
 export class StageReason {
   readonly reason = input.required<Reason | undefined>();
-  readonly short = input(false, { transform: booleanAttribute });
 }
 
 /** Where a task is on its way, in the row of its key. */

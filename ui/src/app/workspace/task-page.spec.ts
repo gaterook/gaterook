@@ -628,10 +628,10 @@ describe('Task page', () => {
     for (const [input] of saved.mock.calls) expect(input).toMatchObject({ id: 'task/b.10001' });
     await settled(() => expect(get(selected).id).toBe('run-tab-1'));
     expect(location.hash).toBe('#task/b.10001/r2');
-    // The heading says how far the task is, and the bar what its agent does.
+    // The heading says how far the task is, and the end of the conversation what its agent does.
     expect(get('.gw-stepper [aria-current="step"]').textContent).toContain('In progress');
-    expect(get('#agent-working [role="status"]').textContent).toBe('Codex is working');
-    expect(get('#agent-working .gw-spinner').getAttribute('aria-hidden')).toBe('true');
+    expect(get('#thread #agent-working').textContent!.trim()).toBe('Codex is working');
+    expect(host.querySelector('#next-step .gw-card')).toBeNull();
     expect(host.querySelector('#run-tab-new')).toBeNull();
     expect(root.panel).toBe(true);
     await vi.waitFor(() => expect(document.activeElement?.id).toBe('prompt'));

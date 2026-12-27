@@ -258,12 +258,13 @@ describe('The window around the pages', () => {
       expect(snapshot.runs.map(({ id }) => id)).toEqual(['r2']);
     });
 
-    it('while its agent works there is only Stop', async () => {
+    it('is not there while its agent works or asks', async () => {
       snapshot.runs = [run('r1', { status: 'Running' })];
       const { root, host, text, settled } = await visit('#chat/r1');
-      expect(text('#agent-working button')).toBe('Stop');
-      expect(host.querySelector('[title^=Delete]')).toBeNull();
-      // The bar is not there while the agent waits for an answer.
+      expect(text('#agent-working')).toBe('Codex is working');
+      expect(host.querySelector('[title^=Delete], .studio-heading [aria-label=Stop]')).toBeNull();
+      expect(host.querySelector('#composer [aria-label=Stop]')).not.toBeNull();
+      // The heading has Stop while the agent waits for an answer.
       snapshot.runs = [run('r1', { status: 'Needs you', revision: 2 })];
       await root.poll();
       await settled(() => expect(host.querySelector('.studio-heading [aria-label=Stop]')).not.toBeNull());
@@ -546,7 +547,7 @@ describe('The window around the pages', () => {
     expect(root.error).toBe('Not sent.');
   });
 
-  it('leads with a key to the search of the page, or else to the one in the sidebar', async () => {
+  it('leads with a key to the search of the page, or else to the one above the list of tasks', async () => {
     const { get, to } = await open('#chats');
     const slash = (at: Element = document.body) => {
       const event = new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true });
@@ -558,6 +559,8 @@ describe('The window around the pages', () => {
     // In a text it is a character like any other.
     expect(slash(document.activeElement!)).toBe(false);
     await to('home');
+    expect(slash()).toBe(false);
+    await to('chat/r1');
     expect(slash()).toBe(true);
     expect(document.activeElement).toBe(get('#find-task'));
   });

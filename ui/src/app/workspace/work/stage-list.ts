@@ -1,5 +1,6 @@
 import {
   Component,
+  DestroyRef,
   ElementRef,
   Injector,
   afterNextRender,
@@ -14,19 +15,25 @@ import {
   viewChild,
 } from '@angular/core';
 import { GwIcon } from '../../kit/icons';
+import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import type { Project, Run } from '../model';
 import { runPath, splitTitle } from '../run-view';
 import { NamedTickets } from '../tickets/named-tickets';
 import { TicketsStore, hasError, type Issue } from '../tickets/tickets-store';
 import { StageMark, StageReason } from './stage-parts';
-import { groupOf, groups, reasonOf, type Group, type Reason } from './stages';
+import { groupOf, groups, nothing, reasonOf, type Group, type Reason } from './stages';
 import { found, placeOf, placeOfRun, wordsOf, workOf } from './work';
 
-/** A group begins with its newest rows, and more rows than this take one line each. */
+/** A group begins with its newest rows. */
 const NEWEST = 5;
-const ROOMY = 8;
-/** The backlog and finished work stay out of the list until somebody searches. */
 const working: readonly Group[] = groups.slice(0, 4);
+/** What nobody has begun waits behind the work. Only a filter and a search lead to finished tasks. */
+const open: readonly Group[] = groups.slice(0, 5);
+/** One stage of the list, or all open work. */
+type View = Group | '';
+/** The quick filters on their line, and what stands in the menu at its end. */
+const quick: readonly Group[] = ['In progress', 'In review', 'To do'];
+const others: readonly View[] = ['', 'Needs you', 'Merged', 'Done'];
 /** Tickets of runs that the loaded lists leave out come one by one, and not all of them. */
 const EXTRA = 30;
 
@@ -43,12 +50,15 @@ interface Row {
   readonly time: number;
 }
 
-/** The work of the person by stage, in the sidebar. The search above it looks through everything. */
+/**
+ * The work of the person by stage, beside a task and a chat. The search above it looks through everything, and the quick
+ * filters show one stage alone.
+ */
 @Component({
-  selector: 'div[gwStageList]',
-  imports: [GwIcon, StageMark, StageReason],
+  selector: 'nav[gwStageList]',
+  imports: [GwIcon, GwMenu, GwMenuTrigger, StageMark, StageReason],
   templateUrl: './stage-list.html',
-  host: { class: 'gw-nav__group studio-stages', role: 'group', 'aria-label': 'Work by stage' },
+  host: { class: 'studio-list', id: 'task-list', 'aria-label': 'Tasks by stage' },
 })
 export class StageList {
   readonly runs = input.required<readonly Run[]>();
@@ -68,8 +78,21 @@ export class StageList {
   protected readonly query = signal('');
   protected readonly searching = computed(() => !!this.query().trim());
   protected readonly named = new NamedTickets(() => this.query());
-  private readonly folded = signal<ReadonlySet<Group>>(new Set(['Merged']));
+  private readonly folded = signal<ReadonlySet<Group>>(new Set(['Merged', 'To do']));
   private readonly unfolded = signal<ReadonlySet<Group>>(new Set());
+
+  protected readonly quick = quick;
+  protected readonly view = signal<View>('');
+  private readonly line = viewChild.required<ElementRef<HTMLElement>>('line');
+  private readonly more = viewChild.required<ElementRef<HTMLElement>>('more');
+  /** So many quick filters fit on the line. The others stand at the top of the menu. */
+  protected readonly fitting = signal(quick.length);
+  protected readonly choices = computed(() => [...quick.slice(this.fitting()), ...others]);
+  /** The filter that only the menu shows. */
+  protected readonly inMenu = computed(() => {
+    const view = this.view();
+    return quick.slice(0, this.fitting()).includes(view as Group) ? '' : view;
+  });
 
   private readonly work = computed(() => workOf(this.runs(), this.opened()));
   /** Everything that has a place on the scale, the latest first. */
@@ -111,42 +134,69 @@ export class StageList {
     const place = run ? placeOfRun(run, issue, projects, assignments) : placeOf(issue!, projects, assignments[id]);
     return wordsOf(run, issue, place.text);
   }
-  /** What the list shows: the results of the search, or the work and whatever is on screen. */
-  private readonly shown = computed(() => {
+  /** What the list is about without a search: work, the tickets of the person, and whatever is on screen. */
+  private readonly own = computed(() => {
     const current = this.current();
-    if (!this.searching())
-      return this.rows().filter(
-        ({ id, group, run }) =>
-          id === current ||
-          (working.includes(group) && (run || this.store.known(id)?.assignees?.includes('You'))),
-      );
+    const mine = (id: string) => !!this.store.known(id)?.assignees?.includes('You');
+    // A chat stands here only while it is in work.
+    return this.rows().filter(
+      ({ id, group, run }) =>
+        id === current || (working.includes(group) ? !!run : !!run?.ticket) || mine(id),
+    );
+  });
+  protected readonly counts = computed(() => {
+    const count = (group: Group) => this.own().filter((row) => row.group === group).length;
+    const each = Object.fromEntries(groups.map((group) => [group, count(group)])) as Record<Group, number>;
+    return { ...each, '': open.reduce((sum, group) => sum + each[group], 0) } as Record<View, number>;
+  });
+  private readonly found = computed(() => {
+    if (!this.searching()) return this.own();
     const names = this.named.names().length ? this.named.issues().map(({ id }) => id) : undefined;
     return this.rows().filter((row) => (names ? names.includes(row.id) : found(this.query(), this.words(row))));
   });
+  private readonly shown = computed(() => {
+    const [view, current] = [this.view(), this.current()];
+    if (view) return this.found().filter(({ group }) => group === view);
+    if (this.searching()) return this.found();
+    return this.found().filter(({ id, group }) => id === current || open.includes(group));
+  });
   protected readonly sections = computed(() => {
     const [current, searching] = [this.current(), this.searching()];
+    // A search and a filter show all that they find. Then a name folds nothing.
+    const whole = searching || !!this.view();
     return groups.flatMap((group) => {
       const all = this.shown().filter((row) => row.group === group);
       if (!all.length) return [];
-      const shut = !searching && this.folded().has(group);
-      const whole = searching || group === 'Needs you' || this.unfolded().has(group);
-      const rows = all.filter((row, at) => row.id === current || (!shut && (whole || at < NEWEST)));
+      const shut = !whole && this.folded().has(group);
+      const every = whole || group === 'Needs you' || this.unfolded().has(group);
+      const rows = all.filter((row, at) => row.id === current || (!shut && (every || at < NEWEST)));
+      const quiet = whole || !open.includes(group);
       return {
         group,
         rows,
         total: all.length,
         shut,
-        /** A name alone, without a number that would say too little. */
-        quiet: searching || !working.includes(group),
+        quiet,
+        /** Beside the open work a finished task stands alone, and its number would say too little. */
+        counted: !searching && (whole || !quiet),
         left: shut ? 0 : all.length - rows.length,
-        fewer: !searching && group !== 'Needs you' && whole && all.length > NEWEST,
+        fewer: !whole && !shut && group !== 'Needs you' && every && all.length > NEWEST,
         merged: !searching && group === 'Merged' ? all.flatMap(({ id }) => this.store.known(id) ?? []) : [],
       };
     });
   });
-  protected readonly dense = computed(
-    () => this.sections().reduce((count, { rows }) => count + rows.length, 0) > ROOMY,
-  );
+  /** Why nothing is listed. */
+  protected readonly why = computed(() => {
+    const [name] = this.named.open();
+    const [failed] = this.named.failed();
+    const view = this.view();
+    if (name) return `Looking for ${name.key}…`;
+    if (failed) return `${failed.key}: ${failed.error}`;
+    if (this.searching()) return 'No matches' + (view && this.elsewhere() ? ` in “${view}”` : '');
+    return nothing[view] || 'No work in progress';
+  });
+  /** A filter can hide what a search has found. */
+  protected readonly elsewhere = computed(() => (this.searching() && this.view() ? this.found().length : 0));
 
   constructor() {
     const asked = new Set<string>();
@@ -156,6 +206,16 @@ export class StageList {
         ticket && !asked.has(ticket) && !this.store.known(ticket) && this.store.binding(ticket) ? ticket : [],
       );
       untracked(() => void this.read(missing.slice(0, EXTRA - asked.size), asked));
+    });
+    const destroy = inject(DestroyRef);
+    afterNextRender(() => {
+      const { nativeElement: line } = this.line();
+      this.fit();
+      if (typeof ResizeObserver === 'undefined') return;
+      // A number that gains a digit can push a filter out of the line as well.
+      const observer = new ResizeObserver(() => this.fit());
+      for (const part of [line, ...this.toggles]) observer.observe(part);
+      destroy.onDestroy(() => observer.disconnect());
     });
     let place = '';
     afterRenderEffect(() => {
@@ -177,6 +237,30 @@ export class StageList {
       }
     }
   }
+  private get toggles() {
+    return this.line().nativeElement.querySelectorAll(':scope > [data-view]');
+  }
+  /** A filter that does not fit stays laid out of sight, so its width tells when it fits again. */
+  private fit() {
+    const line = this.line().nativeElement;
+    const { width } = line.getBoundingClientRect();
+    if (!width) return;
+    const gap = parseFloat(getComputedStyle(line).columnGap) || 0;
+    let used = this.more().nativeElement.getBoundingClientRect().width;
+    let count = 0;
+    for (const toggle of this.toggles) {
+      used += gap + toggle.getBoundingClientRect().width;
+      // Measured widths can be a fraction too wide.
+      if (used > width + 0.5) break;
+      count++;
+    }
+    this.fitting.set(count);
+  }
+  protected show(view: View) {
+    this.view.set(view);
+    this.list().nativeElement.scrollTop = 0;
+  }
+
   /** Scrolls the list alone, so that nothing else moves when somebody opens a task. */
   private reveal() {
     const box = this.list().nativeElement;

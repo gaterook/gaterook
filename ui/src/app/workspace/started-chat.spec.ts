@@ -605,6 +605,10 @@ describe('A started chat', () => {
       await follow(380);
       // The message box grows, and the question stays.
       await follow(380);
+      // The messages above it load, and the browser keeps the question in its place.
+      Object.defineProperty(card, 'offsetTop', { value: 62, configurable: true });
+      chat.scrollTop = 442;
+      await follow(380);
       chat.scrollTop = 600;
       await follow(900);
     });
@@ -664,9 +668,10 @@ describe('A started chat', () => {
 
     it('says so at the end of the conversation until the agent ends or asks', async () => {
       const { root, host, settled, get, text } = await open();
-      const says = line + ' [role="status"]';
-      await settled(() => expect(text(says)).toBe('Codex is working'));
-      expect(get(line).querySelector('.gw-spinner')).toBeTruthy();
+      await settled(() => expect(text(line)).toBe('Codex is working'));
+      expect(host.querySelector('#thread .studio-working .gw-spinner')).toBeTruthy();
+      // Nothing stands on the message box meanwhile.
+      expect(host.querySelector('#next-step .gw-card')).toBeNull();
       const transcript = get('gw-transcript');
       const { DOCUMENT_POSITION_FOLLOWING: after } = Node;
       expect(transcript.compareDocumentPosition(get(line)) & after).toBeTruthy();
@@ -682,16 +687,15 @@ describe('A started chat', () => {
       report({ next: nextMessage });
       await root.poll();
       await settled(() => expect(root.run?.next?.agent).toBe('claude-desktop'));
-      expect(text(says)).toBe('Codex is working');
+      expect(text(line)).toBe('Codex is working');
       // The plan of the agent says how far it is.
       report({ steps: { done: 1, total: 4, now: 'Read the failing test' } });
       await root.poll();
-      await settled(() => expect(text(says)).toBe('Codex is working · step 2 of 4'));
-      expect(text(line)).toContain('Read the failing test');
+      await settled(() => expect(text(line)).toBe('Codex is working · step 2 of 4 Read the failing test'));
     });
 
-    it('offers Stop in place of Send until the person writes something', async () => {
-      const { settled, get } = await open();
+    it('offers Stop in place of Send until the person writes something, and then beside the working agent', async () => {
+      const { host, settled, get } = await open();
       const button = get('#send');
       const box = get<HTMLTextAreaElement>('#prompt');
       const offers = (name: string, icon: string, main: boolean) =>
@@ -701,14 +705,25 @@ describe('A started chat', () => {
           expect(button.classList.contains('gw-btn--primary')).toBe(main);
           expect(button.disabled).toBe(false);
         });
+      const beside = () => host.querySelector<HTMLElement>('#thread #agent-stop');
       await offers('Stop', 'circle-stop', false);
       expect(button.title).toBe('Stop');
+      expect(beside()).toBeNull();
       write(box, 'Then add a test');
       await offers('Queue message', 'arrow-up', true);
+      expect(beside()).not.toBeNull();
       write(box, ' \n');
       await offers('Stop', 'circle-stop', false);
+      expect(beside()).toBeNull();
       // It stays the same button, so the keyboard does not lose its place.
       expect(get('#send')).toBe(button);
+      // The words wait in the message box when the person stops the agent that works.
+      write(box, 'Then add a test');
+      await offers('Queue message', 'arrow-up', true);
+      beside()!.click();
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
+      await offers('Send message', 'arrow-up', false);
+      expect(box.value).toBe('Then add a test');
     });
 
     it('stops the agent with one press and never with Enter', async () => {

@@ -1,28 +1,95 @@
-<div class="gw-search gw-search--sm">
-  <svg class="gw-icon gw-search__icon" lucideIcon="search"></svg
-  ><input
-    #field
-    class="gw-search__input"
-    type="search"
-    id="find-task"
-    placeholder="Find task…"
-    aria-label="Find a task or chat"
-    aria-keyshortcuts="/"
-    autocomplete="off"
-    spellcheck="false"
-    [value]="query()"
-    (input)="query.set(field.value)"
-    (keydown)="key($event)"
-  /><button class="gw-search__clear" type="button" aria-label="Clear search" (click)="clear()">
-    <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg></button
-  ><kbd class="gw-search__kbd">/</kbd>
+<div class="studio-list-head">
+  <div class="gw-search">
+    <svg class="gw-icon gw-search__icon" lucideIcon="search"></svg
+    ><input
+      #field
+      class="gw-search__input"
+      type="search"
+      id="find-task"
+      placeholder="Find task…"
+      aria-label="Find a task or chat"
+      aria-keyshortcuts="/"
+      autocomplete="off"
+      spellcheck="false"
+      [value]="query()"
+      (input)="query.set(field.value)"
+      (keydown)="key($event)"
+    /><button class="gw-search__clear" type="button" aria-label="Clear search" (click)="clear()">
+      <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg></button
+    ><kbd class="gw-search__kbd">/</kbd>
+  </div>
+  <div class="studio-views" id="views" #line role="group" aria-label="Show one stage">
+    @for (name of quick; track name) {
+      <button
+        type="button"
+        class="gw-btn gw-btn--ghost gw-btn--sm"
+        [attr.data-view]="name"
+        [attr.data-overflow]="$index < fitting() ? null : ''"
+        [attr.aria-pressed]="view() === name"
+        (click)="show(view() === name ? '' : name)"
+      >
+        {{ name }} <span class="gw-tabular">{{ counts()[name] }}</span>
+      </button>
+    }
+    <div class="gw-menu-host">
+      <button
+        #more
+        type="button"
+        class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon"
+        id="more-views"
+        title="More stages"
+        [attr.aria-label]="inMenu() ? 'More stages, ' + inMenu() : 'More stages'"
+        [attr.aria-pressed]="!!inMenu()"
+        aria-haspopup="menu"
+        [gwMenuTrigger]="menu"
+      >
+        <svg class="gw-icon" lucideIcon="ellipsis"></svg>
+      </button>
+      <div
+        hidden
+        class="gw-menu gw-menu--right"
+        role="menu"
+        id="views-menu"
+        aria-label="More stages"
+        gwMenu
+        gwMenuBound
+        #menu="gwMenu"
+      >
+        @for (name of choices(); track name) {
+          @if ($index && $index === quick.length - fitting()) {
+            <div class="gw-menu__divider" role="separator"></div>
+          }
+          <button
+            type="button"
+            class="gw-menu__item"
+            role="menuitemradio"
+            tabindex="-1"
+            [attr.data-view]="name"
+            [attr.aria-checked]="view() === name"
+            (click)="show(name)"
+          >
+            <svg class="gw-icon gw-menu__check" lucideIcon="check"></svg
+            ><span class="gw-menu__label">{{ name || 'All' }}</span>
+            <span class="gw-menu__hint gw-tabular">{{ counts()[name] }}</span>
+          </button>
+        }
+      </div>
+    </div>
+  </div>
 </div>
 <div id="stages" #list (keydown)="move($event)">
   @for (section of sections(); track section.group; let n = $index) {
     <section class="studio-stage" [attr.aria-label]="section.group">
       <div class="studio-stage-head">
         @if (section.quiet) {
-          <p class="gw-nav__group-label">{{ section.group }}</p>
+          <p class="studio-meta"
+            ><span class="gw-nav__group-label">{{ section.group }}</span>
+            @if (section.counted) {
+              <span class="gw-counter" [class.gw-counter--attention]="section.group === 'Needs you'">{{
+                section.total
+              }}</span>
+            }</p
+          >
         } @else {
           <button
             #name
@@ -68,16 +135,10 @@
               <gw-stage-mark [group]="row.group" [run]="row.run" />
               <span class="gw-nav__label">
                 <span class="gw-truncate">{{ row.title }}</span>
-                @if (!dense()) {
-                  <span class="studio-task-why"
-                    ><span class="gw-mono">{{ row.key || (row.run?.ticket ? 'Task' : 'Chat') }}</span
-                    ><gw-stage-reason [reason]="row.reason"
-                  /></span>
-                } @else if (searching()) {
-                  <span class="studio-task-why"><span class="gw-text-code-sm">{{ row.key }}</span></span>
-                } @else {
-                  <span class="studio-task-why"><gw-stage-reason short [reason]="row.reason" /></span>
-                }
+                <span class="studio-task-why"
+                  ><span class="gw-mono">{{ row.key || (row.run?.ticket ? 'Task' : 'Chat') }}</span
+                  ><gw-stage-reason [reason]="row.reason"
+                /></span>
               </span>
             </a>
           </li>
@@ -94,16 +155,14 @@
       }
     </section>
   } @empty {
-    <p class="gw-text-caption gw-fg-muted studio-stage-empty" role="status">
-      {{
-        named.open().length
-          ? 'Looking for ' + named.open()[0].key + '…'
-          : named.failed().length
-            ? named.failed()[0].key + ': ' + named.failed()[0].error
-            : searching()
-              ? 'No matches'
-              : 'No work in progress'
-      }}
-    </p>
+    <p class="gw-text-caption gw-fg-muted studio-stage-empty" role="status">{{ why() }}</p>
+    @if (elsewhere(); as count) {
+      <button
+        type="button"
+        class="gw-btn gw-btn--sm studio-stage-empty"
+        (click)="show(''); field.focus()"
+        >Show {{ count === 1 ? 'the match' : 'all ' + count + ' matches' }} in other stages</button
+      >
+    }
   }
 </div>

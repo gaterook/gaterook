@@ -2,7 +2,7 @@ import type { Run } from '../model';
 import { agentName } from '../parts';
 import type { Issue } from '../tickets/tickets-store';
 
-/** Where a task stands. The sidebar, the lists and the heading of a task all use this scale. */
+/** Where a task stands. The list beside a task, the other lists and the heading of a task all use this scale. */
 export const stages = ['To do', 'In progress', 'In review', 'Merged', 'Done'] as const;
 export type Stage = (typeof stages)[number];
 /** The groups of a list. What waits for the person stands above every stage. */
@@ -110,8 +110,6 @@ export interface Reason {
   readonly warns?: boolean;
   /** The size of the change, in place of the words. */
   readonly change?: { readonly added: number; readonly removed: number };
-  /** What still has room beside a title. */
-  readonly short?: string;
 }
 const branches = (names: readonly string[]) => new Intl.ListFormat('en').format(names);
 
@@ -139,13 +137,13 @@ export function reasonOf(run?: Worked, issue?: Tracked): Reason | undefined {
     if (testing(run)) return { text: 'Testing' };
     if (!steps) return { text: agentName(run.agent) };
     const at = Math.min(steps.done + 1, steps.total);
-    return { text: `Step ${at} of ${steps.total}`, short: `${at}/${steps.total}` };
+    return { text: `Step ${at} of ${steps.total}` };
   }
   if (status === 'Stopped') return group === 'Done' ? undefined : { text: 'Stopped', warns: true };
   if (group === 'In review') {
     // A run without folders can have no list at all.
     const pull = run.checkouts?.find((checkout) => checkout.pull)?.pull;
-    if (pull) return { text: `PR #${pull}`, short: `#${pull}` };
+    if (pull) return { text: `PR #${pull}` };
     if (standing?.unread) return { text: 'Changes not readable', warns: true };
     if (standing?.committed) return { text: 'Not merged yet', warns: true };
     const { added = 0, removed = 0, files = 0 } = standing ?? {};

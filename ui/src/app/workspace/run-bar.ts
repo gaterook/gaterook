@@ -23,28 +23,24 @@ interface View {
   readonly spent?: boolean;
 }
 
-/** The bar of a run that has no finished work: its agent works, or has ended without a result. */
+/** The bar of a run that has no finished work: its agent ended without a result, or answered and offers something. */
 @Component({
   selector: 'gw-run-bar',
   imports: [GwIcon, NextBar],
   template: `@if (view(); as shown) {
     <section
       gwNextBar
-      [attr.id]="shown.icon ? 'run-ended' : 'agent-working'"
+      id="run-ended"
       [icon]="shown.icon"
       [tone]="shown.tone"
       [heading]="shown.heading"
       [agent]="agent()"
-      [offers]="shown.ended || !shown.icon ? null : thread()?.next"
+      [offers]="shown.ended ? null : thread()?.next"
       (chosen)="offered.emit($event)"
     >
       {{ shown.text }}
       <ng-container next>
-        @if (!shown.icon) {
-          <button type="button" class="gw-btn gw-btn--sm" (click)="stop.emit()">
-            <svg class="gw-icon gw-icon--sm" lucideIcon="square"></svg>Stop
-          </button>
-        } @else if (shown.ended) {
+        @if (shown.ended) {
           @if (shown.spent && other(); as app) {
             <button type="button" class="gw-btn gw-btn--sm" (click)="goOn.emit()">Try again</button>
             <button type="button" class="gw-btn gw-btn--sm gw-btn--primary" (click)="switch.emit(app.id)">
@@ -71,7 +67,6 @@ export class RunBar {
   readonly account = input<Account>();
   /** Another connected app, for a plan that is used up. */
   readonly other = input<{ readonly id: string; readonly name: string }>();
-  readonly stop = output<void>();
   /** The agent goes on, as after a message without words. */
   readonly goOn = output<void>();
   readonly startOver = output<void>();
@@ -95,21 +90,9 @@ export class RunBar {
     return gone.find(([, limit]) => limit?.left === 0);
   });
   protected readonly view = computed<View | undefined>(() => {
-    const run = this.run();
-    const { status, steps, test } = run;
+    const { status, steps } = this.run();
     const agent = this.agent();
-    const at = steps ? `step ${Math.min(steps.done + 1, steps.total)} of ${steps.total}` : '';
-    if (status === 'Running') {
-      // A test shows its own progress in its card.
-      if (test?.state === 'running') return undefined;
-      return {
-        icon: '',
-        tone: 'info',
-        heading: `${agent} is working` + (at && ' · ' + at),
-        text: steps?.now ?? '',
-      };
-    }
-    const place = at && ' at ' + at;
+    const place = steps ? ` at step ${Math.min(steps.done + 1, steps.total)} of ${steps.total}` : '';
     const safe = 'The messages and the changes are still here.';
     const spent = status === 'Failed' ? this.spent() : undefined;
     if (spent) {

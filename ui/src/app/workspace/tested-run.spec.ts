@@ -461,7 +461,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
     await page.settled(() => expect(page.title()).toBe('Codex is fixing the problem'));
     expect(page.text()).toBe('The reason is empty.');
     expect(page.mains()).toEqual([]);
-    expect(page.words(page.host.querySelector('#agent-working [role="status"]'))).toBe('Codex is working');
+    expect(page.words(page.host.querySelector('#agent-working'))).toBe('Codex is working');
     await vi.waitFor(() => expect(document.activeElement).toBe(prompt(page.host)));
     core.commit('bbb');
     core.report('Dev', { fixing: false }, 'In review');

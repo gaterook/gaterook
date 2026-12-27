@@ -74,10 +74,16 @@ describe('Workspace', () => {
     expect(sidebar.querySelector('a[aria-label="GateRook home"]')?.getAttribute('href')).toBe('#home');
     expect(bar.querySelector('.gw-logo, .gw-sidebar__toggle')).toBeNull();
     expect(bar.querySelector(':scope > .gw-titlebar__title')?.textContent).toBe('Home');
+    // The menu starts as a rail, and its button keeps it open.
     const toggle = sidebar.querySelector<HTMLButtonElement>('[aria-controls="gw-sidebar"]')!;
+    const menu = () => [
+      host.querySelector('.gw-shell')!.hasAttribute('data-collapsed'),
+      toggle.getAttribute('aria-label'),
+      toggle.getAttribute('aria-expanded'),
+    ];
+    expect(menu()).toEqual([true, 'Expand sidebar', 'false']);
     toggle.click();
-    expect(host.querySelector('.gw-shell')?.hasAttribute('data-collapsed')).toBe(true);
-    expect(toggle.getAttribute('aria-label')).toBe('Expand sidebar');
+    expect(menu()).toEqual([false, 'Collapse sidebar', 'true']);
     bar.querySelector<HTMLButtonElement>('#workspace-search')!.click();
     expect(root.dialog).toBe('Search workspace');
     root.go('chats');

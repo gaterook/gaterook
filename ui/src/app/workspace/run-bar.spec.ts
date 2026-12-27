@@ -19,7 +19,7 @@ describe('The bar of a run without finished work', () => {
     const host: HTMLElement = fixture.nativeElement;
     const { componentInstance: bar } = fixture;
     const calls: unknown[] = [];
-    for (const name of ['stop', 'goOn', 'startOver', 'switch', 'offered'] as const)
+    for (const name of ['goOn', 'startOver', 'switch', 'offered'] as const)
       bar[name].subscribe((value) => calls.push(value === undefined ? name : [name, value]));
     const words = (at?: Element | null) => at?.textContent?.trim().replace(/\s+/g, ' ');
     const set = (run: Run, more: Record<string, unknown> = {}) => {
@@ -40,21 +40,13 @@ describe('The bar of a run without finished work', () => {
     };
   }
 
-  it('says what the agent does, how far it is, and stops it', () => {
+  it('leaves the message box alone while the agent works or asks', () => {
     const bar = show(run('Running', { steps }));
-    expect([bar.title(), bar.text()]).toEqual(['Codex is working · step 2 of 4', 'Read the failing test']);
-    expect(bar.host.querySelector('.gw-spinner')).not.toBeNull();
-    expect(bar.buttons()).toEqual(['Stop']);
-    bar.press('Stop');
-    expect(bar.calls).toEqual(['stop']);
-    bar.set(run('Running'));
-    expect(bar.title()).toBe('Codex is working');
-    // The card of a test has its own progress, and a question a card of its own.
-    bar.set(run('Running', { test: { environment: 'Dev', state: 'running', done: 0, total: 3 } }));
-    expect(bar.host.textContent).toBe('');
-    bar.set(run('Needs you'));
-    expect(bar.host.textContent).toBe('');
-    expect(bar.host.style.display).toBe('none');
+    for (const status of ['Running', 'Needs you']) {
+      bar.set(run(status, { steps }));
+      expect(bar.host.textContent).toBe('');
+      expect(bar.host.style.display).toBe('none');
+    }
   });
 
   it.each([
@@ -113,6 +105,6 @@ describe('The bar of a run without finished work', () => {
     expect(bar.calls).toEqual([['offered', 'Add a test for the timeout']]);
     // An offer is out of date as soon as the agent works again.
     bar.set(run('Running'), { thread });
-    expect(bar.buttons()).toEqual(['Stop']);
+    expect(bar.buttons()).toEqual([]);
   });
 });
