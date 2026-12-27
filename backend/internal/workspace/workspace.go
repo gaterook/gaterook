@@ -635,6 +635,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		accounts, ids := s.accountViews(st)
+		s.estimateDefaults(st)
 		snap := st.snapshot(s.Legacy, ids)
 		snap["accounts"] = accounts
 		snap["capabilities"] = map[string]bool{"browserAuth": runtime.GOOS == "darwin"}

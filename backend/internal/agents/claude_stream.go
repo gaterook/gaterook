@@ -371,6 +371,12 @@ func (u claudeUsage) event() Event {
 	return Event{Kind: "usage", Turn: true, InputTokens: u.total() - u.Output, OutputTokens: u.Output, CachedTokens: u.CacheRead, CacheWrites: &u.CacheCreated, TotalTokens: u.total()}
 }
 
+// Claude reports cache reads and writes separately from ordinary input.
+func (u claudeUsage) estimate(model string) *Cost {
+	return EstimateCost(claudeID, model, Tokens{Input: u.total() - u.Output, Output: u.Output,
+		Total: u.total(), Cached: u.CacheRead, CacheWrites: &u.CacheCreated})
+}
+
 // claudeTotals adds up requests, by model and in all. The cost is nil when a
 // model has no price.
 type claudeTotals struct {
@@ -395,17 +401,28 @@ func readTotals(cost, models json.RawMessage) (t claudeTotals) {
 	// breakdown cannot stand in for the total.
 	var subtotal float64
 	priced := len(t.models) > 0
-	for _, m := range t.models {
+	for model, m := range t.models {
 		t.Input += m.InputTokens
 		t.Output += m.OutputTokens
 		t.CacheRead += m.CacheReadInputTokens
 		t.CacheCreated += m.CacheCreationInputTokens
 		if m.CostBasis == "unknown" {
-			t.cost, priced = nil, false
-		} else if m.CostUSD == nil || *m.CostUSD < 0 || *m.CostUSD > maxDollars {
-			priced = false
-		} else {
+			t.cost, m.CostUSD = nil, nil
+		}
+		if m.CostUSD != nil {
+			if *m.CostUSD < 0 || *m.CostUSD > maxDollars {
+				priced = false
+			}
 			subtotal += *m.CostUSD
+			continue
+		}
+		// A turn can use several models. Apply the family rate only to
+		// the model whose price is missing.
+		counts := claudeUsage{m.InputTokens, m.OutputTokens, m.CacheReadInputTokens, m.CacheCreationInputTokens}
+		if price := counts.estimate(model); price != nil {
+			subtotal += float64(price.Micros) / 1e6
+		} else {
+			priced = false
 		}
 	}
 	if t.cost == nil && priced {
@@ -741,6 +758,9 @@ func (p *claudeStream) turn(ctx context.Context, req Request, count int, emit fu
 			}
 			usage := spent.event()
 			usage.Cost = dollars(covered.cost, true)
+			if usage.Cost == nil && len(f.Models) == 0 && len(f.Since) == 0 && len(f.Cost) == 0 {
+				usage.Cost = spent.estimate(cmp.Or(reply.Model, req.Model))
+			}
 			if used, window := reply.Usage.total(), now.models[reply.Model].ContextWindow; used <= window {
 				usage.ContextUsed, usage.ContextWindow = used, window
 			}

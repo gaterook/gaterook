@@ -1,23 +1,75 @@
 package agents
 
-// Standard short-context text rates from https://developers.openai.com/api/docs/pricing/
-// (December 7, 2026), in billionths of a dollar per token. Writes use the
-// 30-minute tier. A zero write rate means that this tier has no listed price.
-var codexRates = map[string]struct{ input, read, write, output int64 }{
-	"gpt-6.2-astra": {8000, 400, 10000, 40000},
-	"gpt-6.2-sol":   {2000, 100, 2500, 10000},
-	"gpt-6-astra":   {10000, 1000, 12500, 50000},
-	"gpt-6.1-sol":   {2000, 100, 2500, 10000},
-	"gpt-6.1-terra": {1000, 50, 1250, 5000},
-	"gpt-6-luna":    {100, 10, 125, 500},
-	"gpt-5.4":       {2500, 250, 0, 15000},
-	"gpt-5.3-codex": {1750, 175, 0, 14000},
+import (
+	"regexp"
+	"strings"
+)
+
+// Standard text rates in billionths of a dollar per token. Family defaults
+// cover new releases. List a version only when it differs or has no family.
+// https://developers.openai.com/api/docs/pricing/ (December 7, 2026)
+// https://platform.claude.com/docs/en/about-claude/pricing
+type tokenRates struct{ input, read, write, output int64 }
+
+var familyRates = map[string]tokenRates{
+	"gpt-astra":     {8000, 400, 10000, 40000},
+	"gpt-sol":       {2000, 100, 2500, 10000},
+	"gpt-terra":     {1000, 50, 1250, 5000},
+	"gpt-luna":      {100, 10, 125, 500},
+	"claude-fable":  {10000, 1000, 12500, 50000},
+	"claude-mythos": {10000, 1000, 12500, 50000},
+	"claude-opus":   {5000, 500, 6250, 25000},
+	"claude-sonnet": {2000, 200, 2500, 10000},
+	"claude-haiku":  {1000, 100, 1250, 5000},
 }
 
-// EstimateCodex prices only a known model with a complete, consistent split.
+var releaseRates = map[string]tokenRates{
+	"gpt-astra-6":       {10000, 1000, 12500, 50000},
+	"gpt-5.4":           {2500, 250, 0, 15000},
+	"gpt-codex-5.3":     {1750, 175, 0, 14000},
+	"claude-opus-4.0":   {15000, 1500, 18750, 75000},
+	"claude-opus-4.1":   {15000, 1500, 18750, 75000},
+	"claude-sonnet-4.6": {3000, 300, 3750, 15000},
+	"claude-haiku-3.5":  {800, 80, 1000, 4000},
+}
+
+var (
+	priceSeparators = strings.NewReplacer(" ", "-", "_", "-")
+	priceRelease    = regexp.MustCompile(`-[0-9]+(?:[.-][0-9]+)*`)
+	priceDate       = regexp.MustCompile(`-20[0-9]{2}-?[0-9]{2}-?[0-9]{2}$`)
+)
+
+// The version can come before or after the family. Match the entire remaining
+// name so that a variant such as "sol-preview" never inherits Sol's rate.
+func ratesFor(agent, model string) (tokenRates, bool) {
+	id := strings.ToLower(strings.TrimSpace(model))
+	id = priceSeparators.Replace(id)
+	switch agent {
+	case "codex":
+		id = "gpt-" + strings.TrimPrefix(strings.TrimPrefix(id, "openai/"), "gpt-")
+	case claudeID:
+		id = strings.TrimSuffix(strings.TrimSuffix(id, "[1m]"), "-(1m-context)")
+		id = "claude-" + strings.TrimPrefix(strings.TrimPrefix(id, "anthropic/"), "claude-")
+	default:
+		return tokenRates{}, false
+	}
+	id = priceDate.ReplaceAllString(id, "")
+	if pos := priceRelease.FindStringIndex(id); pos != nil {
+		family := id[:pos[0]] + id[pos[1]:]
+		version := strings.ReplaceAll(id[pos[0]+1:pos[1]], "-", ".")
+		if rate, ok := releaseRates[family+"-"+version]; ok {
+			return rate, true
+		}
+		id = family
+	}
+	rate, ok := familyRates[id]
+	return rate, ok
+}
+
+// EstimateCost prices only a known family with a complete, consistent split.
 // Reads and writes are already in input. Round only after adding all categories.
-func EstimateCodex(model string, t Tokens) *Cost {
-	rate, ok := codexRates[model]
+func EstimateCost(agent, model string, t Tokens) *Cost {
+	rate, ok := ratesFor(agent, model)
 	if !ok || t.Total <= 0 || t.Total > maxTokens || t.Input < 0 || t.Input > t.Total || t.Output != t.Total-t.Input ||
 		t.Cached < 0 || t.Cached > t.Input {
 		return nil
@@ -36,6 +88,11 @@ func EstimateCodex(model string, t Tokens) *Cost {
 		return nil
 	}
 	return &Cost{Micros: micros, Estimated: true, FromTokens: true, Tokens: t.Total}
+}
+
+// EstimateCodex prices a Codex token breakdown.
+func EstimateCodex(model string, t Tokens) *Cost {
+	return EstimateCost("codex", model, t)
 }
 
 type codexBill struct {
