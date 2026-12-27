@@ -28,11 +28,11 @@ import type { Project } from '../model';
 import { AgentMark, BusyButton, Loading, RunState, SourceMark, agentName } from '../parts';
 import { Pictures } from '../pictures';
 import { ProjectPicker } from '../project-picker';
-import type { Closing } from '../review-actions';
+import type { ClosedTicket, Closing } from '../review-actions';
 import { DeleteRunButton } from '../run-delete';
 import { briefOf, splitTitle } from '../run-view';
 import { StageStepper } from '../work/stage-parts';
-import { present, stageOf } from '../work/stages';
+import { present, stageOf, unmerged } from '../work/stages';
 import { TaskRun } from './task-view';
 import { TicketEdit } from './ticket-edit';
 import { TicketForm } from './ticket-form';
@@ -167,8 +167,11 @@ export class Ticket {
     return this.store.issues().find((i) => i.id === this.ticketId()) ?? full;
   });
   readonly run = computed(() => this.runs().find((r) => r.id === this.view()));
-  /** Where the task stands, by all of its runs. */
-  readonly stage = computed(() => stageOf(present(this.runs(), this.view()), this.head()));
+  /** The run that says how the task stands. */
+  private readonly present = computed(() => present(this.runs(), this.view()));
+  /** Where the task stands, by all of its runs and by its ticket. */
+  readonly stage = computed(() => stageOf(this.present(), this.head()));
+  readonly unmerged = computed(() => this.stage() === 'Done' && unmerged(this.present()));
   readonly source = computed(
     () =>
       this.head()?.source ??
@@ -224,6 +227,14 @@ export class Ticket {
       busy,
       run: () => this.transition(issue, done.id),
     };
+  });
+
+  /** What the run on screen has to say about its ticket once that is closed. */
+  readonly closedTicket = computed<ClosedTicket | undefined>(() => {
+    const [run, issue] = [this.run(), this.head()];
+    if (!run || issue?.phase !== 'done') return undefined;
+    const over = stageOf(run, issue) === 'Done';
+    return { over, says: over ? `${this.tracker()} says ${issue.status}` : `changed after ${issue.key} was closed` };
   });
 
   private readonly pictures = inject(Pictures);

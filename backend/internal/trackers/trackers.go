@@ -130,6 +130,8 @@ type Issue struct {
 	Comments    []Comment     `json:"comments,omitempty"`
 	Transitions []Transition  `json:"transitions,omitempty"`
 	Incomplete  bool          `json:"incomplete,omitempty"`
+	// Moved is when the phase changed last, where the tracker says so.
+	Moved string `json:"moved,omitempty"`
 	// Files are the attachments. Only Jira has them apart from the text.
 	Files []File `json:"files,omitempty"`
 	// Rich is the description of a Jira ticket with its formatting, when its lines do not show it.

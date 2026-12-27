@@ -92,7 +92,7 @@ import { WaitingRows } from './work/waiting-rows';
 import { Arrival, type Part } from './work/arrival';
 import { Finishing, FinishWindow } from './work/finish-window';
 import { StageList } from './work/stage-list';
-import { groupOf, looks } from './work/stages';
+import { groupOf, looks, stageOf, unmerged } from './work/stages';
 import { waitingOf, workOf } from './work/work';
 import {
   blank,
@@ -283,6 +283,7 @@ export class Workspace {
   readonly agentName = agentName;
   readonly runPath = runPath;
   readonly finished = finished;
+  readonly stageOf = stageOf;
   readonly plural = plural;
   readonly fileIcon = fileIcon;
   readonly pictures = inject(Pictures);
@@ -599,13 +600,15 @@ export class Workspace {
       return finished(run) && !!before && active(before) && before.test?.state !== 'running';
     });
   }
-  /** What the agent has left is compared with Git at once, and the ticket follows work that waits for a review. */
-  private async afterTurn({ id }: Run) {
+  /**
+   * What the agent has left is compared with Git at once. A ticket in review goes back to work when the agent has changed
+   * something, because that has to be tested again.
+   */
+  private async afterTurn({ id, standing: before }: Run) {
     await this.survey(id);
     const run = this.state?.runs.find((r) => r.id === id);
     if (run && finished(run)) this.notices.show(run, this.nameOf(run), resultOf(run));
-    const { files, committed } = run?.standing ?? {};
-    if (run?.ticket && run.status === 'In review' && (files || committed)) void this.tickets.follow(run.ticket, 'In Review');
+    if (run?.ticket && unmerged(run) && run.standing?.since !== before?.since) void this.tickets.follow(run.ticket, 'In Progress', true);
   }
   /**
    * Compares finished runs with Git, or only the one that has just finished. Somebody can have merged or changed their
@@ -2911,14 +2914,15 @@ export class Workspace {
   askPush(branches: readonly string[]) {
     this.append(`Push ${new Intl.ListFormat('en').format(branches)} to GitHub.`);
   }
-  /** The next work that waits for a review, for somebody who has just finished with this one. */
+  /** The next work that waits for a test or a review, for somebody who has just finished with this one. */
   get following() {
     const { run } = this;
     const runs = this.state?.runs;
     return this.followingOnce([runs, run?.id, this.tickets.issues()], () => {
       const task = run?.ticket || run?.id;
       const next = workOf(runs ?? [], this.lastRun).find(
-        ({ id, run: other }) => id !== task && !!other.standing?.files && groupOf(other, this.known(other.ticket)) === 'In review',
+        ({ id, run: other }) =>
+          id !== task && unmerged(other) && ['In progress', 'In review'].includes(groupOf(other, this.known(other.ticket))),
       )?.run;
       return next && { path: runPath(next), name: this.nameOf(next) };
     });
@@ -3025,6 +3029,10 @@ export class Workspace {
   /** What the ticket of the run on screen asks for. */
   get criteria() {
     return this.page === 'task' ? this.taskPage()?.brief().criteria : undefined;
+  }
+  /** What the ticket of the run on screen says once it is closed. */
+  get closedTicket() {
+    return this.page === 'task' ? this.taskPage()?.closedTicket() : undefined;
   }
   /** What finishes the ticket of the run on screen. */
   get closing() {

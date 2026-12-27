@@ -78,9 +78,9 @@ One scale says where a task stands. The list beside a task, **Home**, **Tasks**,
 
 | Stage | The task |
 | --- | --- |
-| **To do** | Nobody has begun |
-| **In progress** | An agent works on it or has stopped before the end. A task without a run is here when its ticket system says so |
-| **In review** | The agent has finished, and no merge has the work. A status of your ticket system for a review or a test counts as well, for example *Ready for QA* |
+| **To do** | Nobody has begun, or somebody has put the ticket back |
+| **In progress** | An agent works on it or has stopped before the end. Finished work stays here as well until somebody begins to test it, and its row says **Ready to test** |
+| **In review** | Somebody tests or reviews the work |
 | **Merged** | The branch that the run started from has the work, and the ticket is still open |
 | **Done** | The ticket is closed. A chat is done with its answer, and a day after it ended without one |
 
@@ -93,8 +93,32 @@ One scale says where a task stands. The list beside a task, **Home**, **Tasks**,
 - The menu on the left starts as a line of icons and opens under the pointer. The button below the logo keeps it open until you close GateRook.
 - A task with several runs shows the one that waits for you, then the one at work, then the one that you opened last. An attempt that failed does not hide the finished work of another run.
 - GateRook compares finished work with Git at the start, after each turn and when you come back to the window. A merge that you made in a terminal then shows in the lists by itself.
-- Jira follows a run. The ticket moves to **In Progress** when the agent starts, and to **In Review** when it has finished and left changes, if the ticket has such a step. A ticket that is further already stays where it is. GateRook closes a ticket only when you choose it.
 - While you work in another app, a notice of the system says that an agent has finished, asks something or could not go on. Select it to open the task. It names the task and the question, and never what the agent wants to run. You can turn these notices off in the settings of your system.
+
+### Keep a task and its Jira ticket together
+
+GateRook and Jira say the same about a task. GateRook moves the ticket when the work goes on:
+
+| In GateRook | The ticket moves to |
+| --- | --- |
+| An agent starts | **In Progress** |
+| You choose **Start test** on Dev, or create or update a pull request | **In Review** |
+| The agent changes something during the review | **In Progress**, until the next test |
+| You choose **Move to Done** | **Done** |
+
+In the other direction the status of the ticket gives the task its stage:
+
+| Category of the status in Jira | Stage |
+| --- | --- |
+| To Do | **To do** |
+| In Progress | **In progress** |
+| In Progress, with a name about a review or a test, such as *Code Review*, *Testing* or *Ready for QA* | **In review** |
+| Done | **Done** |
+
+- What happened last counts. When somebody closes a ticket, puts it back to To Do or opens it again, the task goes along. Only while an agent works is the task in progress whatever the ticket says.
+- A closed ticket ends the task, also when no branch has the work. The list, the heading and the bar then say **Not merged**, and you can still merge it. If the agent changes something later, the task comes back, because nobody has seen these changes. The ticket stays closed until you move it.
+- GateRook chooses only a status that the ticket can get. A ticket in another state, such as *Ready for QA*, stays where your team has put it. Without a status for a review the task stays in progress until it is merged.
+- An issue on GitHub is only open or closed, and a chat has no ticket. There the test on Dev or the pull request itself begins the review.
 
 ## Work on a task
 
@@ -150,7 +174,7 @@ The bar also says what is missing, for example a running check, an approving rev
 
 **More** has the other ways to go on:
 
-- **Create PR** opens a pull request in place of a merge on this computer, or after one. It is missing for work that cannot go to GitHub, because its origin is somewhere else or nobody is signed in.
+- **Create PR** opens a pull request in place of a merge on this computer, or after one. **View PR** takes its place then, and the bar says what the pull request waits for. Both are missing for work that cannot go to GitHub, because its origin is somewhere else or nobody is signed in.
 - **Merge to…** opens a window in which you choose another local branch for each repository.
 - **Push main** appears after a merge on this computer, while GitHub does not have the work. It drafts a request, and you send it.
 - **Code review** drafts a request for the agent.
@@ -158,7 +182,7 @@ The bar also says what is missing, for example a running check, an approving rev
 
 A run becomes **Merged** once the branch that it started from has all of its work, on this computer or through a pull request on GitHub. The bar says when GitHub does not have it yet. Work that went only into another branch counts once that branch is pushed.
 
-No merge changes the ticket. The last button in the table does, and only when you choose it. It appears when exactly one status finishes the ticket, or when one of several is called *Done*. After a merge the bar also leads to the next task that waits for a review.
+No merge changes the ticket. The last button in the table does, and only when you choose it. It appears when exactly one status finishes the ticket, or when one of several is called *Done*. After a merge the bar also leads to the next task that waits for a test or a review.
 
 ### Merge on this computer
 
@@ -200,7 +224,7 @@ The tokens and costs of a deleted run leave **Usage & limits** as well.
 
 ### Let the agent test the work
 
-At the end of the conversation, finished work has a card for its test: **Test on Dev** before the merge and **Verify on Production** once GitHub has the merged work. The agent of the run carries it out, and only after you choose **Start test** or **Start check**.
+At the end of the conversation, finished work has a card for its test: **Test on Dev** before the merge and **Verify on Production** once GitHub has the merged work. The agent of the run carries it out, and only after you choose **Start test** or **Start check**. **Start test** also begins the review: until then the task and [its Jira ticket](#keep-a-task-and-its-jira-ticket-together) are in progress.
 
 The first check finds out whether the environment runs exactly this work. GateRook deploys nothing, so bring the branch to Dev yourself first. For a desktop application, Dev is a build that runs on this computer: start it, and allow it when the agent [asks for the app](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac). GateRook itself is tested on [a page of the GateRook that is running](#test-gaterook-in-gaterook). The other checks on Dev are the acceptance criteria of the ticket. A chat, a ticket without criteria and Production have a short general list. Open **What Codex checks** to read the list before you start.
 

@@ -6,17 +6,22 @@ const run = (status: string, over: Partial<Worked> = {}): Worked => ({
   ...{ id: 'r', status, agent: 'codex', ticket: 'b.PAY-1' },
   ...over,
 });
-const ticket = (phase: Issue['phase'], status: string) => ({ phase, status });
+const ticket = (phase: Issue['phase'], status: string, moved?: string) => ({ phase, status, moved });
 const [todo, active, closed] = [ticket('todo', 'To Do'), ticket('active', 'In Progress'), ticket('done', 'Done')];
+const reviewed = ticket('active', 'In Review');
 const work = { files: 2, added: 20, removed: 4 };
+const tested = { environment: 'Dev', state: 'passed', done: 3, total: 3 } as const;
+const checkouts = [{ id: 'api', name: 'API', base: 'main', branch: 'update/r', direct: false, merged: false, pull: 7 }];
 
 describe('The stage of a task', () => {
-  it.each<[what: string, run: Worked | undefined, issue: Pick<Issue, 'phase' | 'status'> | undefined, group: string]>([
+  it.each<[what: string, run: Worked | undefined, issue: Pick<Issue, 'phase' | 'status' | 'moved'> | undefined, group: string]>([
     // Without a run the ticket system knows best.
     ['a new ticket', undefined, todo, 'To do'],
     ['a ticket that somebody works on', undefined, active, 'In progress'],
     ['a ticket in a review of the team', undefined, ticket('active', 'Code Review'), 'In review'],
     ['a ticket that waits for a test', undefined, ticket('active', 'Ready for QA'), 'In review'],
+    ['a ticket under test', undefined, ticket('active', 'Testing'), 'In review'],
+    ['a ticket about something else', undefined, ticket('active', 'Latest changes'), 'In progress'],
     ['a closed ticket', undefined, closed, 'Done'],
     ['an agent at work', run('Running'), todo, 'In progress'],
     ['a question of the agent', run('Needs you'), active, 'Needs you'],
@@ -24,12 +29,23 @@ describe('The stage of a task', () => {
     ['a run that was cut off', run('Interrupted'), active, 'Needs you'],
     // The person who stopped it knows about it.
     ['a run that the person stopped', run('Stopped'), active, 'In progress'],
-    ['finished work', run('In review', { standing: work }), active, 'In review'],
-    ['finished work whose test on Dev failed', run('In review', { standing: { ...work, failed: true } }), active, 'Needs you'],
+    ['a run that the person stopped during a review', run('Stopped'), reviewed, 'In review'],
+    // Work is in progress until its test begins, and Jira says so.
+    ['finished work that nobody tests yet', run('In review', { standing: work }), active, 'In progress'],
+    ['finished work in a review', run('In review', { standing: work }), reviewed, 'In review'],
+    ['finished work that the team tests', run('In review', { standing: work }), ticket('active', 'QA'), 'In review'],
+    ['work that somebody took back from a review', run('In review', { standing: work, test: tested }), active, 'In progress'],
+    ['an agent that goes on during a review', run('Running'), reviewed, 'In progress'],
+    ['finished work whose test on Dev failed', run('In review', { standing: { ...work, failed: true } }), reviewed, 'Needs you'],
+    // GitHub has no status for a review, so the run says whether one has begun.
+    ['finished work on an open issue', run('In review', { standing: work }), ticket('todo', 'Open'), 'In progress'],
+    ['tested work on an open issue', run('In review', { standing: work, test: tested }), ticket('todo', 'Open'), 'In review'],
+    ['work with a pull request', run('In review', { standing: work, checkouts }), ticket('todo', 'Open'), 'In review'],
     ['merged work', run('Merged', { standing: { ...work, files: 0, into: ['main'] } }), active, 'Merged'],
     ['merged work of a closed ticket', run('Merged'), closed, 'Done'],
-    // Work that no branch has is not over, whatever the ticket says.
-    ['finished work of a closed ticket', run('In review', { standing: work }), closed, 'In review'],
+    // The team has the last word about the end of a task.
+    ['finished work of a closed ticket', run('In review', { standing: work }), closed, 'Done'],
+    ['a failed test of a closed ticket', run('In review', { standing: { ...work, failed: true } }), closed, 'Done'],
     ['an answer without changes, on a closed ticket', run('In review'), closed, 'Done'],
     ['a stopped run of a closed ticket', run('Stopped'), closed, 'Done'],
     ['a failed run of a closed ticket', run('Failed'), closed, 'Done'],
@@ -38,11 +54,47 @@ describe('The stage of a task', () => {
     ['work under test', run('Running', { test: { environment: 'Dev', state: 'running', done: 0, total: 3 } }), active, 'In review'],
     ['merged work under test', run('Running', { test: { environment: 'Production', state: 'running', done: 0, total: 3 } }), active, 'Merged'],
     ['a chat with its answer', run('In review', { ticket: '' }), undefined, 'Done'],
-    ['a chat with changes', run('In review', { ticket: '', standing: work }), undefined, 'In review'],
+    ['a chat with changes', run('In review', { ticket: '', standing: work }), undefined, 'In progress'],
+    ['a chat whose changes were tested', run('In review', { ticket: '', standing: work, test: tested }), undefined, 'In review'],
     ['a chat whose changes are merged', run('Merged', { ticket: '' }), undefined, 'Done'],
     ['an answered chat about a ticket', run('In review', { ticket: '' }), active, 'In progress'],
   ])('puts %s under its group', (_what, run, issue, group) => {
     expect(groupOf(run, issue)).toBe(group);
+  });
+
+  it('follows the ticket when somebody has moved it after the work', () => {
+    const [before, since, after] = ['2026-01-01T09:00:00Z', '2026-01-01T10:00:00Z', '2026-01-01T11:00:00Z'];
+    const finished = run('In review', { standing: { ...work, since } });
+    const merged = run('Merged', { standing: { ...work, files: 0, into: ['main'], since } });
+    const failed = run('Failed', { updated: since });
+    const at = (one: Worked, phase: Issue['phase'], status: string, moved: string) => groupOf(one, ticket(phase, status, moved));
+    expect(at(finished, 'done', 'Done', after)).toBe('Done');
+    // The agent has changed something in a closed task, and that has to be seen.
+    expect(at(finished, 'done', 'Done', before)).toBe('In progress');
+    expect(at(run('In review', { standing: { ...work, since }, test: { ...tested, ended: after } }), 'done', 'Done', before)).toBe('In review');
+    expect(at(finished, 'todo', 'To Do', after)).toBe('To do');
+    expect(at(finished, 'todo', 'To Do', before)).toBe('In progress');
+    expect([at(failed, 'todo', 'To Do', after), at(failed, 'todo', 'To Do', before)]).toEqual(['To do', 'Needs you']);
+    // Only merged work can be opened again. The agent decides what is in progress before that.
+    expect([at(merged, 'active', 'In Progress', after), at(merged, 'active', 'QA', after)]).toEqual(['In progress', 'In review']);
+    expect(at(merged, 'active', 'In Review', before)).toBe('Merged');
+    expect(at(failed, 'active', 'In Progress', after)).toBe('Needs you');
+    // Nobody is taken away from an agent at work or from its question.
+    expect([at(run('Running'), 'done', 'Done', after), at(run('Needs you'), 'todo', 'To Do', after)]).toEqual(['In progress', 'Needs you']);
+    // A test changes nothing, so a closed task stays closed meanwhile.
+    const testing = run('Running', { standing: { ...work, since }, test: { ...tested, state: 'running' } });
+    expect([at(testing, 'done', 'Done', after), at(testing, 'active', 'In Progress', before)]).toEqual(['Done', 'In review']);
+    // A ticket that was made for a chat says nothing about the work before it.
+    expect(at({ ...finished, ticket: '' }, 'todo', 'To Do', after)).toBe('In progress');
+  });
+
+  it('asks for another test once the agent has changed tested work', () => {
+    const [ended, later] = ['2026-01-01T10:00:00Z', '2026-01-01T11:00:00Z'];
+    const chat = (since: string) => run('In review', { ticket: '', standing: { ...work, since }, test: { ...tested, ended } });
+    expect([groupOf(chat(ended)), reasonOf(chat(ended))?.change]).toEqual(['In review', { added: 20, removed: 4 }]);
+    expect([groupOf(chat(later)), reasonOf(chat(later))?.text]).toEqual(['In progress', 'Ready to test']);
+    // A check of Production is about work that a merge has.
+    expect(groupOf(run('In review', { ticket: '', standing: work, test: { ...tested, environment: 'Production' } }))).toBe('In progress');
   });
 
   it('lets go of a chat that ended without an answer a day ago', () => {
@@ -59,7 +111,7 @@ describe('The stage of a task', () => {
 
   it('names the stage under what waits for the person', () => {
     expect(stageOf(run('Needs you'), active)).toBe('In progress');
-    expect(stageOf(run('In review', { standing: { ...work, failed: true } }), active)).toBe('In review');
+    expect(stageOf(run('In review', { standing: { ...work, failed: true } }), reviewed)).toBe('In review');
     expect(needsYou(undefined)).toBe(false);
   });
 
@@ -101,16 +153,25 @@ describe('The stage of a task', () => {
     expect(reasonOf(run('Running', { steps: { ...steps, done: 4 } }), active)?.text).toBe('Step 4 of 4');
     expect(reasonOf(run('Running'), active)).toEqual({ text: 'Codex' });
     expect(reasonOf(run('Stopped'), active)).toEqual({ text: 'Stopped', warns: true });
-    const review = (standing: Worked['standing'], over: Partial<Worked> = {}) =>
-      reasonOf(run('In review', { standing, ...over }), active);
+    const review = (standing: Worked['standing'], over: Partial<Worked> = {}, issue = reviewed) =>
+      reasonOf(run('In review', { standing, ...over }), issue);
     expect(review({ ...work, failed: true })?.text).toBe('Dev test failed');
     expect(review(work)).toEqual({ text: '', change: { added: 20, removed: 4 } });
     expect(review({ ...work, committed: true })).toEqual({ text: 'Not merged yet', warns: true });
     expect(review({ files: 0, added: 0, removed: 0, unread: true })?.warns).toBe(true);
-    const checkouts = [{ id: 'api', name: 'API', base: 'main', branch: 'update/r', direct: false, merged: false, pull: 7 }];
     expect(review(work, { checkouts })).toEqual({ text: 'PR #7' });
+    expect(review(work, {}, active)).toEqual({ text: 'Ready to test' });
+    // This team has no status for a review, so the ticket is in progress during the test and after it.
+    expect(review(work, { test: tested }, active)).toEqual({ text: '', change: { added: 20, removed: 4 } });
+    expect(review({ files: 0, added: 0, removed: 0 }, {}, active)).toEqual({ text: 'No changes' });
+    expect(review({ files: 0, added: 0, removed: 0 }, {}, ticket('active', 'QA'))).toEqual({ text: 'QA' });
+    // Closed work that no branch has is not forgotten.
+    expect(review(work, {}, closed)).toEqual({ text: 'Not merged', warns: true });
+    expect(review({ files: 0, added: 0, removed: 0 }, {}, closed)).toBeUndefined();
     const landed = { files: 0, added: 0, removed: 0, into: ['main', 'develop'] };
     expect(reasonOf(run('Merged', { standing: landed }), active)?.text).toBe('in main and develop');
+    const again = ticket('active', 'In Progress', '2026-01-02T00:00:00Z');
+    expect(reasonOf(run('Merged', { standing: { ...landed, since: '2026-01-01T00:00:00Z' } }), again)).toEqual({ text: 'Opened again' });
     // The word of the ticket system says more only when it is another one.
     expect(reasonOf(undefined, ticket('active', 'Ready for QA'))).toEqual({ text: 'Ready for QA' });
     expect(reasonOf(undefined, ticket('active', 'in review'))).toBeUndefined();

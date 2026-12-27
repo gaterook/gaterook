@@ -105,7 +105,8 @@ describe('The list of tasks beside a conversation', () => {
 
   it('puts the work into its stages, with what waits for the person first', async () => {
     issues = [
-      ...[1, 2, 3, 4, 5].map((n) => issue(n, { status: 'In Progress', phase: 'active' })),
+      issue(1, { status: 'In Review', phase: 'active' }),
+      ...[2, 3, 4, 5].map((n) => issue(n, { status: 'In Progress', phase: 'active' })),
       issue(6, { assignees: ['You'] }),
       issue(10),
       issue(7, { status: 'In Progress', phase: 'active', assignees: ['You'] }),
@@ -144,7 +145,7 @@ describe('The list of tasks beside a conversation', () => {
   });
 
   it('shows the newest rows of a long group, and all that waits for the person', async () => {
-    issues = Array.from({ length: 20 }, (_, n) => issue(n, { phase: 'active', status: 'In Progress' }));
+    issues = Array.from({ length: 20 }, (_, n) => issue(n, { phase: 'active', status: 'In Review' }));
     const runs = issues.map((_, n) => run(n, n < 12 ? 'In review' : 'Needs you', n));
     await show({ runs });
     const review = () => groups().find(([name]) => name === 'In review')![1];
@@ -169,7 +170,7 @@ describe('The list of tasks beside a conversation', () => {
   });
 
   it('leads to the rows of a name at the edge of the list, and folds the one beside its rows', async () => {
-    issues = Array.from({ length: 6 }, (_, n) => issue(n, { phase: 'active', status: 'In Progress' }));
+    issues = Array.from({ length: 6 }, (_, n) => issue(n, { phase: 'active', status: n === 3 ? 'In Review' : 'In Progress' }));
     await show({ runs: [run(1, 'Needs you'), run(2, 'Running'), run(3, 'In review'), run(4, 'Merged')] });
     // Each group of rows is 300 pixels high in a list of 250, with four names of 28.
     const list = host.querySelector<HTMLElement>('#stages')!;
@@ -346,7 +347,8 @@ describe('The list of tasks beside a conversation', () => {
       return { value: issue(3, { status: 'Done', phase: 'done' }) };
     });
     await show({ runs });
-    expect(groups()).toEqual([['In review', ['PAY-4', 'PAY-1']]]);
+    expect(groups()).toEqual([['In progress', ['PAY-4', 'PAY-1']]]);
+    expect(words(row('PAY-1'))).toBe('In progress Task 1 PAY-1 Ready to test');
     await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
     open();
     await vi.waitFor(() => {

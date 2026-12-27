@@ -6,6 +6,7 @@ import { GwIcon } from '../kit/icons';
 export const runStates: Readonly<Record<string, readonly [icon: string, tone: string]>> = {
   'Needs you': ['circle-help', 'warning'],
   Running: ['loader', 'info'],
+  'In progress': ['circle-dot-dashed', 'info'],
   'In review': ['git-pull-request', 'brand'],
   Done: ['circle-check', 'success'],
   'To do': ['circle-dashed', 'muted'],

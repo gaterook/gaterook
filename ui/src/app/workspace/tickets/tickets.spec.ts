@@ -130,14 +130,16 @@ describe('Workspace task filters', () => {
     expect(placed(issue, [done, busy])).toEqual(['In progress', 'three']);
     expect(placed(issue, [done, busy], 'one')).toEqual(['In progress', 'three']);
     const again = work('four', 'In review');
-    expect(placed(issue, [done, again])).toEqual(['In review', 'four']);
-    expect(placed(issue, [done, again], 'one')).toEqual(['In review', 'one']);
-    expect(placed(issue, [done, again], 'deleted')).toEqual(['In review', 'four']);
+    expect(placed(issue, [done, again])).toEqual(['In progress', 'four']);
+    expect(placed(issue, [done, again], 'one')).toEqual(['In progress', 'one']);
+    expect(placed(issue, [done, again], 'deleted')).toEqual(['In progress', 'four']);
+    const reviewed: Issue = { ...issue, phase: 'active', status: 'In Review' };
+    expect(placed(reviewed, [done, again])).toEqual(['In review', 'four']);
     // An attempt that failed says nothing about a task that another run has finished.
-    expect(placed(issue, [done, work('late', 'Failed')])).toEqual(['In review', 'one']);
+    expect(placed(issue, [done, work('late', 'Failed')])).toEqual(['In progress', 'one']);
     // A linked chat stands in while the ticket has no run of its own.
     const chat = work('chat', 'Stopped', { ticket: '', linked: issue.id });
-    expect(placed(issue, [done, chat])).toEqual(['In review', 'one']);
+    expect(placed(issue, [done, chat])).toEqual(['In progress', 'one']);
     expect(placed(issue, [chat])).toEqual(['In progress', 'chat']);
   });
   it('keeps merged work apart until its ticket is closed', () => {
@@ -154,8 +156,8 @@ describe('Workspace task filters', () => {
   });
   it('counts every group while one of them is on screen', () => {
     const issues = [issue, { ...issue, id: 'g.2' }, { ...issue, id: 'g.3', phase: 'done' as const }];
-    const page = groupTasks(issues, [work('one', 'In review')], { ...empty(), tab: 'In review' });
-    expect(page.counts).toEqual({ All: 3, 'In review': 1, 'To do': 1, Done: 1 });
+    const page = groupTasks(issues, [work('one', 'In review')], { ...empty(), tab: 'In progress' });
+    expect(page.counts).toEqual({ All: 3, 'In progress': 1, 'To do': 1, Done: 1 });
     expect([page.total, page.groups.length]).toEqual([1, 1]);
     // The tab has the name of the only group already.
     expect(page.groups[0].title).toBe('');

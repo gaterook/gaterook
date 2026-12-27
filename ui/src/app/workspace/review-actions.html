@@ -91,6 +91,21 @@
               >
             </button>
           }
+          @for (one of opened(); track one.id) {
+            <button
+              type="button"
+              class="gw-menu__item"
+              role="menuitem"
+              tabindex="-1"
+              aria-haspopup="dialog"
+              (click)="show.emit({ kind: 'view', folder: one.id })"
+            >
+              <svg class="gw-icon gw-icon--sm" lucideIcon="git-pull-request"></svg
+              ><span class="gw-menu__label"
+                >View PR #{{ one.pull.number }}<span class="gw-menu__hint">{{ one.pull.scope }}</span></span
+              >
+            </button>
+          }
           @if (lead() === 'merged' && unpushed().length) {
             <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1" (click)="push.emit(unpushed())">
               <svg class="gw-icon gw-icon--sm" lucideIcon="upload"></svg
@@ -152,7 +167,7 @@
       }
       @if (lead() === 'merged' && !broken() && following(); as next) {
         <div class="gw-toolbar studio-offers">
-          <span class="gw-text-caption gw-fg-muted">Next in review</span>
+          <span class="gw-text-caption gw-fg-muted">Next up</span>
           <a class="gw-btn gw-btn--sm studio-offer" [href]="'#' + next.path"
             ><span class="gw-truncate">{{ next.name }}</span></a
           >

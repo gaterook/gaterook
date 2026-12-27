@@ -67,6 +67,7 @@ class Reviews {
     this.pulls()[folder]?.number ?? this.numbers()[folder];
   readonly failure = (_run: Run, folder = '') => this.failures()[folder] ?? '';
   readonly hosted = (folder: string) => folder !== 'local';
+  readonly lacks = (_run: Run, { id, unpushed, github }: RepoChanges) => !!unpushed && !!github && !this.pulls()[id];
   readonly doing = (_run: Run, folder: string) => this.acts()[folder];
   readonly covers = () => this.covered();
   readonly readPulls = vi.fn(async (..._args: unknown[]) => undefined);
@@ -233,8 +234,8 @@ describe('Next step in the conversation', () => {
     reviews.rows.set([repo('api', { dirty: true })]);
     const block = show();
     expect(block.offered()).toEqual(['Review changes', 'Merge to main', 'More']);
-    expect(block.title()).toBe('Ready for review');
-    expect(block.note()).toBe('1 file +2−1 · not tested on Dev');
+    expect(block.title()).toBe('Ready to test');
+    expect(block.note()).toBe('1 file +2−1');
     expect(block.more()).toEqual(['Create PR', 'Merge to…', 'Code review']);
     block.pick('Create PR');
     expect(block.steps).toEqual([{ kind: 'pull' }]);
@@ -253,7 +254,7 @@ describe('Next step in the conversation', () => {
     // A part of the work still waits for its commit.
     reviews.rows.set([repo('api'), repo('web', { dirty: true })]);
     block.fixture.detectChanges();
-    expect(block.title()).toBe('Ready for review');
+    expect(block.title()).toBe('Ready to test');
   });
 
   it('leads to Changes for several repositories and for a pull request that cannot be read', () => {
@@ -349,6 +350,44 @@ describe('Next step in the conversation', () => {
     expect(block.more()).toEqual(['Merge to…', 'Code review']);
   });
 
+  it('shows the pull request of merged work in place of a new one', () => {
+    const local = repo('api', { merged: true, into: 'main', done: true, unpushed: true });
+    reviews.rows.set([local, { ...local, id: 'web', name: 'web' }]);
+    const block = show({ label: 'Move PAY-318 to Done', still: 'Jira still says In Review', busy: false, run: vi.fn() });
+    reviews.pulls.set({ api: pull });
+    block.fixture.detectChanges();
+    // The other repository has none yet.
+    expect(block.note()).toBe('PR #7 is open on GitHub · GitHub does not have it yet · Jira still says In Review');
+    expect(block.more()).toEqual(['Create PR', 'View PR #7', 'Push main', 'Code review']);
+    reviews.rows.set([local]);
+    block.fixture.detectChanges();
+    expect(block.title()).toBe('Merged into main');
+    expect(block.note()).toBe('PR #7 is open on GitHub · Jira still says In Review');
+    expect(block.label()).toBe('Move PAY-318 to Done');
+    expect(block.more()).toEqual(['View PR #7', 'Push main', 'Code review']);
+    block.pick('View PR #7');
+    expect(block.steps).toEqual([{ kind: 'view', folder: 'api' }]);
+    reviews.pulls.set({ api: { ...pull, waits: ['review'] } });
+    block.fixture.detectChanges();
+    expect(block.note()).toContain('PR #7 waits: it needs an approving review');
+  });
+
+  it('says when a ticket is closed although no branch has the work', () => {
+    reviews.rows.set([repo('api', { dirty: true })]);
+    const block = show();
+    const closed = (over: boolean, says: string) => {
+      block.fixture.componentRef.setInput('closedTicket', { over, says });
+      block.fixture.detectChanges();
+      return [block.title(), block.note(), block.label()];
+    };
+    expect(closed(true, 'Jira says Done')).toEqual(['Not merged', '1 file +2−1 · Jira says Done', 'Merge to main']);
+    expect(closed(false, 'changed after PAY-318 was closed')).toEqual([
+      'Ready to test',
+      '1 file +2−1 · changed after PAY-318 was closed',
+      'Merge to main',
+    ]);
+  });
+
   it('leads to the next work that waits for a review once this one is merged', () => {
     reviews.rows.set([repo('api')]);
     const block = show();
@@ -382,7 +421,7 @@ describe('Next step in the conversation', () => {
     reviews.rows.set([repo('api', { direct: true, github: false })]);
     const block = show();
     expect(block.offered()).toEqual(['Review changes', 'More']);
-    expect(block.title()).toBe('Ready for review');
+    expect(block.title()).toBe('Ready to test');
     expect(block.more()).toEqual(['Code review']);
     reviews.rows.set([]);
     block.fixture.detectChanges();

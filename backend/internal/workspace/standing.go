@@ -30,6 +30,9 @@ type standing struct {
 	Unread bool `json:"unread,omitempty"`
 	// The last test on Dev was about exactly this work, and it failed.
 	Failed bool `json:"failed,omitempty"`
+	// When the agent last changed this work, or a merge took it. A ticket that was closed
+	// later is closed with this work, and one that was closed earlier is not.
+	Since time.Time `json:"since,omitzero"`
 }
 
 // standing sums up all repositories of a run.
@@ -66,6 +69,22 @@ func (one *standing) same(other *standing) bool {
 	a.Into, b.Into = nil, nil
 	return into && a.Files == b.Files && a.Added == b.Added && a.Removed == b.Removed && a.Partial == b.Partial &&
 		a.Committed == b.Committed && a.Unpushed == b.Unpushed && a.Unread == b.Unread && a.Failed == b.Failed
+}
+
+// since tells when the work of a run got as it is now. A turn that only answers leaves the work
+// alone, so it is no news for the ticket. Nobody knows it for a run from an earlier version until
+// its agent changes something.
+func (r *run) since(now *standing, work string) time.Time {
+	before := r.Standing
+	switch {
+	case before == nil:
+		return r.Updated
+	case strings.Join(before.Into, "\n") != strings.Join(now.Into, "\n"):
+		return time.Now().UTC()
+	case r.Work != "" && r.Work != work:
+		return r.Updated
+	}
+	return before.Since
 }
 
 // counted reads the size of a change out of its patch.
@@ -168,7 +187,11 @@ func (s *Service) compare(ctx context.Context, id string, signedIn func() bool) 
 		if now.Status == "Merged" || now.Standing != nil && now.Standing.Unread {
 			return false
 		}
-		now.Standing = &standing{Unread: true}
+		lost := &standing{Unread: true}
+		if now.Standing != nil {
+			lost.Since = now.Standing.Since
+		}
+		now.Standing = lost
 		return s.DB.Put("state", n, st) == nil
 	}
 	return s.conclude(st, n, now, set)
