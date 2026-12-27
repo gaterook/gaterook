@@ -37,7 +37,7 @@ import { githubSummary, jiraSummary, repositoriesOf } from './sources';
 import { found, placeOfRun, wordsOf, workOf, type Place } from './work';
 import { RowAction } from './row-action';
 import { Finishing } from './finish-window';
-import { groupOf, groups, type Group } from './stages';
+import { groups, needsFirst, stageOf, type Stage } from './stages';
 import { WorkRow } from './work-row';
 import { WorkSearch } from './work-search';
 
@@ -51,7 +51,7 @@ interface Row {
   readonly path: string;
   readonly issue?: Issue;
   readonly run?: Run;
-  readonly group: Group;
+  readonly group: Stage;
   readonly place: Place;
   readonly updated: number;
 }
@@ -171,7 +171,7 @@ export class ProjectPage {
       path: run ? runPath(run) : 'task/' + encodeURIComponent(id),
       issue,
       run,
-      group: groupOf(run, issue),
+      group: stageOf(run, issue),
       place: scope ? { text: scope, title: scope } : placeOfRun(run!, undefined, this.projects()),
       updated: Math.max(entry?.updated ?? 0, run ? 0 : Date.parse(issue!.revision) || 0),
     };
@@ -219,7 +219,7 @@ export class ProjectPage {
         rows: tasks,
         // Its tasks stand by stage, as in the list of tasks.
         stages: groups.flatMap((stage) => {
-          const rows = tasks.filter(({ group }) => group === stage);
+          const rows = needsFirst(tasks.filter(({ group }) => group === stage));
           return rows.length ? { stage, rows } : [];
         }),
       },
@@ -233,11 +233,11 @@ export class ProjectPage {
     ].filter(({ rows }) => rows.length);
   });
   /** The stages whose rows the person has put away. */
-  protected readonly folded = linkedSignal<string, ReadonlySet<Group>>({
+  protected readonly folded = linkedSignal<string, ReadonlySet<Stage>>({
     source: this.id,
     computation: () => new Set(),
   });
-  protected fold(stage: Group) {
+  protected fold(stage: Stage) {
     this.folded.update((all) => {
       const next = new Set(all);
       if (!next.delete(stage)) next.add(stage);

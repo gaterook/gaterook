@@ -124,8 +124,7 @@ describe('The list of tasks beside a conversation', () => {
     await show({ runs });
     // No archive, nothing of somebody else, and no chat that has its answer.
     expect(groups()).toEqual([
-      ['Needs you', ['PAY-3']],
-      ['In progress', ['PAY-5', 'PAY-2', 'PAY-7']],
+      ['In progress', ['PAY-3', 'PAY-5', 'PAY-2', 'PAY-7']],
       ['In review', ['PAY-1']],
       ['Merged', []],
       ['To do', []],
@@ -133,21 +132,26 @@ describe('The list of tasks beside a conversation', () => {
     expect(host.querySelector('[data-stage="To do"] .gw-counter')!.textContent!.trim()).toBe('1');
     expect(row('PAY-2').hash).toBe('#task/j.2/r2');
     expect(row('PAY-7').hash).toBe('#task/j.7');
-    expect(words(row('PAY-3'))).toBe('Task 3 Question: How many retries? PAY-3 Task In Progress');
+    expect(words(row('PAY-3'))).toBe('Task 3 Needs you: How many retries? PAY-3 Task In Progress');
     expect(words(row('PAY-7'))).toBe('Task 7 PAY-7 Task In Progress');
     // Merged work folds into one line. A press shows it, and another one closes its tickets.
     expect(press('Merged').getAttribute('aria-expanded')).toBe('true');
-    expect(groups()[3]).toEqual(['Merged', ['PAY-4']]);
+    expect(groups()[2]).toEqual(['Merged', ['PAY-4']]);
     press('Move PAY-4 to Done');
     expect(finish).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ key: 'PAY-4' })]);
   });
 
-  it('shows the newest rows of a long group, and all that waits for the person', async () => {
-    issues = Array.from({ length: 20 }, (_, n) => issue(n, { phase: 'active', status: 'In Review' }));
-    const runs = issues.map((_, n) => run(n, n < 12 ? 'In review' : 'Needs you', n));
+  it('begins a long stage with all that needs the person and the newest other rows', async () => {
+    issues = Array.from({ length: 14 }, (_, n) => issue(n, { phase: 'active', status: 'In Review' }));
+    // The two that ask are the oldest ones.
+    const runs = issues.map((_, n) => (n < 12 ? run(n, 'In review', 20 + n) : run(n, 'Needs you', 14 - n)));
     await show({ runs });
-    const review = () => groups().find(([name]) => name === 'In review')![1];
-    expect(groups()[0][1]).toHaveLength(8);
+    const asking = ['PAY-12', 'PAY-13'];
+    const review = () => {
+      const [[, keys]] = groups();
+      expect(keys!.slice(0, 2)).toEqual(asking);
+      return keys!.slice(2);
+    };
     expect(review()).toEqual(['PAY-11', 'PAY-10', 'PAY-9', 'PAY-8', 'PAY-7']);
     expect(row('PAY-11').title).toBe('PAY-11 · Task 11');
     expect(words(row('PAY-11'))).toBe('Task 11 +2−1 PAY-11 Task In Review');
@@ -156,7 +160,11 @@ describe('The list of tasks beside a conversation', () => {
     // A folded group has nothing to show fewer of.
     press('In review');
     expect(host.querySelector('.studio-stage-more')).toBeNull();
+    // Its name says what the rows would say.
+    const note = () => words(host.querySelector('.studio-stage-head > .gw-badge'));
+    expect(note()).toBe('2 need you');
     press('In review');
+    expect(note()).toBeUndefined();
     press('Show fewer');
     expect(review()).toHaveLength(5);
     // The open task is always there: beyond the newest rows, in a folded group and in one that is left out.
@@ -164,13 +172,13 @@ describe('The list of tasks beside a conversation', () => {
     expect(review()).toEqual(['PAY-11', 'PAY-10', 'PAY-9', 'PAY-8', 'PAY-7', 'PAY-0']);
     expect(row('PAY-0').getAttribute('aria-current')).toBe('page');
     press('In review');
-    expect(review()).toEqual(['PAY-0']);
+    expect(groups()[0]).toEqual(['In review', ['PAY-0']]);
   });
 
   it('leads to the rows of a name at the edge of the list, and folds the one beside its rows', async () => {
     issues = Array.from({ length: 6 }, (_, n) => issue(n, { phase: 'active', status: n === 3 ? 'In Review' : 'In Progress' }));
     await show({ runs: [run(1, 'Needs you'), run(2, 'Running'), run(3, 'In review'), run(4, 'Merged')] });
-    // Each group of rows is 300 pixels high in a list of 250, with four names of 28.
+    // Each group of rows is 300 pixels high in a list of 250, with three names of 28.
     const list = host.querySelector<HTMLElement>('#stages')!;
     const rect = (top: number, height: number) => ({ top, height, bottom: top + height }) as DOMRect;
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
@@ -181,8 +189,8 @@ describe('The list of tasks beside a conversation', () => {
     });
     const open = () => host.querySelector('[data-stage="In review"]')!.getAttribute('aria-expanded');
     press('In review');
-    // Its first row stands right below the third name now.
-    expect([list.scrollTop, open()]).toEqual([28 + 2 * 328 - 3 * 28, 'true']);
+    // Its first row stands right below the second name now.
+    expect([list.scrollTop, open()]).toEqual([28 + 328 - 2 * 28, 'true']);
     press('In review');
     expect(open()).toBe('false');
     press('In review');
@@ -191,7 +199,7 @@ describe('The list of tasks beside a conversation', () => {
     list.scrollTop = 0;
     press('Merged');
     fixture.detectChanges();
-    expect(list.scrollTop).toBe(28 + 3 * 328 - 4 * 28);
+    expect(list.scrollTop).toBe(28 + 2 * 328 - 3 * 28);
     // The open task comes into sight between the names.
     set({ current: 'j.1' });
     expect(list.scrollTop).toBeLessThan(28);
@@ -219,8 +227,8 @@ describe('The list of tasks beside a conversation', () => {
     ];
     const chat = run(0, 'In review', 9, { id: 'chat', ticket: '', title: 'Compare two caches', standing: undefined });
     await show({ runs: [run(20, 'Needs you', 20, { ticket: 'gone.20' }), chat], current: 'j.8' });
-    expect(filters()).toEqual(['In progress 0', 'In review 7', 'To do 2']);
-    expect(choices()).toEqual(['All 10', 'Needs you 1', 'Merged 0', 'Done 1']);
+    expect(filters()).toEqual(['In progress 1', 'In review 7', 'To do 2']);
+    expect(choices()).toEqual(['All 10', 'Merged 0', 'Done 1']);
     const before = groups();
     const filter = (name: string) => host.querySelector<HTMLButtonElement>(`#views > [data-view="${name}"]`)!;
     const pressed = () => Array.from(host.querySelectorAll('#views [aria-pressed="true"]'), (b) => b.ariaLabel ?? words(b));
@@ -275,7 +283,7 @@ describe('The list of tasks beside a conversation', () => {
     expect(host.querySelector('#views-menu .gw-menu__divider')).toBeNull();
     resize(220);
     expect(filters()).toEqual(['In progress 0', 'In review 0']);
-    expect(choices()).toEqual(['To do 1', 'All 1', 'Needs you 0', 'Merged 0', 'Done 0']);
+    expect(choices()).toEqual(['To do 1', 'All 1', 'Merged 0', 'Done 0']);
     expect(host.querySelector('#views-menu [data-view="To do"] + .gw-menu__divider')).not.toBeNull();
     choose('To do');
     expect(more().ariaLabel).toBe('More stages, To do');

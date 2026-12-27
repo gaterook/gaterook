@@ -20,20 +20,20 @@ import type { Project, Run } from '../model';
 import { runPath, splitTitle } from '../run-view';
 import { NamedTickets } from '../tickets/named-tickets';
 import { TicketsStore, hasError, type Issue } from '../tickets/tickets-store';
-import { groupOf, groups, nothing, type Group } from './stages';
+import { groups, needsFirst, needsYou, nothing, stageOf, type Stage } from './stages';
 import { TaskCard } from './task-card';
 import { found, placeOf, placeOfRun, wordsOf, workOf } from './work';
 
-/** A group begins with its newest rows. */
+/** A stage begins with all that needs the person and with its newest other rows. */
 const NEWEST = 5;
-const working: readonly Group[] = groups.slice(0, 4);
+const working = groups.slice(0, 3);
 /** What nobody has begun waits behind the work. Only a filter and a search lead to finished tasks. */
-const open: readonly Group[] = groups.slice(0, 5);
+const open = groups.slice(0, 4);
 /** One stage of the list, or all open work. */
-type View = Group | '';
+type View = Stage | '';
 /** The quick filters on their line, and what stands in the menu at its end. */
-const quick: readonly Group[] = ['In progress', 'In review', 'To do'];
-const others: readonly View[] = ['', 'Needs you', 'Merged', 'Done'];
+const quick: readonly Stage[] = ['In progress', 'In review', 'To do'];
+const others: readonly View[] = ['', 'Merged', 'Done'];
 /** Tickets of runs that the loaded lists leave out come one by one, and not all of them. */
 const EXTRA = 30;
 
@@ -45,7 +45,7 @@ interface Row {
   readonly tip: string;
   readonly run?: Run;
   readonly issue?: Issue;
-  readonly group: Group;
+  readonly group: Stage;
   /** When the person last asked for something, or the ticket last changed. */
   readonly time: number;
 }
@@ -78,8 +78,8 @@ export class StageList {
   protected readonly query = signal('');
   protected readonly searching = computed(() => !!this.query().trim());
   protected readonly named = new NamedTickets(() => this.query());
-  private readonly folded = signal<ReadonlySet<Group>>(new Set(['Merged', 'To do']));
-  private readonly unfolded = signal<ReadonlySet<Group>>(new Set());
+  private readonly folded = signal<ReadonlySet<Stage>>(new Set(['Merged', 'To do']));
+  private readonly unfolded = signal<ReadonlySet<Stage>>(new Set());
 
   protected readonly quick = quick;
   protected readonly view = signal<View>('');
@@ -91,7 +91,7 @@ export class StageList {
   /** The filter that only the menu shows. */
   protected readonly inMenu = computed(() => {
     const view = this.view();
-    return quick.slice(0, this.fitting()).includes(view as Group) ? '' : view;
+    return quick.slice(0, this.fitting()).includes(view as Stage) ? '' : view;
   });
 
   private readonly work = computed(() => workOf(this.runs(), this.opened()));
@@ -104,17 +104,17 @@ export class StageList {
     for (const { id, run, asked } of this.work()) {
       const issue = run.ticket ? (listed.get(id) ?? this.store.known(id)) : undefined;
       begun.add(id);
-      const group = groupOf(run, issue);
+      const group = stageOf(run, issue);
       // Only the ticket tells whether merged work is over. It can still be on its way.
       const sure = group !== 'Merged' || !!issue;
       if (sure || this.current() === id) rows.push(this.row(id, group, asked, run, issue));
     }
     const latest = [...listed.values()]
       .filter((issue) => !begun.has(issue.id))
-      .map((issue) => this.row(issue.id, groupOf(undefined, issue), 0, undefined, issue));
+      .map((issue) => this.row(issue.id, stageOf(undefined, issue), 0, undefined, issue));
     return [...rows, ...latest.sort((a, b) => b.time - a.time)];
   });
-  private row(id: string, group: Group, asked: number, run?: Run, issue?: Issue): Row {
+  private row(id: string, group: Stage, asked: number, run?: Run, issue?: Issue): Row {
     const { key, title } = issue ?? (run?.ticket ? splitTitle(run.title) : { key: '', title: run!.title });
     return {
       id,
@@ -145,8 +145,8 @@ export class StageList {
     );
   });
   protected readonly counts = computed(() => {
-    const count = (group: Group) => this.own().filter((row) => row.group === group).length;
-    const each = Object.fromEntries(groups.map((group) => [group, count(group)])) as Record<Group, number>;
+    const count = (group: Stage) => this.own().filter((row) => row.group === group).length;
+    const each = Object.fromEntries(groups.map((group) => [group, count(group)])) as Record<Stage, number>;
     return { ...each, '': open.reduce((sum, group) => sum + each[group], 0) } as Record<View, number>;
   });
   private readonly found = computed(() => {
@@ -165,11 +165,13 @@ export class StageList {
     // A search and a filter show all that they find. Then a name folds nothing.
     const whole = searching || !!this.view();
     return groups.flatMap((group) => {
-      const all = this.shown().filter((row) => row.group === group);
+      const all = needsFirst(this.shown().filter((row) => row.group === group));
       if (!all.length) return [];
+      const waiting = all.filter(({ run, issue }) => needsYou(run, issue)).length;
+      const most = waiting + NEWEST;
       const shut = !whole && this.folded().has(group);
-      const every = whole || group === 'Needs you' || this.unfolded().has(group);
-      const rows = all.filter((row, at) => row.id === current || (!shut && (every || at < NEWEST)));
+      const every = whole || this.unfolded().has(group);
+      const rows = all.filter((row, at) => row.id === current || (!shut && (every || at < most)));
       const quiet = whole || !open.includes(group);
       return {
         group,
@@ -180,7 +182,9 @@ export class StageList {
         /** Beside the open work a finished task stands alone, and its number would say too little. */
         counted: !searching && (whole || !quiet),
         left: shut ? 0 : all.length - rows.length,
-        fewer: !whole && !shut && group !== 'Needs you' && every && all.length > NEWEST,
+        fewer: !whole && !shut && every && all.length > most,
+        /** So many of its rows are folded away although they need the person. */
+        waiting: shut ? waiting : 0,
         merged: !searching && group === 'Merged' ? all.flatMap(({ id }) => this.store.known(id) ?? []) : [],
       };
     });
@@ -294,14 +298,14 @@ export class StageList {
   }
 
   /** A name at the edge of the list leads to its rows. One beside its rows folds them. */
-  protected press(group: Group, name: HTMLElement) {
+  protected press(group: Stage, name: HTMLElement) {
     const stage = name.closest('.studio-stage')!;
     const shut = this.folded().has(group);
     if (!shut && this.lead(stage)) return;
     this.folded.update((set) => without(set, group));
     if (shut) afterNextRender(() => void this.lead(stage), { injector: this.injector });
   }
-  protected unfold(group: Group) {
+  protected unfold(group: Stage) {
     this.unfolded.update((set) => without(set, group));
   }
   protected clear() {

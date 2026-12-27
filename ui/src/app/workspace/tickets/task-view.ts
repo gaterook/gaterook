@@ -3,7 +3,7 @@ import { Binding, Issue, Provider, Sprint, failure, providers } from './tickets-
 import { request } from '../client';
 import type { Cost } from '../model';
 import { toneOf } from '../usage/usage';
-import { groupOf, groups as stageGroups, present, type Group as Stage, type Worked } from '../work/stages';
+import { groups as stageGroups, needsFirst, present, stageOf, type Stage, type Worked } from '../work/stages';
 
 export interface TaskRun extends Worked {
   id: string;
@@ -41,8 +41,8 @@ export function taskUsage(run?: TaskRun) {
 }
 
 export const tabs: readonly string[] = ['All', ...stageGroups];
-/** What a tab was called before the lists had one scale of stages. Saved filters can still have it. */
-const formerly: Readonly<Record<string, string>> = { Running: 'In progress' };
+/** Tabs that are gone, with the one that has their tasks now. Saved filters can still name them. */
+const formerly: Readonly<Record<string, string>> = { Running: 'In progress', 'Needs you': 'In progress' };
 export const facets = [
   ['scope', 'Project'],
   ['assignees', 'Assignee'],
@@ -456,7 +456,7 @@ export function groupTasks(
     )
       continue;
     const run = present(candidates, opened.get(issue.id));
-    const stage = groupOf(run, issue);
+    const stage = stageOf(run, issue);
     counts['All']++;
     counts[stage] = (counts[stage] ?? 0) + 1;
     if (!exact && filter.tab !== 'All' && filter.tab !== stage) continue;
@@ -472,6 +472,7 @@ export function groupTasks(
   const groups = [...grouped.values()].sort(
     (a, b) => stageGroups.indexOf(a.stage) - stageGroups.indexOf(b.stage) || planOrder(a, b),
   );
+  for (const group of groups) group.rows = needsFirst(group.rows);
   // One stage alone needs no heading, because its tab has the name.
   if (groups.length === 1 && groups[0].stage === filter.tab && filter.tab !== 'To do') groups[0].title = '';
   return { groups, counts, total };

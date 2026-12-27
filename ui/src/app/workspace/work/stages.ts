@@ -5,13 +5,11 @@ import type { Issue } from '../tickets/tickets-store';
 /** Where a task stands. The list beside a task, the other lists and the heading of a task all use this scale. */
 export const stages = ['To do', 'In progress', 'In review', 'Merged', 'Done'] as const;
 export type Stage = (typeof stages)[number];
-/** The groups of a list. What waits for the person stands above every stage. */
-export const groups = ['Needs you', 'In progress', 'In review', 'Merged', 'To do', 'Done'] as const;
-export type Group = (typeof groups)[number];
+/** The stages in the order of a list: work, then what nobody has begun. */
+export const groups: readonly Stage[] = ['In progress', 'In review', 'Merged', 'To do', 'Done'];
 
-/** The icon and the tone of each group. */
-export const looks: Readonly<Record<Group, readonly [icon: string, tone: string]>> = {
-  'Needs you': ['circle-help', 'warning'],
+/** The icon and the tone of each stage. */
+const looks: Readonly<Record<Stage, readonly [icon: string, tone: string]>> = {
   'In progress': ['circle-dot-dashed', 'info'],
   'In review': ['git-pull-request', 'brand'],
   Merged: ['git-merge', 'success'],
@@ -19,9 +17,8 @@ export const looks: Readonly<Record<Group, readonly [icon: string, tone: string]
   Done: ['circle-check', 'success'],
 };
 
-/** An empty group says what brings work there. */
+/** An empty stage says what brings work there. */
 export const nothing: Readonly<Record<string, string>> = {
-  'Needs you': 'Nothing waits for you',
   'In progress': 'Nothing in progress',
   'In review': 'Nothing to review',
   Merged: 'No merged work with an open ticket',
@@ -76,11 +73,9 @@ const ended = ['Failed', 'Interrupted', 'Stopped'];
 const forgotten = ({ ticket, status, updated }: Worked) =>
   !ticket && ended.includes(status) && Date.now() - time(updated) > DAY;
 
-/** The run cannot go on without the person: it asks, it has ended without a result, or its test failed. */
-export const needsYou = (run?: Worked) =>
-  !!run &&
-  (['Needs you', 'Failed', 'Interrupted'].includes(run.status) ||
-    (run.status === 'In review' && !!run.standing?.failed));
+/** The run asks, it has ended without a result, or its test failed. */
+const stuck = ({ status, standing }: Worked) =>
+  ['Needs you', 'Failed', 'Interrupted'].includes(status) || (status === 'In review' && !!standing?.failed);
 
 /**
  * The stage of a task by its ticket and its run. Work is in progress until somebody begins to test or to review it. Jira has a status
@@ -106,13 +101,26 @@ export function stageOf(run?: Worked, issue?: Tracked): Stage {
     if (closed) return 'Done';
   }
   if ((closed && ended.includes(status)) || forgotten(run)) return 'Done';
-  // An agent at work is no review, whatever the ticket says meanwhile.
-  if (atWork(run) || status === 'Needs you') return 'In progress';
-  return (issue?.phase === 'active' ? inReview.test(issue.status) : begun(run)) ? 'In review' : 'In progress';
+  if (issue?.phase === 'active') return inReview.test(issue.status) ? 'In review' : 'In progress';
+  // An agent at work is no review.
+  return begun(run) && !atWork(run) && status !== 'Needs you' ? 'In review' : 'In progress';
 }
-export function groupOf(run?: Worked, issue?: Tracked): Group {
+
+/**
+ * The task cannot go on without the person. That is no stage of its own: the task stays where its ticket is. A ticket that somebody
+ * has closed or put back since then waits for nobody.
+ */
+export const needsYou = (run?: Worked, issue?: Tracked) =>
+  !!run && stuck(run) && stageOf(run, issue) !== 'Done' && !decided(run, issue);
+/** What needs the person comes first. Everything else keeps its order. */
+export const needsFirst = <T extends { readonly run?: Worked; readonly issue?: Tracked }>(rows: readonly T[]) =>
+  [true, false].flatMap((first) => rows.filter(({ run, issue }) => needsYou(run, issue) === first));
+
+/** What a row on its own says about its task: that it needs the person, or its stage. */
+export function signOf(run?: Worked, issue?: Tracked): readonly [icon: string, tone: string, name: string] {
+  if (needsYou(run, issue)) return ['circle-help', 'warning', 'Needs you'];
   const stage = stageOf(run, issue);
-  return stage !== 'Done' && run && needsYou(run) && !decided(run, issue) ? 'Needs you' : stage;
+  return [...looks[stage], stage];
 }
 
 /**
@@ -147,47 +155,47 @@ const warning = (text: string, icon: string, badge?: string): Reason => ({ text,
 const branches = (names: readonly string[]) => new Intl.ListFormat('en').format(names);
 
 export function reasonOf(run?: Worked, issue?: Tracked): Reason | undefined {
-  const group = groupOf(run, issue);
+  const stage = stageOf(run, issue);
   if (!run) {
     // The word of the ticket system says more only when it is another one.
     const word = issue?.status ?? '';
-    const same = word.toLowerCase() === group.toLowerCase();
-    return !word || same || group === 'To do' || group === 'Done' ? undefined : { text: word };
+    const same = word.toLowerCase() === stage.toLowerCase();
+    return !word || same || stage === 'To do' || stage === 'Done' ? undefined : { text: word };
   }
   const { status, waits, standing, steps } = run;
-  if (group === 'Needs you') {
+  if (needsYou(run, issue)) {
     if (status === 'In review') return warning('Dev test failed', 'flask-conical');
     if (status !== 'Needs you') return warning(status, status === 'Failed' ? 'circle-alert' : 'circle-pause');
     const { question, request } = waits ?? {};
-    if (!question && request) return warning(`Change ${request.connection}`, 'hourglass', 'Approval');
-    return warning(question || 'Waiting for your answer', 'message-circle-question', 'Question');
+    if (!question && request) return warning(`Change ${request.connection}`, 'hourglass', 'Needs you');
+    return warning(question || 'Waiting for your answer', 'message-circle-question', 'Needs you');
   }
   if (atWork(run)) {
     if (testing(run)) return { text: 'Testing' };
     if (!steps?.now) return { text: agentName(run.agent) };
     return { text: `Step ${steps.done + 1} of ${steps.total}` };
   }
-  if (status === 'Stopped') return group === 'Done' ? undefined : warning('Stopped', 'circle-pause');
-  if (status === 'Merged' && group !== 'Merged' && group !== 'Done') return { text: 'Opened again' };
-  if (status === 'In review' && (group === 'In progress' || group === 'In review')) {
+  if (status === 'Stopped') return stage === 'Done' ? undefined : warning('Stopped', 'circle-pause');
+  if (status === 'Merged' && stage !== 'Merged' && stage !== 'Done') return { text: 'Opened again' };
+  if (status === 'In review' && (stage === 'In progress' || stage === 'In review')) {
     // A run without folders can have no list at all.
     const pull = run.checkouts?.find((checkout) => checkout.pull)?.pull;
     if (pull) return { text: `PR #${pull}` };
     if (standing?.unread) return warning('Changes not readable', 'circle-alert');
-    if (group === 'In progress' && leaves(run) && !begun(run))
+    if (stage === 'In progress' && leaves(run) && !begun(run))
       return { text: 'Ready to test', tone: 'success', icon: 'flask-conical' };
     if (standing?.committed) return warning('Not merged yet', 'git-pull-request');
     const { added = 0, removed = 0, files = 0 } = standing ?? {};
     if (files) return { text: '', change: { added, removed } };
     // Git answers a moment after the end of a turn. A run without folders has nothing to compare.
-    if (group === 'In progress')
+    if (stage === 'In progress')
       return standing || !run.checkouts?.length ? { text: 'No changes' } : undefined;
     // Work without changes stands here for a reason of the team, such as "Ready for QA".
     const word = issue?.status ?? '';
     return inReview.test(word) && word.toLowerCase() !== 'in review' ? { text: word } : undefined;
   }
   // The ticket is closed or put back, and nobody should learn later that no branch has the work.
-  if ((group === 'Done' || group === 'To do') && unmerged(run)) return warning('Not merged', 'git-pull-request');
-  if (group === 'Merged') return { text: standing?.into?.length ? 'in ' + branches(standing.into) : '' };
+  if ((stage === 'Done' || stage === 'To do') && unmerged(run)) return warning('Not merged', 'git-pull-request');
+  if (stage === 'Merged') return { text: standing?.into?.length ? 'in ' + branches(standing.into) : '' };
   return undefined;
 }

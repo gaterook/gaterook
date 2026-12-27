@@ -163,21 +163,22 @@ describe('The window around the pages', () => {
     return event.defaultPrevented;
   };
 
-  it('leads from the sidebar to a new ticket and the pages, and to a new chat with its keys', async () => {
+  it('leads from the title bar to a new ticket, from the sidebar to the pages, and to a new chat with its keys', async () => {
     const { fixture, root, host, get, settled } = await open();
     const rows = () =>
       Array.from(host.querySelectorAll('.gw-nav__list')[0].querySelectorAll('.gw-nav__label'), (row) => row.textContent);
-    expect(rows()).toEqual(['New ticket', 'Home', 'Tasks', 'Chats']);
     // Home has the same message box, so a new chat has no row.
-    expect(host.querySelector('#gw-sidebar a[href="#new"]')).toBeNull();
-    get('#quick-task').click();
+    expect(rows()).toEqual(['Home', 'Tasks', 'Chats']);
+    const button = get('.gw-titlebar__actions > #quick-task');
+    expect([button.textContent!.trim(), button.nextElementSibling!.id]).toEqual(['New ticket', 'workspace-search']);
+    button.click();
     expect(root.creating).toMatchObject({ purpose: 'list', text: '' });
     root.creating = undefined;
     fixture.detectChanges();
     // Without a ticket system there is nowhere to create one.
     root.tickets.bindings.set([]);
     fixture.detectChanges();
-    expect(rows()).toEqual(['Home', 'Tasks', 'Chats']);
+    expect(host.querySelector('#quick-task')).toBeNull();
     expect(press(document.body, 'n', { code: 'KeyN', metaKey: true, altKey: true })).toBe(true);
     await settled(() => expect(root.page).toBe('new'));
   });

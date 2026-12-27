@@ -6,7 +6,7 @@ import { active, runPath } from '../run-view';
 import { empty, groupTasks } from '../tickets/task-view';
 import { type Issue, TicketsStore } from '../tickets/tickets-store';
 import { RowAction } from './row-action';
-import { groupOf, groups, nothing } from './stages';
+import { groups, needsFirst, nothing, stageOf } from './stages';
 import { placeOf, placeOfRun, workOf } from './work';
 import { WorkRow } from './work-row';
 
@@ -24,7 +24,7 @@ const assignedToMe = (issue?: Issue) => issue?.assignees?.includes('You');
 })
 export class RecentWork {
   readonly runs = input.required<readonly Run[]>();
-  /** The work above the list that waits for the person. The list does not repeat it. */
+  /** The work above the list that waits for the person. The recent work does not repeat it. */
   readonly waiting = input<readonly Run[]>([]);
   /** The run opened last for each ticket. */
   readonly opened = input<ReadonlyMap<string, string>>(new Map());
@@ -32,17 +32,19 @@ export class RecentWork {
   readonly assignments = input<Readonly<Record<string, string>>>({});
 
   private readonly store = inject(TicketsStore);
-  /** What waits for the person stands above the list, so it has no tab here. */
-  protected readonly tabs = ['All', ...groups.slice(1)];
+  protected readonly tabs = ['All', ...groups];
   protected readonly tab = signal('All');
   protected readonly nothing = nothing;
-  private readonly work = computed(() =>
-    workOf(this.runs(), this.opened(), this.waiting()).flatMap((entry) => {
+  private entries(above: readonly Run[] = []) {
+    return workOf(this.runs(), this.opened(), above).flatMap((entry) => {
       const issue = this.store.known(entry.run.ticket);
       if (entry.run.ticket && !assignedToMe(issue)) return [];
-      return { ...entry, issue, group: groupOf(entry.run, issue) };
-    }),
-  );
+      return { ...entry, issue, group: stageOf(entry.run, issue) };
+    });
+  }
+  private readonly recent = computed(() => this.entries(this.waiting()).slice(0, RECENT));
+  /** A stage has all of its work, as in every other list. */
+  private readonly work = computed(() => this.entries());
   /** The tickets that no run has touched. The work of the person has all others. */
   private readonly idle = computed(() => {
     const begun = new Set(this.runs().map(({ ticket }) => ticket));
@@ -58,7 +60,7 @@ export class RecentWork {
   protected readonly rows = computed(() => {
     const tab = this.tab();
     const [projects, assignments] = [this.projects(), this.assignments()];
-    const begun = tab === 'All' ? this.work().slice(0, RECENT) : this.work().filter(({ group }) => group === tab);
+    const begun = tab === 'All' ? this.recent() : needsFirst(this.work().filter(({ group }) => group === tab));
     return [
       ...begun.map(({ id, run, issue }) => ({
         id,

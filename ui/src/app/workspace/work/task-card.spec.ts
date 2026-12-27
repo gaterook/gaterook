@@ -88,16 +88,20 @@ describe('The card of a task', () => {
   });
 
   it.each<[string, string, Run['waits']]>([
-    ['Question', 'How many retries?', { since: '', question: 'How many retries?' }],
+    ['message-circle-question', 'How many retries?', { since: '', question: 'How many retries?' }],
     [
-      'Approval',
+      'hourglass',
       'Change orders-dev',
       { since: '', request: { id: 'q', connection: 'orders-dev', tool: 'sql_execute' } },
     ],
-  ])('says in a badge what the agent needs, and in its tip the rest: %s', (word, text, waits) => {
-    const { signal } = show({ issue: issue(), run: run('Needs you', { waits }) });
-    expect(signal).toEqual([`${word}: ${text}`, 'warning', text]);
-  });
+  ])(
+    'says in a badge that the agent needs the person, and in its tip for what: %s',
+    (icon, text, waits) => {
+      const { host, signal } = show({ issue: issue(), run: run('Needs you', { waits }) });
+      expect(signal).toEqual([`Needs you: ${text}`, 'warning', text]);
+      expect(host.querySelector('.gw-badge svg')!.outerHTML).toContain(icon);
+    },
+  );
 
   it.each<[string, { run?: Run; issue?: Issue; key?: string }, string[]]>([
     [
