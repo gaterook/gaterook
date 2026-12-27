@@ -47,6 +47,8 @@ type Service struct {
 	tickets      knownTickets
 	pending      publication
 	drafts       drafting
+	driver       driver
+	driving      sync.Once
 	mapping      *draftJob
 	DB           *store.Store
 	Root, Legacy string
@@ -147,6 +149,7 @@ func (s *Service) Recover() error {
 	s.turns = make(map[string]*turn)
 	s.files = make(map[string]attachment)
 	s.sites, s.computer = newSiteDesk(), newComputerDesk()
+	s.driver = newDriver()
 	st, n, e := s.read()
 	if e != nil {
 		return e
@@ -177,6 +180,7 @@ func (s *Service) Recover() error {
 			r.passOver(now)
 			r.letGo(now)
 			s.change(r)
+			r.goesOn(false, false, now)
 			r.Revision++
 			dirty = true
 		}
@@ -244,11 +248,13 @@ type runView struct {
 	Steps *progress `json:"steps,omitempty"`
 	// The actions of GateRook that fit the finished work, as its agent sees it.
 	Fits []string `json:"fits,omitzero"`
+	// What Assist does with the run.
+	Assist *assistLine `json:"assist,omitempty"`
 }
 
 func (st *state) view(r *run, accounts map[string]string) runView {
 	answers, binding := r.next()
-	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(), Waits: r.waits(), Test: r.lastTest(), Steps: r.progress(), Fits: r.fitting(),
+	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(), Waits: r.waits(), Test: r.lastTest(), Steps: r.progress(), Fits: r.fitting(), Assist: r.assisted(),
 		AccountMismatch: st.Connected[answers.Agent] && binding != "" && binding != st.Bindings[answers.Agent],
 		Unmeasured:      r.Next != nil || r.Previous != nil || len(r.Parts) > 0 && r.Tokens == 0 && r.Cost == nil && r.Usage == nil}
 	for _, away := range r.Removed {
@@ -543,6 +549,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			})
 			s.watchLeft()
 			s.jobs.Go(s.refreshAgents)
+			s.driving.Do(func() { s.jobs.Go(func() { s.drive(s.Ctx, s.inspectAccount, agents.Run) }) })
 			return true, nil
 		case "migration.inspect":
 			return migration.WithResults(s.DB, migration.Inspect(ctx, s.Legacy))

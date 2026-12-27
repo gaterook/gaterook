@@ -319,11 +319,14 @@ func (r *run) leave() {
 // shares splits what a run used once more than one account may have worked in
 // it. The accounts come in the order of their first session.
 func (r *run) shares(accounts map[string]string) []share {
-	if len(r.Parts) == 0 {
+	if len(r.Parts) == 0 && r.Lent == nil {
 		return nil
 	}
 	all := *r
 	all.Parts = slices.Clone(r.Parts)
+	if r.Lent != nil && (r.Lent.Spent.Tokens > 0 || r.Lent.Spent.Cost != nil) {
+		all.Parts = append(all.Parts, r.Lent.part())
+	}
 	all.leave()
 	var list []share
 	var sessions [][]part

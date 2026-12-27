@@ -233,6 +233,7 @@ type Request struct {
 	planned                                                   func([]PlanStep) error
 	team                                                      *team
 	opened                                                    *openedFolders
+	serving                                                   *servers
 	Agent, Model, Effort, Directory, Session, Prompt, Profile string
 	Directories                                               []string
 	Ask                                                       func(context.Context, []Question) (map[string]string, error)
@@ -390,13 +391,22 @@ func privateProfile(id string, selected ...string) string {
 	return filepath.Join(path, id)
 }
 
+// All lists the apps in the order of the window.
+func All() []string { return []string{"codex", claudeID, "cursor", "copilot", "antigravity"} }
+
+// Name is what the window calls an app.
+func Name(id string) string {
+	names := map[string]string{"codex": "Codex", claudeID: "Claude Desktop", "cursor": "Cursor", "copilot": "GitHub Copilot", "antigravity": "Antigravity"}
+	return cmp.Or(names[id], id)
+}
+
 func Supported(id string) bool {
 	_, acp := providers[id]
 	return acp || id == "codex" || id == claudeID
 }
 
 func Discover(ctx context.Context, bindings map[string]string, cache map[string]CachedModels, selected ...string) []App {
-	ids := []string{"codex", "claude-desktop", "cursor", "copilot", "antigravity"}
+	ids := All()
 	apps := make([]App, len(ids))
 	var work sync.WaitGroup
 	for i, id := range ids {
@@ -667,6 +677,8 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	req.team = newTeam(emit)
 	req.opened = new(openedFolders)
 	defer req.opened.close()
+	req.serving = new(servers)
+	defer req.serving.close()
 	if len(req.Directories) == 0 && req.Directory != "" {
 		req.Directories = []string{req.Directory}
 	}

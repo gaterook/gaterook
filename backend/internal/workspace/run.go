@@ -104,6 +104,8 @@ type message struct {
 	Aside bool `json:"aside,omitempty"`
 	// An entry that the agent made for later tasks of the project.
 	Kept *forLater `json:"kept,omitempty"`
+	// Assist wrote it in the place of the developer.
+	Assist bool `json:"assist,omitempty"`
 }
 
 // A longer list says no more, and every reader of the conversation loads it.
@@ -116,8 +118,12 @@ type run struct {
 	Grants []grant
 	summary
 	Session, Directory, Root, Folder, BaseSHA string
-	Messages                                  []message
-	Plan                                      []agents.PlanStep
+	// The agent of the run, while another one sits in for a test.
+	Lent *seat `json:",omitempty"`
+	// How far Assist has come.
+	Driven   driven `json:",omitzero"`
+	Messages []message
+	Plan     []agents.PlanStep
 	// What the agent said last about what the developer can do next.
 	Offered   offered `json:",omitzero"`
 	Subagents []agents.Subagent
@@ -208,6 +214,12 @@ func (s *Service) live(job context.Context, own *run, t *turn) (*state, int64, *
 	}
 	return st, n, r
 }
+
+// inspectApp says who is signed in to an app, and runTurn carries out a turn. Tests have others.
+type (
+	inspectApp = func(context.Context, string, ...string) agents.App
+	runTurn    = func(context.Context, agents.Request, func(agents.Event)) error
+)
 
 type command struct {
 	Checkouts                                                                  []selection
@@ -469,7 +481,13 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 			return changed, err
 		}
 	}
-	start := m == "run.start"
+	return s.carry(ctx, m, p, own, nil, inspect, begin)
+}
+
+// carry begins the turn of a command. own has the words of the core for it. sits names an agent
+// that takes the turn in the place of the one of the run.
+func (s *Service) carry(ctx context.Context, m string, p command, own errand, sits *lending, inspect inspectApp, begin runTurn) (any, error) {
+	start, assisted := m == "run.start", strings.HasPrefix(m, "assist.")
 	st, _, e := s.read()
 	if e != nil {
 		return nil, e
@@ -481,8 +499,10 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		return r != nil && (r.Revision == p.Revision || (own != nil || p.Queue) && r.heard(p.Revision))
 	}
 	limit := maxTurns
-	if m == "run.merge" {
+	if m == "run.merge" || m == "assist.merge" {
 		limit += maxMerges
+	} else if assisted {
+		limit -= keptTurns
 	}
 	s.mu.Lock()
 	blocked := len(s.turns) >= limit || !start && (s.publishing[p.ID] || s.turns[p.ID] != nil)
@@ -498,9 +518,12 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		p.Agent = r.Agent
 		p.Project = r.Project
 		p.Ticket = r.Ticket
+		if sits != nil {
+			p.Agent = sits.Agent
+		}
 	}
 	binding := st.Bindings[p.Agent]
-	if !st.Connected[p.Agent] || binding == "" {
+	if !st.Connected[p.Agent] || binding == "" || sits != nil && binding != sits.binding {
 		return nil, denied
 	}
 	if start && (p.ID != "" || p.Queue || p.Action != "" || !validMode(p.Mode) || len(p.Model) > 128 || len(p.Effort) > 24) {
@@ -532,7 +555,11 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 	var strays []checkout
 	if !start {
 		var release func()
-		if strays, release, e = s.look(ctx, p.ID, binding, present); e != nil {
+		holder := binding
+		if sits != nil {
+			holder = st.find(p.ID).Binding
+		}
+		if strays, release, e = s.look(ctx, p.ID, holder, present); e != nil {
 			return nil, e
 		}
 		defer release()
@@ -566,10 +593,18 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 	} else {
 		// The run is held here, so only the developer can have changed something about its folders.
 		r = st.find(p.ID)
-		if !present(r) || r.Binding != "" && r.Binding != binding || s.turns[p.ID] != nil {
+		if !present(r) || sits == nil && r.Binding != "" && r.Binding != binding || s.turns[p.ID] != nil {
 			return nil, stale
 		}
-		r.Binding, r.strays = binding, strays
+		if r.strays = strays; sits != nil {
+			r.lend(sits.choice, binding)
+		} else {
+			r.Binding = binding
+		}
+		if !assisted {
+			// New words of the developer begin the way of the task again.
+			r.Driven = driven{}
+		}
 		if err := s.usable(st, r); err != nil {
 			return nil, err
 		}
@@ -583,7 +618,7 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 			r.reopen()
 		}
 		r.passOver(now)
-		if r.Session == "" {
+		if r.Session == "" && sits == nil {
 			prompt = r.history() + prompt
 		}
 		prompt += r.tell()
@@ -658,7 +693,7 @@ func (r *run) said() int {
 // it. Messages of earlier versions have no time.
 func (r *run) asked() time.Time {
 	for _, m := range slices.Backward(r.Messages) {
-		if m.Role == "You" {
+		if m.Role == "You" && !m.Assist {
 			return m.Time
 		}
 	}
@@ -986,7 +1021,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 	}
 	confirm := func(call context.Context, e agents.Edit) bool {
 		// No mode decides about a command, or about a folder that the run does not have.
-		if mode := s.mode(r.ID, t); e.Command == "" && !e.Outside && (mode == "auto" || mode == "bypass") {
+		if mode := s.mode(r.ID, t); e.Command == "" && !e.Outside && (mode == "auto" || free(mode)) {
 			return call.Err() == nil
 		}
 		if len(e.Before)+len(e.After) > 160000 {
@@ -1016,7 +1051,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 		req := agents.Request{Binding: r.Binding, Directories: r.directories(), Profile: agents.ProfileForBinding(s.agentProfile(), r.Binding), Agent: r.Agent, Directory: r.Directory, Session: r.Session, Model: r.Model, Effort: r.Effort, Fast: r.Fast, Ultra: r.Ultra, Prompt: prompt + s.repositoryGuidance(&r), Ask: func(call context.Context, questions []agents.Question) (map[string]string, error) {
 			return ask(call, questions, "")
-		}, Next: nextMessage, Confirm: confirm, Commands: func() bool { return s.mode(r.ID, t) == "bypass" }, Private: s.private(), Services: services, Pictures: t.pictures}
+		}, Next: nextMessage, Confirm: confirm, Commands: func() bool { return free(s.mode(r.ID, t)) }, Private: s.private(), Services: services, Pictures: t.pictures}
 		t.pictures = nil
 		if r.Agent == "codex" {
 			req.Browser = s.browser(ctx, r.ID, t)
@@ -1109,7 +1144,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		result := ""
 		if test == nil && err == nil && ctx.Err() == nil {
 			result = s.outcome(ctx, r.ID)
-		} else if test != nil && test.Environment == onDev {
+		} else if test != nil && test.Environment != onProduction {
 			// Also after a stop: somebody can have merged the work during the test.
 			result = s.outcome(s.Ctx, r.ID)
 		}
@@ -1143,11 +1178,13 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			}
 			entry.letGo(now)
 			s.change(entry)
+			entry.goesOn(t.stopped, err != nil && ctx.Err() == nil && (closed == nil || closed.State == blocked), now)
 			// What GRAI records from now on finds a run without a turn.
 			delete(s.turns, r.ID)
 		})
 		break
 	}
+	s.wakeAssist()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.turns[r.ID] == t {
@@ -1706,6 +1743,7 @@ func (s *Service) take(job context.Context, own *run, t *turn) string {
 	text := r.Queued[0].Text
 	r.Updated = time.Now().UTC()
 	r.Queued = r.Queued[1:]
+	r.Driven = driven{}
 	r.Messages = append(r.Messages, message{Role: "You", Text: text, Time: r.Updated})
 	text += r.tell()
 	r.Revision++
@@ -1759,6 +1797,7 @@ func (s *Service) advance(ctx context.Context, id string, t *turn) (*run, string
 		r.closeTest(r.Updated, false, false)
 		r.repaired()
 		s.change(r)
+		r.Driven = driven{}
 	} else if r.testing() != nil {
 		prompt = "Go on with the test."
 	}

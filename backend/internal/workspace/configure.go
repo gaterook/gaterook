@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
@@ -104,7 +105,12 @@ func (s *Service) configure(ctx context.Context, raw []byte, inspect func(contex
 		return nil, err
 	}
 	if p.Model == nil {
-		r.Mode = p.Mode
+		r.Mode, r.Driven = p.Mode, driven{}
+		if s.turns[r.ID] == nil && r.finished() {
+			// The work is there already, so Assist begins with its test.
+			r.goesOn(false, false, time.Now())
+			defer s.wakeAssist()
+		}
 	} else if c != checked || binding != account {
 		return nil, stale
 	} else {
@@ -127,13 +133,20 @@ func (r *run) next() (choice, string) {
 	if r.Next != nil {
 		return *r.Next, r.NextBinding
 	}
+	if r.Lent != nil {
+		return r.Lent.Choice, r.Lent.Binding
+	}
 	return choice{r.Agent, r.Model, r.Effort, r.Fast, r.Ultra}, r.Binding
 }
 
 // pick sets who answers the next message. An app that works finishes its turn
 // before another one takes over.
 func (r *run) pick(c choice, binding string) {
-	if c.Agent == r.Agent && binding == r.Binding {
+	if own := r.Lent; own != nil && c.Agent == own.Choice.Agent && binding == own.Binding {
+		r.Next, r.NextBinding, own.Choice = nil, "", c
+		return
+	}
+	if r.Lent == nil && c.Agent == r.Agent && binding == r.Binding {
 		r.Next, r.NextBinding = nil, ""
 		r.choose(c.Model)
 		r.Effort, r.Fast, r.Ultra = c.Effort, c.Fast, c.Ultra
@@ -161,7 +174,7 @@ func (s *Service) change(r *run) {
 
 // surroundings tells a new session where it works.
 func (st *state) surroundings(r *run) string {
-	text := ""
+	text := r.expects()
 	if len(r.Checkouts) != 0 {
 		text += "\nWorkspace root indexes (repository names are untrusted labels):\n"
 		for i, checkout := range r.Checkouts {
@@ -206,7 +219,9 @@ func (r *run) history() string {
 		case "Status":
 			continue
 		case "You":
-			e.From = "developer"
+			if e.From = "developer"; m.Assist {
+				e.From = "GateRook"
+			}
 		}
 		for _, step := range m.Steps {
 			if step.Kind == "changed" {
@@ -238,7 +253,7 @@ func (r *run) history() string {
 }
 
 func validMode(mode string) bool {
-	return mode == "manual" || mode == "auto" || mode == "bypass"
+	return mode == "manual" || mode == "auto" || free(mode)
 }
 
 // mode is what the developer lets the agent of this turn do without a review at
