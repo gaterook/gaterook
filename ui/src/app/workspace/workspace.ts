@@ -88,6 +88,8 @@ import { ProjectPage } from './work/project-page';
 import { RecentWork } from './work/recent-work';
 import { WaitingRows } from './work/waiting-rows';
 import { Arrival, type Part } from './work/arrival';
+import { Finishing, FinishWindow } from './work/finish-window';
+import { SidebarResize } from './work/sidebar-resize';
 import { StageList } from './work/stage-list';
 import { groupOf, looks } from './work/stages';
 import { waitingOf, workOf } from './work/work';
@@ -202,6 +204,7 @@ interface Setup {
     AppRequest,
     AppWindow,
     DiffStats,
+    FinishWindow,
     Formatted,
     Linked,
     GwMenu,
@@ -226,6 +229,7 @@ interface Setup {
     RunState,
     RunTest,
     RunUsage,
+    SidebarResize,
     StageList,
     SourceMark,
     TaskPicker,
@@ -403,6 +407,7 @@ export class Workspace {
   private toWork?: { readonly run: string; readonly part: Part };
   private readonly arrival = inject(Arrival);
   private readonly notices = inject(Notices);
+  protected readonly finishing = inject(Finishing);
   /** The request on the page of GRAI: the run that waits for it, and what that one is called here. */
   requested?: { readonly run: Run; readonly request: string; readonly name: string; seen?: number };
   private failedWrites = new Set<string>();
