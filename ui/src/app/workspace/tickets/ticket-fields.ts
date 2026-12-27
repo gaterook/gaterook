@@ -2,9 +2,9 @@ import { Component, booleanAttribute, computed, input, output } from '@angular/c
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import type { Metadata, Picks } from './ticket-edit';
+import { typeIcons } from './ticket-icons';
 import type { Option, Provider } from './tickets-store';
 
-const types: Record<string, string> = { Task: 'square-check', Bug: 'bug', Story: 'bookmark' };
 const priorities: Record<string, string> = {
   Highest: 'chevrons-up',
   High: 'chevron-up',
@@ -70,7 +70,7 @@ export class TicketFields {
       return list;
     }
     const creating = this.creating();
-    add('type', 'Type', 'square-check', m.types, { icons: types });
+    add('type', 'Type', 'square-check', m.types, { icons: typeIcons });
     add('assignees', 'Assignee', 'user-round', people('Assign to me'), {
       none: creating ? 'Automatic' : '',
     });

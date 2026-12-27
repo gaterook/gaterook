@@ -126,21 +126,16 @@
         @for (row of section.rows; track row.id) {
           <li>
             <a
-              class="gw-nav__item studio-task"
+              gwTaskCard
+              [name]="row.title"
+              [key]="row.key"
+              [run]="row.run"
+              [issue]="row.issue"
               [href]="row.path"
               [title]="row.tip"
               [attr.data-key]="row.key || row.id"
               [attr.aria-current]="row.id === current() ? 'page' : null"
-            >
-              <gw-stage-mark [group]="row.group" [run]="row.run" />
-              <span class="gw-nav__label">
-                <span class="gw-truncate">{{ row.title }}</span>
-                <span class="studio-task-why"
-                  ><span class="gw-mono">{{ row.key || (row.run?.ticket ? 'Task' : 'Chat') }}</span
-                  ><gw-stage-reason [reason]="row.reason"
-                /></span>
-              </span>
-            </a>
+            ></a>
           </li>
         }
       </ul>

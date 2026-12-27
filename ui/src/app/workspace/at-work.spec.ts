@@ -35,10 +35,11 @@ describe('The end of a conversation while something is at work', () => {
     const line = show(run('Running', { steps }));
     expect(line.said()).toBe('Codex is working · step 2 of 4 Read the failing test');
     expect(line.host.querySelector('.gw-spinner')!.getAttribute('aria-hidden')).toBe('true');
-    line.set({ run: run('Running', { steps: { ...steps, done: 4 } }) });
-    expect(line.said()).toContain('step 4 of 4');
-    line.set({ run: run('Running') });
-    expect(line.said()).toBe('Codex is working');
+    // Without a step at hand there is none to name.
+    for (const steps of [{ done: 4, total: 4 }, undefined]) {
+      line.set({ run: run('Running', { steps }) });
+      expect(line.said()).toBe('Codex is working');
+    }
   });
 
   it('has Stop only when the message box has none', () => {
