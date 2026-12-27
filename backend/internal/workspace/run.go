@@ -102,6 +102,8 @@ type message struct {
 	Test *tested `json:"test,omitempty"`
 	// The developer said it during a test. It asks for no new work.
 	Aside bool `json:"aside,omitempty"`
+	// An entry that the agent made for later tasks of the project.
+	Kept *forLater `json:"kept,omitempty"`
 }
 
 // A longer list says no more, and every reader of the conversation loads it.
@@ -135,6 +137,8 @@ type run struct {
 	Tests map[string]*test `json:",omitempty"`
 	// The present session knows the tool that a test reports with.
 	Reports bool `json:",omitempty"`
+	// When the session last heard what is in the memory of its task.
+	Recalled time.Time `json:",omitzero"`
 	// What subagents used, where the app leaves them out of its totals.
 	Helped agents.Tokens `json:",omitzero"`
 	// What this session had used by the end of each earlier day.
@@ -165,6 +169,8 @@ type turn struct {
 	pictures []agents.Picture
 	// The apps that the developer did not allow in this turn.
 	refused map[string]bool
+	// How often the turn has changed the memory.
+	kept int
 	// How the window asks about a change that the agent begins on the page of GateRook.
 	job context.Context
 	ask asker
@@ -536,7 +542,18 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		}
 		prompt += r.tell()
 	}
-	prompt += files.text + enclosed.tell(len(files.pictures)) + st.surroundings(r)
+	known := ""
+	if r.Session == "" {
+		about := r.Title
+		for _, m := range said {
+			about += "\n" + m.Context + "\n" + m.Text
+		}
+		known = s.recall(st, r, about)
+	} else {
+		known = s.news(r)
+	}
+	r.Recalled = now
+	prompt += files.text + enclosed.tell(len(files.pictures)) + st.surroundings(r) + known
 	r.Status, r.Waiting = "Running", time.Time{}
 	r.Updated = now
 	r.Revision++
@@ -908,6 +925,10 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			req.Computer = s.useComputer(ctx, r, t, ask)
 		}
 		req.Trusted = s.useTrusted(ctx, r, t)
+		own := r
+		req.Memory = func(call context.Context, a agents.MemoryAction) (string, error) {
+			return s.remember(ctx, call, &own, t, a)
+		}
 		var peer *thread
 		if test == nil {
 			if peer = newThread(ctx, &r); peer != nil {

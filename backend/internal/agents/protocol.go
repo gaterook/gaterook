@@ -241,6 +241,9 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 	if req.guided() {
 		instructions += PlanGuide + NextGuide + req.threadGuide()
 	}
+	if req.Memory != nil {
+		instructions += MemoryGuide
+	}
 	// Resumed threads retain their original dynamic tool schemas.
 	if req.Sites != nil {
 		instructions += SiteGuide + " If workspace_browser is missing in this thread, ask the developer to start a new run."
@@ -683,7 +686,9 @@ func (s *session) answer(ctx context.Context, req Request, files roots, f frame,
 }
 
 // offer names the tools beside those of GRAI and of the folders that a turn has.
-type offer struct{ personal, sites, computer, commands, trusted, reports, plan, next, threads bool }
+type offer struct {
+	personal, sites, computer, commands, trusted, reports, plan, next, threads, memory bool
+}
 
 func tools(count int, has offer) []fields {
 	var result []fields
@@ -728,6 +733,9 @@ func tools(count int, has offer) []fields {
 	}
 	if has.threads {
 		threadsTool(add)
+	}
+	if has.memory {
+		memoryTool(add)
 	}
 	if has.personal {
 		add("workspace_user_tab", "Use only a personal tab the developer shared with this run. For open_link supply a ref from links.", fields{"action": fields{"type": "string", "enum": tabActions}, "ref": text}, "action")
@@ -791,6 +799,8 @@ func invokeTool(ctx context.Context, req Request, files roots, tool string, args
 		text, err = offerNext(req, args)
 	} else if tool == ThreadsTool {
 		text, err = contactThread(ctx, req, args)
+	} else if tool == MemoryTool {
+		text, err = useMemory(ctx, req, args)
 	} else if tool == AskTool {
 		text, err = askDeveloper(ctx, req, args)
 	} else if tool == SiteTool {
@@ -866,6 +876,10 @@ func stepOf(tool string, args json.RawMessage) (Step, bool) {
 		// The conversation never keeps an address or any words of a page.
 		a, ok := ParseSiteAction(args)
 		return Step{Kind: "used", Name: "browser · " + a.Action}, ok && a.Action != "tabs"
+	case MemoryTool:
+		// The conversation says what goes into the memory of the project, and Details has that of the task.
+		var a struct{ Action string }
+		return Step{Kind: "used", Name: "memory · " + a.Action}, json.Unmarshal(args, &a) == nil && a.Action != ""
 	case ComputerTool:
 		// Nor does it keep what stands in a window or was typed there.
 		a, err := ParseComputerAction(args)

@@ -64,6 +64,9 @@ func reads(tool string, args json.RawMessage) bool {
 	case TrustedTool:
 		var p struct{ Action string }
 		return json.Unmarshal(args, &p) == nil && slices.Contains([]string{"folders", "list", "read"}, p.Action)
+	case MemoryTool:
+		var p struct{ Action string }
+		return json.Unmarshal(args, &p) == nil && (p.Action == "search" || p.Action == "read")
 	case SiteTool:
 		// The browser refuses an action with other arguments than its own.
 		a, ok := ParseSiteAction(args)
