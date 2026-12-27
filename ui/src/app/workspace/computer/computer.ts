@@ -6,6 +6,8 @@ export interface AppInUse {
   name: string;
   title: string;
   window: number;
+  /** The icon that macOS shows for the app. It comes a moment later. */
+  icon?: string;
 }
 /** What macOS allows GateRook. It lets no agent use anything. */
 export interface Permissions {
@@ -39,7 +41,7 @@ interface Pointer {
   words: string;
 }
 type News =
-  | { run: string; app: AppInUse | null }
+  | { run: string; app: AppInUse | null; closed?: boolean }
   | { run: string; pointer: Pointer }
   | { run: string; frame: string; place: Place };
 type Bridge = (action: string, payload: object) => Promise<{ error?: string; value?: unknown }>;
@@ -61,6 +63,9 @@ export const levelWords: Readonly<Record<AppAsked['level'], string>> = {
   click: 'Can look, click and scroll',
   full: 'Can look, click and type',
 };
+/** The person wants little motion, so a live picture changes seldom. */
+export const calm = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+
 export const missingPermissions = ({ control, screen }: Permissions) =>
   [!control && 'Window control', !screen && 'Screen Recording'].filter((name) => !!name).join(' and ');
 
@@ -72,8 +77,8 @@ export const missingPermissions = ({ control, screen }: Permissions) =>
 export class Computer {
   private readonly run = signal('');
   private readonly now = signal<AppInUse | null>(null);
-  /** The runs whose picture the person folded away. */
-  private readonly folds = signal<ReadonlySet<string>>(new Set());
+  /** The window that was closed while the agent goes on. Its last picture stays until there is another one. */
+  private readonly past = signal<AppInUse | null>(null);
   /** The runs whose window the person opened beside the conversation. */
   private readonly besides = signal<ReadonlySet<string>>(new Set());
   readonly picture = signal<{ src: string; place: Place } | null>(null);
@@ -89,17 +94,20 @@ export class Computer {
 
   private hear(news: News) {
     if (news.run !== this.run()) return;
-    if ('app' in news) this.use(news.app);
+    if ('app' in news) this.use(news.app, news.closed);
     else if ('pointer' in news) this.pointer.set(news.pointer);
     else this.picture.set({ src: 'data:image/jpeg;base64,' + news.frame, place: news.place });
   }
-  private use(app: AppInUse | null) {
+  private use(app: AppInUse | null, closed = false) {
     this.asked++;
     this.problem.set('');
-    if (app?.window !== this.now()?.window) {
-      this.picture.set(null);
+    const before = this.now();
+    const past = !app && closed ? before : null;
+    if (app?.window !== before?.window || !app) {
+      if (!past) this.picture.set(null);
       this.pointer.set(null);
     }
+    this.past.set(past);
     this.now.set(app);
   }
 
@@ -112,8 +120,8 @@ export class Computer {
     const asked = ++this.asked;
     try {
       const { app } = await computer<{ app: AppInUse | null }>('state', { runId: run });
-      // News from meanwhile is newer than this answer.
-      if (asked === this.asked) this.use(app);
+      // News from meanwhile is newer than this answer. It does not know of a window that was closed.
+      if (asked === this.asked && (app || !this.past())) this.use(app);
     } catch {
       // Only a Mac has windows to show.
     }
@@ -127,12 +135,11 @@ export class Computer {
   app(run: string) {
     return run === this.run() ? this.now() : null;
   }
-
-  folded(run: string) {
-    return this.folds().has(run);
-  }
-  fold(run: string, folded: boolean) {
-    this.folds.update((runs) => change(runs, run, folded));
+  /** The window that the agent uses, or the one that was closed under it. */
+  card(run: string): (AppInUse & { closed: boolean }) | null {
+    const now = this.app(run);
+    const app = now ?? (run === this.run() ? this.past() : null);
+    return app && { ...app, closed: !now };
   }
   /** The place beside the conversation shows the window for as long as there is one. */
   beside(run: string) {
@@ -144,9 +151,9 @@ export class Computer {
   }
 
   /** One picture is on screen at a time. The one that goes must not stop the pictures of the next. */
-  watch(viewer: symbol, run: string, side: number) {
+  watch(viewer: symbol, run: string, side: number, fps: number) {
     this.viewer = viewer;
-    void computer('watch', { runId: run, side }).catch(() => undefined);
+    void computer('watch', { runId: run, side, fps: calm() ? 0.5 : fps }).catch(() => undefined);
   }
   leave(viewer: symbol, run: string) {
     if (this.viewer !== viewer) return;

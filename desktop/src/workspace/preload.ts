@@ -91,7 +91,9 @@ const browserActions = new Set([
   'shareState',
   'show',
   'hide',
-  'status',
+  'card',
+  'watch',
+  'outside',
   'open',
   'tab',
   'new',
@@ -115,12 +117,19 @@ const browserActions = new Set([
   'siteAllow',
   'siteRevoke',
 ]);
-const clicked = new Set(['profiles', 'import', 'excludeSite', 'siteAllow']);
+const clicked = new Set(['profiles', 'import', 'excludeSite', 'siteAllow', 'outside']);
 contextBridge.exposeInMainWorld('workspaceBrowser', (action: string, payload: unknown) =>
   browserActions.has(action) && (!clicked.has(action) || clicks.take('browser.' + action, payload))
     ? ipcRenderer.invoke('workspace:browser', action, payload)
     : Promise.resolve({ error: 'DENIED' }),
 );
+contextBridge.exposeInMainWorld('onWorkspaceBrowser', (listener: (news: unknown) => void) => {
+  const receive = (_: Electron.IpcRendererEvent, news: unknown) => listener(news);
+  ipcRenderer.on('workspace:browser:news', receive);
+  return () => {
+    ipcRenderer.off('workspace:browser:news', receive);
+  };
+});
 
 const computerActions = new Set(['state', 'question', 'answer', 'watch', 'front', 'stop', 'permissions', 'settings', 'toggle', 'forget']);
 contextBridge.exposeInMainWorld('workspaceComputer', (action: string, payload: unknown) => {

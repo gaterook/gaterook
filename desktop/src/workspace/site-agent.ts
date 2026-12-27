@@ -43,6 +43,8 @@ export type AgentBrowser = {
   close: (run: string, tab: AgentTab) => void;
   /** Keeps a tab drawn that the person does not see. */
   place: (tab: AgentTab) => void;
+  /** The agent takes a step on this tab, has taken it, or was stopped in it. */
+  step?: (run: string, tab: AgentTab, state: 'begins' | 'done' | 'stopped') => void;
   draw: SiteTabOptions['draw'];
 };
 
@@ -257,6 +259,7 @@ export class SiteAgent {
     tab.interrupt = interrupt;
     tab.notes.push(...news(tab));
     run.used = tab.id;
+    this.browser.step?.(command.run, tab, 'begins');
     const from = this.site(tab);
     const work = (async (): Promise<SiteResult> => {
       this.browser.place(tab);
@@ -305,6 +308,7 @@ export class SiteAgent {
     } finally {
       over();
       contents.off('did-start-navigation', started);
+      this.browser.step?.(command.run, tab, stop.aborted ? 'stopped' : 'done');
     }
   }
 

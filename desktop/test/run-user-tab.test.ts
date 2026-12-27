@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import type { WebContents } from 'electron';
-import { copyTabPreferences, UserTabShare, type ImportPreferences } from '../src/main/run-user-tab.ts';
+import { browserName, copyTabPreferences, UserTabShare, type ImportPreferences } from '../src/main/run-user-tab.ts';
 
 const site = 'https://portal.example.test';
 const key = JSON.parse(readFileSync(new URL('../browser-extension/manifest.json', import.meta.url), 'utf8')).key;
@@ -48,6 +48,17 @@ test('sharing requires the bundled extension, the one-time pairing secret and an
   assert.equal((await post('next', {})).status, 403);
   assert.equal((await post('next', {}, token, 'moz-extension://ef741a93-b960-4625-800b-28d0ab480868')).status, 403);
   assert.equal((await post('next', {}, token)).status, 204);
+});
+
+test('a browser is shown under a known name or under none', () => {
+  const says = (...brands: string[]) => browserName(brands.map((brand) => `"${brand}";v="143"`).join(', '), extension);
+  assert.equal(says('Not)A;Brand', 'Chromium', 'Google Chrome'), 'Chrome');
+  assert.equal(says('Microsoft Edge', 'Chromium', 'Not)A;Brand'), 'Edge');
+  assert.equal(says('Chromium', 'Brave'), 'Brave');
+  // Nothing that a browser makes up gets into the window.
+  for (const brand of ['Chromium', 'Your bank', '<b>Chrome</b>', 'toString']) assert.equal(says(brand), '');
+  for (const header of [undefined, '', ['"Google Chrome";v="143"'], 7]) assert.equal(browserName(header, extension), '');
+  assert.equal(browserName('"Google Chrome";v="143"', 'moz-extension://01234567-89ab-cdef-0123-456789abcdef'), 'Firefox');
 });
 
 test('each tab command is delivered once, with bounded link results and an exact response id', async t => {

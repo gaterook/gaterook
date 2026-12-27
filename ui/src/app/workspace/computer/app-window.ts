@@ -9,9 +9,11 @@ import {
   input,
   output,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { GwIcon } from '../../kit/icons';
 import { PaneResize } from '../browser/pane-resize';
+import { PreviewCard } from '../preview/preview-card';
 import { Computer, pointerPlace } from './computer';
 
 /** The live picture of the window, with the pointer of the agent. The desktop sends pictures while this is on screen. */
@@ -92,15 +94,18 @@ export class AppPicture {
     const side = width ? Math.min(1600, Math.max(320, Math.ceil(width / 160) * 160)) : 0;
     if (side === this.side) return;
     this.side = side;
-    if (side) this.computer.watch(this.viewer, this.runId(), side);
+    if (side) this.computer.watch(this.viewer, this.runId(), side, 4);
     else this.computer.leave(this.viewer, this.runId());
   }
 }
 
-/** The window that the agent uses, in the conversation. */
+/** How large the card gets the window. It shows it at 128 pixels, and a tall window needs more for the same width. */
+const CARD = 480;
+
+/** The window that the agent uses, live in the conversation for as long as its card is in sight. */
 @Component({
   selector: 'gw-app-window',
-  imports: [AppPicture, GwIcon],
+  imports: [GwIcon, PreviewCard],
   templateUrl: './app-window.html',
   host: { '[style.display]': '"contents"', '(window:focus)': 'read()' },
 })
@@ -108,15 +113,28 @@ export class AppWindow {
   readonly runId = input.required<string>();
   /** The person wants it beside the conversation. */
   readonly beside = output<void>();
+  /** A card is about to appear where there was none. */
   readonly ready = output<void>();
   protected readonly computer = inject(Computer);
-  protected readonly app = computed(() => (this.computer.beside(this.runId()) ? null : this.computer.app(this.runId())));
-  protected readonly folded = computed(() => this.computer.folded(this.runId()));
+  protected readonly app = computed(() => (this.computer.beside(this.runId()) ? null : this.computer.card(this.runId())));
+  private readonly shown = computed(() => !!this.app());
+  private readonly preview = viewChild(PreviewCard);
+  private readonly live = computed(() => !!this.preview()?.seen() && this.app()?.closed === false);
+  private readonly viewer = Symbol();
 
   constructor() {
     effect(() => {
       this.runId();
       untracked(() => this.read());
+    });
+    effect(() => {
+      if (this.shown()) untracked(() => this.ready.emit());
+    });
+    effect((after) => {
+      const run = this.runId();
+      if (!this.live()) return;
+      this.computer.watch(this.viewer, run, CARD, 2);
+      after(() => this.computer.leave(this.viewer, run));
     });
     inject(DestroyRef).onDestroy(() => this.computer.forget(this.runId()));
   }

@@ -61,10 +61,14 @@ export interface AppInUse {
   readonly name: string;
   readonly title: string;
   readonly window: number;
+  /** The icon that macOS shows for the app, as the address of a picture. It comes a moment later. */
+  readonly icon?: string;
 }
 /** What the page of a run hears while it is on screen. A frame is a JPEG in Base64. */
 export type AppNews =
-  | { readonly run: string; readonly app: AppInUse | null }
+  | { readonly run: string; readonly app: AppInUse }
+  /** The window was closed, but the turn of the agent goes on. Otherwise there is nothing more to show. */
+  | { readonly run: string; readonly app: null; readonly closed?: true }
   | { readonly run: string; readonly pointer: { readonly x: number; readonly y: number; readonly words: string } }
   | { readonly run: string; readonly frame: string; readonly place: FramePlace };
 /** The size of a picture, and where the window lies in it. A popover can make the picture larger than the window. */
@@ -105,6 +109,7 @@ export class ComputerDesk {
   private readonly helper: Pick<ComputerHelper, 'call' | 'stop' | 'running'>;
   private readonly nameOf: (agent: string) => string;
   private readonly tell: (news: AppNews) => void;
+  private readonly iconOf: (path: string) => Promise<string>;
   private readonly copy?: Copy;
   private readonly uses = new Map<string, Use>();
   /** Which run uses a window, and of which app. Two agents in one window would take it from each other. */
@@ -115,7 +120,9 @@ export class ComputerDesk {
   /** The pages of this computer that an agent may use, for a minute. */
   private readonly ports = new Map<number, number>();
   private readonly questions = new Map<string, ActivationGate>();
-  private watching?: { readonly run: string; readonly side: number; window?: number };
+  /** The icons of the apps that were in use, by their place. */
+  private readonly icons = new Map<string, string>();
+  private watching?: { readonly run: string; readonly side: number; readonly fps: number; window?: number };
   private version = 0;
   private closed = false;
   private rest?: NodeJS.Timeout;
@@ -125,6 +132,8 @@ export class ComputerDesk {
     helper: Pick<ComputerHelper, 'call' | 'stop' | 'running'>;
     nameOf: (agent: string) => string;
     tell: (news: AppNews) => void;
+    /** Reads the icon of the app at this place. */
+    iconOf?: (path: string) => Promise<string>;
     /** Without it an agent can use a second copy of GateRook only after the person has started one. */
     copy?: Copy;
   }) {
@@ -132,6 +141,7 @@ export class ComputerDesk {
     this.helper = options.helper;
     this.nameOf = options.nameOf;
     this.tell = options.tell;
+    this.iconOf = options.iconOf ?? (async () => '');
     this.copy = options.copy;
   }
 
@@ -293,14 +303,30 @@ export class ComputerDesk {
     const title = String(reply['title'] ?? '');
     if (use.current?.window !== window || use.current.title !== title) {
       use.current = { name: grant.name, title, window, grant };
-      this.tell({ run, app: this.inUse(run) });
+      this.present(run);
+      void this.dress(grant);
     }
     this.follow();
     return reply;
   }
 
+  private present(run: string): void {
+    const app = this.inUse(run);
+    if (app) this.tell({ run, app });
+  }
+
+  /** Reads the icon of an app once, and shows it wherever the app is in use by then. */
+  private async dress({ path }: AppGrant): Promise<void> {
+    if (this.icons.has(path)) return;
+    this.icons.set(path, '');
+    const icon = await this.iconOf(path).catch(() => '');
+    if (!icon) return;
+    this.icons.set(path, icon);
+    for (const [run, { current }] of this.uses) if (current?.grant.path === path) this.present(run);
+  }
+
   /** Takes windows away from a run and returns them. */
-  private let(run: string, which: (key: string, window: number) => boolean): number[] {
+  private let(run: string, which: (key: string, window: number) => boolean, closed = false): number[] {
     const use = this.uses.get(run);
     const freed = [...this.holders].filter(([window, holder]) => holder.run === run && which(holder.key, window));
     for (const [window, { key }] of freed) {
@@ -308,7 +334,7 @@ export class ComputerDesk {
       if (use?.windows.get(key) === window) use.windows.delete(key);
       if (use?.current?.window !== window) continue;
       use.current = undefined;
-      this.tell({ run, app: null });
+      this.tell({ run, app: null, ...(closed && { closed }) });
     }
     this.follow();
     return freed.map(([window]) => window);
@@ -327,6 +353,8 @@ export class ComputerDesk {
     const use = this.uses.get(run);
     if (!use) return;
     for (const work of this.working.values()) if (work.run === run) work.stop.abort('Access to this app ended.');
+    // The page still has the last window on its card when that one was closed before.
+    if (!use.current) this.tell({ run, app: null });
     for (const grant of use.grants.values()) this.free(run, grant);
     this.uses.delete(run);
     this.settle();
@@ -334,7 +362,9 @@ export class ComputerDesk {
 
   inUse(run: string): AppInUse | null {
     const now = this.uses.get(run)?.current;
-    return now ? { name: now.name, title: now.title, window: now.window } : null;
+    if (!now) return null;
+    const icon = this.icons.get(now.grant.path);
+    return { name: now.name, title: now.title, window: now.window, ...(icon && { icon }) };
   }
 
   // What the person sees
@@ -344,7 +374,7 @@ export class ComputerDesk {
     if (event.event === 'ended') return this.unwatched();
     const run = this.holders.get(event.window)?.run;
     if (!run) return;
-    if (event.event === 'gone') return void this.let(run, (_key, window) => window === event.window);
+    if (event.event === 'gone') return void this.let(run, (_key, window) => window === event.window, true);
     if (event.event === 'pointer')
       return this.tell({ run, pointer: { x: Number(event['x']), y: Number(event['y']), words: String(event['words']).slice(0, 40) } });
     if (event.event !== 'frame' || !event.picture || this.watching?.run !== run || this.watching.window !== event.window) return;
@@ -363,11 +393,15 @@ export class ComputerDesk {
     });
   }
 
-  /** The page shows the window of a run, at most so many pixels wide. Nothing is sent for a page that shows none. */
-  watch(run: string | undefined, side = 900): void {
-    if (this.watching && this.watching.run === run && this.watching.side === side) return;
+  /**
+   * The page shows the window of a run, at most so many pixels wide and so many times a second. Nothing is sent for a
+   * page that shows none.
+   */
+  watch(run: string | undefined, side = 900, fps = 4): void {
+    const { watching } = this;
+    if (watching && watching.run === run && watching.side === side && watching.fps === fps) return;
     this.unfollow();
-    this.watching = run ? { run, side } : undefined;
+    this.watching = run ? { run, side, fps } : undefined;
     this.follow();
   }
 
@@ -390,7 +424,7 @@ export class ComputerDesk {
     if (!now) return;
     watching.window = now.window;
     void this.helper
-      .call('watch', { app: this.plain(now.grant), window: now.window, fps: 4, side: watching.side })
+      .call('watch', { app: this.plain(now.grant), window: now.window, fps: watching.fps, side: watching.side })
       .catch(() => {
         if (watching.window === now.window) watching.window = undefined;
       });

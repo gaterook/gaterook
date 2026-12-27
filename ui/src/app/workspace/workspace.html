@@ -1234,7 +1234,7 @@
         <p class="gw-text-small gw-fg-danger" role="alert">The conversation did not load. Restart GateRook.</p>
       }
       @if (!browser) {
-        <gw-web-peek [runId]="r.id" [revision]="r.revision" (ready)="follow()" (show)="showBrowser(true)" />
+        <gw-web-peek [runId]="r.id" [live]="active(r)" (ready)="follow()" (show)="showBrowser(true)" />
       }
       <gw-app-window [runId]="r.id" (beside)="showApp(true)" (ready)="follow()" />
       <div gwAtWork [run]="r" [helpers]="hiddenSubagents" [stoppable]="overtaken" (stop)="stop()" (details)="showDetails(true)"></div>
