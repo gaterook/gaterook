@@ -590,6 +590,7 @@ function browser() {
   const run = { tabs, current: 'one' } as { tabs: typeof tabs; current: string; used?: string } satisfies AgentRun;
   const drawn: { hidden: readonly Box[]; part: Box | undefined }[] = [];
   const closed: string[] = [];
+  const steps: string[] = [];
   /** How the next address loads. */
   const loads = { open: async (page: { url: string }, url: string) => void (page.url = url) };
   /** The person has not opened a browser in this run. */
@@ -616,6 +617,7 @@ function browser() {
       tabs.delete(tab.id);
     },
     place: () => undefined,
+    step: (run, tab, state) => void steps.push([run, tab.id, state].join(' ')),
     draw: (_jpeg, _view, hidden, part) => {
       drawn.push({ hidden, part });
       return 'jpeg';
@@ -627,7 +629,7 @@ function browser() {
   const ref = async (name: string) =>
     new RegExp(`"${name}" \\[ref=(\\w+)\\]`).exec((await act('snapshot')).text ?? '')?.[1] ?? '';
   add('one');
-  return { agent, act, ref, add, run, tabs, pages, frames, allowed, drawn, closed, loads, stop, gone };
+  return { agent, act, ref, add, run, tabs, pages, frames, allowed, drawn, closed, steps, loads, stop, gone };
 }
 
 test('the agent sees the tabs of allowed sites and only learns that there are others', async () => {
@@ -638,6 +640,26 @@ test('the agent sees the tabs of allowed sites and only learns that there are ot
   assert.doesNotMatch(text!, /two|secret|4300/);
   assert.deepEqual(origins, [A]);
   assert.match((await act('tabs', { run: 'other' })).error!, /browser of this run is closed/);
+});
+
+test('the browser hears of each step on a page, and of one that was stopped', async () => {
+  const { act, add, steps, stop, pages } = browser();
+  add('two', B + '/secret');
+  await act('tabs');
+  assert.deepEqual(steps, []);
+  await act('text');
+  assert.deepEqual(steps.splice(0), ['run one begins', 'run one done']);
+  // The agent has no access to this one.
+  await act('text', { tab: 'two' });
+  assert.deepEqual(steps, []);
+  const held = Promise.withResolvers<void>();
+  pages['one']!.hold = { method: 'Page.getFrameTree', until: held.promise };
+  const working = act('snapshot');
+  await delay(1);
+  stop.abort('The action was cancelled.');
+  await working;
+  held.resolve();
+  assert.deepEqual(steps, ['run one begins', 'run one stopped']);
 });
 
 test('an action never reaches a tab of another site', async () => {

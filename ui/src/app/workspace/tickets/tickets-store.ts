@@ -193,6 +193,8 @@ export const lostAccess = (e: unknown) => hasError(e, 'DENIED', 'AUTH_REQUIRED',
 
 /** Enough for a day's work without holding a whole tracker in memory. */
 const OPENED_TICKETS = 60;
+/** How often GateRook tries to move a ticket that others change at the same time. */
+const MOST_TRIES = 3;
 /**
  * The one change that closes a ticket. A choice between several final statuses stays with the person, unless one of them
  * is called Done.
@@ -357,6 +359,10 @@ export class TicketsStore {
   private readonly versions = new Map<string, number>();
   /** Several parts of the page can ask for the same ticket at once. */
   private readonly loads = new Map<string, Promise<Issue>>();
+  /** Files on their way to a ticket. Each one changes it when it arrives. */
+  private readonly uploads = new Map<string, Promise<unknown>>();
+  /** The last move of a ticket that GateRook made by itself. The next one waits for it. */
+  private readonly moves = new Map<string, Promise<void>>();
   private epoch = 0;
   private readonly toasts = inject(Toasts);
   private dirty = false;
@@ -465,11 +471,15 @@ export class TicketsStore {
   /** Adds files to a ticket. The person has gone on by then, and hears only of a file that did not get there. */
   async attach({ id, key }: Pick<Issue, 'id' | 'key'>, files: readonly Attachment[]) {
     let missing: readonly { readonly name: string; readonly problem: string }[];
+    const adding = request<typeof missing>('issue.attach', { id, files: files.map((f) => f.id) });
+    const uploads = Promise.allSettled([this.uploads.get(id), adding]);
+    this.uploads.set(id, uploads);
     try {
-      missing = await request('issue.attach', { id, files: files.map((f) => f.id) });
+      missing = await adding;
     } catch (e) {
       missing = files.map(({ name }) => ({ name, problem: codeOf(e) }));
     }
+    if (this.uploads.get(id) === uploads) this.uploads.delete(id);
     if (missing.length) {
       const names = missing.length === 1 ? missing[0].name : missing.length + ' files';
       const why = [
@@ -765,7 +775,12 @@ export class TicketsStore {
    * With `again` a ticket in review goes back to work, because the agent has changed something since. Only a person closes
    * a ticket.
    */
-  async follow(id: string, stage: 'In Progress' | 'In Review', again = false) {
+  follow(id: string, stage: 'In Progress' | 'In Review', again = false) {
+    const move = Promise.resolve(this.moves.get(id)).then(() => this.bring(id, stage, again));
+    this.moves.set(id, move);
+    return move;
+  }
+  private async bring(id: string, stage: 'In Progress' | 'In Review', again: boolean) {
     const { busy, unknown } = this.change(id);
     if (busy || unknown || this.binding(id)?.provider !== 'jira') return;
     try {
@@ -811,21 +826,32 @@ export class TicketsStore {
     if (done.length) this.toasts.report(done.length > 3 ? `${done.length} tickets moved to Done` : `${list(done)} moved to Done`);
     if (left.length) this.toasts.report(`${list(left)} did not move`, reason, 'warning');
   }
-  /** Moves a ticket along one of its transitions, or leaves it when there is none to take. Closed ones are fine. */
+  /**
+   * Moves a ticket along one of its transitions, or leaves it when there is none to take. Closed ones are fine. A ticket
+   * that has just changed, for instance because its files arrived, did not move. What it is now decides again.
+   */
   private async advance(id: string, choose: (issue: Issue) => { id: string; name: string } | undefined) {
     this.mark(id, { busy: true, part: 'status', error: '' });
     try {
-      const issue = await this.load(id);
-      const target = choose(issue);
-      if (!target) return issue.phase === 'done';
-      this.mark(id, { pending: target.name });
-      const updated = await request<Issue>('issue.transition', {
-        id,
-        revision: issue.revision,
-        status: target.id,
-      });
-      if (this.visible(updated)) this.saved(updated);
-      return true;
+      for (let tries = 1; ; tries++) {
+        const issue = await this.load(id, tries > 1);
+        const target = choose(issue);
+        if (!target) return issue.phase === 'done';
+        this.mark(id, { pending: target.name });
+        try {
+          const updated = await request<Issue>('issue.transition', {
+            id,
+            revision: issue.revision,
+            status: target.id,
+          });
+          if (this.visible(updated)) this.saved(updated);
+          return true;
+        } catch (e) {
+          if (!hasError(e, 'STALE')) throw e;
+          if (tries === MOST_TRIES) throw new Error('The ticket kept changing at that moment. Choose its status by hand.');
+        }
+        await this.uploads.get(id);
+      }
     } catch (e) {
       if (hasError(e, 'RATE_LIMITED')) await this.check();
       if (this.binding(id)) this.mark(id, { error: failure(e), unknown: hasError(e, 'OUTCOME_UNKNOWN') });

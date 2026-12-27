@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Announcer } from '../../kit/announcer';
 import { Toasts } from '../../kit/toast';
 import { workspaceIcons } from '../icons';
-import { AccessBanner, BrowserSettings, WebPeek, WorkspaceBrowser } from './browser';
+import { AccessBanner, BrowserSettings, WorkspaceBrowser } from './browser';
 import { PaneLayout } from './pane-resize';
 
 const state = {
@@ -257,50 +257,6 @@ describe('Workspace browser', () => {
     }
     f.destroy();
     expect(call).toHaveBeenLastCalledWith('hide', { runId: 'r1' });
-  });
-
-  it('keeps the page of a closed browser one click away, for the run on screen only', async () => {
-    const pages: Record<string, object> = {
-      r1: {
-        current: 'b',
-        tabs: [{ id: 'b', title: 'Refund RF-2048' }],
-        address: 'https://example.org/r',
-      },
-      r2: { closed: true },
-    };
-    const call = vi.fn(async (_name: string, { runId }: { runId: string }) => ({
-      value: pages[runId],
-    }));
-    vi.stubGlobal('workspaceBrowser', call);
-    const f = TestBed.createComponent(WebPeek);
-    const show = vi.fn();
-    f.componentInstance.show.subscribe(show);
-    const ready = vi.fn();
-    f.componentInstance.ready.subscribe(ready);
-    f.componentRef.setInput('runId', 'r1');
-    const settled = (check: () => void) =>
-      vi.waitFor(() => {
-        f.detectChanges();
-        check();
-      });
-    const card = () => f.nativeElement.querySelector('button');
-    await settled(() => expect(card()?.textContent).toContain('Refund RF-2048'));
-    expect(card().textContent).toContain('Browser · example.org');
-    card().click();
-    expect(show).toHaveBeenCalledOnce();
-    // An agent tests GateRook itself.
-    pages['r1'] = { ...pages['r1'], own: true, address: 'app://gw/' };
-    f.componentRef.setInput('revision', 1);
-    await settled(() => expect(card()?.textContent).toContain('Browser · GateRook'));
-    // It opened another page in the meantime.
-    pages['r1'] = { ...pages['r1'], failed: true };
-    f.componentRef.setInput('revision', 2);
-    await settled(() => expect(card()?.textContent).toContain('Page unavailable'));
-    // The card was there all the time.
-    expect(ready).toHaveBeenCalledOnce();
-    f.componentRef.setInput('runId', 'r2');
-    await settled(() => expect(card()).toBeNull());
-    expect(call.mock.calls.every(([name]) => name === 'status')).toBe(true);
   });
 
   describe('beside a conversation', () => {

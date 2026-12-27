@@ -174,6 +174,46 @@ describe('Apps that agents use', () => {
       return { f, draw, el: f.nativeElement as HTMLElement };
     }
 
+    it('shows the icon of the app, and says when its window was closed until the turn is over', async () => {
+      const { el, draw } = await show(AppWindow);
+      const labels = () => [...el.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'));
+      const notes = { name: 'TextEdit', title: 'Notes', window: 7 };
+      tell({ run: 'run', app: notes });
+      await draw();
+      const mark = () => el.querySelector('.studio-preview-mark')!;
+      expect(mark().querySelector('img')).toBeNull();
+      expect(mark().querySelector('svg')).toBeTruthy();
+      tell({ run: 'run', frame: 'BBBB', place });
+      tell({ run: 'run', app: { ...notes, icon: 'data:image/png;base64,ICON' } });
+      await draw();
+      expect(mark().querySelector('img')!.getAttribute('src')).toBe('data:image/png;base64,ICON');
+      const picture = () => el.querySelector('.studio-preview-picture > img');
+      expect(picture()!.getAttribute('src')).toContain('BBBB');
+      expect(labels()).toEqual(['Stop access', 'Show window', 'Show beside the chat']);
+      tell({ run: 'run', app: null, closed: true });
+      await draw();
+      const card = el.querySelector('section')!;
+      expect(card.textContent).toContain('Window closed');
+      expect(card.hasAttribute('data-past')).toBe(true);
+      expect(card.classList).not.toContain('gw-card--interactive');
+      expect(picture()!.getAttribute('src')).toContain('BBBB');
+      // The access to the app outlives its window.
+      expect(labels()).toEqual(['Stop access']);
+      // Coming back to GateRook asks the desktop again, which knows of no window any more.
+      window.dispatchEvent(new Event('focus'));
+      await draw();
+      expect(el.querySelector('section')).toBeTruthy();
+      expect(TestBed.inject(Computer).app('run')).toBeNull();
+      tell({ run: 'run', app: { ...notes, window: 8 } });
+      await draw();
+      expect(picture()).toBeNull();
+      expect(labels()).toHaveLength(3);
+      tell({ run: 'run', app: null, closed: true });
+      tell({ run: 'run', app: null });
+      await draw();
+      expect(el.querySelector('section')).toBeNull();
+    });
+
     it('shows the live picture and the pointer of its own run, until the agent lets go of the window', async () => {
       const { el, draw } = await show(AppWindow);
       expect(el.querySelector('section')).toBeNull();
@@ -188,9 +228,14 @@ describe('Apps that agents use', () => {
       tell({ run: 'run', pointer: { x: 0.25, y: 0.5, words: 'Clicking' } });
       await draw();
       expect(el.querySelector('img')!.getAttribute('src')).toBe('data:image/jpeg;base64,BBBB');
-      const pointer = el.querySelector<HTMLElement>('.studio-app-pointer')!;
+      expect(el.querySelector('p')!.textContent).toBe('Live · Notes');
+      // Only the large picture has room for the pointer.
+      expect(el.querySelector('.studio-app-pointer')).toBeNull();
+      const pane = await show(AppPane);
+      const pointer = pane.el.querySelector<HTMLElement>('.studio-app-pointer')!;
       expect(pointer.textContent).toBe('Clicking');
       expect(pointer.style.getPropertyValue('inset-inline-start')).toBe('25%');
+      pane.f.destroy();
       // Another window has nothing of the one before.
       tell({ run: 'run', app: { name: 'TextEdit', title: 'Second', window: 8 } });
       await draw();
@@ -222,7 +267,7 @@ describe('Apps that agents use', () => {
       expect(el.textContent).toContain('Preview');
     });
 
-    it('folds, brings the window to the front, ends the access and moves beside the chat', async () => {
+    it('brings the window to the front, ends the access and moves beside the chat', async () => {
       app = { name: 'TextEdit', title: 'Notes', window: 7 };
       const { f, el, draw } = await show(AppWindow);
       const press = async (label: string) => {
@@ -230,10 +275,6 @@ describe('Apps that agents use', () => {
         all.find((b) => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === label)!.click();
         await draw();
       };
-      expect(el.querySelector('gw-app-picture')).toBeTruthy();
-      await press('Hide the picture');
-      expect(el.querySelector('gw-app-picture')).toBeNull();
-      await press('Show the picture');
       await press('Show window');
       expect(calls('front')).toEqual([{ runId: 'run' }]);
       refuse = 'STALE';
@@ -262,17 +303,51 @@ describe('Apps that agents use', () => {
       try {
         const { f, draw } = await show(AppWindow);
         await draw();
-        expect(calls('watch')).toEqual([{ runId: 'run', side: 640 }]);
+        const small = { runId: 'run', side: 480, fps: 2 };
+        const large = { runId: 'run', side: 640, fps: 4 };
+        expect(calls('watch')).toEqual([small]);
         const pane = await show(AppPane);
         TestBed.inject(Computer).place('run', true);
         await draw();
-        expect(calls('watch')).toEqual([{ runId: 'run', side: 640 }, { runId: 'run', side: 640 }]);
+        expect(calls('watch')).toEqual([small, large]);
         pane.f.destroy();
         expect(calls('watch').at(-1)).toEqual({ runId: 'run', side: 0 });
         f.destroy();
       } finally {
         delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
       }
+    });
+
+    it('asks for no picture of a card that is out of sight, and for few with little motion', async () => {
+      let see!: (inside: boolean) => void;
+      vi.stubGlobal(
+        'IntersectionObserver',
+        class {
+          constructor(news: (all: { isIntersecting: boolean }[]) => void) {
+            see = (isIntersecting) => news([{ isIntersecting }]);
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+      app = { name: 'TextEdit', title: 'Notes', window: 7 };
+      const { draw } = await show(AppWindow);
+      expect(calls('watch')).toEqual([]);
+      see(true);
+      await draw();
+      see(false);
+      await draw();
+      vi.stubGlobal('matchMedia', () => ({ matches: true }));
+      see(true);
+      await draw();
+      const [side, fps] = [480, 2];
+      expect(calls('watch')).toEqual([{ runId: 'run', side, fps }, { runId: 'run', side: 0 }, { runId: 'run', side, fps: 0.5 }]);
+      // Another window takes the place of GateRook.
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await draw();
+      expect(calls('watch').at(-1)).toEqual({ runId: 'run', side: 0 });
+      hidden.mockRestore();
     });
 
     it('keeps the pointer and its words inside the picture', () => {

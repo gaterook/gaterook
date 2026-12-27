@@ -347,6 +347,8 @@ describe('The list of tasks beside a conversation', () => {
     // Without its ticket nobody can tell whether merged work is over.
     const merged = { standing: { ...work, files: 0, into: ['main'] } };
     const runs = [run(1, 'In review'), run(2, 'Merged', 2, merged), run(3, 'Merged', 3, merged), run(4, 'In review', 4, { ticket: 'gone.4' })];
+    // A chat is linked to the last one, and its heading needs the key.
+    runs.push(run(5, 'In review', 0, { id: 'chat', ticket: '', linked: 'j.5', title: 'Compare two caches', standing: undefined }));
     let open = () => {};
     get.mockImplementationOnce(async () => {
       await new Promise<void>((done) => (open = done));
@@ -360,11 +362,11 @@ describe('The list of tasks beside a conversation', () => {
     open();
     await vi.waitFor(() => {
       fixture.detectChanges();
-      expect(get).toHaveBeenCalledTimes(2);
+      expect(get).toHaveBeenCalledTimes(3);
       expect(groups().at(-1)).toEqual(['Merged', []]);
     });
     // The connection of the last one is gone, so nobody asks for it. One closed ticket is over.
-    expect(get.mock.calls.map(([input]) => input)).toEqual([{ id: 'j.3' }, { id: 'j.2' }]);
+    expect(get.mock.calls.map(([input]) => input)).toEqual([{ id: 'j.3' }, { id: 'j.2' }, { id: 'j.5' }]);
     expect(words(host.querySelector('[data-stage=Merged] .gw-counter'))).toBe('1');
   });
 });

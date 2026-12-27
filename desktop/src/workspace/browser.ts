@@ -15,6 +15,7 @@ import {
   shell,
   WebContentsView,
   type IpcMainEvent,
+  type NativeImage,
   type IpcMainInvokeEvent,
   type Session,
   type Rectangle,
@@ -25,8 +26,10 @@ import { PersonalAccess, personalActions } from './access.ts';
 import { activeReview, applySiteRules, canExcludeDomain, canExcludeSite, type SiteReview } from './browser-review.ts';
 import { openExternalLink } from './links.ts';
 import { OwnPage } from './own-page.ts';
+import { PagePictures } from './page-pictures.ts';
 import { mayConfigure, runOnPage } from './run-route.ts';
 import { leads, notAllowed, note, SiteAgent, titleOf, touch, type AgentTab } from './site-agent.ts';
+import { siteIcon, type Redraw } from './site-icon.ts';
 import { cover, originOf, OWN_SITE, shown, type Box, type Size } from './site-tab.ts';
 import { SiteDesk } from './sites.ts';
 import { randomUUID } from 'node:crypto';
@@ -58,6 +61,8 @@ type Tab = AgentTab & {
   parked?: boolean;
   /** Has the keyboard within its window. */
   keyboard?: boolean;
+  /** The icon of its site, as a picture that the conversation can show. */
+  icon?: string;
 };
 type Run = {
   id: string;
@@ -65,10 +70,26 @@ type Run = {
   tabs: Map<string, Tab>;
   current: string;
   used?: string;
+  /** The tab on the card in the conversation: the one that the agent used last, or the one that the person has left. */
+  card?: string;
   ready: Promise<void>;
   /** The pages of GateRook itself. They share nothing with the other sites of the run. */
   own?: { session: Session; page: OwnPage };
 };
+/** The page on the card in the conversation. */
+export interface PageCard {
+  /** The tab that the card leads to. One of the person's own browser has none here. */
+  readonly tab?: string;
+  /** Empty for a page of GateRook itself. */
+  readonly host: string;
+  readonly title: string;
+  readonly icon?: string;
+  readonly failed?: boolean;
+  /** The person shares this tab from their own browser. Its name is empty when the browser does not tell it. */
+  readonly shared?: string;
+}
+/** What the conversation hears of its page. A picture is a JPEG in Base64. */
+export type PageNews = { readonly run: string } & ({ readonly card: PageCard | null } | { readonly picture: string });
 /** How a development build shows itself to the agents that test it. */
 export type OwnPages = {
   /** The commit that it was built from. */
@@ -78,6 +99,8 @@ export type OwnPages = {
 };
 type Input = Record<string, unknown>;
 const channel = 'workspace:browser';
+/** How wide the conversation gets a page. Its card has 128 pixels for it, and a screen up to three times as many. */
+const CARD = 384;
 const settings = new Set([
   'settings',
   'toggle',
@@ -91,7 +114,6 @@ const settings = new Set([
   'files',
 ]);
 const command = new Set([
-  'status',
   'show',
   'open',
   'new',
@@ -112,6 +134,19 @@ function address(raw: string): string {
   const url = URL.parse(raw);
   return url && siteOf(raw) ? url.origin + url.pathname.slice(0, 2048) : '';
 }
+
+/** The image with its longer side within a limit. */
+function fitted(image: NativeImage, most: number): NativeImage {
+  const { width, height } = image.getSize();
+  const fit = most / Math.max(width, height);
+  const side = (length: number) => Math.max(1, Math.round(length * fit));
+  return fit < 1 ? image.resize({ width: side(width), height: side(height), quality: 'good' }) : image;
+}
+
+const redraw: Redraw = (picture) => {
+  const image = nativeImage.createFromDataURL(picture);
+  return { ...image.getSize(), picture: image.isEmpty() ? '' : image.toDataURL() };
+};
 
 /** A JPEG for the agent within the limits of the core, without what belongs to other sites. */
 function draw(jpeg: Buffer, view: Size, hidden: readonly Box[], part?: Box): string {
@@ -141,14 +176,7 @@ function draw(jpeg: Buffer, view: Size, hidden: readonly Box[], part?: Box): str
     if (crop.width < 1 || crop.height < 1) throw new ToolError('not_found', 'The element is not visible.');
     image = image.crop(crop);
   }
-  const { width, height } = image.getSize();
-  const fit = 1280 / Math.max(width, height);
-  if (fit < 1)
-    image = image.resize({
-      width: Math.max(1, Math.round(width * fit)),
-      height: Math.max(1, Math.round(height * fit)),
-      quality: 'good',
-    });
+  image = fitted(image, 1280);
   for (const quality of [80, 60, 40, 20]) {
     const picture = image.toJPEG(quality);
     if (picture.length <= 512 << 10) return picture.toString('base64');
@@ -209,6 +237,7 @@ export function installBrowser(
   const extension = join(app.isPackaged ? process.resourcesPath : __dirname, 'browser-extension');
   const environment = { home: homedir(), env: process.env, platform: process.platform, app: 'GateRook' };
   const mac = process.platform === 'darwin';
+  const openInBrowser = openExternalLink((address) => shell.openExternal(address));
   let authorizedUntil = 0;
   const vault = new BrowserSignIns({
     dir,
@@ -234,6 +263,7 @@ export function installBrowser(
   const access = new PersonalAccess({
     core,
     tabPairing,
+    changed: (id) => present(id),
     allowed: (id) =>
       enabled &&
       runs.has(id) &&
@@ -254,6 +284,61 @@ export function installBrowser(
     },
   });
   const revoke = () => access.revoke();
+
+  // The card in the conversation, with the page that the agent works on.
+  const tell = (news: PageNews) => {
+    if (owner(news.run)) workspace.send('workspace:browser:news', news);
+  };
+  const onCard = (run: Run) => run.tabs.get(run.card ?? '') ?? current(run);
+  /** Takes the upper part of a page that is drawn now, small. */
+  async function picture(tab: Tab): Promise<string | undefined> {
+    const { webContents: page } = tab.view;
+    if (page.isDestroyed() || tab.failed || tab.load.error) return;
+    // Behind the scenes Chromium draws a page only if it may. The agent goes on with it there anyway.
+    if (tab.parked) page.setBackgroundThrottling(false);
+    const { width, height } = tab.view.getBounds();
+    const take = () => page.capturePage({ x: 0, y: 0, width, height: Math.min(width, height) });
+    const image = await take().catch(async () => {
+      if (!tab.parked) return;
+      await new Promise((done) => setTimeout(done, 250));
+      return page.isDestroyed() ? undefined : take();
+    });
+    return image && !image.isEmpty() ? fitted(image, CARD).toJPEG(65).toString('base64') : undefined;
+  }
+  const pictures = new PagePictures({
+    take: async (id) => {
+      const run = runs.get(id);
+      const tab = run && onCard(run);
+      return tab && owner(id) && win.isVisible() && !win.isMinimized() ? picture(tab) : undefined;
+    },
+    tell: (run, picture) => tell({ run, picture }),
+  });
+  function cardOf(id: string): PageCard | null {
+    const shared = access.tab(id);
+    if (shared) return { host: new URL(shared.origin).host, title: shared.origin, shared: shared.browser };
+    const run = runs.get(id);
+    const tab = enabled && run ? onCard(run) : undefined;
+    const url = tab && (tab.load.waitingUrl ?? tab.view.webContents.getURL());
+    if (!tab || !url || (tab.build === undefined && !address(url))) return null;
+    const host = tab.build === undefined ? new URL(url).host : '';
+    return { tab: tab.id, host, title: titleOf(tab), icon: tab.icon, failed: tab.failed || !!tab.load.error };
+  }
+  /** What the conversation knows of its card. */
+  let told = { run: '', card: '' };
+  /** Tells the conversation when another page is on its card, or when this one says something else of itself. */
+  function present(id: string) {
+    const card = owner(id) ? cardOf(id) : null;
+    const said = JSON.stringify(card);
+    if (!owner(id) || (told.run === id && told.card === said)) return;
+    told = { run: id, card: said };
+    tell({ run: id, card });
+  }
+  /** Puts a tab on the card. The picture of another one does not stay there. */
+  function put(run: Run, tab: Tab) {
+    if (onCard(run) !== tab) pictures.forget(run.id);
+    run.card = tab.id;
+    present(run.id);
+  }
   powerMonitor.on('lock-screen', revoke);
   powerMonitor.on('suspend', revoke);
   win.on('hide', revoke);
@@ -279,6 +364,12 @@ export function installBrowser(
     visible = undefined;
     if (tab && !win.isDestroyed()) {
       typing ||= !!tab.keyboard;
+      // The card in the conversation goes on with the page as the person has left it.
+      const run = [...runs.values()].find(({ tabs }) => tabs.get(tab.id) === tab);
+      if (run) {
+        put(run, tab);
+        void picture(tab).then((last) => last && onCard(run) === tab && pictures.keep(run.id, last), () => undefined);
+      }
       win.contentView.removeChildView(tab.view);
       resume();
     }
@@ -323,6 +414,13 @@ export function installBrowser(
       if (run && own) close(run, own);
     },
     place: (tab) => park(tab as Tab),
+    step: (id, tab, state) => {
+      const run = runs.get(id);
+      if (!run || run.tabs.get(tab.id) !== tab) return;
+      put(run, tab as Tab);
+      if (state === 'stopped') pictures.still(id);
+      else pictures.change(id);
+    },
     draw,
   });
   const sites: SiteDesk | undefined =
@@ -340,6 +438,7 @@ export function installBrowser(
       }
       agent.release(tab, 'Access to this site ended.');
       unpark(tab);
+      if (run && onCard(run) === tab) pictures.still(id);
     }
     if ([...runs.keys()].some((run) => sites?.of(run).length)) return;
     backstage?.destroy();
@@ -379,6 +478,7 @@ export function installBrowser(
     if (tab === visible) hide();
     unpark(tab);
     cancelSelection(tab);
+    if (onCard(run) === tab) pictures.forget(run.id);
     run.tabs.delete(tab.id);
     if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close({ waitForBeforeUnload: false });
     if (tab.id === run.current) run.current = [...run.tabs.keys()].at(-1) ?? '';
@@ -394,6 +494,7 @@ export function installBrowser(
       void run.session.closeAllConnections().catch(() => undefined);
       void run.session.clearStorageData().catch(() => undefined);
     }
+    present(run.id);
   }
   const end = (run: Run) => {
     for (const tab of run.tabs.values()) close(run, tab);
@@ -408,7 +509,6 @@ export function installBrowser(
     jar.on('will-download', (e) => e.preventDefault());
     jar.webRequest.onBeforeRequest(({ url }, reply) => reply({ cancel: !isAppPage(url) }));
     jar.protocol.handle('app', (request) => pages!.serve(request.url));
-    const openInBrowser = openExternalLink((address) => shell.openExternal(address));
     const page = new OwnPage({
       core: core!,
       run: run.id,
@@ -496,11 +596,32 @@ export function installBrowser(
         tab.mention = undefined;
         tab.selected = undefined;
         tab.failed = false;
+        if (originOf(e.url) !== originOf(wc.getURL())) tab.icon = undefined;
+        present(run.id);
       }
     });
     wc.on('render-process-gone', () => {
       tab.failed = true;
       if (tab === visible) hide();
+      present(run.id);
+    });
+    // The page on the card goes on to another one, or tells its name and its icon.
+    const turns = () => {
+      present(run.id);
+      if (run.tabs.get(tab.id) === tab && onCard(run) === tab) pictures.change(run.id);
+    };
+    wc.on('did-navigate', () => turns());
+    wc.on('did-navigate-in-page', () => turns());
+    wc.on('did-stop-loading', () => turns());
+    wc.on('did-fail-load', () => turns());
+    wc.on('page-title-updated', () => turns());
+    wc.on('page-favicon-updated', (_event, addresses) => {
+      const from = originOf(wc.getURL());
+      void siteIcon(wc, addresses, redraw).then((icon) => {
+        if (wc.isDestroyed() || originOf(wc.getURL()) !== from) return;
+        tab.icon = icon || undefined;
+        present(run.id);
+      });
     });
     wc.on('focus', () => (tab.keyboard = true));
     wc.on('blur', () => {
@@ -683,6 +804,8 @@ export function installBrowser(
       win.contentView.addChildView(tab.view);
       visible = tab;
       resume();
+      const run = [...runs.values()].find(({ tabs }) => tabs.get(tab.id) === tab);
+      if (run) put(run, tab);
     }
     tab.view.setBounds(r);
   }
@@ -950,6 +1073,27 @@ export function installBrowser(
         if (visible && runs.get(id)?.tabs.has(visible.id)) hide();
         return { value: null };
       }
+      if (action === 'card') {
+        required(owner(id));
+        const card = cardOf(id);
+        told = { run: id, card: JSON.stringify(card) };
+        return { value: card };
+      }
+      if (action === 'watch') {
+        required(owner(id));
+        // One card is on screen at a time, that of the run on this page.
+        if (data['seen'] === true) pictures.watch({ run: id, live: data['live'] === true, rest: data['calm'] === true ? 2000 : 1000 });
+        else pictures.away();
+        return { value: null };
+      }
+      if (action === 'outside') {
+        // Preload binds a trusted click to this tab. The address is the one that the page has now, with its query.
+        required(owner(id) && win.isFocused());
+        const url = runs.get(id)?.tabs.get(String(data['tab']))?.view.webContents.getURL() ?? '';
+        if (!siteOf(url)) throw new Error('STALE');
+        await openInBrowser(url);
+        return { value: null };
+      }
       if (siteActions.has(action)) {
         const value = await siteAccess(id, action, data);
         return valid() && owner(id) ? { value } : { error: 'DENIED' };
@@ -985,7 +1129,10 @@ export function installBrowser(
       };
     }
   });
-  workspace.on('did-start-navigation', revoke);
+  workspace.on('did-start-navigation', () => {
+    revoke();
+    pictures.away();
+  });
   workspace.on('did-navigate-in-page', () => {
     revoke();
     hide();
@@ -999,6 +1146,7 @@ export function installBrowser(
   });
   win.on('closed', () => {
     revoke();
+    pictures.away();
     withdrawn?.();
     powerMonitor.off('lock-screen', revoke);
     powerMonitor.off('suspend', revoke);

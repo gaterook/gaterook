@@ -206,9 +206,11 @@ export class StageList {
     const asked = new Set<string>();
     effect(() => {
       if (!this.store.ready() || this.store.busy()) return;
-      const missing = this.work().flatMap(({ run: { ticket } }) =>
-        ticket && !asked.has(ticket) && !this.store.known(ticket) && this.store.binding(ticket) ? ticket : [],
-      );
+      // A chat names the ticket that it is linked to in its heading.
+      const missing = this.work().flatMap(({ run: { ticket, linked } }) => {
+        const id = ticket || linked;
+        return id && !asked.has(id) && !this.store.known(id) && this.store.binding(id) ? id : [];
+      });
       untracked(() => void this.read(missing.slice(0, EXTRA - asked.size), asked));
     });
     const destroy = inject(DestroyRef);

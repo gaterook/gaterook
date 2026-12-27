@@ -997,6 +997,7 @@ function install({
   pulled,
   mac,
   used,
+  paged,
 }) {
   const options = (names) =>
     names.map((name, index) => ({ id: String(index + 1), name }));
@@ -1484,6 +1485,12 @@ function install({
         value: { agent: "Claude Desktop", tabPairing: true },
       };
     if (!input?.runId) return { value: browser };
+    if (action === "card" || action === "watch") {
+      const shown = input.runId === opened && paged;
+      // The desktop sends the picture of a page once its card is in sight.
+      if (action === "watch" && input.seen && shown) pageNews.forEach((listener) => listener({ run: opened, picture: shown.picture }));
+      return { value: action === "card" && shown ? shown.card : null };
+    }
     if (action === "show" && !pages.has(input.runId))
       pages.set(input.runId, page("New tab", ""));
     if (action === "end") pages.delete(input.runId);
@@ -1495,6 +1502,11 @@ function install({
       return { value: (open.sites = [...others, input.origin]) };
     if (action === "siteRevoke") return { value: (open.sites = others) };
     return { value: open };
+  };
+  const pageNews = new Set();
+  window.onWorkspaceBrowser = (listener) => {
+    pageNews.add(listener);
+    return () => pageNews.delete(listener);
   };
   // The desktop sends the picture of a window once the page asks for it.
   const permissions = { control: !!mac, screen: !!mac };
@@ -1613,14 +1625,30 @@ async function contentOf(key) {
 
 /** The window that the kit shows, with its picture as text. */
 async function windowOf() {
-  const image = document.querySelector(".studio-app-picture img");
+  const image = document.querySelector("#app-window .studio-preview-picture > img");
   const bytes = new Uint8Array(await (await fetch(image.src)).arrayBuffer());
   const title = document.querySelector("#app-window-title");
   return {
     app: { name: title.textContent.trim(), title: title.title, window: 1 },
     frame: btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join("")),
-    width: Number(image.getAttribute("width")),
-    height: Number(image.getAttribute("height")),
+    width: image.naturalWidth,
+    height: image.naturalHeight,
+  };
+}
+
+/** The page on the card of the kit, with its picture as text and the drawing of its site as an icon. */
+async function pageOf() {
+  const image = document.querySelector("#web-preview .studio-preview-picture > img");
+  if (!image) return null;
+  const bytes = new Uint8Array(await (await fetch(image.src)).arrayBuffer());
+  const title = document.querySelector("#web-preview-title");
+  const drawing = title.querySelector("svg").cloneNode(true);
+  drawing.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  drawing.setAttribute("stroke", getComputedStyle(title).color);
+  const icon = "data:image/svg+xml," + encodeURIComponent(drawing.outerHTML);
+  return {
+    card: { tab: "tab", host: title.textContent.trim(), title: title.title, icon },
+    picture: btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join("")),
   };
 }
 
@@ -1704,6 +1732,7 @@ export async function openPopulated(
     pulled: view.pull && { run: run.id, state: view.pull },
     mac: view.query?.includes("mac=on"),
     used: view.query?.includes("app=") && (await reference.evaluate(windowOf)),
+    paged: await reference.evaluate(pageOf),
   });
   await app.goto(appURL + "/#" + path(ticket) + (run ? "/" + run.id : ""));
   await app.waitForSelector(view.ready, { timeout: 6000 });

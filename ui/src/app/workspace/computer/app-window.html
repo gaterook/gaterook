@@ -1,41 +1,53 @@
 @if (app(); as a) {
-  <section class="gw-card gw-card--flush studio-app-window" id="app-window" aria-labelledby="app-window-title">
-    <header class="gw-card__header">
-      <div class="gw-card__heading">
-        <h2 class="studio-meta gw-text-h3" id="app-window-title" [title]="a.title">
-          <svg class="gw-icon gw-icon--sm" lucideIcon="monitor"></svg
-          ><span class="gw-truncate">{{ a.name }}</span>
-        </h2>
-      </div>
-      <div class="gw-card__actions">
-        <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" (click)="computer.stop(runId())">Stop access</button>
-        <button type="button" class="gw-btn gw-btn--sm" (click)="computer.front(runId())">Show window</button>
-        <button
-          type="button"
-          class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon"
-          aria-label="Show beside the chat"
-          title="Show beside the chat"
-          (click)="beside.emit()"
-        >
-          <svg class="gw-icon gw-icon--sm" lucideIcon="panel-right-open"></svg>
-        </button>
-        <button
-          type="button"
-          class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon"
-          [attr.aria-label]="folded() ? 'Show the picture' : 'Hide the picture'"
-          [title]="folded() ? 'Show the picture' : 'Hide the picture'"
-          [attr.aria-expanded]="!folded()"
-          (click)="computer.fold(runId(), !folded())"
-        >
-          <svg class="gw-icon gw-icon--sm" [lucideIcon]="folded() ? 'chevron-down' : 'chevron-up'"></svg>
-        </button>
-      </div>
-    </header>
-    @if (computer.problem()) {
-      <p class="studio-web-notice" role="alert">{{ computer.problem() }}</p>
-    }
-    @if (!folded()) {
-      <div class="gw-card__body studio-app-view"><gw-app-picture [runId]="runId()" [name]="a.name" (shown)="ready.emit()" /></div>
+  <section
+    gwPreview="app-window"
+    [name]="a.name"
+    [hint]="a.title"
+    [place]="a.closed ? 'Window closed' : a.title ? 'Live · ' + a.title : 'Live'"
+    [problem]="computer.problem()"
+    [picture]="computer.picture()?.src"
+    [alt]="'Window of ' + a.name"
+    glyph="app-window"
+    [past]="a.closed"
+    [leads]="!a.closed"
+  >
+    <span mark class="studio-preview-mark" aria-hidden="true">
+      @if (a.icon) {
+        <img [src]="a.icon" alt="" />
+      } @else {
+        <span class="gw-icon-tile gw-icon-tile--sm gw-icon-tile--raised"
+          ><svg class="gw-icon gw-icon--sm" lucideIcon="app-window"></svg
+        ></span>
+      }
+    </span>
+    <button
+      type="button"
+      class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon"
+      aria-label="Stop access"
+      title="Stop access"
+      (click)="computer.stop(runId())"
+    >
+      <svg class="gw-icon gw-icon--sm" lucideIcon="circle-stop"></svg>
+    </button>
+    @if (!a.closed) {
+      <button
+        type="button"
+        class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon"
+        aria-label="Show window"
+        title="Show window"
+        (click)="computer.front(runId())"
+      >
+        <svg class="gw-icon gw-icon--sm" lucideIcon="external-link"></svg>
+      </button>
+      <button
+        type="button"
+        class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon studio-preview-open"
+        aria-label="Show beside the chat"
+        title="Show beside the chat"
+        (click)="beside.emit()"
+      >
+        <svg class="gw-icon gw-icon--sm" lucideIcon="maximize-2"></svg>
+      </button>
     }
   </section>
 }

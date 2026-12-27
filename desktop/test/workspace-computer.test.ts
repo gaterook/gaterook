@@ -10,7 +10,7 @@ const other: AppGrant = { ...grant, key: 'b'.repeat(64), name: 'Preview', bundle
 const picture = Buffer.from('jpeg');
 
 /** The core with one open request of the desktop, and a helper without any app. */
-function setup(t: TestContext, copy?: Copy) {
+function setup(t: TestContext, copy?: Copy, iconOf?: (path: string) => Promise<string>) {
   const state = {
     version: 0,
     commands: [] as AppCommand[],
@@ -62,7 +62,7 @@ function setup(t: TestContext, copy?: Copy) {
     },
     stop: () => void state.stopped++,
   };
-  const desk = new ComputerDesk({ core, helper, nameOf: (agent) => agent.toUpperCase(), tell: (news) => state.news.push(news), copy });
+  const desk = new ComputerDesk({ core, helper, nameOf: (agent) => agent.toUpperCase(), tell: (news) => state.news.push(news), iconOf, copy });
   void desk.listen();
   t.after(() => {
     desk.close();
@@ -306,7 +306,46 @@ test('the page gets the picture and the pointer of its own run only', async (t) 
   await act({});
   assert.deepEqual(state.calls.map(([op]) => op), ['click', 'watch']);
   desk.hear({ event: 'gone', window: 7 });
-  assert.deepEqual(state.news.at(-1), { run: 'run', app: null });
+  assert.deepEqual(state.news.at(-1), { run: 'run', app: null, closed: true });
+});
+
+test('the page hears of the icon once it is there, of a closed window, and of the end of the turn', async (t) => {
+  const icon = Promise.withResolvers<string>();
+  const asked: string[] = [];
+  const { state, desk, act, change } = setup(t, undefined, (path) => {
+    asked.push(path);
+    return icon.promise;
+  });
+  await act({});
+  const app = { name: 'TextEdit', title: 'Notes', window: 7 };
+  assert.deepEqual(state.news, [{ run: 'run', app }]);
+  icon.resolve('data:image/png;base64,AAAA');
+  await delay(1);
+  assert.deepEqual(state.news.at(-1), { run: 'run', app: { ...app, icon: 'data:image/png;base64,AAAA' } });
+  // Another window of the same app has it at once.
+  await act({ window: 8 });
+  assert.deepEqual(state.news.at(-1), { run: 'run', app: { ...app, window: 8, icon: 'data:image/png;base64,AAAA' } });
+  assert.deepEqual(asked, [grant.path]);
+  // The agent goes on after somebody has closed the window, so the card stays until the turn is over.
+  desk.hear({ event: 'gone', window: 8 });
+  assert.deepEqual(state.news.at(-1), { run: 'run', app: null, closed: true });
+  const before = state.news.length;
+  state.using = [];
+  change();
+  await delay(5);
+  assert.deepEqual(state.news.slice(before), [{ run: 'run', app: null }]);
+});
+
+test('a small picture of a window comes less often than a large one', async (t) => {
+  const { state, desk, act, ops } = setup(t);
+  await act({});
+  desk.watch('run', 480, 2);
+  desk.watch('run', 480, 2);
+  assert.deepEqual([state.calls.at(-1)![1]['side'], state.calls.at(-1)![1]['fps']], [480, 2]);
+  assert.deepEqual(ops(), ['click', 'watch']);
+  desk.watch('run', 1120, 4);
+  assert.deepEqual(ops().slice(2), ['unwatch', 'watch']);
+  assert.equal(state.calls.at(-1)![1]['fps'], 4);
 });
 
 test('a decision counts only once the question was on the screen, and ending the access starts here', async (t) => {

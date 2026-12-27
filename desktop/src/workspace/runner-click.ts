@@ -57,7 +57,7 @@ export class RunnerClick {
     }
     const { agentAction, agentId, trackerAction, trackerProvider, trackerId, excludeSite, allowSite, runId } =
       button.dataset;
-    const { web, importProfile, trustFolder, appAnswer, questionId, deleteRun } = button.dataset;
+    const { web, importProfile, trustFolder, appAnswer, questionId, deleteRun, pageTab } = button.dataset;
     if (deleteRun) {
       // The second click of a double click still belongs to what opened the window.
       const question = button.closest('dialog[open]');
@@ -73,6 +73,10 @@ export class RunnerClick {
     }
     if (web === 'import') {
       this.pending = { event, method: 'browser.profiles', id: '' };
+      return;
+    }
+    if (web === 'outside') {
+      if (runId && pageTab) this.pending = { event, method: 'browser.outside', id: pageTab, run: runId };
       return;
     }
     if (importProfile) {
@@ -133,6 +137,7 @@ export class RunnerClick {
     if (method === 'browser.import') return args['profile'] === p.id;
     if (method === 'browser.excludeSite') return args['domain'] === p.id && args['profile'] === p.profile;
     if (method === 'browser.siteAllow') return args['origin'] === p.id && args['runId'] === p.run;
+    if (method === 'browser.outside') return args['tab'] === p.id && args['runId'] === p.run;
     if (method === 'computer.answer') return args['question'] === p.id && args['runId'] === p.run && args['choice'] === p.choice;
     if (method === 'integration.begin')
       return (

@@ -13,7 +13,7 @@ npm ci
 npm run run:v3
 ```
 
-The first window opens maximized within the available work area. This development build stores its profile in `desktop/.dev/workspace-dev`. On macOS it uses the dedicated **GateRook Workspace Dev** identity for Keychain access. Earlier preview data under `desktop/.dev/workspace-v3` stays in place. Use the corresponding preview build to open it. Keep the key file and encrypted database together. Deleting the key prevents recovery. An installed GateRook and its data remain separate. A [second copy](#run-a-second-copy) can run beside this one.
+The first window opens maximized within the available work area. This development build stores its profile in `desktop/.dev/workspace-dev`. On macOS it uses the dedicated **GateRook Workspace Dev** identity for Keychain access. Earlier preview data under `desktop/.dev/workspace-v3` stays in place. Use the corresponding preview build to open it. Keep the key file and encrypted database together. Deleting the key prevents recovery. An installed GateRook and its data remain separate. [A copy for tests](#run-a-copy-for-tests) can run beside this one.
 
 1. Open **Choose app** to use a verified default account. To add or switch accounts, open **Settings → AI apps**. See [AI apps and runners](workspace-ai-apps.md) for Codex, Claude Desktop, Cursor, GitHub Copilot and Antigravity. A separate Claude Code runner requires explicit consent.
 2. GateRook connects to GRAI automatically after unlocking the workspace. It needs GRAI 0.7.2 or later on macOS and accepts every later release. If GRAI is missing or older, GateRook downloads the newest release from GitHub and puts the CLI in `~/.local/bin/grai`, where GRAI's own installers put it. Before the installation it verifies the signature of the release checksums, the archive, the Developer ID and Apple's notarization. Release 0.7.2 has no such signature, so GateRook contains its checksums. A transition build installs the CLI that it contains. GateRook then starts GRAI if it is not running and registers one client on the default endpoint. After the installation, entries that GRAI made in other AI apps point at the new CLI. GateRook changes nothing else in them. Check **Settings → GRAI** for status. Restore revoked permissions or resume a paused endpoint in GRAI. GateRook checks again in the background and when the window regains focus.
@@ -52,6 +52,18 @@ An agent can test a development build in the GateRook in which it works. It gets
 Apart from tickets, the page only reads. It refuses messages and answers to agents, runs, merges, pull requests, deletions, files, accounts, AI apps, programs and settings, also when you click there yourself. Use your own window for them. A filter that is chosen on the page and the text in a message box there stay on the page. A link to a ticket opens there. Any other link stays closed, and the agent reads its address.
 
 A check of Production does not get this page, and neither does the agent of an installed release.
+
+### Run a copy for tests
+
+Try a new build while your GateRook goes on working:
+
+```sh
+npm run run:v3-test
+```
+
+This builds and starts a GateRook that has everything apart in `desktop/.dev/test`: the build, the profile, chats and connected accounts. Your GateRook, its window and the files that it runs from stay as they are. The copy starts empty. Connect a ticket system and add a project there once, and it keeps them for the next time. Its icon in the Dock, the bar of its window and its title say **Test**. Both use the same GRAI.
+
+A run in the copy works on real tickets and folders, like everywhere else. Use a test project if nothing may change in your own.
 
 ### Run a second copy
 
@@ -119,6 +131,7 @@ In the other direction the status of the ticket gives the task its stage:
 - What happened last counts. When somebody closes a ticket, puts it back to To Do or opens it again, the task goes along. An agent at work or its question changes no stage. Only a ticket in To Do or Done gives way while an agent works, because there is work again.
 - A closed ticket ends the task, also when no branch has the work. The list, the heading and the bar then say **Not merged**, and you can still merge it. If the agent changes something later, the task comes back, because nobody has seen these changes. The ticket stays closed until you move it.
 - GateRook chooses only a status that the ticket can get. A ticket in another state, such as *Ready for QA*, stays where your team has put it. Without a status for a review the task stays in progress until it is merged.
+- A ticket can change while GateRook moves it, for instance because its files have just arrived. GateRook then reads it again and decides once more. If the ticket still does not move, a message says so, and you choose the status by hand.
 - An issue on GitHub is only open or closed, and a chat has no ticket. There the test on Dev or the pull request itself begins the review.
 
 ## Work on a task
@@ -149,10 +162,10 @@ With a ticket system connected, Enter in a new chat asks **Track this work?** be
 - While the agent works, the conversation ends with a line that says so, with [the step of its plan](workspace-ai-apps.md#follow-the-plan-and-the-next-steps). The button of the message box is then **Stop**. Once you type a text it is **Queue message**, **Stop** stands beside the working agent, and the agent gets the text after its current turn, also when it finishes or asks something just as you send it. A Codex agent that waits for you gets it at once. Enter in an empty message box never stops the agent. **Stop** ends the turn at once, and nothing of the conversation is lost. A message that still waits then has a **Send** button. After a stop, a failure or a restart a bar above the message box says how far the agent came. **Continue** goes on from there, and **Start over** prepares another run.
 - An agent that needs a decision shows a [card with its questions](workspace-ai-apps.md#answer-an-agents-questions). Select a suggested answer or write your own.
 - Each reply starts with the files and tools that the agent used. GateRook records only their names. You can read the changes while the agent waits for an answer. You can choose another [model, effort](workspace-ai-apps.md#choose-a-model-and-effort) or [agent](workspace-ai-apps.md#change-the-agent-of-a-conversation) for the next message at any time. A new approval mode counts from the next edit.
-- **Details** lists the [subagents](workspace-ai-apps.md#follow-subagents) of a run with their steps and answers. The line under the message field shows its [context, tokens and cost](workspace-ai-apps.md#check-usage-and-limits).
+- **Details** on the right has what belongs to the run: the plan of the agent, the changes, the [subagents](workspace-ai-apps.md#follow-subagents) with their steps and answers, chats that are linked to the task, and the folders. The ticket has its own tab. The line under the message field shows its [context, tokens and cost](workspace-ai-apps.md#check-usage-and-limits).
 - **Waiting for you** on **Home** lists every task and chat that cannot go on without you. What GRAI declines first on its own is at the top, then what waits longest. Each row says what the agent asks. **Answer** leads to the question, **Review** to the [request in GRAI](#decide-what-grai-asks), and **Open** to a run that ended without a result or whose test failed. The bell opens the same list on any page. Its number and the one beside **Home** count this work. Nothing is answered or approved in the list itself.
-- **Browser** opens a separate browser for the selected run beside its conversation. A link that asks for a window of its own opens a new tab there. On macOS, **Import cookies** copies the sign-ins of the sites that you select from a browser profile. An agent has no access to a page there until you [allow its site](workspace-ai-apps.md#let-an-agent-use-a-site).
-- On a Mac, an agent can ask to use [an app](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac), for example the build that it has just made. It works in the background, and the conversation shows its window live.
+- **Browser** opens a separate browser for the selected run beside its conversation. A link that asks for a window of its own opens a new tab there. On macOS, **Import cookies** copies the sign-ins of the sites that you select from a browser profile. An agent has no access to a page there until you [allow its site](workspace-ai-apps.md#let-an-agent-use-a-site). While the browser is closed, a [card in the conversation](workspace-ai-apps.md#see-what-an-agent-has-open) shows the page that the agent works on.
+- On a Mac, an agent can ask to use [an app](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac), for example the build that it has just made. It works in the background, and a [card in the conversation](workspace-ai-apps.md#see-what-an-agent-has-open) shows its window live.
 
 ### Finish the work of a run
 

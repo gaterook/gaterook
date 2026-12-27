@@ -268,7 +268,7 @@ On macOS 14 or later, the agent of a run can look at an app and use it, for exam
 1. Ask for something that needs an app, such as “Open the build in the simulator and check the start screen” or “Look at my document in Preview and tell me whether the title fits on one line.”
 2. The agent asks for the app in the conversation. Check which apps it names, why it needs them and what it could do there. Choose **Allow for run**, **Always allow** or **Deny**. GateRook asks in every approval mode, also in **Bypass**.
 3. The first time, macOS has to allow GateRook two things: Window control and Screen Recording. Choose **Review permissions** and follow the steps. These permissions alone let no agent use an app. Neither the commands of agents nor the AI apps nor [GRAI with its MCP servers](workspace.md#what-macos-allows-grai) get them. You find them again in **Settings → Browser → Computer access**.
-4. The conversation shows the window live while the agent uses it, with a pointer where it acts. **Show window** brings the window itself to the front. You can also move the picture beside the conversation, or hide it.
+4. A [card in the conversation](#see-what-an-agent-has-open) shows the window live while the agent uses it. **Show window** brings the window itself to the front, and **Show beside the chat** shows it larger, with a pointer where the agent acts.
 5. **Stop access** ends the access of this run to every app. The agent goes on without them and has to ask again, also for an app that you always allow.
 
 What an agent can do depends on the app:
@@ -290,6 +290,19 @@ What an agent can do depends on the app:
 - The page on which you approve requests in GRAI can't be used by an agent in any app.
 - The agent can look at a window on another desktop of the Mac, but not use it. While the screen is locked, it can do neither.
 - Older Codex conversations keep the tool list that they started with. Start a new run to give Codex this tool.
+
+## See what an agent has open
+
+While an agent works on a page or in an app of your Mac, the conversation shows which one. One small card stands above the line that says that the agent works, and it follows the agent to the next page or window.
+
+- **A page** has a small picture, the icon and the address of its site, and **Built-in browser**. For a tab that you share from your own browser, the card names that browser, such as **Chrome on your computer**. The extension sends no picture of it.
+- **A window** has a live picture, the icon and the name of its app, and its title.
+- **Show beside the chat** opens the page in the browser of the run, or shows the window larger. A press anywhere else on the card does the same.
+- **Open in your browser** opens the address of the page there, with your own sign-ins. **Show window** brings the window of an app to the front.
+
+The card of a page keeps its last picture after the agent has finished, and stays until you close the browser. The card of a window goes when the turn is over. If somebody closes the window before that, the card says **Window closed**.
+
+GateRook takes pictures of this one page or window only, and only while the card is in sight and GateRook is visible. They end at once with the access and with the turn of the agent. A page that you leave yourself keeps the picture of that moment. There is at most one picture a second of a page and two a second of a window, or four beside the conversation. If your system asks for reduced motion, there is at most one in two seconds. The pictures stay in memory on this computer. GateRook writes them to no file or log, puts none into a notification and gives none to the agent.
 
 ## Verification
 

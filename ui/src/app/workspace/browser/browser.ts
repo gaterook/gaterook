@@ -9,14 +9,12 @@ import {
   afterNextRender,
   booleanAttribute,
   computed,
-  effect,
   forwardRef,
   inject,
   input,
   linkedSignal,
   output,
   signal,
-  untracked,
   viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -39,7 +37,7 @@ const errors: Record<string, string> = {
   FILES: 'Allow GateRook to read browser data under Files & Folders, then retry.',
   BUSY: 'Wait for the current operation to finish.',
 };
-async function browser<T>(action: string, data: object = {}): Promise<T> {
+export async function browser<T>(action: string, data: object = {}): Promise<T> {
   const api = (window as Window & { workspaceBrowser?: Bridge }).workspaceBrowser;
   if (!api) throw new Error('Open the GateRook desktop workspace to use the browser.');
   const reply = await api(action, data);
@@ -212,65 +210,6 @@ interface Page {
   imported: string;
   mention?: string;
   escape?: boolean;
-}
-
-/** Keeps the page of a closed browser one click away from the conversation. */
-@Component({
-  selector: 'gw-web-peek',
-  imports: [GwIcon],
-  host: { id: 'web-peek', '[style.display]': '"contents"', '(window:focus)': 'read()' },
-  changeDetection: ChangeDetectionStrategy.OnPush,
-  template: `@if (page(); as p) {
-    <button
-      type="button"
-      class="gw-card gw-card--interactive studio-web-peek"
-      (click)="show.emit()"
-      ><span class="studio-web-thumbnail" aria-hidden="true"
-        ><span class="studio-store-mark"
-          ><svg lucideIcon="globe" class="gw-icon gw-icon--xs"></svg></span
-        ><span></span><span></span><span></span></span
-      ><span class="gw-card__heading"
-        ><span class="studio-meta gw-text-caption gw-fg-muted"
-          ><svg lucideIcon="globe" class="gw-icon gw-icon--sm"></svg>Browser · {{ p.host }}</span
-        ><span class="gw-text-h3 gw-truncate">{{ p.title }}</span></span
-      ><span class="studio-meta gw-text-small gw-fg-brand"
-        ><span>Open browser</span
-        ><svg lucideIcon="panel-right-open" class="gw-icon gw-icon--sm"></svg></span
-    ></button>
-  }`,
-})
-export class WebPeek {
-  readonly runId = input.required<string>();
-  /** An agent can open pages too, so every change of the run may bring another one. */
-  readonly revision = input(0);
-  /** There is a page to show, where there was none before. */
-  readonly ready = output<void>();
-  readonly show = output<void>();
-  readonly page = signal<{ host: string; title: string } | undefined>(undefined);
-  private seq = 0;
-  constructor() {
-    effect(() => {
-      this.runId();
-      this.revision();
-      untracked(() => void this.read());
-    });
-    inject(DestroyRef).onDestroy(() => this.seq++);
-  }
-  async read() {
-    const seq = ++this.seq;
-    let page: { host: string; title: string } | undefined;
-    try {
-      const s = await browser<Partial<Page>>('status', { runId: this.runId() });
-      const host = s.own ? 'GateRook' : s.address && new URL(s.address).host;
-      const title = s.tabs?.find((t) => t.id === s.current)?.title;
-      if (host) page = { host, title: s.failed ? 'Page unavailable' : title || host };
-    } catch {
-      // No browser for this run: there is nothing to go back to.
-    }
-    if (seq !== this.seq) return;
-    if (page && !this.page()) this.ready.emit();
-    this.page.set(page);
-  }
 }
 
 /** What the window about site access says. */

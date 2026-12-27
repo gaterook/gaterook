@@ -32,7 +32,8 @@ import type { TicketName } from './tickets/ticket-name';
 import type { UsualProject } from './tickets/ticket-start';
 import { initials } from './tickets/ticket-icons';
 import { Tasks, Ticket, TicketSettings, TicketsStore, systemName, type Issue } from './tickets/tickets';
-import { AccessBanner, WebPeek, WorkspaceBrowser, BrowserSettings } from './browser/browser';
+import { AccessBanner, WorkspaceBrowser, BrowserSettings } from './browser/browser';
+import { WebPeek } from './browser/web-peek';
 import { AppRequest } from './computer/app-request';
 import { AppPane, AppWindow } from './computer/app-window';
 import { Computer } from './computer/computer';
@@ -3233,19 +3234,6 @@ export class Workspace {
     if (!this.browserAsked) return;
     document.getElementById('browser-toggle')?.focus();
     this.open('Task browsers are off');
-  }
-  showComments() {
-    this.taskPage()?.showComments();
-  }
-  /** The task page reads its issue. Details only show how that went. */
-  get readingIssue() {
-    return this.page === 'task' && !!this.taskPage()?.loading();
-  }
-  get issueFailed() {
-    return this.page === 'task' && !!this.taskPage()?.failed();
-  }
-  readIssue() {
-    void this.taskPage()?.reload();
   }
   briefOf(text = '') {
     return briefOf(text);
