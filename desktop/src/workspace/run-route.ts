@@ -6,9 +6,10 @@ export function runOnPage(url: string): string {
   return page === 'task' && id ? run : '';
 }
 
-// The import of sign-ins also opens beside a conversation. Everything else about browsers has its page in Settings.
-const importing = new Set(['profiles', 'sites', 'import', 'exclude', 'excludeSite', 'include', 'files']);
+// The import of sign-ins and the blocked sites also open beside a conversation. Everything else about browsers has its
+// page in Settings.
+const beside = new Set(['profiles', 'sites', 'import', 'exclude', 'excludeSite', 'include', 'files', 'blocked', 'block', 'unblock']);
 export function mayConfigure(url: string, action: string, hasRun: (id: string) => boolean): boolean {
   const run = runOnPage(url);
-  return run ? importing.has(action) && hasRun(run) : URL.parse(url)?.hash === '#settings/browser';
+  return run ? beside.has(action) && hasRun(run) : URL.parse(url)?.hash === '#settings/browser';
 }

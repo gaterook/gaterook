@@ -1,7 +1,7 @@
 // User-driven browser and personal access. No page, agent, task tool or GRAI process receives
 // a reference to the workspace bridge, the sign-in store or a native helper. An agent acts only through
-// SiteAgent, on sites that the person allowed for the run. A page of GateRook itself has a bridge of its own there,
-// with the rights that OwnPage gives it.
+// SiteAgent, on every site that the person has not blocked for agents. A page of GateRook itself has a bridge of its
+// own there, with the rights that OwnPage gives it.
 import {
   app,
   BrowserWindow,
@@ -28,10 +28,10 @@ import { openExternalLink } from './links.ts';
 import { OwnPage } from './own-page.ts';
 import { PagePictures } from './page-pictures.ts';
 import { mayConfigure, runOnPage } from './run-route.ts';
-import { leads, notAllowed, note, SiteAgent, titleOf, touch, type AgentTab } from './site-agent.ts';
+import { leads, note, SiteAgent, titleOf, touch, type AgentTab } from './site-agent.ts';
 import { siteIcon, type Redraw } from './site-icon.ts';
 import { cover, originOf, OWN_SITE, shown, type Box, type Size } from './site-tab.ts';
-import { SiteDesk } from './sites.ts';
+import { hostOf, SiteDesk } from './sites.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -63,6 +63,9 @@ type Tab = AgentTab & {
   keyboard?: boolean;
   /** The icon of its site, as a picture that the conversation can show. */
   icon?: string;
+  /** Behind the scenes it runs as if somebody looked at it, until the agent has left it alone for a while. */
+  awake?: boolean;
+  resting?: NodeJS.Timeout;
 };
 type Run = {
   id: string;
@@ -99,6 +102,10 @@ export type OwnPages = {
 };
 type Input = Record<string, unknown>;
 const channel = 'workspace:browser';
+/** So many runs have a browser at the same time. */
+const MOST_BROWSERS = 16;
+/** An agent can need this long between two steps on a page. */
+const RESTS = 60_000;
 /** How wide the conversation gets a page. Its card has 128 pixels for it, and a screen up to three times as many. */
 const CARD = 384;
 const settings = new Set([
@@ -125,7 +132,7 @@ const command = new Set([
   'select',
   'end',
 ]);
-const siteActions = new Set(['site', 'siteAllow', 'siteRevoke']);
+const siteActions = new Set(['blocked', 'block', 'unblock']);
 const required = (ok: unknown): void => {
   if (!ok) throw new Error('DENIED');
 };
@@ -186,7 +193,7 @@ function draw(jpeg: Buffer, view: Size, hidden: readonly Box[], part?: Box): str
 
 // An isolated world with no preload API. Only genuine clicks and key presses
 // count. Never read field values, selection text, hrefs or data attributes.
-// The element stays in that world, so an allowed agent can find it by the token.
+// The element stays in that world, so the agent can find it by the token.
 const select = (token: string) => `new Promise(done => {
   const cancel = new AbortController();
   const finish = value => { cancel.abort(); clearTimeout(timer); done(value) };
@@ -294,15 +301,17 @@ export function installBrowser(
   async function picture(tab: Tab): Promise<string | undefined> {
     const { webContents: page } = tab.view;
     if (page.isDestroyed() || tab.failed || tab.load.error) return;
-    // Behind the scenes Chromium draws a page only if it may. The agent goes on with it there anyway.
-    if (tab.parked) page.setBackgroundThrottling(false);
     const { width, height } = tab.view.getBounds();
     const take = () => page.capturePage({ x: 0, y: 0, width, height: Math.min(width, height) });
+    // Behind the scenes Chromium draws a page only if it may. One that rests may do so just for the picture.
+    const brief = tab.parked && !tab.awake;
+    if (brief) page.setBackgroundThrottling(false);
     const image = await take().catch(async () => {
       if (!tab.parked) return;
       await new Promise((done) => setTimeout(done, 250));
-      return page.isDestroyed() ? undefined : take();
+      return page.isDestroyed() ? undefined : take().catch(() => undefined);
     });
+    if (brief && !tab.awake && !page.isDestroyed()) page.setBackgroundThrottling(true);
     return image && !image.isEmpty() ? fitted(image, CARD).toJPEG(65).toString('base64') : undefined;
   }
   const pictures = new PagePictures({
@@ -399,11 +408,46 @@ export function installBrowser(
     if (tab.parked && backstage && !backstage.isDestroyed()) backstage.contentView.removeChildView(tab.view);
     tab.parked = false;
   }
+  /** A page behind the scenes runs as if somebody looked at it, but not for longer than the agent needs it. */
+  function wake(tab: Tab) {
+    const { webContents: page } = tab.view;
+    clearTimeout(tab.resting);
+    tab.awake = true;
+    page.setBackgroundThrottling(false);
+    tab.resting = setTimeout(() => {
+      if (page.isDestroyed() || tab.interrupt) return;
+      tab.awake = false;
+      tab.site?.rest();
+      page.setBackgroundThrottling(true);
+    }, RESTS);
+    tab.resting.unref();
+  }
+  /** With too many browsers, the one that agents left alone for the longest closes. One that the person uses or sees stays. */
+  function hasRoom(): boolean {
+    if (runs.size < MOST_BROWSERS) return true;
+    const last = (run: Run) => Math.max(...[...run.tabs.values()].map((tab) => tab.led ?? 0));
+    const idle = [...runs.values()].filter(
+      (run) => run.tabs.size && !owner(run.id) && [...run.tabs.values()].every((tab) => !tab.touched && !tab.interrupt),
+    );
+    const oldest = idle.sort((a, b) => last(a) - last(b))[0];
+    if (oldest) end(oldest);
+    return !!oldest;
+  }
   const agent: SiteAgent = new SiteAgent({
-    run: (id) => (enabled && hasRun(id) ? runs.get(id) : undefined),
-    // The agent can ask for GateRook before the person has opened a browser in this run.
-    start: (id) => (enabled && hasRun(id) && runs.size < 16 ? create(id, false) : undefined),
-    allowed: (id) => sites?.of(id) ?? [],
+    off: () => !enabled,
+    run: (id) => (hasRun(id) ? runs.get(id) : undefined),
+    async start(id) {
+      if (!hasRun(id) || !hasRoom()) return;
+      const run = create(id, false);
+      try {
+        await run.ready;
+      } catch {
+        forget(run);
+        throw new ToolError('not_found', 'The browser could not start with the imported sign-ins. Ask the developer to open Browser.');
+      }
+      return run;
+    },
+    rules: () => sites!,
     add: (id, site) => {
       const run = runs.get(id);
       return run && run.tabs.size < 8 ? add(run, true, site === OWN_SITE) : undefined;
@@ -413,11 +457,15 @@ export function installBrowser(
       const own = run?.tabs.get(tab.id);
       if (run && own) close(run, own);
     },
-    place: (tab) => park(tab as Tab),
+    place: (tab) => {
+      park(tab as Tab);
+      wake(tab as Tab);
+    },
     step: (id, tab, state) => {
       const run = runs.get(id);
       if (!run || run.tabs.get(tab.id) !== tab) return;
       put(run, tab as Tab);
+      if (state !== 'begins' && !tab.view.webContents.isDestroyed()) wake(tab as Tab);
       if (state === 'stopped') pictures.still(id);
       else pictures.change(id);
     },
@@ -425,52 +473,43 @@ export function installBrowser(
   });
   const sites: SiteDesk | undefined =
     core && new SiteDesk(core, (command, signal) => agent.perform(command, signal), leave);
-  const withdrawn = pages && sites?.offer(() => enabled);
-  /** Takes the tabs of a run away from its agent, as far as their sites are no longer allowed. */
-  function leave(id: string) {
-    const run = runs.get(id);
-    for (const tab of run?.tabs.values() ?? []) {
-      if (sites?.of(id).includes(tab.build === undefined ? originOf(tab.view.webContents.getURL()) : OWN_SITE)) continue;
-      // The person has GateRook itself, and this page can do less.
-      if (tab.build !== undefined) {
-        close(run!, tab);
-        continue;
+  const withdrawn = sites?.open(() => enabled && !!pages);
+  /** Takes the tabs away from the agents that may no longer use them. */
+  function leave() {
+    for (const run of runs.values())
+      for (const tab of run.tabs.values()) {
+        const origin = tab.build === undefined ? originOf(tab.view.webContents.getURL()) : OWN_SITE;
+        // A tab without a page is on its way to one, and that is checked when it comes.
+        const why = origin && sites?.refusal(run.id, origin);
+        if (!why) continue;
+        // The person has GateRook itself, and this page can do less.
+        if (tab.build !== undefined) close(run, tab);
+        else if (tab.site || tab.interrupt) {
+          agent.release(tab, why);
+          unpark(tab);
+          if (onCard(run) === tab) pictures.still(run.id);
+        }
       }
-      agent.release(tab, 'Access to this site ended.');
-      unpark(tab);
-      if (run && onCard(run) === tab) pictures.still(id);
-    }
-    if ([...runs.keys()].some((run) => sites?.of(run).length)) return;
+    clear();
+  }
+  /** The window behind the scenes is there only for pages. */
+  function clear() {
+    if ([...runs.values()].some((run) => [...run.tabs.values()].some((tab) => tab.parked))) return;
     backstage?.destroy();
     backstage = undefined;
   }
-  /** The page in front of the person, by the address that they see. An approval counts only for this page. */
-  function place(id: string) {
-    const run = runs.get(id);
-    const tab = run && current(run);
-    if (!enabled || !tab || !owner(id)) return;
-    const origin = originOf(tab.load.waitingUrl ?? tab.view.webContents.getURL());
-    return origin ? { run: id, tab: tab.id, origin } : undefined;
-  }
-  async function siteAccess(id: string, action: string, data: Input) {
-    const origin = data['origin'];
-    required(sites && owner(id) && typeof origin === 'string');
-    if (action === 'siteRevoke') sites!.revoke(id, String(origin));
-    else if (action === 'siteAllow') {
-      // Preload binds a trusted click to this run and site. The rest is read here.
-      required(enabled && win.isFocused());
-      await sites!.allow(String(origin), () => place(id));
-    } else {
-      const here = place(id);
-      if (!here || here.origin !== origin) throw new Error('STALE');
-      try {
-        return await sites!.ask(here);
-      } catch (error) {
-        // The core refuses only the page on which the person decides about this agent.
-        throw error instanceof Error && error.message === 'DENIED' ? new Error('APPROVALS') : error;
-      }
+  /** Reads or changes the sites that agents have to stay away from. */
+  async function blockedSites(action: string, data: Input) {
+    if (action === 'blocked') return { blocked: await sites!.list() };
+    if (action === 'unblock') {
+      // This opens a site to every agent. Preload binds a trusted click to the rule.
+      required(win.isFocused() && typeof data['domain'] === 'string');
+      return { blocked: await sites!.save({ unblock: String(data['domain']) }) };
     }
-    return [...sites!.of(id)];
+    const host = typeof data['site'] === 'string' ? hostOf(data['site']) : '';
+    if (!host) throw new Error('DOMAIN');
+    const by = sites!.covering(host);
+    return by ? { blocked: await sites!.list(), by } : { blocked: await sites!.save({ block: host }) };
   }
 
   function close(run: Run, tab: Tab) {
@@ -486,15 +525,19 @@ export function installBrowser(
       void run.own?.session.clearStorageData().catch(() => undefined);
       run.own = undefined;
     }
-    if (!run.tabs.size) {
-      if (owner(run.id)) revoke();
-      runs.delete(run.id);
-      sites?.revoke(run.id);
-      vault.detach(run.session);
-      void run.session.closeAllConnections().catch(() => undefined);
-      void run.session.clearStorageData().catch(() => undefined);
-    }
+    clearTimeout(tab.resting);
+    if (!run.tabs.size) forget(run);
+    clear();
     present(run.id);
+  }
+  /** The browser of a run ends with its last tab, and with it the use of GateRook's own page. */
+  function forget(run: Run) {
+    if (owner(run.id)) revoke();
+    runs.delete(run.id);
+    sites?.revoke(run.id);
+    vault.detach(run.session);
+    void run.session.closeAllConnections().catch(() => undefined);
+    void run.session.clearStorageData().catch(() => undefined);
   }
   const end = (run: Run) => {
     for (const tab of run.tabs.values()) close(run, tab);
@@ -512,7 +555,7 @@ export function installBrowser(
     const page = new OwnPage({
       core: core!,
       run: run.id,
-      allowed: () => !!sites?.of(run.id).includes(OWN_SITE),
+      allowed: () => sites?.bars(run.id, OWN_SITE) === '',
       open: async (tab, address) => {
         if (leads(tab) || !win.isFocused()) return false;
         await openInBrowser(address);
@@ -560,9 +603,8 @@ export function installBrowser(
     wc.setWindowOpenHandler(({ url, disposition, postBody }) => {
       if (own) note(tab, `The page tried to open a new window: ${shown(url)}.`);
       else if (leads(tab)) {
-        // A frame of another site can ask for one too. Its address stays out, like the rest of it.
-        const own = sites?.of(run.id).includes(originOf(url));
-        const where = own ? `: ${shown(url)}. Use open if you need this address.` : ' of another site.';
+        const open = originOf(url) && !sites?.bars(run.id, originOf(url));
+        const where = open ? `: ${shown(url)}. Use open if you need this address.` : '. It is closed to you.';
         note(tab, 'The page tried to open a new window' + where);
       } else if (Date.now() - used < 5000 && !postBody && siteOf(url)) {
         used = 0;
@@ -583,8 +625,10 @@ export function installBrowser(
       if (own) {
         if (!isAppPage(e.url)) e.preventDefault();
       } else if (!siteOf(e.url)) e.preventDefault();
-      else if (e.isMainFrame && leads(tab) && !sites?.of(run.id).includes(originOf(e.url))) {
-        tab.refused = `The page tried to open ${originOf(e.url)}. ${notAllowed}`;
+      else if (e.isMainFrame && leads(tab)) {
+        const why = sites?.bars(run.id, originOf(e.url));
+        if (!why) return;
+        tab.refused = `The page tried to open ${originOf(e.url)}. ${why}`;
         e.preventDefault();
       }
     };
@@ -651,7 +695,7 @@ export function installBrowser(
   }
 
   function create(id: string, blank = true): Run {
-    required(enabled && runs.size < 16 && hasRun(id));
+    required(enabled && hasRun(id) && hasRoom());
     const jar = session.fromPartition('workspace-' + randomUUID(), { cache: false });
     const run: Run = { id, session: jar, tabs: new Map(), current: '', ready: Promise.resolve() };
     runs.set(id, run);
@@ -696,23 +740,36 @@ export function installBrowser(
         reply({ cancel: true });
         return;
       }
-      if (main && leads(tab!) && !sites?.of(id).includes(originOf(details.url))) {
-        // The last word on what an agent opens. Usually the page has not come this far.
-        tab!.refused = `The page tried to open ${originOf(details.url)}. ${notAllowed}`;
-        reply({ cancel: true });
-        return;
-      }
+      // The last word on what an agent opens. Usually a page of a blocked site has not come this far.
+      const led = main && leads(tab!);
+      const bar = (why?: string) => {
+        if (!why) return false;
+        tab!.refused = `The page tried to open ${originOf(details.url)}. ${why}`;
+        // The page stays where it is. A request that only fails would leave an error in its place.
+        setImmediate(() => {
+          if (!wc!.isDestroyed()) wc!.stop();
+          reply({ cancel: true });
+        });
+        return true;
+      };
+      if (led && bar(sites?.bars(id, originOf(details.url)))) return;
       const policy = { ...NO_SITES, sites: [siteOf(wc!.getURL() ?? '') ?? ''] };
-      if (!needsAddress(policy, details.url, main)) {
-        reply({ cancel: !judge(policy, details.url, main, undefined, true).allow });
-        return;
-      }
-      void jar.resolveHost(parsed.hostname).then(
-        ({ endpoints }) => {
-          reply({ cancel: !known() || !endpoints.length || endpoints.some((e) => localAddress(e.address)) });
-        },
-        () => reply({ cancel: true }),
-      );
+      const go = () => {
+        if (!needsAddress(policy, details.url, main)) {
+          reply({ cancel: !known() || !judge(policy, details.url, main, undefined, true).allow });
+          return;
+        }
+        void jar.resolveHost(parsed.hostname).then(
+          ({ endpoints }) => {
+            reply({ cancel: !known() || !endpoints.length || endpoints.some((e) => localAddress(e.address)) });
+          },
+          () => reply({ cancel: true }),
+        );
+      };
+      // Who serves a page shows only now. The person goes on at once, and an agent waits for the answer.
+      const served = main || details.resourceType === 'subFrame' ? sites?.check(details.url) : undefined;
+      if (led && served) void served.then((why) => bar(why) || go());
+      else go();
     });
     jar.webRequest.onBeforeSendHeaders((details, reply) => {
       const url = URL.parse(details.url);
@@ -827,6 +884,8 @@ export function installBrowser(
       throw new Error('UNAVAILABLE');
     }
     required(owner(id) && runs.get(id) === run);
+    // An agent has just started this browser and has no page yet.
+    if (!run.tabs.size) add(run);
     const tab = current(run)!;
     const wc = tab.view.webContents;
     if (action === 'show') show(tab, data);
@@ -905,7 +964,8 @@ export function installBrowser(
     const state = {
       current: active.id,
       imported: host && !excluded(host) ? vault.importedFrom(host) : '',
-      sites: [...(sites?.of(id) ?? [])],
+      rule: (host && sites?.covering(host)) || '',
+      decides: !!sites?.decides(originOf(page.getURL())),
       tabs: [...run.tabs.values()].map((t) => ({
         id: t.id,
         title: titleOf(t) || 'New tab',
@@ -1006,11 +1066,6 @@ export function installBrowser(
             if (host && underDomain(host, domain)) close(run, tab);
           }
       }
-      if (action === 'exclude' || action === 'excludeSite') {
-        for (const run of runs.values())
-          for (const origin of sites?.of(run.id) ?? [])
-            if (underDomain(new URL(origin).hostname, domain)) sites!.revoke(run.id, origin);
-      }
       const change = action === 'excludeSite' ? 'exclude' : action;
       state = (await vault.action(change, change === 'remove' ? [domain] : domain)) as SignInState;
       if (action !== 'remove' && plan && plan === activeReview(reviewed, data['profile'], state, authorizedUntil)) {
@@ -1067,6 +1122,11 @@ export function installBrowser(
           busy = false;
         }
       }
+      if (siteActions.has(action)) {
+        required(sites && mayConfigure(here, action, owner));
+        const value = await blockedSites(action, data);
+        return valid() ? { value } : { error: 'DENIED' };
+      }
       const id = data['runId'];
       if (typeof id !== 'string') throw new Error('DENIED');
       if (action === 'hide') {
@@ -1094,9 +1154,10 @@ export function installBrowser(
         await openInBrowser(url);
         return { value: null };
       }
-      if (siteActions.has(action)) {
-        const value = await siteAccess(id, action, data);
-        return valid() && owner(id) ? { value } : { error: 'DENIED' };
+      if (action === 'leave') {
+        required(owner(id));
+        sites?.revoke(id);
+        return { value: null };
       }
       if (personalActions.has(action) || action === 'extension') {
         required(owner(id));
@@ -1123,7 +1184,7 @@ export function installBrowser(
       if (refusalAnswer(e)) return { error: 'FILES' };
       return {
         error:
-          e instanceof Error && ['CANCELLED', 'STALE', 'ADDRESS', 'DENIED', 'APPROVALS', 'LIMIT'].includes(e.message)
+          e instanceof Error && ['CANCELLED', 'STALE', 'ADDRESS', 'DENIED', 'DOMAIN', 'LIMIT'].includes(e.message)
             ? e.message
             : 'UNAVAILABLE',
       };

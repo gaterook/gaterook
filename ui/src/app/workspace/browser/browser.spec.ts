@@ -12,6 +12,7 @@ const state = {
   profiles: [{ id: 'example', browser: 'Example', profile: 'Test' }],
   sites: [],
   excluded: ['hidden.example'],
+  blocked: [] as string[],
 };
 const sites = ['first.example', 'second.example', 'hidden.example'].map((site, i) => ({
   site,
@@ -48,7 +49,7 @@ describe('Workspace browser', () => {
     expect(rows.length).toBe(2);
     expect(rows[0].textContent).toContain('New');
     expect(rows[1].textContent).toContain('Replace');
-    expect(call.mock.calls.map(([name]) => name)).toEqual(['settings', 'sites']);
+    expect(call.mock.calls.map(([name]) => name)).toEqual(['settings', 'blocked', 'sites']);
     settings.review.set(false);
     expect(settings.query()).toBe('first');
   });
@@ -88,7 +89,7 @@ describe('Workspace browser', () => {
       for (const wrong of ['', 'com', 'https://bank.example', 'bank.example/login', 'bank.example:443'])
         expect(await add('web', wrong)).toBe('Enter a domain without a protocol or path.');
       expect(await add('web', 'sub.HIDDEN.example.')).toBe('Already excluded by hidden.example.');
-      expect(call.mock.calls.map(([name]) => name)).toEqual(['settings']);
+      expect(call.mock.calls.map(([name]) => name)).toEqual(['settings', 'blocked']);
       f.nativeElement.querySelector('#web-domain').focus();
       for (const right of ['LocalHost', 'nothidden.example']) {
         expect(await add('web', right)).toBe('');
@@ -160,7 +161,7 @@ describe('Workspace browser', () => {
       profile: 'example',
       domain: 'second.example',
     });
-    expect(call.mock.calls.map(([name]) => name)).toEqual(['settings', 'profiles', 'sites', 'excludeSite']);
+    expect(call.mock.calls.map(([name]) => name)).toEqual(['settings', 'blocked', 'profiles', 'sites', 'excludeSite']);
     expect(settings.query()).toBe('second');
     expect(list.firstElementChild).toBe(row);
     expect(row.querySelector('.gw-fg-danger')?.textContent).toContain('second.example');
@@ -470,33 +471,34 @@ describe('Workspace browser', () => {
       expect(shell.querySelector('dialog')).toBeNull();
     });
 
-    describe('for the agent of the run', () => {
-      const here = 'http://localhost:4200';
-      /** What the desktop answers. A page always comes with the sites that are allowed now. */
-      let answers: Record<string, () => object | Promise<object>>;
-      let sites: string[];
+    describe('for agents', () => {
+      const address = 'http://localhost:4200/orders';
+      /** What the desktop answers. A page comes with the rule that covers it. */
+      let answers: Record<string, (data: Record<string, string>) => object | Promise<object>>;
+      let blocked: string[];
       let say: ReturnType<typeof vi.spyOn>;
-      const desktop = vi.fn(async (name: string, _data: object): Promise<object> =>
-        name in answers ? answers[name]() : { value: page({ address: here + '/orders', sites }) },
+      const desktop = vi.fn(async (name: string, data: object): Promise<object> =>
+        name in answers
+          ? answers[name](data as Record<string, string>)
+          : { value: page({ address, rule: blocked.find((domain) => domain === 'localhost') ?? '' }) },
       );
       beforeEach(() => {
-        sites = [];
+        blocked = [];
         answers = {
           shareState: () => ({ value: null }),
-          site: () => ({ value: { agent: 'claude-desktop', connected: true } }),
-          siteAllow: () => ({ value: (sites = [here]) }),
-          siteRevoke: () => ({ value: (sites = []) }),
+          blocked: () => ({ value: { blocked } }),
+          block: ({ site }) => ({ value: { blocked: (blocked = [...blocked, new URL(site).hostname]) } }),
+          unblock: ({ domain }) => ({ value: { blocked: (blocked = blocked.filter((d) => d !== domain)) } }),
         };
         desktop.mockClear();
         vi.stubGlobal('workspaceBrowser', desktop);
         say = vi.spyOn(TestBed.inject(Announcer), 'announce');
       });
-      async function open(inputs: object = { connected: true, account: 'dev@acme.example' }) {
+      async function open() {
         const f = show();
         const shell = f.nativeElement.closest('.beside') as HTMLElement;
         shell.classList.add('gw-shell');
-        for (const [name, value] of Object.entries({ agent: 'claude-desktop', ...inputs }))
-          f.componentRef.setInput(name, value);
+        f.componentRef.setInput('agent', 'claude-desktop');
         const settled = (check: () => void) =>
           vi.waitFor(() => {
             f.detectChanges();
@@ -504,192 +506,114 @@ describe('Workspace browser', () => {
           });
         const button = () => shell.querySelector<HTMLButtonElement>('#web-site-access');
         const dialog = () => shell.querySelector<HTMLDialogElement>('dialog[open]');
-        const confirm = () => dialog()!.querySelector<HTMLButtonElement>('.gw-btn--primary');
         await f.componentInstance.action('show', { x: 1, y: 60, width: 300, height: 300 });
         f.detectChanges();
-        const ask = async () => {
-          button()!.click();
-          await settled(() => expect(dialog()).toBeTruthy());
-        };
-        return { f, pane: f.componentInstance, settled, button, dialog, confirm, ask };
+        return { f, pane: f.componentInstance, settled, button, dialog };
       }
       const text = (el?: Element | null) => el?.textContent?.replace(/\s+/g, ' ').trim();
 
-      it('allows the exact site after a question that names the app and the account', async () => {
-        const { f, settled, button, dialog, confirm, ask } = await open();
-        expect(text(button())).toBe('Allow agent');
-        expect(button()!.getAttribute('aria-label')).toBe('Allow agent access to ' + here);
-        await ask();
-        expect(desktop).toHaveBeenCalledWith('site', { runId: 'r1', origin: here });
-        expect(text(dialog()!.querySelector('h2'))).toBe('Allow access to this site?');
-        expect(text(dialog())).toContain(
-          here +
-            ' Claude Desktop · dev@acme.example can use this site and its imported sign-in for this run.' +
-            ' You can keep browsing and revoke access at any time.',
-        );
-        expect(sites).toEqual([]);
-        // The desktop accepts only a click on a button that names the site and the run.
-        expect({ ...confirm()!.dataset }).toEqual({ allowSite: here, runId: 'r1' });
-        confirm()!.click();
-        expect(desktop, 'within the click').toHaveBeenLastCalledWith('siteAllow', {
-          runId: 'r1',
-          origin: here,
-        });
-        await settled(() => expect(text(button())).toBe('Revoke access'));
-        expect(dialog()).toBeNull();
-        expect(button()!.getAttribute('aria-label')).toBe('Revoke access for Claude Desktop to ' + here);
-        expect(document.activeElement).toBe(button());
-        expect(say).toHaveBeenLastCalledWith(`Claude Desktop can use ${here} for this run.`);
+      it('closes the site of the page with one press, and opens it only within a click that names the rule', async () => {
+        const { f, settled, button, dialog } = await open();
+        expect(text(button())).toBe('Block for agents');
+        expect(button()!.getAttribute('aria-label')).toBe('Block localhost for agents');
         button()!.click();
-        expect(desktop).toHaveBeenLastCalledWith('siteRevoke', { runId: 'r1', origin: here });
-        await settled(() => expect(text(button())).toBe('Allow agent'));
-        expect(dialog()).toBeNull();
+        expect(desktop).toHaveBeenLastCalledWith('block', { site: address });
+        await settled(() => expect(text(button())).toBe('Unblock for agents'));
+        expect(dialog(), 'nobody is asked').toBeNull();
         expect(document.activeElement).toBe(button());
-        expect(say).toHaveBeenLastCalledWith(`Claude Desktop can no longer use ${here}.`);
+        expect(say).toHaveBeenLastCalledWith('Agents can no longer use localhost.');
+        // The desktop accepts only a click on a button that names this rule.
+        expect({ ...button()!.dataset }).toEqual({ web: 'unblock', unblockSite: 'localhost' });
+        button()!.click();
+        expect(desktop, 'within the click').toHaveBeenLastCalledWith('unblock', { domain: 'localhost' });
+        await settled(() => expect(text(button())).toBe('Block for agents'));
+        expect(document.activeElement).toBe(button());
+        expect(say).toHaveBeenLastCalledWith('Agents can use localhost again.');
+        f.destroy();
+      });
+
+      it('names the domain that covers the page, and has nothing to block on a blank tab', async () => {
+        const { f, pane, button } = await open();
+        desktop.mockResolvedValueOnce({ value: page({ address: 'https://login.bank.example/', rule: 'bank.example' }) });
+        await pane.action('reload');
+        f.detectChanges();
+        expect(button()!.getAttribute('aria-label')).toBe('Unblock bank.example for agents');
+        // A rule for this host would close every page of this computer, and the page needs none.
+        desktop.mockResolvedValueOnce({ value: page({ address: 'http://127.0.0.1:4999/', decides: true }) });
+        await pane.action('reload');
+        f.detectChanges();
+        expect([button(), text(f.nativeElement.querySelector('.studio-web-bottom > :first-child'))]).toEqual([null, 'Closed to agents']);
+        desktop.mockResolvedValueOnce({ value: page({ address: '' }) });
+        await pane.action('new');
+        f.detectChanges();
+        expect(button()).toBeNull();
+        expect(text(f.nativeElement.querySelector('#web-page'))).toContain('Agents can use every site here that you haven’t blocked.');
+        f.destroy();
+      });
+
+      it('keeps the list under the options, where a domain or an address goes in and each one comes out', async () => {
+        blocked = ['bank.example'];
+        const { f, pane, settled, dialog } = await open();
+        blocked = ['bank.example', 'shop.example'];
+        pane.showOptions();
+        const tags = () => [...dialog()!.querySelectorAll('.gw-tag__label')].map(text);
+        await settled(() => expect(tags()).toEqual(['bank.example', 'shop.example']));
+        const field = () => dialog()!.querySelector<HTMLInputElement>('#options-block')!;
+        const add = (value: string) => {
+          field().value = value;
+          field().dispatchEvent(new Event('input'));
+          field().form!.dispatchEvent(new Event('submit', { cancelable: true }));
+        };
+        const problem = () => text(dialog()!.querySelector('#options-block-error'));
+        answers['block'] = () => ({ error: 'DOMAIN' });
+        add('bank');
+        await settled(() => expect(problem()).toBe('Enter a domain or an address, such as bank.example.'));
+        expect(field().value).toBe('bank');
+        answers['block'] = () => ({ value: { blocked, by: 'bank.example' } });
+        add('https://login.bank.example/');
+        await settled(() => expect(problem()).toBe('Already blocked by bank.example.'));
+        answers['block'] = () => ({ value: { blocked: (blocked = [...blocked, 'mail.example']) } });
+        add('https://mail.example/inbox');
+        expect(desktop).toHaveBeenLastCalledWith('block', { site: 'https://mail.example/inbox' });
+        await settled(() => expect(tags()).toHaveLength(3));
+        expect([problem(), field().value, document.activeElement]).toEqual([undefined, '', field()]);
+        const remove = dialog()!.querySelector<HTMLButtonElement>('[aria-label="Unblock shop.example"]')!;
+        expect({ ...remove.dataset }).toEqual({ unblockSite: 'shop.example' });
+        remove.click();
+        expect(desktop, 'within the click').toHaveBeenLastCalledWith('unblock', { domain: 'shop.example' });
+        await settled(() => expect(tags()).toEqual(['bank.example', 'mail.example']));
+        expect(document.activeElement).toBe(field());
+        f.destroy();
+      });
+
+      it('never shows a site as blocked or open when it is not', async () => {
+        const { f, pane, settled, button } = await open();
+        const alert = () => text(f.nativeElement.querySelector('[role="alert"]'));
+        answers['block'] = () => ({ error: 'LIMIT' });
+        button()!.click();
+        await settled(() => expect(alert()).toBe('The list is full. Remove a site first.'));
+        expect(text(button())).toBe('Block for agents');
+        blocked = ['localhost'];
+        await pane.action('reload');
+        f.detectChanges();
+        answers['unblock'] = () => ({ error: 'DENIED' });
+        button()!.click();
+        await settled(() => expect(alert()).toBeTruthy());
+        expect(text(button())).toBe('Unblock for agents');
         f.destroy();
       });
 
       it('names GateRook itself where an agent tests it, and takes that page back', async () => {
-        sites = ['app://gw'];
-        const own = () => page({ own: true, address: 'app://gw/', sites, tabs: [{ id: 't1', title: 'Tasks · GateRook · cbb59071', own: true }] });
-        answers['show'] = () => ({ value: own() });
-        const { f, pane, settled, button, dialog } = await open();
+        const own = page({ own: true, address: 'app://gw/', tabs: [{ id: 't1', title: 'Tasks · GateRook · cbb59071', own: true }] });
+        answers['show'] = () => ({ value: own });
+        answers['leave'] = () => ({ value: null });
+        const { f, pane, settled, button } = await open();
         expect(pane.address().nativeElement.value).toBe('GateRook');
         expect(f.nativeElement.querySelector('.studio-web-tab').textContent).toContain('Tasks · GateRook · cbb59071');
         expect(button()!.getAttribute('aria-label')).toBe('Revoke access for Claude Desktop to this GateRook');
-        pane.showOptions();
-        expect(text(dialog())).toContain('Allowed sites for this run this GateRook Remove');
-        pane.options().close();
         button()!.click();
-        expect(desktop).toHaveBeenLastCalledWith('siteRevoke', { runId: 'r1', origin: 'app://gw' });
+        expect(desktop).toHaveBeenLastCalledWith('leave', { runId: 'r1' });
         await settled(() => expect(say).toHaveBeenLastCalledWith('Claude Desktop can no longer use this GateRook.'));
-        f.destroy();
-      });
-
-      it('lists every allowed site and takes each one back, whatever page is open', async () => {
-        const other = 'http://localhost:4300';
-        sites = [here, other];
-        answers['siteRevoke'] = () => ({ value: (sites = [here]) });
-        const { f, pane, settled, button, dialog } = await open();
-        pane.showOptions();
-        const rows = () =>
-          [...dialog()!.querySelectorAll('[data-web="revoke"]')].map((el) => el.getAttribute('aria-label'));
-        expect(rows()).toEqual(['Remove access to ' + here, 'Remove access to ' + other]);
-        dialog()!.querySelector<HTMLButtonElement>(`[aria-label="Remove access to ${other}"]`)!.click();
-        expect(desktop).toHaveBeenLastCalledWith('siteRevoke', { runId: 'r1', origin: other });
-        await settled(() => expect(pane.state()!.sites).toEqual([here]));
-        expect(dialog()).toBeNull();
-        expect(text(button())).toBe('Revoke access');
-        sites = [];
-        await pane.action('reload');
-        f.detectChanges();
-        pane.showOptions();
-        expect(text(dialog())).toContain('No sites allowed. Open a page and choose Allow agent to grant access.');
-        f.destroy();
-      });
-
-      it('has nothing to allow on a blank tab', async () => {
-        const { f, pane, button } = await open();
-        desktop.mockResolvedValueOnce({ value: page({ address: '', sites: [here] }) });
-        await pane.action('new');
-        f.detectChanges();
-        expect(button()).toBeNull();
-        f.destroy();
-      });
-
-      it.each([
-        ['STALE', 'Site access expired', 'Check the current tab and connected AI account before allowing access.'],
-        ['DENIED', 'Site access unavailable', 'Open the page in this run and choose Allow agent again.'],
-        ['APPROVALS', 'Site access unavailable', 'You approve what agents do in GRAI on this page'],
-        ['LIMIT', 'Too many allowed sites', 'Remove a site under Browser options'],
-        ['UNAVAILABLE', 'Site access unavailable', 'Nothing was allowed. Try again.'],
-      ])('explains %s instead of allowing', async (error, title, reason) => {
-        answers['siteAllow'] = () => ({ error });
-        const { f, settled, button, dialog, confirm, ask } = await open();
-        await ask();
-        confirm()!.click();
-        await settled(() => expect(text(dialog()?.querySelector('h2'))).toBe(title));
-        expect(text(dialog())).toContain(reason);
-        expect(confirm()).toBeNull();
-        expect(text(button())).toBe('Allow agent');
-        f.destroy();
-      });
-
-      it('sends the person to the AI apps while the account of the run is not connected', async () => {
-        const { f, dialog, ask } = await open({ connected: false });
-        await ask();
-        expect(text(dialog()!.querySelector('h2'))).toBe('Connect an AI app first');
-        expect(dialog()!.querySelector('a')!.getAttribute('href')).toBe('#settings/apps');
-        expect(desktop.mock.calls.some(([name]) => name === 'site')).toBe(false);
-        f.destroy();
-        // The page may not know yet that the account is gone.
-        answers['site'] = () => ({ value: { agent: 'codex', connected: false } });
-        const late = await open({ connected: true, agent: 'codex' });
-        await late.ask();
-        await late.settled(() => expect(text(late.dialog()!.querySelector('h2'))).toBe('Connect an AI app first'));
-        late.f.destroy();
-      });
-
-      it('asks for an app that does not tell its account', async () => {
-        const { f, dialog, ask } = await open({ connected: true, agent: 'codex' });
-        await ask();
-        expect(text(dialog())).toContain('Codex can use this site and its imported sign-in for this run.');
-        f.destroy();
-      });
-
-      it('takes the access back when the question closes before the answer', async () => {
-        let answer!: () => void;
-        answers['siteAllow'] = () => new Promise((done) => (answer = () => done({ value: (sites = [here]) })));
-        const { f, pane, settled, button, dialog, confirm, ask } = await open();
-        await ask();
-        confirm()!.click();
-        confirm()!.click();
-        expect(desktop.mock.calls.filter(([name]) => name === 'siteAllow')).toHaveLength(1);
-        pane.access().close();
-        answer();
-        await settled(() => expect(desktop.mock.calls.some(([name]) => name === 'siteRevoke')).toBe(true));
-        await settled(() => expect(pane.state()!.sites).toEqual([]));
-        expect([text(button()), dialog()]).toEqual(['Allow agent', null]);
-        f.destroy();
-      });
-
-      it('answers a question only with what belongs to it', async () => {
-        const held: ((reply: object) => void)[] = [];
-        answers['site'] = answers['siteAllow'] = () => new Promise((done) => held.push(done));
-        const { f, pane, settled, dialog, confirm, ask } = await open();
-        const title = () => text(dialog()?.querySelector('h2'));
-        await ask();
-        pane.access().close();
-        await ask();
-        held.shift()!({ value: { agent: 'claude-desktop', connected: false } });
-        held.shift()!({ value: { agent: 'claude-desktop', connected: true } });
-        await settled(() => expect(title()).toBe('Allow access to this site?'));
-        // The person said no while the first approval was on its way, and asks again.
-        confirm()!.click();
-        pane.access().close();
-        await ask();
-        held.shift()!({ value: (sites = [here]) });
-        await settled(() => expect(desktop.mock.calls.some(([name]) => name === 'siteRevoke')).toBe(true));
-        await settled(() => expect(pane.state()!.sites).toEqual([]));
-        expect(title()).toBe('Allow access to this site?');
-        held.shift()!({ value: { agent: 'claude-desktop', connected: true } });
-        // A late failure of an approval that the person gave up opens nothing.
-        await settled(() => expect(pane.allowing()).toBe(false));
-        confirm()!.click();
-        pane.access().close();
-        held.shift()!({ error: 'UNAVAILABLE' });
-        await settled(() => expect(pane.allowing()).toBe(false));
-        expect(dialog()).toBeNull();
-        f.destroy();
-      });
-
-      it('never shows access as ended when it is not', async () => {
-        sites = [here];
-        answers['siteRevoke'] = () => ({ error: 'DENIED' });
-        const { f, settled, button } = await open();
-        button()!.click();
-        await settled(() => expect(f.nativeElement.querySelector('[role="alert"]')).toBeTruthy());
-        expect(text(button())).toBe('Revoke access');
         f.destroy();
       });
     });

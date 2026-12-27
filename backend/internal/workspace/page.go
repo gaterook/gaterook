@@ -50,10 +50,8 @@ func (d *siteDesk) offers() bool {
 	return d.page && (d.reader != nil || time.Since(d.seen) < 5*time.Second)
 }
 
-func (g *siteGrant) ownsPage() bool { return g != nil && slices.Contains(g.origins, ownPage) }
-
 // withdraw takes back a question about a change that can no longer happen.
-func (g *siteGrant) withdraw() {
+func (g *siteUse) withdraw() {
 	if g.change != nil {
 		g.change.cancel()
 		g.change = nil
@@ -86,12 +84,10 @@ func (s *Service) admitPage(job, ctx context.Context, own *run, t *turn, asking 
 		return siteEnded
 	}
 	s.mu.Lock()
-	st, _, r := s.live(job, own, t)
-	allowed := r != nil && s.siteAccess(st, r.ID).ownsPage()
-	var refusal error
+	g, refusal := s.siteTurn(job, ctx, own, t)
+	allowed := g != nil && g.page
 	switch {
-	case r == nil || ctx.Err() != nil:
-		refusal = siteEnded
+	case refusal != nil:
 	case ask == nil || !s.sites.offers():
 		refusal = pageMissing
 	case t.refused[ownPage]:
@@ -108,9 +104,8 @@ func (s *Service) admitPage(job, ctx context.Context, own *run, t *turn, asking 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st, _, r = s.live(job, own, t)
-	if r == nil || ctx.Err() != nil {
-		return siteEnded
+	if g, err = s.siteTurn(job, ctx, own, t); err != nil {
+		return err
 	}
 	if answer[q.ID] != allowRun {
 		if t.refused == nil {
@@ -119,14 +114,7 @@ func (s *Service) admitPage(job, ctx context.Context, own *run, t *turn, asking 
 		t.refused[ownPage] = true
 		return pageRefused
 	}
-	g := s.siteAccess(st, r.ID)
-	if g == nil {
-		g = &siteGrant{agent: r.Agent, binding: r.Binding}
-		s.sites.runs[r.ID] = g
-	}
-	if !g.ownsPage() {
-		g.origins = append(g.origins, ownPage)
-	}
+	g.page = true
 	s.sites.change()
 	return nil
 }
@@ -177,7 +165,7 @@ func (s *Service) pageCall(ctx context.Context, method string, raw []byte) (any,
 	}
 	g, t := s.siteAccess(st, p.ID), s.turns[p.ID]
 	// Without a turn nobody has begun anything.
-	if !g.ownsPage() || t == nil || t.finishing || t.ask == nil {
+	if g == nil || !g.page || t == nil || t.finishing || t.ask == nil {
 		return nil, denied
 	}
 	if g.change != nil {

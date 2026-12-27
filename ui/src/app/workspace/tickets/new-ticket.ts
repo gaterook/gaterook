@@ -31,13 +31,7 @@ import {
   type Selection,
 } from '../model';
 import { AgentMark, BusyButton, agentName, meantFor } from '../parts';
-import {
-  REQUEST_LIMIT,
-  TicketDraft,
-  type DraftChoice,
-  type Proposal,
-  type TicketRequest,
-} from './ticket-draft';
+import { REQUEST_LIMIT, TicketDraft, type Proposal, type TicketRequest } from './ticket-draft';
 import { described, noPicks, type Metadata, type Picks } from './ticket-edit';
 import { TicketFields } from './ticket-fields';
 import { TicketFiles } from './ticket-files';
@@ -251,32 +245,8 @@ export class NewTicket {
   readonly app = computed<TicketOrigin['apps'][number] | undefined>(() => {
     const { apps, preferred } = this.origin();
     const find = (id: string) => apps.find((app) => app.id === id);
-    return find(this.store.drafter()?.agent ?? '') ?? find(preferred) ?? apps[0];
+    return find(this.store.drafter()) ?? find(preferred) ?? apps[0];
   });
-  private modelsFor(agent: string) {
-    const app = this.catalogs().find((a) => a.id === agent);
-    return app && modelAge(app) < MODEL_TTL_MS ? (app.draftModels ?? []) : [];
-  }
-  protected readonly models = computed(() => this.modelsFor(this.app()?.id ?? ''));
-  protected readonly model = computed(() => {
-    const saved = this.store.drafter();
-    const models = this.models();
-    if (!saved || saved.agent !== this.app()?.id) return models[0];
-    return models.find((m) => m.id === saved.model) ?? models[0];
-  });
-  private readonly choice = computed<DraftChoice>(
-    () => {
-      const agent = this.app()?.id ?? '';
-      // Some apps have to open a session to list models. The runner checks a
-      // remembered choice against that same live list even if Send comes first.
-      const saved = this.store.drafter();
-      const catalog = this.catalogs().find((a) => a.id === agent);
-      const pending = !catalog?.models?.length || modelAge(catalog) >= MODEL_TTL_MS;
-      const model = this.model()?.id ?? (pending && saved?.agent === agent ? saved.model : '');
-      return model ? { agent, model } : { agent };
-    },
-    { equal: (a, b) => a.agent === b.agent && a.model === b.model },
-  );
   protected readonly writer = computed(() => agentName(this.app()?.id ?? ''));
   /** What the app wrote last. */
   readonly proposal = signal<Proposal | undefined>(undefined);
@@ -296,8 +266,8 @@ export class NewTicket {
   readonly answer = signal('');
   /** What the last draft was written from. An answer goes with it. */
   private asked: TicketRequest = { text: '', files: [] };
-  /** The app and model that have started early. */
-  private early?: DraftChoice;
+  /** The app that has started early. */
+  private early = '';
 
   /** The files that go to the app and to the ticket. Those of the message stand here until the form opens. */
   readonly files = linkedSignal<readonly Attachment[]>(() => {
@@ -362,24 +332,20 @@ export class NewTicket {
       });
     });
     effect(() => {
-      const app = this.app();
-      if (app) this.needsModels.emit(app.id);
-    });
-    effect(() => {
       const app = this.form() && this.origin().purpose !== 'link' && this.runApp();
-      if (app && app.id !== this.app()?.id) this.needsModels.emit(app.id);
+      if (app) this.needsModels.emit(app.id);
     });
     // An app takes seconds to start. That happens while the person writes something that it could work with.
     effect(() => {
-      const choice = this.choice();
+      const agent = this.app()?.id;
       const rough = this.form()
         ? !!this.body().trim() || this.summary().length >= ROUGH
         : this.askable();
       const proposal = this.proposal();
-      if (this.draft.busy() || choice === this.early || !choice.agent || this.saving()) return;
+      if (this.draft.busy() || !agent || agent === this.early || this.saving()) return;
       if (proposal ? !proposal.question : !rough) return;
-      this.early = choice;
-      this.draft.prepare(choice);
+      this.early = agent;
+      this.draft.prepare(agent);
     });
     afterNextRender(() => {
       this.dialog().open();
@@ -402,24 +368,24 @@ export class NewTicket {
   }
   /** Lets the app write the ticket from the words and the files. The form opens with the result. */
   async ask() {
-    if (this.working() || !this.askable()) return;
-    const choice = this.choice();
-    this.early = choice;
+    const agent = this.app()?.id;
+    if (this.working() || !agent || !this.askable()) return;
+    this.early = agent;
     this.held.set(true);
     const added = (await this.added()?.settled()) ?? true;
     // The person has stopped it or closed the window.
     if (!this.held()) return;
     this.held.set(false);
     // A late preference cannot redirect the files to another app.
-    if (!added || this.choice().agent !== choice.agent) return;
+    if (!added || this.app()?.id !== agent) return;
     this.fill(wordsOf(this.request()));
-    this.write('', choice);
+    this.write();
   }
   private stop() {
     this.held.set(false);
     this.draft.cancel();
     // The next words start the app again.
-    this.early = undefined;
+    this.early = '';
   }
   /** The button of the request sends or stops. A double click never does both. */
   protected press({ detail }: MouseEvent) {
@@ -527,13 +493,7 @@ export class NewTicket {
   protected pickApp(agent: string) {
     if (this.working() || this.saving() || agent === this.app()?.id) return;
     if (!this.origin().apps.some((a) => a.id === agent)) return;
-    this.store.preferDrafter({ agent, model: this.modelsFor(agent)[0]?.id ?? '' });
-  }
-  protected pickModel(model: string) {
-    const app = this.app();
-    if (!app || this.working() || this.saving() || !this.models().some((m) => m.id === model))
-      return;
-    this.store.preferDrafter({ agent: app.id, model });
+    this.store.preferDrafter(agent);
   }
   /** What is in the form for the app. The title is left out where the description starts with it. */
   private readonly given = computed<TicketRequest>(() => {
@@ -547,20 +507,20 @@ export class NewTicket {
   protected readonly tooLong = computed(() => this.given().text.length > REQUEST_LIMIT);
   protected readonly writable = computed(() => readable(this.given()));
   /** Lets the app write the ticket from what is in the form, or write it again with the answer to its question. */
-  write(answer = '', choice = this.choice()) {
+  write(answer = '') {
     const app = this.app();
     const question = answer ? this.proposal()?.question : undefined;
     if (!question) this.asked = this.given();
     if (!app || !readable(this.asked)) return;
     const before = this.words();
-    this.early = choice;
+    this.early = app.id;
     this.waits.set(false);
-    void this.draft.write(choice, this.asked, question, answer).then((proposal) => {
+    void this.draft.write(app.id, this.asked, question, answer).then((proposal) => {
       if (!proposal) return;
       this.proposal.set(proposal);
       this.answer.set('');
       // The answer to a question takes a session of its own.
-      if (proposal.question) this.early = undefined;
+      if (proposal.question) this.early = '';
       if (sameWords(this.words(), before)) this.apply();
       else this.waits.set(true);
       if (!this.form()) this.openForm();

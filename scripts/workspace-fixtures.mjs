@@ -52,15 +52,6 @@ const views = {
     press: "New ticket",
     opens: "#ticket-request",
   },
-  "ticket-models-populated": {
-    route: "tasks",
-    query: "",
-    sample: true,
-    ready: "#work-list .studio-row",
-    press: "New ticket",
-    opens: "#ticket-request",
-    draftModels: true,
-  },
   "manual-ticket-populated": {
     route: "tasks",
     query: "",
@@ -127,12 +118,12 @@ const views = {
     opens: "dialog[open] #files",
   },
   "run-populated": { task: "PAY-318", query: "", ready: ".studio-answer" },
-  "allow-site-populated": {
+  "browser-options-populated": {
     task: "PAY-318",
     query: "browser=open",
     ready: ".studio-answer",
-    press: "Allow agent access to https://dev.acme.example",
-    opens: "dialog[open] .gw-btn--primary",
+    press: "Browser options",
+    opens: "dialog[open] #options-block",
   },
   // The desktop draws the page itself, so the app leaves its place empty here.
   "browser-populated": {
@@ -924,7 +915,6 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
     [variant.standard, variant.fast].map((id) => [id, variant]),
   );
   return {
-    draftModels: window.gwTaskWorkspaceDraftModels,
     models: {
       "claude-desktop": catalog("Claude Code · Personal"),
       codex: catalog("Codex · Work"),
@@ -990,7 +980,6 @@ function install({
   picked,
   trusted,
   models,
-  draftModels,
   labels,
   fast,
   ultra,
@@ -1344,7 +1333,6 @@ function install({
               runner: "1.0.0",
               account: "Personal",
               models: models[ids[i]],
-              draftModels: draftModels[name],
               modelLabels: labels,
               defaultModel: models[ids[i]][0],
               fastModels: models[ids[i]].filter((m) => fast.includes(m)),
@@ -1439,6 +1427,7 @@ function install({
         ]
       : [],
     unavailable: null,
+    blocked: [],
   };
   // One run has a page open. No run asks for access to this computer.
   const page = (title, address) => ({
@@ -1451,7 +1440,7 @@ function install({
     back: false,
     forward: false,
     selecting: false,
-    sites: [],
+    rule: "",
   });
   const opened = state.runs.find((r) => r.title.startsWith("PAY-318"))?.id;
   const pages = new Map([
@@ -1496,11 +1485,6 @@ function install({
     if (action === "end") pages.delete(input.runId);
     const open = pages.get(input.runId);
     if (!open) return { value: { closed: true } };
-    if (action === "site") return { value: { connected: true } };
-    const others = open.sites.filter((site) => site !== input.origin);
-    if (action === "siteAllow")
-      return { value: (open.sites = [...others, input.origin]) };
-    if (action === "siteRevoke") return { value: (open.sites = others) };
     return { value: open };
   };
   const pageNews = new Set();
@@ -1762,19 +1746,6 @@ export async function openPopulated(
           .first()
           .click({ timeout: 5000 });
         await page.waitForSelector(view.opens, { timeout: 5000 });
-      }),
-    );
-  }
-  if (view.draftModels) {
-    await Promise.all(
-      [reference, app].map(async (page) => {
-        await page.locator('[aria-controls="draft-agent"]').click();
-        await page.getByRole("option", { name: /Cursor/ }).click();
-        const picker = page.locator('[aria-controls="draft-model"]');
-        await picker.click();
-        await page.getByRole("option", { name: "Haiku 5.5" }).click();
-        await picker.click();
-        await page.waitForSelector('#draft-model [aria-selected="true"][data-value="claude-haiku-5-5"]');
       }),
     );
   }

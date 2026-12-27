@@ -75,17 +75,20 @@ test(
       await assert.rejects(active.call('repository.trust', { id: own, trusted: true }), /DENIED/);
       assert.deepEqual(await active.call('repository.folders', {}), []);
       assert.equal(await active.call('repository.trust', { id: shop, trusted: true }), true);
-      // Nobody has access to a site at first, and an unknown run cannot get any.
-      const site = { id: 'unknown', origin: 'http://localhost:4200' };
-      await assert.rejects(active.call('private.sites.inspect', site), /DENIED/);
-      await assert.rejects(active.call('private.sites.allow', { ...site, generation: 'invented' }), /DENIED/);
-      await assert.rejects(active.call('private.sites.inspect', { ...site, origin: 'file:///' }), /INVALID_INPUT/);
+      // Agents can use every site until the person blocks one, and the list outlives a restart.
+      const list = async () => (await active!.call('private.sites.settings', {})) as { version: number; blocked: string[] };
+      const { version, blocked } = await list();
+      assert.deepEqual(blocked, []);
       assert.deepEqual(await active.call('private.sites.next', { version: -1 }), {
-        version: 0,
-        grants: {},
+        version,
+        blocked,
+        pages: [],
         commands: [],
         running: [],
       });
+      await assert.rejects(active.call('private.sites.save', { block: 'https://bank.example/' }), /INVALID_INPUT/);
+      await active.call('private.sites.save', { block: 'bank.example' });
+      assert.deepEqual(await list(), { version: version + 1, blocked: ['bank.example'] });
       await active.stop();
       await assert.rejects(launch(randomUUID()), /INTEGRITY/);
       active = await launch(profile);
@@ -96,6 +99,8 @@ test(
       assert.equal(state.started, true);
       assert.equal(state.drafts.launch.text, update.draft.text);
       assert.equal(state.drafts.launch.revision, 1);
+      assert.deepEqual((await list()).blocked, ['bank.example']);
+      assert((await list()).version > version, 'what the window knew before the restart is older');
       assert.equal(JSON.stringify(state).includes(key.toString('base64')), false);
       const folders = (await active.call('repository.folders', {})) as Record<string, unknown>[];
       assert.deepEqual(

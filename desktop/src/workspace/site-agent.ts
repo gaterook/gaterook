@@ -4,7 +4,7 @@ import type { WebContents } from 'electron';
 import type { RunBrowserLoad } from '../main/run-browser-load.ts';
 import { ToolError } from '../main/run-browser-cdp.ts';
 import { originOf, OWN_SITE, shown, SiteTab, type SiteTabOptions } from './site-tab.ts';
-import type { SiteCommand, SiteResult } from './sites.ts';
+import type { SiteCommand, SiteDesk, SiteResult } from './sites.ts';
 
 export type AgentTab = {
   readonly id: string;
@@ -34,14 +34,17 @@ export type AgentTab = {
 };
 export type AgentRun = { readonly tabs: ReadonlyMap<string, AgentTab>; readonly current: string; used?: string };
 export type AgentBrowser = {
+  /** The person has turned off the browsers for agents. */
+  off: () => boolean;
   run: (id: string) => AgentRun | undefined;
-  /** Opens a browser without tabs for a run that has none. */
-  start: (id: string) => AgentRun | undefined;
-  allowed: (run: string) => readonly string[];
+  /** Opens a browser without tabs for a run that has none. None if too many are open. */
+  start: (id: string) => Promise<AgentRun | undefined>;
+  /** Where agents may go, and which pages they may use. */
+  rules: () => Pick<SiteDesk, 'bars' | 'refusal' | 'known'>;
   /** A new tab for this site behind the one that the person sees. None if the run has too many. */
   add: (run: string, site: string) => AgentTab | undefined;
   close: (run: string, tab: AgentTab) => void;
-  /** Keeps a tab drawn that the person does not see. */
+  /** Keeps a tab drawn that the person does not see, for as long as the agent works on it. */
   place: (tab: AgentTab) => void;
   /** The agent takes a step on this tab, has taken it, or was stopped in it. */
   step?: (run: string, tab: AgentTab, state: 'begins' | 'done' | 'stopped') => void;
@@ -83,12 +86,10 @@ const reads = ['snapshot', 'find', 'text', 'screenshot'];
 const visits = ['open', 'reload', 'back', 'forward'];
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const refuse = (message: string) => new ToolError('not_found', message);
-export const notAllowed =
-  'The developer has not allowed it for this run. Ask them to open it in Browser and choose Allow agent.';
 
 function explain(error: unknown): string {
   if (!(error instanceof ToolError)) return 'The browser could not do this. Take a new snapshot before you try again.';
-  if (error.code === 'not_granted') return 'This part of the page belongs to a site that is not allowed for this run.';
+  if (error.code === 'not_granted') return 'This part of the page belongs to another site, which is not available here.';
   if (error.code === 'secure_field')
     return 'This field is for a password, card details or a one-time code. Ask the developer to fill it in.';
   return bounded(error.message, 1900);
@@ -110,10 +111,17 @@ export class SiteAgent {
 
   async perform(command: SiteCommand, signal: AbortSignal): Promise<SiteResult> {
     try {
-      const own = command.action === 'open' && originOf(command.url ?? '') === OWN_SITE;
-      const run = this.browser.run(command.run) ?? (own ? this.browser.start(command.run) : undefined);
-      if (!run) throw refuse('The browser of this run is closed. Ask the developer to open the page and allow it again.');
+      if (this.browser.off()) throw refuse('The developer has turned off the browser for agents. Go on without it.');
+      const opens = command.action === 'open';
+      const why = opens && this.browser.rules().bars(command.run, originOf(command.url ?? ''));
+      if (why) throw refuse(why);
+      let run = this.browser.run(command.run);
+      if (!run && opens && !(run = await this.browser.start(command.run)))
+        throw refuse('Too many browsers are open. Ask the developer to close one in another conversation.');
+      // The person can have opened a page just now.
+      await this.browser.rules().known();
       if (command.action === 'tabs') return this.list(command.run, run);
+      if (!run) throw refuse('No page is open in this run. Use open with an address.');
       const result =
         command.action === 'open'
           ? await this.open(command, run, signal)
@@ -130,53 +138,55 @@ export class SiteAgent {
     news(tab);
     tab.site?.detach();
     tab.site = undefined;
-    if (!tab.view.webContents.isDestroyed()) tab.view.webContents.setBackgroundThrottling(true);
   }
 
   private site(tab?: AgentTab): string {
     return !tab || tab.view.webContents.isDestroyed() ? '' : originOf(tab.view.webContents.getURL());
   }
 
-  private list(id: string, run: AgentRun): SiteResult {
-    const allowed = this.browser.allowed(id);
-    const tabs = [...run.tabs.values()].filter((tab) => allowed.includes(this.site(tab)));
-    const others = run.tabs.size - tabs.length;
-    const lines = tabs.map(
+  /** Why the agent of a run may not use the page of a tab. */
+  private refusal(run: string, tab: AgentTab): string {
+    return this.browser.rules().refusal(run, this.site(tab));
+  }
+
+  private list(id: string, run?: AgentRun): SiteResult {
+    const tabs = [...(run?.tabs.values() ?? [])];
+    const usable = tabs.filter((tab) => !this.refusal(id, tab));
+    // A tab without a page is nothing to speak of.
+    const others = tabs.filter((tab) => this.site(tab)).length - usable.length;
+    const lines = usable.map(
       (tab) =>
-        `- ${tab.id}${tab.id === run.current ? ' (the developer sees this one)' : ''}: ` +
+        `- ${tab.id}${tab.id === run?.current ? ' (the developer sees this one)' : ''}: ` +
         `${JSON.stringify(titleOf(tab))} ${shown(tab.view.webContents.getURL())}`,
     );
     return {
       text: bounded(
         [
-          `Allowed sites: ${allowed.join(', ')}`,
-          lines.length ? 'Tabs:' : 'No tab shows one of them. Use open with an address.',
+          lines.length ? 'Tabs:' : 'No page is open for you. Use open with an address.',
           ...lines,
-          ...(others ? [`${others} more on sites that are not allowed.`] : []),
+          ...(others ? [`${others} more that you cannot use.`] : []),
         ].join('\n'),
       ),
-      origins: [...allowed],
+      origins: [...new Set(usable.map((tab) => this.site(tab)))],
     };
   }
 
   private choose({ run: id, tab: named }: SiteCommand, run: AgentRun): AgentTab {
-    const allowed = this.browser.allowed(id);
-    const usable = (tab?: AgentTab) => (tab && allowed.includes(this.site(tab)) ? tab : undefined);
+    const usable = (tab?: AgentTab) => (tab && !this.refusal(id, tab) ? tab : undefined);
     if (named) {
       const tab = run.tabs.get(named);
       if (!tab) throw refuse('There is no such tab. List them with tabs.');
-      if (!usable(tab)) throw refuse('This tab shows another site. ' + notAllowed);
+      if (!usable(tab)) throw refuse(this.refusal(id, tab));
       return tab;
     }
     const tab = usable(run.tabs.get(run.used ?? '')) ?? usable(run.tabs.get(run.current)) ?? [...run.tabs.values()].find(usable);
-    if (!tab) throw refuse(`No tab shows an allowed site. Use open with an address of ${allowed.join(' or ')}.`);
+    if (!tab) throw refuse('No page is open for you. Use open with an address.');
     return tab;
   }
 
   private async open(command: SiteCommand, run: AgentRun, signal: AbortSignal): Promise<SiteResult> {
     const url = command.url ?? '';
     const to = originOf(url);
-    if (!this.browser.allowed(command.run).includes(to)) throw refuse('This is another site. ' + notAllowed);
     const named = command.tab ? this.choose(command, run) : undefined;
     if (named && (named.build !== undefined) !== (to === OWN_SITE))
       throw refuse('Pages of GateRook and other sites never share a tab. Use open without tab.');
@@ -223,7 +233,6 @@ export class SiteAgent {
     const contents = tab.view.webContents;
     const { action: name } = command;
     const reading = reads.includes(name);
-    const allowed = () => this.browser.allowed(command.run).includes(this.site(tab));
     const own = new AbortController();
     const stop = AbortSignal.any([signal, own.signal]);
     const live = () => {
@@ -269,7 +278,8 @@ export class SiteAgent {
       if (name !== 'open') {
         await this.settled(contents, stop);
         live();
-        if (!allowed()) throw refuse('This tab shows another site. ' + notAllowed);
+        const why = this.refusal(command.run, tab);
+        if (why) throw refuse(why);
       }
       const missing = this.missing(tab);
       if (missing && !visits.includes(name)) throw refuse(missing + ' Use open or reload.');
@@ -284,7 +294,8 @@ export class SiteAgent {
       // The page may have gone somewhere else in the meantime. Then nothing of it leaves.
       live();
       if (!this.site(tab)) throw refuse('This address does not open as a page.');
-      if (!allowed()) throw refuse('The tab now shows another site. ' + notAllowed);
+      const why = this.refusal(command.run, tab);
+      if (why) throw refuse('The tab now shows another page. ' + why);
       if (reading) {
         if (site?.pages !== pages) throw refuse('The page changed during this action. Try again.');
         return { ...result, text: [...news(tab), result.text].join('\n'), origins: [this.site(tab)] };
@@ -318,22 +329,25 @@ export class SiteAgent {
   }
 
   private async hold(run: string, tab: AgentTab): Promise<SiteTab> {
-    if (tab.site) return tab.site;
+    if (tab.site) {
+      await tab.site.wake();
+      return tab.site;
+    }
     const contents = tab.view.webContents;
     const site = new SiteTab(contents, {
-      allowed: (origin) => this.browser.allowed(run).includes(origin),
+      allowed: (origin) => !this.browser.rules().refusal(run, origin),
       draw: this.browser.draw,
       note: (text) => note(tab, text),
     });
     try {
       await site.attach();
       // Access can end while the page is being taken hold of.
-      if (!this.browser.allowed(run).includes(this.site(tab))) throw refuse('This tab shows another site. ' + notAllowed);
+      const why = this.refusal(run, tab);
+      if (why) throw refuse(why);
     } catch (error) {
       site.detach();
       throw error;
     }
-    contents.setBackgroundThrottling(false);
     contents.debugger.once('detach', () => {
       if (tab.site === site) tab.site = undefined;
     });
@@ -388,8 +402,8 @@ export class SiteAgent {
     const entry = history.getEntryAtIndex(history.getActiveIndex() + step);
     if (!entry) throw refuse(`There is no page to go ${action} to.`);
     // A page from the history can come back without any request that could be refused.
-    if (!this.browser.allowed(run).includes(originOf(entry.url)))
-      throw refuse('That page is on another site. ' + notAllowed);
+    const why = this.browser.rules().refusal(run, originOf(entry.url));
+    if (why) throw refuse(why);
     tab.load.error = undefined;
     history.goToOffset(step);
     return `Went ${action}.`;

@@ -67,15 +67,12 @@
                 >
                   <svg lucideIcon="paperclip" class="gw-icon"></svg>
                 </button>
-                @if (from.apps.length > 1 || model()) {
-                  <span class="gw-divider gw-divider--vertical"></span>
-                }
                 @if (from.apps.length > 1) {
+                  <span class="gw-divider gw-divider--vertical"></span>
                   <ng-container
                     *ngTemplateOutlet="appPicker; context: { $implicit: app(), named: true }"
                   />
                 }
-                <ng-container *ngTemplateOutlet="modelPicker" />
               </div>
               <div class="gw-toolbar__end">
                 @if (working()) {
@@ -208,47 +205,6 @@
           <p class="gw-field__hint">
             Only the ticket is linked. The conversation stays in the workspace.
           </p>
-        } @else {
-          <div
-            gwTicketStart
-            [issue]="subject()"
-            [projects]="projects()"
-            [folders]="folders()"
-            [setup]="from.setup"
-            [usual]="usual()"
-            [disabled]="busy"
-          >
-            @if (runApp(); as runner) {
-              <div class="gw-toolbar__end" role="group" aria-label="Create and start">
-                <span class="gw-text-small gw-fg-secondary">Run with</span>
-                <ng-container
-                  *ngTemplateOutlet="
-                    appPicker;
-                    context: { $implicit: runner, named: true, run: true }
-                  "
-                />
-                @let catalog = runCatalog();
-                @let options = runOptions();
-                <gw-model-picker
-                  controlId="ticket-run-model"
-                  [agent]="runner.id === 'claude-desktop' ? 'claude-code' : runner.id"
-                  [accountId]="runner.accountId"
-                  [options]="options"
-                  [strictCatalog]="true"
-                  [value]="runModel()"
-                  [defaultModel]="catalog?.defaultModel ?? ''"
-                  [effortLevels]="[]"
-                  [disabled]="busy || !catalog"
-                  [loading]="!options.length && modelsLoading()(runner.id)"
-                  [note]="
-                    options.length ? null : 'Models unavailable. Reopen the picker to refresh.'
-                  "
-                  (opened)="needsModels.emit(runner.id)"
-                  (modelPicked)="pickRunModel($event)"
-                />
-              </div>
-            }
-          </div>
         }
       } @else if (!store.ready()) {
         <p role="status">Loading destinations…</p>
@@ -263,6 +219,62 @@
       }
     </div>
   </div>
+  @if (!asks() && binding() && from.purpose !== 'link') {
+    <!-- What only a start needs shares a row with the button that starts. The row below creates the ticket and no more. -->
+    <div
+      class="gw-dialog__footer studio-ticket-start"
+      role="group"
+      aria-label="Create and start"
+    >
+      <div
+        gwTicketStart
+        [issue]="subject()"
+        [projects]="projects()"
+        [folders]="folders()"
+        [setup]="from.setup"
+        [usual]="usual()"
+        [disabled]="busy"
+      >
+        @if (runApp(); as runner) {
+          <ng-container
+            *ngTemplateOutlet="appPicker; context: { $implicit: runner, named: true, run: true }"
+          />
+          @let catalog = runCatalog();
+          @let options = runOptions();
+          <gw-model-picker
+            controlId="ticket-run-model"
+            [agent]="runner.id === 'claude-desktop' ? 'claude-code' : runner.id"
+            [accountId]="runner.accountId"
+            [options]="options"
+            [strictCatalog]="true"
+            [value]="runModel()"
+            [defaultModel]="catalog?.defaultModel ?? ''"
+            [effortLevels]="[]"
+            [disabled]="busy || !catalog"
+            [loading]="!options.length && modelsLoading()(runner.id)"
+            [note]="options.length ? null : 'Models unavailable. Reopen the picker to refresh.'"
+            (opened)="needsModels.emit(runner.id)"
+            (modelPicked)="pickRunModel($event)"
+          />
+        }
+      </div>
+      <button
+        class="gw-btn"
+        type="button"
+        id="ticket-start"
+        aria-keyshortcuts="Meta+Shift+Enter Control+Shift+Enter"
+        [title]="starts()"
+        [gwBusy]="saving() === 'start'"
+        [disabled]="!runCatalog() || saving() === 'create' || (!busy && !ready())"
+        (click)="create('start')"
+      >
+        @if (saving() !== 'start') {
+          <svg lucideIcon="play" class="gw-icon gw-icon--sm"></svg>
+        }
+        Create and start
+      </button>
+    </div>
+  }
   <footer class="gw-dialog__footer">
     @if (asks()) {
       <div class="studio-ticket-extra">
@@ -287,20 +299,6 @@
     <button class="gw-btn" type="button" [disabled]="busy" (click)="dialog().close()">
       Cancel
     </button>
-    @if (!asks() && from.purpose !== 'link') {
-      <button
-        class="gw-btn"
-        type="button"
-        id="ticket-start"
-        aria-keyshortcuts="Meta+Shift+Enter Control+Shift+Enter"
-        [title]="starts()"
-        [gwBusy]="saving() === 'start'"
-        [disabled]="!runCatalog() || saving() === 'create' || (!busy && !ready())"
-        (click)="create('start')"
-      >
-        Create and start
-      </button>
-    }
     @if (!asks()) {
       <button
         class="gw-btn gw-btn--primary"
@@ -405,7 +403,6 @@
       @if (origin().apps.length > 1) {
         <ng-container *ngTemplateOutlet="appPicker; context: { $implicit: writing }" />
       }
-      <ng-container *ngTemplateOutlet="modelPicker" />
     }
   </div>
 </ng-template>
@@ -455,48 +452,6 @@
       }
     </div>
   </div>
-</ng-template>
-<ng-template #modelPicker>
-  @if (model(); as selectedModel) {
-    <div class="gw-menu-host">
-      <button
-        type="button"
-        class="gw-btn gw-btn--sm gw-btn--ghost"
-        aria-haspopup="listbox"
-        [attr.aria-label]="'Drafting model: ' + selectedModel.label"
-        [title]="'Drafting model: ' + selectedModel.label"
-        [disabled]="!!saving() || working()"
-        [gwMenuTrigger]="choices"
-      >
-        <span class="gw-truncate">{{ selectedModel.label }}</span>
-        <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg>
-      </button>
-      <div
-        class="gw-menu gw-menu--wide"
-        id="draft-model"
-        role="listbox"
-        aria-label="Drafting model"
-        gwMenu
-        #choices="gwMenu"
-        hidden
-        (picked)="pickModel($event.value)"
-      >
-        @for (m of models(); track m.id) {
-          <button
-            type="button"
-            class="gw-menu__item"
-            tabindex="-1"
-            role="option"
-            [attr.data-value]="m.id"
-            [attr.aria-selected]="m.id === selectedModel.id"
-          >
-            <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg
-            ><span class="gw-menu__label" [title]="m.label">{{ m.label }}</span>
-          </button>
-        }
-      </div>
-    </div>
-  }
 </ng-template>
 <ng-template #progress>
   <span

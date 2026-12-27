@@ -1386,8 +1386,6 @@
         ><gw-workspace-browser
           [runId]="id"
           [agent]="run.agent"
-          [connected]="!!worker"
-          [account]="worker?.account ?? ''"
           (dismiss)="showBrowser(false)"
           (off)="browserOff()"
           (settings)="go('settings/browser')"

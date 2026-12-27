@@ -13,8 +13,8 @@ import (
 	"github.com/gaterook/gaterook/backend/internal/trackers"
 )
 
-// ownWindow plays the window of a development build, which carries out every action.
-func ownWindow(t *testing.T, s *Service) {
+// ownWindow plays the window of a development build, which carries out every action on a page of this site.
+func ownWindow(t *testing.T, s *Service, origin string) {
 	t.Helper()
 	ctx, stop := context.WithCancel(t.Context())
 	over := make(chan struct{})
@@ -33,7 +33,7 @@ func ownWindow(t *testing.T, s *Service) {
 			}
 			version = news.Version
 			for _, c := range news.Commands {
-				s.Handle(ctx, "private.sites.finish", encodeRun(t, map[string]any{"id": c.Run, "command": c.ID, "text": "Done.", "origins": []string{ownPage}}))
+				s.Handle(ctx, "private.sites.finish", encodeRun(t, map[string]any{"id": c.Run, "command": c.ID, "text": "Done.", "origins": []string{origin}}))
 			}
 		}
 	}()
@@ -88,11 +88,11 @@ func TestThePageOfGateRookNeedsTheDeveloper(t *testing.T) {
 		if a := <-browse(ctx, req, "open", "app://gw/"); !errors.Is(a.err, pageMissing) {
 			t.Error(a)
 		}
-		if a := <-browse(ctx, req, "tabs", ""); !errors.Is(a.err, siteMissing) || a.err.Error() != siteMissing.Error() {
+		ownWindow(t, s, shop)
+		if a := <-browse(ctx, req, "text", ""); a.err != nil || strings.Contains(a.Text, pageHint) {
 			t.Error(a)
 		}
-		ownWindow(t, s)
-		if a := <-browse(ctx, req, "tabs", ""); !errors.Is(a.err, siteMissing) || !strings.Contains(a.err.Error(), pageHint) {
+		if a := <-browse(ctx, req, "tabs", ""); a.err != nil || !strings.HasSuffix(a.Text, "Done.\n"+pageHint) {
 			t.Error("the agent does not hear of the page", a)
 		}
 		got := browse(ctx, req, "open", "app://gw/#tasks")
@@ -111,8 +111,12 @@ func TestThePageOfGateRookNeedsTheDeveloper(t *testing.T) {
 		if a := <-browse(ctx, req, "open", "app://gw/"); !errors.Is(a.err, pageRefused) {
 			t.Error(a)
 		}
-		if s.sites.runs["run"] != nil {
+		if s.sites.runs["run"].page {
 			t.Error("access after a no")
+		}
+		// The rest of the web needs no question.
+		if a := <-browse(ctx, req, "open", shop+"/cart"); a.err != nil {
+			t.Error(a)
 		}
 	})
 	if got := words(done); !slices.Equal(got, []string{"You: Fix it", "codex: Asked to use this GateRook in Browser.", "You: Deny"}) {
@@ -122,8 +126,11 @@ func TestThePageOfGateRookNeedsTheDeveloper(t *testing.T) {
 	// A test on Production changes nothing, not even with a question.
 	production := &test{ID: "t", Environment: onProduction, State: running, Checks: make([]check, 2)}
 	working(t, run{Tests: map[string]*test{onProduction: production}}, func(ctx context.Context, s *Service, req agents.Request, _ func(agents.Event)) {
-		ownWindow(t, s)
+		ownWindow(t, s, shop)
 		if a := <-browse(ctx, req, "open", "app://gw/"); !errors.Is(a.err, pageMissing) {
+			t.Error(a)
+		}
+		if a := <-browse(ctx, req, "tabs", ""); a.err != nil || strings.Contains(a.Text, pageHint) {
 			t.Error(a)
 		}
 	})
@@ -146,7 +153,7 @@ func TestTheDeveloperDecidesAboutTicketsOnThePage(t *testing.T) {
 			}
 			return value.(map[string]string)["answer"], nil
 		}
-		ownWindow(t, s)
+		ownWindow(t, s, ownPage)
 		if _, err := ask("issue.create", ticket); !errors.Is(err, denied) {
 			t.Error("a question of a run without the page", err)
 		}
@@ -209,7 +216,7 @@ func TestTheDeveloperDecidesAboutTicketsOnThePage(t *testing.T) {
 			t.Fatal(err)
 		}
 		asked(t, s)
-		if _, err := s.Handle(ctx, "private.sites.revoke", encodeRun(t, map[string]string{"id": "run", "origin": ownPage})); err != nil {
+		if _, err := s.Handle(ctx, "private.sites.revoke", encodeRun(t, map[string]string{"id": "run"})); err != nil {
 			t.Fatal(err)
 		}
 		if answer, err := wait(change); !errors.Is(err, stale) {
@@ -220,7 +227,8 @@ func TestTheDeveloperDecidesAboutTicketsOnThePage(t *testing.T) {
 				t.Fatal("the question stays")
 			}
 		}
-		if a := <-browse(ctx, req, "snapshot", ""); !errors.Is(a.err, siteMissing) {
+		// What the window still says of the page stays there.
+		if a := <-browse(ctx, req, "snapshot", ""); !errors.Is(a.err, siteEnded) || a.Text != "" {
 			t.Error(a)
 		}
 	})

@@ -55,7 +55,7 @@ export class RunnerClick {
       };
       return;
     }
-    const { agentAction, agentId, trackerAction, trackerProvider, trackerId, excludeSite, allowSite, runId } =
+    const { agentAction, agentId, trackerAction, trackerProvider, trackerId, excludeSite, unblockSite, runId } =
       button.dataset;
     const { web, importProfile, trustFolder, appAnswer, questionId, deleteRun, pageTab } = button.dataset;
     if (deleteRun) {
@@ -91,10 +91,9 @@ export class RunnerClick {
       if (profile) this.pending = { event, method: 'browser.excludeSite', id: excludeSite, profile };
       return;
     }
-    if (allowSite) {
-      // The question names the site and the account, so the answer counts only there.
-      if (runId && button.closest('dialog[open]'))
-        this.pending = { event, method: 'browser.siteAllow', id: allowSite, run: runId };
+    if (unblockSite) {
+      // The button names the rule that it takes back.
+      this.pending = { event, method: 'browser.unblock', id: unblockSite };
       return;
     }
     if (trustFolder) {
@@ -136,7 +135,7 @@ export class RunnerClick {
       return args['id'] === p.id && args['file'] === p.file && (args['name'] ?? '') === (p.name ?? '');
     if (method === 'browser.import') return args['profile'] === p.id;
     if (method === 'browser.excludeSite') return args['domain'] === p.id && args['profile'] === p.profile;
-    if (method === 'browser.siteAllow') return args['origin'] === p.id && args['runId'] === p.run;
+    if (method === 'browser.unblock') return args['domain'] === p.id;
     if (method === 'browser.outside') return args['tab'] === p.id && args['runId'] === p.run;
     if (method === 'computer.answer') return args['question'] === p.id && args['runId'] === p.run && args['choice'] === p.choice;
     if (method === 'integration.begin')

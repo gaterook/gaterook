@@ -97,7 +97,7 @@ The line under the message field of a run shows how much of the context is free,
 
 Open the agent below the message of a chat or a task run and choose another connected app or account. The message box then says that the new agent reads the conversation first. It receives nothing before your next message, so until then you can choose the earlier one again. An app that is not connected yet can be connected in the same step, after a question. An app at work finishes its turn, and the new one answers the next message.
 
-The new agent starts its own session. With your next message it receives the task, the conversation up to a limited length, the names of attached and changed files, the working folders and the project instructions. It treats everything that you did not write as untrusted context. The contents of attached files and pictures do not go with it, so attach a file again if the new agent needs it. Earlier replies stay with the name of the agent that wrote them, and tokens stay counted for the account that used them. The approval mode stays as it is. Sites that the earlier agent was [allowed to use](#let-an-agent-use-a-site) stay closed to the new one.
+The new agent starts its own session. With your next message it receives the task, the conversation up to a limited length, the names of attached and changed files, the working folders and the project instructions. It treats everything that you did not write as untrusted context. The contents of attached files and pictures do not go with it, so attach a file again if the new agent needs it. Earlier replies stay with the name of the agent that wrote them, and tokens stay counted for the account that used them. The approval mode stays as it is. The [apps of the Mac](#let-an-agent-use-an-app-of-your-mac) and the [page of GateRook](workspace.md#test-gaterook-in-gaterook) that you allowed to the earlier agent for this run stay closed to the new one.
 
 If the account of a conversation is no longer in use, switch back to it or choose the agent that goes on. Without a choice GateRook sends nothing.
 
@@ -200,7 +200,7 @@ In a [test](workspace.md#let-the-agent-test-the-work) the agent has fewer rights
 | Project files | Reads them | Reads them |
 | Commands | `git` and `gh` that only read. In **Bypass** any | None |
 | Connections in GRAI | Those that are marked `dev` or `stage`, with their usual approvals | All, but only with tools that read |
-| [Allowed sites](#let-an-agent-use-a-site) | Uses them as in other work | Reads them and opens their addresses |
+| [Web pages](#web-pages-that-agents-can-use) | Uses them as in other work | Reads them and opens addresses |
 | [Apps of the Mac](#let-an-agent-use-an-app-of-your-mac) | Uses them as in other work | None |
 
 - The list of checks is fixed before the agent begins. A report counts only during this test, for a check of its list, and only once the first check has passed. A failed check stays failed.
@@ -211,13 +211,11 @@ In a [test](workspace.md#let-the-agent-test-the-work) the agent has fewer rights
 
 ## Draft a ticket
 
-**New ticket** begins with a message box. Write a few words about what has to change, paste a screenshot, drop files or attach them. Choose a connected app and a small model, then press Enter. You can change both beside **Write with AI** in the form. The app writes the title, the description and the acceptance criteria. They open in the form, where you can change everything, and the app can ask one question that you may skip. **Undo** brings your own words back. Only **Create** or **Create and start** creates a ticket. When you open the window from a message, the app begins with its words at once, unless the message has files or the drafting app differs from the chat app.
+**New ticket** begins with a message box. Write a few words about what has to change, paste a screenshot, drop files or attach them. Choose a connected app, then press Enter. You can change it beside **Write with AI** in the form. The app writes the title, the description and the acceptance criteria. They open in the form, where you can change everything, and the app can ask one question that you may skip. **Undo** brings your own words back. Only **Create** or **Create and start** creates a ticket. When you open the window from a message, the app begins with its words at once, unless the message has files or the drafting app differs from the chat app.
 
 **Create manually** opens the form without a draft. **Write with AI** above the description lets the app write from there as well. The form never waits for it: if you go on writing meanwhile, your text stays and the draft waits behind **Use draft**.
 
-The model menu shows the newest release of each small model the account offers, including GPT-6 Luna, Gemini Helium and Claude Haiku. GateRook remembers your drafting app and model for the next ticket. If the app is unavailable, GateRook uses the usual connected app. If the model is no longer listed, GateRook selects the first small model in the menu. Your chats keep their own model and effort settings.
-
-If the list is still loading when you send, GateRook checks the saved choice with the app. If there’s no small model, the selected model fails or its answer contains no ticket, GateRook tries the app’s default model. That can take longer.
+The app writes with the newest small model that your account offers, such as GPT-6 Luna, Claude Haiku or Gemini Helium. If there is none, or if it fails or its answer contains no ticket, GateRook tries the default model of the app. That can take longer. GateRook remembers the drafting app for the next ticket. If the app is unavailable, GateRook uses the usual connected app. Your chats keep their own model and effort settings.
 
 While you type, GateRook starts the app without sending the request. This saves a few seconds when you press Enter or choose **Write with AI**. If you do not use it, it ends when you close the window, or after 5 minutes.
 
@@ -242,21 +240,24 @@ The app receives the words of your request, your answer and the files that you a
 - A [request in GRAI](workspace.md#decide-what-grai-asks) belongs to its run. The core asks GRAI how it stands and takes no word of the agent for it. An agent can ask only about the requests of its own run. The window learns the action and how the request ended, but neither its handle nor the result of the action. The agent gets both and can repeat them in its answer. A handle only opens the request and cannot approve it.
 - **Stop** cancels the active turn. Check its transcript and working files before continuing. Confirm any uncertain service outcome in GRAI before issuing another request.
 
-## Let an agent use a site
+## Web pages that agents can use
 
-The agent of a run can test a page in the browser of that run, for example your development preview. It starts without access to any page.
+The agent of a run can open and use web pages in the browser of that run, for example your development preview or the documentation of a library. Every site is open to it, and it does not ask you first. You only say which sites agents have to stay away from.
 
-1. Choose **Browser** in the conversation and open the page. If the agent asks for a site, open that site.
-2. Choose **Allow agent** at the bottom of the browser. Check the site, the app and the account, then choose **Allow for run**.
-3. Ask the agent to test the page. It can read it, take pictures of it, click, type, choose from lists, scroll and open other addresses of the site. It works in its own tabs or in the tab that you see, and each action appears in the conversation.
-4. Choose **Revoke access** to end the access at once. **Browser options** lists the allowed sites of the run, also those of other pages. Your tabs, their history and what you typed stay.
+1. Ask the agent to open, read or test a page. If the run has no browser yet, the first page starts one, and [a card in the conversation](#see-what-an-agent-has-open) shows it.
+2. The agent can read the page, take pictures of it, click, type, choose from lists, scroll and open other addresses. It works in its own tabs or in the tab that you see, and each action appears in the conversation.
+3. To keep agents away from a site, open it in **Browser** and choose **Block for agents**. You can also add it under **Blocked sites**, in **Browser options** or in **Settings → Browser**. **Unblock for agents**, or the cross beside a site in the list, opens it again.
 
-- An approval covers one origin in one run: the scheme, the host name and the port. A page on another port needs its own approval. When a link or a redirect leads the agent to another site, the page stays where it is.
-- An agent that may use a site can also use your sign-in there, including an imported one. Allow a site only if the agent and its model provider may see what you see on it.
-- You always come first. A click, a key or a new address from you ends the action of the agent on that page. What the page does up to five seconds after an action still counts as the agent's, unless you use the page before that. During this time it cannot leave for a site that is not allowed or open a new tab.
+- A blocked site counts for every run and every agent, with its subdomains and on every port. If you paste an address, its host counts. A change applies at once and ends what an agent does on that site. You can still open the site yourself, and your tabs stay.
+- An agent cannot open a blocked site, read a tab or a frame that shows it, or get there by a link, a redirect or the history. It learns that you have blocked the site. The list holds for this browser. It does not limit commands, GRAI or the apps of your Mac.
+- An agent can also use your sign-ins in this browser, including the imported ones, and its model provider sees what the agent reads there. Block the sites where you do not want that, or leave them out of the import.
+- A page can contain text that is meant to mislead an agent. Agents are told to take a page as data only, and to submit, send, buy or delete something there only if you asked for it. Block the sites on which a mistake would be costly.
+- You always come first. A click, a key or a new address from you ends the action of the agent on that page. What the page does up to five seconds after an action still counts as the agent's, unless you use the page before that. During this time it cannot leave for a blocked site or open a new tab.
 - The agent does not see frames of other sites, passwords, card details, one-time codes and the parts of an address that look like a key or a token. Such frames and fields are gray in its pictures. GateRook knows these fields by what the page says about them, and a password stays one when the page shows it as plain text.
 - The agent can fill in a password, card details or a one-time code only on a site of this computer. For a site of any other computer, also one in your network, fill them in yourself. The agent cannot choose a file or answer a dialog, and it has no tool that runs scripts.
-- Access also ends when you close the browser of the run, disconnect the app, switch its account, hand the conversation to another agent or restart GateRook. A page on which you approve requests in GRAI cannot be allowed.
+- The page on which you approve requests in GRAI is closed to every agent, whoever opens it.
+- An agent uses the browser only during its turn and with the connected account of its run. **Browser for task agents** in **Settings → Browser** turns the browsers off for all of them.
+- Up to 16 runs can have a browser at the same time. If an agent needs another one, the browser that agents have left alone for the longest closes. One that you have used stays.
 - GateRook records that the agent used the browser and which action it took, also when the action failed. It does not record addresses, page content or pictures. The AI app and its provider keep their own history.
 - A development build of GateRook also has [a page of itself](workspace.md#test-gaterook-in-gaterook) for an agent that tests it. The agent asks for it in the conversation, and the page has only the rights that are listed there.
 - Older Codex conversations keep the tool list that they started with. Start a new run to give Codex this tool.

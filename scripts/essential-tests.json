@@ -82,8 +82,8 @@
       "TestRevocationDiscardsPendingAccess",
       "TestNativeCommandsBindToOneGrantAndNeverRedeliver",
       "TestAppsNeedTheDecisionOfTheDeveloper",
-      "TestSiteNeedsApprovalOfTheExactOrigin",
-      "TestSiteAccessBelongsToOneRun",
+      "TestBlockedSitesStayClosedToEveryAgent",
+      "TestSiteAccessNeverReachesTheApprovalPage",
       "TestThePageOfGateRookNeedsTheDeveloper",
       "TestTheDeveloperDecidesAboutTicketsOnThePage",
       "TestQueueDispatchAndInterruption",
@@ -136,8 +136,8 @@
       "untrusted renderer input, substituted accounts, changed identities and stale windows fail closed"
     ],
     "test/workspace-sites.test.ts": [
-      "an approval counts once, for the page that the person was asked about",
-      "a revocation while the core answers is the last word",
+      "every site is open to agents until the person blocks its domain",
+      "a page on which the person decides about agents stays closed to them, whoever opens it",
       "a picture hides card details and other sites, or there is none",
       "an action never reaches a tab of another site",
       "a password, a card number and a code go only to a page of this computer",
@@ -152,7 +152,7 @@
       "escapes what a diff line hides: bidi, zero width, tabs, trailing spaces"
     ],
     "src/app/workspace/browser/browser.spec.ts": [
-      "allows the exact site after a question that names the app and the account"
+      "closes the site of the page with one press, and opens it only within a click that names the rule"
     ],
     "src/app/workspace/outbox.spec.ts": [
       "stands in the conversation at once, and is there once",

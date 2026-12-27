@@ -16,8 +16,8 @@ var preferences = map[string]func(json.RawMessage) bool{
 	"recent":    recent,
 	"newTicket": newTicket,
 	"ticketDrafter": func(value json.RawMessage) bool {
-		var choice draftChoice
-		return ipc.Decode(value, &choice) == nil && agents.ValidDraftModel(choice.Agent, choice.Model)
+		var choice struct{ Agent string }
+		return ipc.Decode(value, &choice) == nil && agents.Supported(choice.Agent)
 	},
 }
 

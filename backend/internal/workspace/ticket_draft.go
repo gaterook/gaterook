@@ -27,11 +27,8 @@ type ticketDraft struct {
 	Options  []string `json:"options,omitempty"`
 }
 
-type draftChoice struct{ Agent, Model string }
-
 type draftRequest struct {
 	Agent string `json:"-"`
-	Model string `json:"-"`
 	Text  string `json:"request"`
 	// The question of an earlier draft and its answer. The app cannot ask again.
 	Question string `json:"question,omitempty"`
@@ -43,7 +40,7 @@ type draftRequest struct {
 func (p draftRequest) wordless() bool { return strings.TrimSpace(p.Text) == "" }
 
 func (p draftRequest) valid() bool {
-	return agents.ValidDraftModel(p.Agent, p.Model) && (!p.wordless() || len(p.Files) > 0) && len(p.Files) <= maxAttachments && utf8.RuneCountInString(p.Text) <= 10000 &&
+	return agents.Supported(p.Agent) && (!p.wordless() || len(p.Files) > 0) && len(p.Files) <= maxAttachments && utf8.RuneCountInString(p.Text) <= 10000 &&
 		(strings.TrimSpace(p.Question) == "") == (strings.TrimSpace(p.Answer) == "") &&
 		utf8.RuneCountInString(p.Question) <= 500 && utf8.RuneCountInString(p.Answer) <= 4000
 }
@@ -183,10 +180,10 @@ type draftJob struct {
 // draftSession is what an app opens while the person still writes. It learns nothing
 // about the ticket before a request takes it.
 type draftSession struct {
-	app, binding, model string
-	stop                context.CancelFunc
-	words               chan draftWords
-	reply               chan draftReply
+	app, binding string
+	stop         context.CancelFunc
+	words        chan draftWords
+	reply        chan draftReply
 }
 
 type draftWords struct {
@@ -197,12 +194,12 @@ type draftWords struct {
 // waitForWords is how long an open session waits for a request.
 const waitForWords = 5 * time.Minute
 
-// open lets a session wait, unless one for the same account and model waits already.
+// open lets a session wait, unless one of the same account waits already.
 func (d *drafting) open(next *draftSession) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if last := d.waiting; last != nil {
-		if last.app == next.app && last.binding == next.binding && last.model == next.model {
+		if last.app == next.app && last.binding == next.binding {
 			return false
 		}
 		last.stop()
@@ -211,13 +208,13 @@ func (d *drafting) open(next *draftSession) bool {
 	return true
 }
 
-// take gives a request the session that waits for its account and model. It ends any other one.
-func (d *drafting) take(app, binding, model string) *draftSession {
+// take gives a request the session that waits for its account. It ends any other one.
+func (d *drafting) take(app, binding string) *draftSession {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	last := d.waiting
 	d.waiting = nil
-	if last != nil && (last.app != app || last.binding != binding || last.model != model) {
+	if last != nil && (last.app != app || last.binding != binding) {
 		last.stop()
 		return nil
 	}
@@ -306,7 +303,7 @@ func (r draftReply) draft(answered bool) (ticketDraft, bool) {
 
 // drafter is a request to a connected app that has no words yet. It runs under
 // Service.mu.
-func (s *Service) drafter(app, model string) (agents.Request, error) {
+func (s *Service) drafter(app string) (agents.Request, error) {
 	st, _, err := s.read()
 	if err != nil {
 		return agents.Request{}, err
@@ -315,25 +312,25 @@ func (s *Service) drafter(app, model string) (agents.Request, error) {
 	if !st.Connected[app] || binding == "" {
 		return agents.Request{}, denied
 	}
-	return agents.Request{Once: true, Quick: true, Agent: app, Model: model, Binding: binding, Profile: agents.ProfileForBinding(s.agentProfile(), binding)}, nil
+	return agents.Request{Once: true, Quick: true, Agent: app, Binding: binding, Profile: agents.ProfileForBinding(s.agentProfile(), binding)}, nil
 }
 
 // prepareDraft lets an app start and open a session before there is a request. That
 // takes several seconds, in which the person still writes.
 func (s *Service) prepareDraft(raw json.RawMessage, run draftRun) (any, error) {
-	var p draftChoice
-	if ipc.Decode(raw, &p) != nil || !agents.ValidDraftModel(p.Agent, p.Model) {
+	var p struct{ Agent string }
+	if ipc.Decode(raw, &p) != nil || !agents.Supported(p.Agent) {
 		return nil, invalid
 	}
 	// An app is disconnected under the same lock, so that always finds the session.
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	req, err := s.drafter(p.Agent, p.Model)
+	req, err := s.drafter(p.Agent)
 	if err != nil {
 		return nil, err
 	}
 	ctx, stop := context.WithCancel(s.Ctx)
-	next := &draftSession{p.Agent, req.Binding, req.Model, stop, make(chan draftWords, 1), make(chan draftReply, 1)}
+	next := &draftSession{p.Agent, req.Binding, stop, make(chan draftWords, 1), make(chan draftReply, 1)}
 	if !s.drafts.open(next) {
 		stop()
 		return true, nil
@@ -389,8 +386,8 @@ func (s *Service) draftFiles(ids []string) (attached, error) {
 // files that they added to them. It gets nothing else: no tools, folders or services.
 func (s *Service) draftIssue(ctx context.Context, raw json.RawMessage, run draftRun) (any, error) {
 	var p struct {
-		Agent, Model, Text, Question, Answer string
-		Files                                []string
+		Agent, Text, Question, Answer string
+		Files                         []string
 	}
 	if ipc.Decode(raw, &p) != nil {
 		return nil, invalid
@@ -404,7 +401,7 @@ func (s *Service) draftIssue(ctx context.Context, raw json.RawMessage, run draft
 	ctx, done := s.drafts.begin(ctx, req.Agent)
 	defer done()
 	s.mu.Lock()
-	to, err := s.drafter(req.Agent, req.Model)
+	to, err := s.drafter(req.Agent)
 	var files attached
 	if err == nil {
 		files, err = s.draftFiles(req.Files)
@@ -418,7 +415,7 @@ func (s *Service) draftIssue(ctx context.Context, raw json.RawMessage, run draft
 	}
 	to.Prompt, to.Pictures = req.prompt(files.text), files.pictures
 	var reply draftReply
-	if session := s.drafts.take(to.Agent, to.Binding, to.Model); session != nil {
+	if session := s.drafts.take(to.Agent, to.Binding); session != nil {
 		defer session.stop()
 		session.words <- draftWords{to.Prompt, to.Pictures}
 		select {
@@ -431,10 +428,10 @@ func (s *Service) draftIssue(ctx context.Context, raw json.RawMessage, run draft
 		reply = s.askApp(ctx, to, run)
 	}
 	draft, ok := reply.draft(req.Question != "")
-	if !ok && ctx.Err() == nil && (to.Model != "" || reply.sent || errors.Is(reply.err, agents.ErrNoSmallModel)) {
+	if !ok && ctx.Err() == nil && (reply.sent || errors.Is(reply.err, agents.ErrNoSmallModel)) {
 		// The account may not use the small model, or that wrote no ticket. The default
 		// model takes longer.
-		to.Quick, to.Model = false, ""
+		to.Quick = false
 		draft, ok = s.askApp(ctx, to, run).draft(req.Question != "")
 	}
 	if errors.Is(ctx.Err(), context.Canceled) {

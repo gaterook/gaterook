@@ -172,8 +172,8 @@ const outcomes: Readonly<Record<string, string>> = {
 };
 
 function catalogOf(app: Agent): ModelCatalog {
-  const { models, draftModels, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels } = app;
-  return { models, draftModels, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels };
+  const { models, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels } = app;
+  return { models, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels };
 }
 
 function withCatalogTime(app: Agent) {
@@ -822,7 +822,7 @@ export class Workspace {
   private invalidateModels(app: Agent) {
     if (this.app === app) this.error = 'Check the account and reconnect the app in Settings.';
     this.apps = this.apps.map(a => a === app
-      ? { ...a, reconnect: true, models: [], draftModels: [], modelLabels: {}, efforts: [], modelEfforts: {} }
+      ? { ...a, reconnect: true, models: [], modelLabels: {}, efforts: [], modelEfforts: {} }
       : a);
   }
   private async scanApps() {
@@ -3611,16 +3611,6 @@ export class Workspace {
       { injector: this.injector },
     );
     this.change.markForCheck();
-  }
-  /**
-   * The app that works in the run on screen. Another one can be picked for the next message meanwhile, and a site that
-   * the person allows still goes to the one at work.
-   */
-  get worker() {
-    const { run } = this;
-    if (!run?.next) return this.app;
-    const account = this.state?.accounts?.find((a) => a.id === run.account);
-    return account?.connected ? this.available.find((a) => a.id === run.agent) : undefined;
   }
   /** Every run keeps its own browser open or closed. */
   get browser() {

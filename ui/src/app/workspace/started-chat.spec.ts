@@ -960,23 +960,6 @@ describe('A started chat', () => {
     await settled(() => expect(refresh).toHaveBeenLastCalledWith({}));
   });
 
-  it('gives a site to the app at work, whichever answers next', async () => {
-    const account = { id: 'one', agent: 'codex', name: 'Work', connected: true, limits: {} };
-    snapshot.accounts = [account];
-    apps[0] = app('codex', 'Codex', { ...catalog, account: 'codex@example.com' });
-    snapshot.runs = [started({ account: 'one', status: 'Running' })];
-    const { root } = await open();
-    expect(root.worker?.account).toBe('codex@example.com');
-    const next = { agent: 'claude-desktop', model: '', effort: '' };
-    snapshot.runs = [started({ account: 'one', status: 'Running', next })];
-    await root.reload();
-    expect([root.app?.id, root.worker?.account]).toEqual(['claude-desktop', 'codex@example.com']);
-    // Its account has been disconnected, or another one took its place.
-    snapshot.accounts = [{ ...account, connected: false }];
-    await root.reload();
-    expect(root.worker).toBeUndefined();
-  });
-
   it('passes the modes on to a new chat and leaves out what its model lost', async () => {
     const start = vi.fn(async (_input: object) => ({ error: 'DENIED' }));
     window.workspace!['run.start'] = start;

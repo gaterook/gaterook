@@ -14176,6 +14176,9 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
   flex-wrap: wrap;
   margin-inline-end: auto;
 }
+.gw-shell.gw-studio .studio-ticket-start .studio-scope {
+  flex: 1 1 var(--gw-layout-sidebar-width);
+}
 .gw-shell.gw-studio #ticket-suggestions .gw-btn {
   justify-content: flex-start;
   white-space: normal;
