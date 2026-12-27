@@ -143,6 +143,7 @@ func (s *Service) deleteRun(ctx context.Context, raw json.RawMessage) (any, erro
 	if err := s.DB.Put("state", n, st); err != nil {
 		return nil, err
 	}
+	s.burn(st.orphaned(r)...)
 	s.sites.drop(p.ID)
 	s.computer.drop(p.ID)
 	s.jobs.Go(func() { s.sweep(made) })

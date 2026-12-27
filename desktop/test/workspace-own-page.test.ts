@@ -41,7 +41,7 @@ function setup() {
 
 const open = [
   'agent.list', 'agent.models', 'context.picture', 'integration.scopes', 'integration.status', 'issue.fields', 'issue.get', 'issue.list',
-  'issue.picture', 'issue.resolve', 'preferences.get', 'pull.read', 'repository.branches', 'repository.folders', 'repository.origins',
+  'issue.picture', 'issue.resolve', 'memory.list', 'memory.read', 'preferences.get', 'pull.read', 'repository.branches', 'repository.folders', 'repository.origins',
   'repository.search', 'review.diff', 'run.delete.preview', 'run.items', 'run.picture', 'services.refresh', 'services.status', 'workspace.snapshot',
 ];
 const asked = ['comment.create', 'comment.edit', 'issue.create', 'issue.edit', 'issue.transition'];

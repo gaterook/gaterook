@@ -258,6 +258,9 @@ type Request struct {
 	Found func(Finding) (string, error)
 	// Suggest takes what the agent finds fitting for the developer to do next.
 	Suggest func(Next) error
+	// Memory searches and writes what is known from earlier work, for the task and the project
+	// of the run.
+	Memory func(context.Context, MemoryAction) (string, error)
 	// ReadOnly lets the turn only read, whatever the mode of its run is. It holds where
 	// a tool runs, so also for subagents and for a tool that the app still knows.
 	ReadOnly bool
@@ -281,7 +284,7 @@ func (r Request) offered(folders int) []fields {
 	}
 	list := tools(folders, offer{personal: r.Browser != nil, sites: r.Sites != nil, computer: r.Computer != nil,
 		commands: r.commands(folders), trusted: r.Trusted != nil, reports: r.Found != nil || r.Agent == "codex",
-		plan: r.guided(), next: r.guided(), threads: r.hasThreads()})
+		plan: r.guided(), next: r.guided(), threads: r.hasThreads(), memory: r.Memory != nil})
 	if r.asks() {
 		list = append(list, askTool())
 	}

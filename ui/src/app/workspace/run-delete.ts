@@ -13,6 +13,7 @@ import {
 import { GwDialog } from '../kit/dialog';
 import { GwIcon } from '../kit/icons';
 import { codeOf, request } from './client';
+import { MemoryStore } from './memory/memory-store';
 import type { Run } from './model';
 import { BusyButton } from './parts';
 import type { TaskRun } from './tickets/task-view';
@@ -87,11 +88,14 @@ export class RunDelete {
   readonly stale = output<void>();
 
   private readonly removal = inject(RunRemoval);
+  private readonly memory = inject(MemoryStore);
   private readonly dialog = viewChild.required(GwDialog);
   protected readonly run = computed(() => this.runs().find(({ id }) => id === this.removal.run()));
   protected readonly kind = computed(() => kindOf(this.run() ?? { ticket: '' }));
   /** Nobody can delete a run before this is known. */
   protected readonly losses = signal<readonly Loss[] | undefined>(undefined);
+  /** How many entries the memory of the task has. It goes with the last run that can read it. */
+  protected readonly notes = signal(0);
   protected readonly busy = signal(false);
   protected readonly error = signal('');
   protected readonly lossOf = lossOf;
@@ -113,6 +117,7 @@ export class RunDelete {
       if (!id) return;
       untracked(() => {
         this.losses.set(undefined);
+        this.notes.set(0);
         this.dialog().openAfterRender();
         void this.check(id);
       });
@@ -120,13 +125,23 @@ export class RunDelete {
   }
   private async check(id: string) {
     try {
-      const losses = this.worktrees()
-        ? await request<readonly Loss[]>('run.delete.preview', { id })
-        : [];
-      if (id === this.removal.run()) this.losses.set(losses);
+      const [losses, notes] = await Promise.all([
+        this.worktrees() ? request<readonly Loss[]>('run.delete.preview', { id }) : [],
+        this.noted(id),
+      ]);
+      if (id !== this.removal.run()) return;
+      this.notes.set(notes);
+      this.losses.set(losses);
     } catch (e) {
       if (id === this.removal.run()) this.error.set((e as Error).message);
     }
+  }
+  private async noted(id: string) {
+    const taskOf = (run?: Run) => run?.ticket || run?.linked;
+    const task = taskOf(this.run());
+    if (task && this.runs().some((other) => other.id !== id && taskOf(other) === task)) return 0;
+    // Nobody has to keep a run because its memory cannot be counted.
+    return this.memory.list({ run: id }).then(({ total }) => total, () => 0);
   }
   protected async delete(event: MouseEvent) {
     const [run, losses] = [this.run(), this.losses()];

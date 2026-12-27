@@ -44,6 +44,12 @@ func TestWriter(t *testing.T) {
 	if r, e := s.Get("draft", &v); r != 1 || e != nil || v != "protected value" {
 		t.Fatal("restart")
 	}
+	if e = s.Put("gone", 0, "for good"); e != nil || s.Drop("gone") != nil || s.Drop("never there") != nil {
+		t.Fatal("drop", e)
+	}
+	if r, e := s.Get("gone", &v); r != 0 || e != nil || s.Put("gone", 0, "new") != nil {
+		t.Fatal("a dropped record", r, e)
+	}
 	s.db.Exec("UPDATE records SET revision=2 WHERE name='draft'")
 	if _, e = s.Get("draft", &v); e == nil {
 		t.Fatal("tampering")

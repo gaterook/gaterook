@@ -39,6 +39,14 @@ describe('Toasts', () => {
     vi.advanceTimersByTime(14_000);
     expect(titles()).toEqual([]);
   });
+  it('takes back what it says on a press', () => {
+    const run = vi.fn();
+    toasts.report('Entry deleted', 'Docker', 'success', { label: 'Undo', run });
+    titles();
+    region.querySelector<HTMLButtonElement>('.gw-toast__actions button')!.click();
+    expect(run).toHaveBeenCalledOnce();
+    expect(titles()).toEqual([]);
+  });
   it('says what the news is about, and whether they are good', () => {
     toasts.report('Dev test passed', 'Show the refund reason');
     toasts.report('Dev test failed', 'Retry refunds', 'warning');

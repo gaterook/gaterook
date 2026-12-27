@@ -295,6 +295,7 @@
           [folders]="state?.folders ?? {}"
           [branchless]="state?.plain ?? {}"
           [simulated]="!!state?.capabilities?.simulated"
+          [known]="state?.memories?.[form.project?.id ?? ''] ?? 0"
           (saved)="projectSaved($event)"
           (deleted)="projectDeleted($event)"
           (dismiss)="editing = undefined"
@@ -581,6 +582,8 @@
           />
         } @else if (page === 'chats') {
           <div gwChats [runs]="s.runs" (create)="go('new')"></div>
+        } @else if (project && memoryEntry !== undefined) {
+          <div gwMemoryPage [project]="project" [runs]="s.runs" [entry]="memoryEntry" [count]="s.memories?.[project.id] ?? 0"></div>
         } @else if (page === 'project' && project; as p) {
           <div
             gwProjectPage
@@ -591,6 +594,7 @@
             [assignments]="s.assignments"
             [runs]="s.runs"
             [opened]="lastRun"
+            [known]="s.memories?.[p.id] ?? 0"
             [simulated]="!!s.capabilities?.simulated"
             [browserAuth]="!!s.capabilities?.browserAuth"
             (chat)="newChat()"
@@ -1405,6 +1409,10 @@
       [subagents]="thread?.subagents ?? []"
       [stoppable]="!!thread?.stoppable"
       [chats]="linkedChats"
+      [runs]="state?.runs ?? []"
+      [noted]="thread?.noted ?? 0"
+      [projectID]="projectID"
+      [known]="state?.memories?.[projectID] ?? 0"
       [project]="projectName"
       [repositories]="repositories"
       [mode]="modeLabel"

@@ -76,6 +76,7 @@
       "TestDeletedRunLosesNoWorkUnseen",
       "TestRecordsWithoutARunGoOnce",
       "TestPrivateFoldersStayClosed",
+      "TestTheMemoryOfATaskStaysInItAndThatOfAProjectDoesNot",
       "TestAChangeOutsideTheRunIsAlwaysAsked",
       "TestACommandOfGitIsAlwaysAsked",
       "TestConsentReplyCannotBeReused",

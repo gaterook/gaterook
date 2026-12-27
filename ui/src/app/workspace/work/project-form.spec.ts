@@ -124,6 +124,10 @@ describe('Project form', () => {
     await click('#project-delete', () => expect(document.activeElement).toBe(get('#project-keep')));
     expect(get('.gw-dialog__title').textContent).toBe('Delete project?');
     expect(host.textContent).toContain('The tasks and chats of Payments stay here');
+    expect(host.textContent).not.toContain('Its memory');
+    fixture.componentRef.setInput('known', 6);
+    fixture.detectChanges();
+    expect(host.textContent!.replace(/\s+/g, ' ')).toContain('Its memory goes for good, with 6 entries.');
     await click('#project-keep', () => expect(document.activeElement).toBe(get('#project-delete')));
     expect(name().value).toBe('Payments');
     await click('#project-delete', () => expect(get('#project-gone')).not.toBeNull());
