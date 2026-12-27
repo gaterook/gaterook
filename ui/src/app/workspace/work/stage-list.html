@@ -106,18 +106,17 @@
         @if (section.waiting; as count) {
           <span class="gw-badge gw-badge--sm gw-badge--warning">{{ count }} need{{ count === 1 ? 's' : '' }} you</span>
         }
-        @if (section.merged.length; as count) {
+        @if (section.merged.length > 1) {
+          @let label = 'Move ' + section.merged.length + ' merged to Done';
           <button
             type="button"
             class="gw-btn gw-btn--ghost gw-btn--sm"
             data-stage-done
-            [attr.aria-haspopup]="count > 1 ? 'dialog' : null"
-            [attr.aria-label]="
-              'Move ' + (count === 1 ? section.merged[0].key : count + ' merged tickets') + ' to Done'
-            "
+            aria-haspopup="dialog"
+            [title]="label"
             (click)="finish.emit(section.merged)"
           >
-            Move to Done
+            <span class="gw-truncate">{{ label }}</span>
           </button>
         }
       </div>

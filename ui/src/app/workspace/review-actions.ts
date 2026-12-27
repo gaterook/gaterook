@@ -36,6 +36,17 @@ export interface Closing {
   readonly busy: boolean;
   readonly run: () => Promise<void>;
 }
+/** The next status that the work suggests for its ticket. The person moves it there, and neither a test nor a merge does. */
+export interface Moving {
+  readonly label: string;
+  /** The ticket was there before. */
+  readonly back?: boolean;
+  /** What the ticket system says now, such as "Jira says In Progress". */
+  readonly says: string;
+  /** Another change of the ticket is on its way. */
+  readonly busy: boolean;
+  readonly run: () => Promise<void>;
+}
 /** A ticket that is closed although no merge has the work of its run. */
 export interface ClosedTicket {
   /** It was closed with this work. Otherwise the agent has changed something since. */
@@ -48,7 +59,7 @@ export interface Following {
   readonly path: string;
   readonly name: string;
 }
-type Action = 'main' | 'rerun';
+type Action = 'main' | 'rerun' | 'move';
 interface Main {
   readonly label: string;
   readonly icon: string;
@@ -75,8 +86,9 @@ function stateOfPull(pull: Pull) {
 const [SOON, LATER, TRIES] = [4_000, 30_000, 5];
 
 /**
- * The bar of a finished run: where its work stands, one main button that takes it to the next stage, the changes beside
- * it, and the rest in a menu. After a failed test the person can ask for a fix or rerun the same checks.
+ * The bar of a finished run: where its work stands, one main button that takes it to the next stage, and the rest in a menu.
+ * Below stands what else is useful right now, first the next status of the ticket. Details has the changes, so the bar does
+ * not repeat them. After a failed test the person can ask for a fix or rerun the same checks.
  * While the agent tests, its card has all there is to do.
  */
 @Component({
@@ -90,6 +102,7 @@ export class ReviewActions {
   /** The conversation, which has the results of the tests. */
   readonly thread = input<Thread>();
   readonly closing = input<Closing>();
+  readonly moving = input<Moving>();
   readonly closedTicket = input<ClosedTicket>();
   /** Whether the AI app of the run can work. The page shows what it lacks. */
   readonly allowed = input<() => boolean>(() => true);
@@ -211,8 +224,11 @@ export class ReviewActions {
       // The title says already that the work is merged and where.
       const pulls = note.replace(/ (is|are) merged.*$/, '');
       const open = this.opened().map(({ pull }) => stateOfPull(pull));
-      const lacking = this.unpushed().length && (!open.length || this.pullable());
-      facts.push(...open, lacking ? 'GitHub does not have it yet' : open.length ? '' : pulls, this.closing()?.still ?? '');
+      facts.push(
+        ...open,
+        this.pushable() ? 'GitHub does not have it yet' : open.length ? '' : pulls,
+        this.closing()?.still ?? '',
+      );
       return say('git-merge', 'success', branches ? 'Merged into ' + branches : 'Merged');
     }
     if (stage === 'none') {
@@ -252,6 +268,7 @@ export class ReviewActions {
     return state === 'passed' ? 'Dev test passed' : state === 'outdated' ? 'Dev test is out of date' : '';
   }
   private readonly meant = meantFor(computed(() => this.run().id + '/' + this.main()?.label));
+  private readonly moveMeant = meantFor(computed(() => this.run().id + '/' + this.moving()?.label));
   protected readonly busy = computed<Action | undefined>(() => {
     const request = this.asking();
     if (request?.id === this.run().id) return request.action;
@@ -271,6 +288,19 @@ export class ReviewActions {
   /** A repository comes from GitHub, and nobody is signed in who can open its pull requests. */
   protected readonly unconnected = computed(() =>
     this.repos().some((r) => !r.direct && !r.github && this.reviews.hosted(r.id)),
+  );
+  /** The agent can review the code while no branch has it. */
+  protected readonly inspectable = computed(() => this.files().length > 0 && this.lead() !== 'merged');
+  /** GitHub does not have what a merge on this computer brought here. An open pull request takes it there in its own way. */
+  protected readonly pushable = computed(
+    () => this.lead() === 'merged' && this.unpushed().length > 0 && (!this.opened().length || this.pullable()),
+  );
+  /** A test failed, so its fix comes before everything else. Merged work has offers only then. */
+  protected readonly failing = computed(() => !!this.broken() || (this.lead() === 'merged' && !!this.offers()?.length));
+  /** The menu has something to offer. */
+  protected readonly more = computed(
+    () =>
+      this.files().length > 0 || this.pullable() || this.opened().length > 0 || this.mergeable() || this.unconnected(),
   );
 
   constructor() {
@@ -382,6 +412,14 @@ export class ReviewActions {
       'rerun',
     );
   }
+  /** Moves the ticket on. The button is gone afterwards, and a second press must not merge anything. */
+  protected async moveTicket() {
+    const [run, move] = [this.run(), this.moving()];
+    if (!move || move.busy || this.busy() || !this.moveMeant()) return;
+    this.asking.set({ id: run.id, action: 'move' });
+    await this.act(run, move.run, ['.studio-offer', '.studio-next-actions [aria-haspopup="menu"]']);
+    if (this.asking()?.id === run.id) this.asking.set(undefined);
+  }
   private async repair() {
     await this.ask(this.run(), (run) => this.reviews.repair(run));
     if (this.atWork()) this.announcer.announce(`${this.agent()} is fixing the problem.`);
@@ -395,7 +433,7 @@ export class ReviewActions {
     });
     if (this.asking()?.id === run.id) this.asking.set(undefined);
   }
-  private async act(run: Run, action: () => Promise<void> | undefined) {
+  private async act(run: Run, action: () => Promise<void> | undefined, next?: readonly string[]) {
     this.error.set(undefined);
     let found: Problem | undefined;
     try {
@@ -412,15 +450,15 @@ export class ReviewActions {
       if (found) this.failed.emit(`${run.title}: ${found.text}`);
     } else {
       this.error.set(found);
-      this.settle();
+      this.settle(next);
     }
   }
   /** A step can be gone after the next render. The focus then goes on with the other ones. */
-  private settle() {
+  private settle(places: readonly string[] = ['.gw-btn--primary, .studio-offer']) {
     afterNextRender(
       () => {
         if (document.activeElement !== document.body) return;
-        const next = this.host.querySelector<HTMLElement>('.gw-btn--primary, .studio-offer');
+        const next = places.map((place) => this.host.querySelector<HTMLElement>(place)).find((found) => found);
         (next ?? document.getElementById('prompt'))?.focus({ preventScroll: true });
       },
       { injector: this.injector },

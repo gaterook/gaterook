@@ -90,17 +90,18 @@ One scale says where a task stands. The list beside a task, **Home**, **Tasks**,
 
 | Stage | The task |
 | --- | --- |
-| **To do** | Nobody has begun, or somebody has put the ticket back |
-| **In progress** | An agent works on it or has stopped before the end. Finished work stays here as well until somebody begins to test it, and its row says **Ready to test** |
-| **In review** | Somebody tests or reviews the work |
-| **Merged** | The branch that the run started from has the work, and the ticket is still open |
-| **Done** | The ticket is closed. A chat is done with its answer, and a day after it ended without one |
+| **To do** | Its ticket says so |
+| **In progress** | Its ticket is in work |
+| **In review** | Its ticket has a status about a review or a test |
+| **Done** | Its ticket is closed. A chat is done with its answer, and a day after it ended without one |
+
+A ticket says the stage of its task, so GateRook and [Jira](#keep-a-task-and-its-jira-ticket-together) always agree. What happens to the work is said on the task itself: **Ready to test** and **Ready for review** once the agent has finished, and **Merged** once the branch that the run started from has the work.
 
 A task needs you when the agent asks something, a request waits in GRAI, a run failed or was cut off, or the last test on Dev failed. It stays in its stage, comes first there and says so. **Home** and the bell have the number of these tasks and list them. On macOS and Linux the icon of GateRook has the number too.
 
-- Your open work stands by stage in a list beside a task or a chat, so you go from one to the next with one press. The names of all stages stay in sight with their numbers, and only the tasks scroll between them. A name whose tasks are out of sight leads to them, and one beside its tasks folds them. A stage shows all tasks that need you, its five newest others and a button for the rest. A folded one says how many of its tasks need you. **Merged** and **To do** start folded. **Move to Done** closes all tickets of merged work, and a window names several of them first. The open task is always in the list.
-- Each task in that list is a card. Its first line has the title and what the task waits for: a spinner while an agent works, a badge when the next step is yours, such as **Needs you**, **Ready to test** or **Not merged**, and otherwise the size of the change or the branch that has it. The tip of **Needs you** has the question or the connection. The second line has the key, the type and the status of the ticket, and **AI plan** with the steps that are done, such as 2/4.
-- The quick filters above the list, **In progress**, **In review** and **To do**, show one stage alone and whole. The same press again brings everything back. The menu beside them has **All**, **Merged** and **Done**.
+- Your open work stands by stage in a list beside a task or a chat, so you go from one to the next with one press. The names of all stages stay in sight with their numbers, and only the tasks scroll between them. A name whose tasks are out of sight leads to them, and one beside its tasks folds them. A stage shows all tasks that need you, its five newest others and a button for the rest. A folded one says how many of its tasks need you. **To do** starts folded. Once several tasks of a stage are merged, **Move 2 merged to Done** beside its name closes their tickets, and a window names them first. The open task is always in the list, and so is a closed one while an agent works on it or asks something.
+- Each task in that list is a card. Its first line has the title and what the task waits for: a spinner while an agent works, a badge when the next step is yours, such as **Needs you**, **Ready to test**, **Merged** or **Not merged**, and otherwise the size of the change. The tip of **Needs you** has the question or the connection. The second line has the key, the type and the status of the ticket, and **AI plan** with the steps that are done, such as 2/4.
+- The quick filters above the list, **In progress**, **In review** and **To do**, show one stage alone and whole. The same press again brings everything back. The menu beside them has **All** and **Done**.
 - **Find task…** looks through every task and chat by title, key, repository and project. ↓ leads into the results, Enter opens the first one, and Escape brings your work back. The / key leads there from a task or a chat.
 - Drag the edge of the list, or the one of **Details** on the right, to give a part more room. A double click brings the usual width back. With the keyboard, use the arrow keys on the edge, and Enter for the usual width. GateRook keeps both widths. In a small window the list makes way for the conversation.
 - The menu on the left starts as a line of icons and opens under the pointer. The button below the logo keeps it open until you close GateRook.
@@ -110,16 +111,7 @@ A task needs you when the agent asks something, a request waits in GRAI, a run f
 
 ### Keep a task and its Jira ticket together
 
-GateRook and Jira say the same about a task. GateRook moves the ticket when the work goes on:
-
-| In GateRook | The ticket moves to |
-| --- | --- |
-| An agent starts | **In Progress** |
-| You choose **Start test** on Dev, or create or update a pull request | **In Review** |
-| The agent changes something during the review | **In Progress**, until the next test |
-| You choose **Move to Done** | **Done** |
-
-In the other direction the status of the ticket gives the task its stage:
+The status of the ticket gives the task its stage, so GateRook and Jira say the same:
 
 | Category of the status in Jira | Stage |
 | --- | --- |
@@ -128,11 +120,21 @@ In the other direction the status of the ticket gives the task its stage:
 | In Progress, with a name about a review or a test, such as *Code Review*, *Testing* or *Ready for QA* | **In review** |
 | Done | **Done** |
 
-- What happened last counts. When somebody closes a ticket, puts it back to To Do or opens it again, the task goes along. An agent at work or its question changes no stage. Only a ticket in To Do or Done gives way while an agent works, because there is work again.
-- A closed ticket ends the task, also when no branch has the work. The list, the heading and the bar then say **Not merged**, and you can still merge it. If the agent changes something later, the task comes back, because nobody has seen these changes. The ticket stays closed until you move it.
-- GateRook chooses only a status that the ticket can get. A ticket in another state, such as *Ready for QA*, stays where your team has put it. Without a status for a review the task stays in progress until it is merged.
+GateRook moves a ticket by itself only once: from To Do to **In Progress**, when an agent starts on it. You make every later move. A test, a pull request, a merge and new changes of the agent leave the ticket where it is.
+
+The bar above the message box offers the status that the work suggests. One press moves the ticket:
+
+| The work | You can choose |
+| --- | --- |
+| Is finished, and the ticket is in progress | **Move to In Review** |
+| Has changed since the ticket went to its review or was closed | **Move back to In Progress** |
+| Is merged | **Move APP-12 to Done**, and **Move to In Review** while the ticket is in progress |
+
+- The status menu beside the stages has all other statuses. You can also move the ticket in Jira, and the task goes along.
+- A closed ticket ends the task, also when no branch has the work. The list and the bar then say **Not merged**, and you can still merge it.
+- GateRook offers only a status that the ticket can get, with the name that your team has given it. A ticket that is further already when an agent starts, such as one in *Ready for QA*, stays there.
 - A ticket can change while GateRook moves it, for instance because its files have just arrived. GateRook then reads it again and decides once more. If the ticket still does not move, a message says so, and you choose the status by hand.
-- An issue on GitHub is only open or closed, and a chat has no ticket. There the test on Dev or the pull request itself begins the review.
+- An issue on GitHub is only open or closed, and a chat has no ticket. There the work says the stage: a test on Dev, a pull request or a merge begins the review.
 
 ## Work on a task
 
@@ -169,12 +171,12 @@ With a ticket system connected, Enter in a new chat asks **Track this work?** be
 
 ### Finish the work of a run
 
-When the agent has finished, the bar above the message box says where the work stands. It has **Review changes** and one main button, which takes the work to its next stage:
+When the agent has finished, the bar above the message box says where the work stands. Its main button takes the work to its next stage:
 
 | The work | Main button |
 | --- | --- |
 | Is not merged and has no pull request yet | **Merge to main**, or to another branch that the run started from |
-| Failed its last [test on Dev](#let-the-agent-test-the-work) | **Ask Codex to fix it** |
+| Failed its last [test on Dev](#let-the-agent-test-the-work) | **Ask Codex to fix it**, with **Rerun test** beside it |
 | Is in an open pull request | **Merge PR** |
 | Has changes that the open pull request lacks | **Update PR** |
 | Waits for something on GitHub | **View PR** |
@@ -186,12 +188,17 @@ The bar also says what is missing, for example a running check, an approving rev
 
 **Merge to main** is a [merge on this computer](#merge-on-this-computer), without a pull request.
 
-**More** has the other ways to go on:
+Below stands what else is useful at this moment:
+
+- **Move to In Review** or **Move back to In Progress** [moves the ticket](#keep-a-task-and-its-jira-ticket-together).
+- **Code review** drafts a request for the agent, as long as no branch has the work.
+- **Push main** appears after a merge on this computer, while GitHub does not have the work. It drafts a request, and you send it.
+
+**Changes** in **Details** on the right has the files of the run. **More** has the other ways to go on:
 
 - **Create PR** opens a pull request in place of a merge on this computer, or after one. **View PR** takes its place then, and the bar says what the pull request waits for. Both are missing for work that cannot go to GitHub, because its origin is somewhere else or nobody is signed in.
 - **Merge to…** opens a window in which you choose another local branch for each repository.
-- **Push main** appears after a merge on this computer, while GitHub does not have the work. It drafts a request, and you send it.
-- **Code review** drafts a request for the agent.
+- **Review changes** opens the changes in a window, also while **Details** is closed.
 - **Connect GitHub** appears while nobody is signed in who can open pull requests.
 
 A run becomes **Merged** once the branch that it started from has all of its work, on this computer or through a pull request on GitHub. The bar says when GitHub does not have it yet. Work that went only into another branch counts once that branch is pushed.

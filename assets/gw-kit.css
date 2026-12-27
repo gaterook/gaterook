@@ -12262,12 +12262,6 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
 .gw-shell.gw-studio .studio-stage:nth-last-child(4) > .studio-stage-head {
   inset-block-end: calc(3 * var(--studio-stage-head));
 }
-.gw-shell.gw-studio .studio-stage:nth-child(5) > .studio-stage-head {
-  inset-block-start: calc(4 * var(--studio-stage-head));
-}
-.gw-shell.gw-studio .studio-stage:nth-last-child(5) > .studio-stage-head {
-  inset-block-end: calc(4 * var(--studio-stage-head));
-}
 .gw-shell.gw-studio .studio-stage-head {
   position: sticky;
   z-index: var(--gw-z-raised);
@@ -12276,6 +12270,7 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
   align-items: center;
   justify-content: space-between;
   block-size: var(--studio-stage-head);
+  min-inline-size: 0;
   margin-inline: calc(-1 * var(--gw-space-1));
   padding-inline: var(--gw-space-1);
 }
@@ -12294,6 +12289,8 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
   transform: rotate(90deg);
 }
 .gw-shell.gw-studio .studio-stage-head [data-stage-done] {
+  flex-shrink: 1;
+  min-inline-size: 0;
   color: var(--gw-color-text-secondary);
 }
 .gw-shell.gw-studio .studio-stage-more, .gw-shell.gw-studio .studio-stage-empty {

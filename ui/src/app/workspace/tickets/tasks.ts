@@ -19,7 +19,7 @@ import { runPath } from '../run-view';
 import { placeOf } from '../work/work';
 import { Finishing } from '../work/finish-window';
 import { RowAction } from '../work/row-action';
-import { nothing } from '../work/stages';
+import { nothing, unclosed } from '../work/stages';
 import { WorkRow } from '../work/work-row';
 import { NamedTickets } from './named-tickets';
 import { SavedFilters } from './saved-filters';
@@ -164,11 +164,9 @@ export class Tasks {
     ),
     computation: () => new Set<string>(),
   });
-  /** The merged tickets of the list, whatever page they are on. */
-  readonly merged = computed(() =>
-    this.results()
-      .groups.filter(({ stage }) => stage === 'Merged')
-      .flatMap(({ rows }) => rows.map(({ issue }) => issue)),
+  /** The open tickets of merged work in each group, whatever page they are on. */
+  readonly merged = computed(
+    () => new Map(this.results().groups.map(({ id, rows }) => [id, unclosed(rows)] as const)),
   );
   readonly filtered = computed(() => signature(this.filter()) !== signature(empty()));
   /** A search has its own button, and each status tab leads back to All. */

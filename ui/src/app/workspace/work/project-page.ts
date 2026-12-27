@@ -37,7 +37,7 @@ import { githubSummary, jiraSummary, repositoriesOf } from './sources';
 import { found, placeOfRun, wordsOf, workOf, type Place } from './work';
 import { RowAction } from './row-action';
 import { Finishing } from './finish-window';
-import { groups, needsFirst, stageOf, type Stage } from './stages';
+import { groups, needsFirst, stageOf, unclosed, type Stage } from './stages';
 import { WorkRow } from './work-row';
 import { WorkSearch } from './work-search';
 
@@ -100,7 +100,7 @@ export class ProjectPage {
   readonly create = output<void>();
 
   protected readonly store = inject(TicketsStore);
-  private readonly finishing = inject(Finishing);
+  protected readonly finishing = inject(Finishing);
   private readonly origins = inject(Origins);
   private readonly toasts = inject(Toasts);
   private readonly injector = inject(Injector);
@@ -220,7 +220,7 @@ export class ProjectPage {
         // Its tasks stand by stage, as in the list of tasks.
         stages: groups.flatMap((stage) => {
           const rows = needsFirst(tasks.filter(({ group }) => group === stage));
-          return rows.length ? { stage, rows } : [];
+          return rows.length ? { stage, rows, merged: unclosed(rows) } : [];
         }),
       },
       {
@@ -243,9 +243,6 @@ export class ProjectPage {
       if (!next.delete(stage)) next.add(stage);
       return next;
     });
-  }
-  protected finish(rows: readonly Row[]) {
-    this.finishing.finish(rows.flatMap(({ issue }) => issue ?? []));
   }
   /** The lists are still on their way, so an empty page would say too much. */
   protected readonly loading = computed(

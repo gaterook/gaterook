@@ -146,15 +146,16 @@
               <span class="gw-text-h3">{{ part.stage }}</span
               ><span class="gw-counter">{{ part.rows.length }}</span>
             </button>
-            @if (part.stage === 'Merged') {
+            @if (part.merged.length > 1) {
               <button
                 type="button"
                 class="gw-btn gw-btn--ghost gw-btn--sm"
                 data-stage-done
                 [gwBusy]="store.finishing()"
-                (click)="finish(part.rows)"
+                aria-haspopup="dialog"
+                (click)="finishing.finish(part.merged)"
               >
-                Move all to Done
+                Move {{ part.merged.length }} merged to Done
               </button>
             }
           </h3>

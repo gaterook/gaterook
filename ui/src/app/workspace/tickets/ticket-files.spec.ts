@@ -130,7 +130,7 @@ describe('Files of a ticket', () => {
         change();
         return { error: 'STALE' };
       });
-      const moving = store.follow(issue.id, 'In Progress');
+      const moving = store.begin(issue.id);
       await vi.waitFor(() => expect(move).toHaveBeenCalledOnce());
       await new Promise((done) => setTimeout(done));
       expect(move).toHaveBeenCalledOnce();
@@ -149,7 +149,7 @@ describe('Files of a ticket', () => {
         change({ status: 'Ready for QA', phase: 'active' });
         return { error: 'STALE' };
       });
-      await store.follow(issue.id, 'In Progress');
+      await store.begin(issue.id);
       expect(move).toHaveBeenCalledOnce();
       expect(store.change(issue.id).error).toBe('');
       expect(toasts()).toEqual([]);
@@ -160,18 +160,11 @@ describe('Files of a ticket', () => {
         change();
         return { error: 'STALE' };
       });
-      await store.follow(issue.id, 'In Progress');
+      await store.begin(issue.id);
       expect(move).toHaveBeenCalledTimes(3);
       const body = 'The ticket kept changing at that moment. Choose its status by hand.';
       expect(toasts()).toMatchObject([{ title: 'Could not confirm In Progress in Jira', body }]);
       expect(store.change(issue.id)).toMatchObject({ busy: false, unknown: false, error: body });
-    });
-
-    it('begins its review after the move that is still on its way', async () => {
-      const begun = [store.follow(issue.id, 'In Progress'), store.follow(issue.id, 'In Review')];
-      await Promise.all(begun);
-      expect(statuses()).toEqual(['21', '31']);
-      expect(store.known(issue.id)?.status).toBe('In Review');
     });
   });
 

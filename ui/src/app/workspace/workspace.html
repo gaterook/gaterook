@@ -1268,19 +1268,7 @@
           (failed)="error = $event"
           (ready)="follow()"
         />
-      } @else if (changed) {
-        <div class="gw-toolbar">
-          <button type="button" class="gw-btn gw-btn--sm" (click)="show({ kind: 'changes' })"
-            ><svg lucideIcon="git-compare" class="gw-icon gw-icon--sm"></svg>Review changes
-            <gw-diff-stats [files]="changedFiles"
-          /></button>
-          @if (!panel) {
-            <button type="button" class="gw-btn gw-btn--sm" (click)="showChanges()"
-              ><svg lucideIcon="git-pull-request" class="gw-icon gw-icon--sm"></svg>Pull requests</button
-            >
-          }
-        </div>
-      } @else if (!r.ticket && !active(r)) {
+      } @else if (!r.ticket && !active(r) && !changed) {
         <div class="gw-toolbar">
           <button type="button" class="gw-btn gw-btn--sm" (click)="continueWith('Plan the change')"
             ><svg lucideIcon="list-checks" class="gw-icon gw-icon--sm"></svg>Plan the change</button
@@ -1456,6 +1444,7 @@
           [run]="run"
           [thread]="thread"
           [closing]="closing"
+          [moving]="moving"
           [closedTicket]="closedTicket"
           [allowed]="canWork"
           [refresh]="refresh"

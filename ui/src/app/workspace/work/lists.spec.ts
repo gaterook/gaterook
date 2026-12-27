@@ -165,7 +165,7 @@ describe('Lists of work', () => {
     vi.spyOn(TestBed.inject(TicketsStore), 'issues').mockReturnValue([
       issue('PAY-1'),
       issue('PAY-2', 'done'),
-      issue('PAY-3'),
+      { ...issue('PAY-3', 'active'), status: 'In Review' },
       issue('PAY-4', 'done'),
       { ...issue('PAY-5'), assignees: ['Sam'] },
       { ...issue('PAY-6'), assignees: [] },
@@ -197,12 +197,12 @@ describe('Lists of work', () => {
     };
     expect(host.querySelectorAll('.studio-row')).toHaveLength(5);
     expect(select('To do').sort()).toEqual(['#task/b.PAY-1', '#task/b.PAY-8']);
-    // The ticket of merged work is still open. A chat is done with its answer.
-    expect(select('Merged')).toEqual(['#task/b.PAY-3/merged']);
-    expect(select('Done')).toEqual(['#chat/chat', '#task/b.PAY-2']);
+    // A chat is done with its answer.
+    expect(select('Done')).toEqual(['#chat/chat', '#task/b.PAY-4/busy', '#task/b.PAY-2']);
     // Work stays in progress until somebody begins to test it.
-    expect(select('In progress')).toEqual(['#chat/patch', '#task/b.PAY-4/busy']);
-    expect(select('In review')).toEqual(['#chat/tested']);
+    expect(select('In progress')).toEqual(['#chat/patch']);
+    // The ticket of merged work is still open.
+    expect(select('In review')).toEqual(['#task/b.PAY-3/merged', '#chat/tested']);
   });
 
   it('shows five entries of recent work and all of them with a status', () => {
@@ -242,8 +242,8 @@ describe('Lists of work', () => {
     fixture.detectChanges();
     expect(tab('In progress').getAttribute('aria-selected')).toBe('true');
     expect(titles(host)).toEqual(['Chat asks', 'Chat w5', 'Chat w4', 'Chat w3', 'Chat w2', 'Chat w1', 'Chat w0']);
-    tab('Merged');
-    expect(host.querySelector('.gw-empty')?.textContent?.trim()).toBe('No merged work with an open ticket');
+    tab('In review');
+    expect(host.querySelector('.gw-empty')?.textContent?.trim()).toBe('Nothing to review');
     tab('Recent work');
     expect(titles(host)).toHaveLength(5);
   });

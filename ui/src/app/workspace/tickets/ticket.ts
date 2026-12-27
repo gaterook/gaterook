@@ -28,11 +28,11 @@ import type { Project } from '../model';
 import { AgentMark, BusyButton, Loading, RunState, SourceMark, agentName } from '../parts';
 import { Pictures } from '../pictures';
 import { ProjectPicker } from '../project-picker';
-import type { ClosedTicket, Closing } from '../review-actions';
+import type { ClosedTicket, Closing, Moving } from '../review-actions';
 import { DeleteRunButton } from '../run-delete';
 import { briefOf, splitTitle } from '../run-view';
 import { StageStepper } from '../work/stage-parts';
-import { present, stageOf, unmerged } from '../work/stages';
+import { changedSince, present, stageOf, suggested } from '../work/stages';
 import { TaskRun } from './task-view';
 import { TicketEdit } from './ticket-edit';
 import { TicketForm } from './ticket-form';
@@ -171,7 +171,6 @@ export class Ticket {
   private readonly present = computed(() => present(this.runs(), this.view()));
   /** Where the task stands, by all of its runs and by its ticket. */
   readonly stage = computed(() => stageOf(this.present(), this.head()));
-  readonly unmerged = computed(() => this.stage() === 'Done' && unmerged(this.present()));
   readonly source = computed(
     () =>
       this.head()?.source ??
@@ -229,11 +228,26 @@ export class Ticket {
     };
   });
 
+  /** The next status that the work on screen suggests for the ticket. The person moves it there with a press. */
+  readonly moving = computed<Moving | undefined>(() => {
+    const [run, issue] = [this.run(), this.issue()];
+    const { busy, unknown } = this.change();
+    const next = run && issue && this.fresh() && !unknown ? suggested(run, issue) : undefined;
+    if (!issue || !next) return undefined;
+    return {
+      label: `Move ${next.back ? 'back ' : ''}to ${next.name}`,
+      back: next.back,
+      says: `${this.tracker()} says ${issue.status}`,
+      busy,
+      run: () => this.transition(issue, next.id),
+    };
+  });
+
   /** What the run on screen has to say about its ticket once that is closed. */
   readonly closedTicket = computed<ClosedTicket | undefined>(() => {
     const [run, issue] = [this.run(), this.head()];
     if (!run || issue?.phase !== 'done') return undefined;
-    const over = stageOf(run, issue) === 'Done';
+    const over = !changedSince(run, issue);
     return {
       over,
       says: over

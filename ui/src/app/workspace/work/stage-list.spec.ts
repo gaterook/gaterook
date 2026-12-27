@@ -124,9 +124,8 @@ describe('The list of tasks beside a conversation', () => {
     await show({ runs });
     // No archive, nothing of somebody else, and no chat that has its answer.
     expect(groups()).toEqual([
-      ['In progress', ['PAY-3', 'PAY-5', 'PAY-2', 'PAY-7']],
+      ['In progress', ['PAY-3', 'PAY-5', 'PAY-4', 'PAY-2', 'PAY-7']],
       ['In review', ['PAY-1']],
-      ['Merged', []],
       ['To do', []],
     ]);
     expect(host.querySelector('[data-stage="To do"] .gw-counter')!.textContent!.trim()).toBe('1');
@@ -134,11 +133,25 @@ describe('The list of tasks beside a conversation', () => {
     expect(row('PAY-7').hash).toBe('#task/j.7');
     expect(words(row('PAY-3'))).toBe('Task 3 Needs you: How many retries? PAY-3 Task In Progress');
     expect(words(row('PAY-7'))).toBe('Task 7 PAY-7 Task In Progress');
-    // Merged work folds into one line. A press shows it, and another one closes its tickets.
-    expect(press('Merged').getAttribute('aria-expanded')).toBe('true');
-    expect(groups()[2]).toEqual(['Merged', ['PAY-4']]);
-    press('Move PAY-4 to Done');
-    expect(finish).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ key: 'PAY-4' })]);
+    // Merged work stays with its ticket. Its conversation closes that, so the list needs no button for a single one.
+    expect(words(row('PAY-4'))).toBe('Task 4 Merged: Merged into main PAY-4 Task In Progress');
+    expect(host.querySelector('[data-stage-done]')).toBeNull();
+  });
+
+  it('closes several merged tickets of a stage together', async () => {
+    issues = [1, 2, 3, 4].map((n) => issue(n, { status: n === 4 ? 'In Progress' : 'In Review', phase: 'active' }));
+    await show({ runs: [run(1, 'Merged'), run(2, 'In review'), run(3, 'Merged'), run(4, 'Merged')] });
+    expect(host.querySelectorAll('[data-stage-done]')).toHaveLength(1);
+    press('Move 2 merged to Done');
+    expect(finish.mock.calls.map(([list]) => list.map(({ key }: Issue) => key))).toEqual([['PAY-3', 'PAY-1']]);
+    type('Task');
+    expect(host.querySelector('[data-stage-done]')).toBeNull();
+  });
+
+  it('keeps an agent in sight that works or asks on a closed ticket', async () => {
+    issues = [1, 2, 3].map((n) => issue(n, { status: 'Done', phase: 'done' }));
+    await show({ runs: [run(1, 'Running'), run(2, 'Needs you'), run(3, 'In review')] });
+    expect(groups()).toEqual([['Done', ['PAY-2', 'PAY-1']]]);
   });
 
   it('begins a long stage with all that needs the person and the newest other rows', async () => {
@@ -177,7 +190,8 @@ describe('The list of tasks beside a conversation', () => {
 
   it('leads to the rows of a name at the edge of the list, and folds the one beside its rows', async () => {
     issues = Array.from({ length: 6 }, (_, n) => issue(n, { phase: 'active', status: n === 3 ? 'In Review' : 'In Progress' }));
-    await show({ runs: [run(1, 'Needs you'), run(2, 'Running'), run(3, 'In review'), run(4, 'Merged')] });
+    issues[4] = issue(4, { assignees: ['You'] });
+    await show({ runs: [run(1, 'Needs you'), run(2, 'Running'), run(3, 'In review')] });
     // Each group of rows is 300 pixels high in a list of 250, with three names of 28.
     const list = host.querySelector<HTMLElement>('#stages')!;
     const rect = (top: number, height: number) => ({ top, height, bottom: top + height }) as DOMRect;
@@ -195,14 +209,34 @@ describe('The list of tasks beside a conversation', () => {
     expect(open()).toBe('false');
     press('In review');
     expect(open()).toBe('true');
-    // Merged work starts folded, below everything else.
+    // What nobody has begun starts folded, below everything else.
     list.scrollTop = 0;
-    press('Merged');
+    press('To do');
     fixture.detectChanges();
     expect(list.scrollTop).toBe(28 + 2 * 328 - 3 * 28);
     // The open task comes into sight between the names.
     set({ current: 'j.1' });
     expect(list.scrollTop).toBeLessThan(28);
+    vi.restoreAllMocks();
+  });
+
+  it('brings the open task into sight again once it has moved to another stage', async () => {
+    issues = [1, 2].map((n) => issue(n, { status: 'In Progress', phase: 'active' }));
+    await show({ runs: [run(1, 'In review'), run(2, 'In review')], current: 'j.1' });
+    const list = host.querySelector<HTMLElement>('#stages')!;
+    const rect = (top: number, height: number) => ({ top, height, bottom: top + height }) as DOMRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === list) return rect(0, 200);
+      if (this.matches('.studio-stage-head')) return rect(0, 28);
+      return rect((this.dataset['key'] === 'PAY-1' ? 400 : 60) - list.scrollTop, 60);
+    });
+    // Its row was in sight before, and an agent at work moves nothing.
+    set({ runs: [run(1, 'Running'), run(2, 'In review')] });
+    expect(list.scrollTop).toBe(0);
+    TestBed.inject(TicketsStore).saved({ ...issues[0], status: 'In Review', revision: '2026-01-01T02:00:00Z' });
+    fixture.detectChanges();
+    expect(groups()).toEqual([['In progress', ['PAY-2']], ['In review', ['PAY-1']]]);
+    expect(list.scrollTop).toBe(400 + 60 - 200);
     vi.restoreAllMocks();
   });
 
@@ -228,7 +262,7 @@ describe('The list of tasks beside a conversation', () => {
     const chat = run(0, 'In review', 9, { id: 'chat', ticket: '', title: 'Compare two caches', standing: undefined });
     await show({ runs: [run(20, 'Needs you', 20, { ticket: 'gone.20' }), chat], current: 'j.8' });
     expect(filters()).toEqual(['In progress 1', 'In review 7', 'To do 2']);
-    expect(choices()).toEqual(['All 10', 'Merged 0', 'Done 1']);
+    expect(choices()).toEqual(['All 10', 'Done 1']);
     const before = groups();
     const filter = (name: string) => host.querySelector<HTMLButtonElement>(`#views > [data-view="${name}"]`)!;
     const pressed = () => Array.from(host.querySelectorAll('#views [aria-pressed="true"]'), (b) => b.ariaLabel ?? words(b));
@@ -248,8 +282,6 @@ describe('The list of tasks beside a conversation', () => {
     choose('Done');
     expect(groups()).toEqual([['Done', ['PAY-11']]]);
     expect(pressed()).toEqual(['More stages, Done']);
-    choose('Merged');
-    expect(words(host.querySelector('#stages'))).toBe('No merged work with an open ticket');
     choose('All');
     expect([pressed(), groups()]).toEqual([[], before]);
     expect(host.querySelector('#views-menu [aria-checked="true"]')!.textContent).toContain('All');
@@ -283,7 +315,7 @@ describe('The list of tasks beside a conversation', () => {
     expect(host.querySelector('#views-menu .gw-menu__divider')).toBeNull();
     resize(220);
     expect(filters()).toEqual(['In progress 0', 'In review 0']);
-    expect(choices()).toEqual(['To do 1', 'All 1', 'Merged 0', 'Done 0']);
+    expect(choices()).toEqual(['To do 1', 'All 1', 'Done 0']);
     expect(host.querySelector('#views-menu [data-view="To do"] + .gw-menu__divider')).not.toBeNull();
     choose('To do');
     expect(more().ariaLabel).toBe('More stages, To do');
@@ -310,8 +342,9 @@ describe('The list of tasks beside a conversation', () => {
     ]);
     expect(host.querySelector('[data-stage], .gw-counter')).toBeNull();
     // A quick filter holds in a search as well, and says when other stages have what it hides.
-    choose('Merged');
-    expect(words(host.querySelector('#stages'))).toBe('No matches in “Merged” Show all 3 matches in other stages');
+    host.querySelector<HTMLElement>('#views > [data-view="In review"]')!.click();
+    fixture.detectChanges();
+    expect(words(host.querySelector('#stages'))).toBe('No matches in “In review” Show all 3 matches in other stages');
     press('Show all 3 matches');
     expect(document.activeElement).toBe(field());
     expect(groups()).toHaveLength(2);
@@ -363,10 +396,9 @@ describe('The list of tasks beside a conversation', () => {
     await vi.waitFor(() => {
       fixture.detectChanges();
       expect(get).toHaveBeenCalledTimes(3);
-      expect(groups().at(-1)).toEqual(['Merged', []]);
+      expect(groups()).toEqual([['In progress', ['PAY-4', 'PAY-2', 'PAY-1']]]);
     });
     // The connection of the last one is gone, so nobody asks for it. One closed ticket is over.
     expect(get.mock.calls.map(([input]) => input)).toEqual([{ id: 'j.3' }, { id: 'j.2' }, { id: 'j.5' }]);
-    expect(words(host.querySelector('[data-stage=Merged] .gw-counter'))).toBe('1');
   });
 });
