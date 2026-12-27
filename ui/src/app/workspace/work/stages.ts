@@ -123,7 +123,7 @@ export function reasonOf(run?: Worked, issue?: Tracked): Reason | undefined {
     const same = word.toLowerCase() === group.toLowerCase();
     return !word || same || group === 'To do' || group === 'Done' ? undefined : { text: word };
   }
-  const { status, waits, standing, steps, checkouts = [] } = run;
+  const { status, waits, standing, steps } = run;
   if (group === 'Needs you') {
     const request = waits?.request;
     const text =
@@ -143,7 +143,8 @@ export function reasonOf(run?: Worked, issue?: Tracked): Reason | undefined {
   }
   if (status === 'Stopped') return group === 'Done' ? undefined : { text: 'Stopped', warns: true };
   if (group === 'In review') {
-    const pull = checkouts.find((checkout) => checkout.pull)?.pull;
+    // A run without folders can have no list at all.
+    const pull = run.checkouts?.find((checkout) => checkout.pull)?.pull;
     if (pull) return { text: `PR #${pull}`, short: `#${pull}` };
     if (standing?.unread) return { text: 'Changes not readable', warns: true };
     if (standing?.committed) return { text: 'Not merged yet', warns: true };
