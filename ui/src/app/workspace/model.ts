@@ -281,8 +281,6 @@ export function modelAge(app: ModelCatalog) {
 /** The models that an account offers. */
 export interface ModelCatalog {
   models?: string[];
-  /** Latest small models, in the order used for automatic ticket drafting. */
-  draftModels?: readonly { readonly id: string; readonly label: string }[];
   modelsCheckedAt?: number;
   modelLabels?: Record<string, string>;
   efforts?: string[];

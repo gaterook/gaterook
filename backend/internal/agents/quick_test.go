@@ -29,7 +29,7 @@ func TestSmallModelOfEachApp(t *testing.T) {
 		"older models": {"gemini-3.1-pro gemini-3.8-flash gemini-3.5-flash deepseek-v41-flash-1017", "gemini-3.8-flash"},
 		"none":         {"gpt-6.3-astra minimax-m3 lunaris-1", ""},
 	} {
-		if got, err := (modelCatalog{Models: strings.Fields(tc.models)}).quickModel("", ""); err != nil || got != tc.want {
+		if got := (modelCatalog{Models: strings.Fields(tc.models)}).small(); got != tc.want {
 			t.Error(name, got)
 		}
 	}
@@ -43,40 +43,6 @@ func TestSmallModelOfEachApp(t *testing.T) {
 	}
 }
 
-func TestDraftModelsInTheCatalog(t *testing.T) {
-	claude := modelCatalog{Models: []string{"claude-haiku-4-5", "haiku", "opus"}}
-	if got := claude.latestSmall(claudeID); !slices.Equal(got, []string{"haiku"}) {
-		t.Fatal(got)
-	}
-	app := App{ID: "cursor", Binding: "private"}
-	for _, id := range strings.Fields("gpt-6.3-astra[] claude-haiku-4-5[] claude-haiku-5-5[] gemini-helium[] gpt-5.6-luna[] gpt-6-luna[fast=true] gpt-6-luna[fast=false]") {
-		app.addModel(id, "")
-	}
-	app.ModelLabels = map[string]string{"gpt-6-luna[fast=true]": "GPT-6 Luna"}
-	raw, err := json.Marshal(app)
-	var menu struct {
-		ID          string
-		Models      []string
-		DraftModels []draftModel
-	}
-	want := []draftModel{{"gpt-6-luna", "GPT-6 Luna"}, {"claude-haiku-5-5", "claude-haiku-5-5"}, {"gemini-helium", "gemini-helium"}}
-	if err != nil || json.Unmarshal(raw, &menu) != nil || menu.ID != app.ID || !slices.Equal(menu.Models, app.Models) ||
-		!slices.Equal(menu.DraftModels, want) || strings.Contains(string(raw), "private") {
-		t.Fatal(string(raw), err)
-	}
-	for _, stale := range []string{"gpt-5.6-luna", "claude-haiku-4-5", "gpt-6.3-astra", "gemini-4-hydrogen"} {
-		if _, err := app.quickModel(app.ID, stale); err != ErrNoSmallModel {
-			t.Error(stale, err)
-		}
-	}
-	if got, err := app.quickModel(app.ID, "claude-haiku-5-5"); err != nil || got != "claude-haiku-5-5[]" {
-		t.Fatal(got, err)
-	}
-	if got := (Request{Quick: true, Model: "claude-haiku-5-5"}).claudeModel(false); strings.Join(got, " ") != "--model claude-haiku-5-5 --effort low" {
-		t.Fatal(got)
-	}
-}
-
 func TestQuickAnswerOverACP(t *testing.T) {
 	const (
 		neon   = `{"sessionId":"scope","configOptions":[{"id":"model","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon"},{"value":"gemini-helium"}]},{"id":"thought_level","category":"thought_level","currentValue":"high","options":[{"value":"low"},{"value":"high"}]}]}`
@@ -86,23 +52,21 @@ func TestQuickAnswerOverACP(t *testing.T) {
 	low := strings.NewReplacer(`"currentValue":"high"`, `"currentValue":"low"`)
 	alone := strings.Replace(neon, `,{"value":"gemini-helium"}`, "", 1)
 	for name, tc := range map[string]struct {
-		app, chosen, state string
-		replies            []string
-		want               string
-		err                error
+		app, state string
+		replies    []string
+		want       string
+		err        error
 	}{
-		"second family":          {"antigravity", "gemini-helium", strings.Replace(neon, `{"value":"gemini-4-neon"}`, `{"value":"gemini-4-neon"},{"value":"gpt-6-luna"}`, 1), []string{acpReply(1, helium), acpReply(2, low.Replace(helium))}, "model=gemini-helium thought_level=low", nil},
-		"no longer offered":      {"antigravity", "gemini-helium", alone, nil, "", ErrNoSmallModel},
-		"a model and a level":    {"antigravity", "", neon, []string{acpReply(1, helium), acpReply(2, low.Replace(helium))}, "model=gemini-helium thought_level=low", nil},
-		"chosen the last time":   {"cursor", "", low.Replace(helium), nil, "", nil},
-		"no small model":         {"antigravity", "", alone, []string{acpReply(1, low.Replace(alone))}, "thought_level=low", nil},
-		"models without options": {"copilot", "", legacy, []string{acpReply(1, `{}`)}, "claude-haiku-5.5", nil},
-		"the level is refused":   {"antigravity", "", neon, []string{acpReply(1, helium), `{"jsonrpc":"2.0","id":2,"error":{"code":-32603}}`}, "model=gemini-helium thought_level=low", nil},
-		"closed to the account":  {"antigravity", "", neon, []string{`{"jsonrpc":"2.0","id":1,"error":{"code":-32603}}`}, "model=gemini-helium", ErrNoSmallModel},
+		"a model and a level":    {"antigravity", neon, []string{acpReply(1, helium), acpReply(2, low.Replace(helium))}, "model=gemini-helium thought_level=low", nil},
+		"chosen the last time":   {"cursor", low.Replace(helium), nil, "", nil},
+		"no small model":         {"antigravity", alone, []string{acpReply(1, low.Replace(alone))}, "thought_level=low", nil},
+		"models without options": {"copilot", legacy, []string{acpReply(1, `{}`)}, "claude-haiku-5.5", nil},
+		"the level is refused":   {"antigravity", neon, []string{acpReply(1, helium), `{"jsonrpc":"2.0","id":2,"error":{"code":-32603}}`}, "model=gemini-helium thought_level=low", nil},
+		"closed to the account":  {"antigravity", neon, []string{`{"jsonrpc":"2.0","id":1,"error":{"code":-32603}}`}, "model=gemini-helium", ErrNoSmallModel},
 	} {
 		s, sent := acpTranscript(tc.app, tc.replies...)
 		s.id = "scope"
-		s.req = Request{Once: true, Quick: true, Model: tc.chosen, current: func() bool { return true }}
+		s.req = Request{Once: true, Quick: true, current: func() bool { return true }}
 		var state acpSettings
 		if err := json.Unmarshal([]byte(tc.state), &state); err != nil {
 			t.Fatal(err)

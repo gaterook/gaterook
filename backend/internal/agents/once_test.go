@@ -89,7 +89,7 @@ func TestOneAnswerRefusesAccess(t *testing.T) {
 		"browser": func(r *Request) {
 			r.Browser = func(context.Context, string, []byte) (BrowserResult, error) { return BrowserResult{}, nil }
 		},
-		"a large model":      func(r *Request) { r.Quick, r.Model = true, "gpt-6.3-astra" },
+		"a chosen model":     func(r *Request) { r.Quick, r.Model = true, "gpt-6-luna" },
 		"a chosen effort":    func(r *Request) { r.Quick, r.Effort = true, "high" },
 		"words and a prompt": func(r *Request) { r.Words = words },
 		"words and a picture": func(r *Request) {

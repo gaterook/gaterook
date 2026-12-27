@@ -4,7 +4,6 @@ import type { Token } from 'marked';
 import { Toasts } from '../../kit/toast';
 import { codeOf, request } from '../client';
 import type { Attachment } from '../model';
-import type { DraftChoice } from './ticket-draft';
 import type { Metadata, TicketEdit } from './ticket-edit';
 import { issueURL, ticketNames, type TicketName } from './ticket-name';
 
@@ -494,22 +493,22 @@ export class TicketsStore {
     }
   }
 
-  /** Only explicit picks change the preference. A slow read must not replace a newer choice. */
-  readonly drafter = signal<DraftChoice | undefined>(undefined);
+  /** The app that writes the tickets. Only a pick of the person changes it, and a slow read never replaces one. */
+  readonly drafter = signal('');
   private savingDrafter = Promise.resolve();
-  preferDrafter(choice: DraftChoice) {
-    this.drafter.set(choice);
-    // An app pick can be followed immediately by a model pick. Save them in order.
+  preferDrafter(agent: string) {
+    this.drafter.set(agent);
+    // The last of several quick picks is the one that stays.
     this.savingDrafter = this.savingDrafter
-      .then(() => request<void>('preferences.save', { id: 'ticketDrafter', value: choice }))
+      .then(() => request<void>('preferences.save', { id: 'ticketDrafter', value: { agent } }))
       .catch(() => undefined);
   }
   private async recallDrafter() {
     try {
-      const saved = await request<DraftChoice | null>('preferences.get', { id: 'ticketDrafter' });
-      if (saved?.agent && !this.drafter()) this.drafter.set(saved);
+      const saved = await request<{ agent?: string } | null>('preferences.get', { id: 'ticketDrafter' });
+      if (saved?.agent && !this.drafter()) this.drafter.set(saved.agent);
     } catch {
-      // The app of the message box and its first small model are the defaults.
+      // The app of the message box is the default.
     }
   }
   private recalledDrafter?: Promise<void>;

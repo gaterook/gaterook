@@ -1865,17 +1865,14 @@ describe('Workspace', () => {
         expect(answers()).toEqual([]);
       });
     });
-    it('loads small models for the remembered drafting app without switching the chat', async () => {
+    it('writes with the remembered drafting app without switching the chat', async () => {
       snapshot.connected['cursor'] = true;
       snapshot.drafts['launch'] = { ...blank(), agent: 'codex', text: 'Keep the chat' };
       const codex = { ...claude, id: 'codex', name: 'Codex', desktop: false };
-      const model = { id: 'claude-haiku-5-5', label: 'Haiku 5.5' };
-      const read = vi.fn(async () => ({
-        value: { ...pickerCursor, models: ['claude-haiku-5-5[]'], draftModels: [model] },
-      }));
+      const read = vi.fn(async () => ({ value: pickerCursor }));
       window.workspace!['agent.models'] = read;
       window.workspace!['preferences.get'] = async (input) => ({
-        value: (input as { id: string }).id === 'ticketDrafter' ? { agent: 'cursor', model: model.id } : null,
+        value: (input as { id: string }).id === 'ticketDrafter' ? { agent: 'cursor' } : null,
       });
       const { root, fixture, host } = await composerWith([codex, pickerCursor]);
       await vi.waitFor(() => expect(root.tickets.bindings()).toHaveLength(1));
@@ -1883,9 +1880,10 @@ describe('Workspace', () => {
       host.querySelector<HTMLButtonElement>('#quick-task')!.click();
       await vi.waitFor(() => {
         fixture.detectChanges();
-        expect(host.querySelector('[aria-controls="draft-model"]')?.textContent).toContain('Haiku 5.5');
+        expect(host.querySelector('[aria-controls="draft-agent"]')?.textContent).toContain('Cursor');
       });
-      expect(read).toHaveBeenCalledExactlyOnceWith({ id: 'cursor' });
+      // The app knows its small model itself.
+      expect(read).not.toHaveBeenCalledWith({ id: 'cursor' });
       expect(root.draft).toMatchObject({ agent: 'codex', text: 'Keep the chat' });
       expect(root.creating?.worker?.agent).toBe('codex');
     });
