@@ -23,6 +23,7 @@
     "test:native": "node scripts/test.mjs native",
     "build:v3": "npm run build",
     "run:v3": "npm run build && npm start",
+    "run:v3-test": "npm run build -- --test && npm start -- --test",
     "start:v3": "npm start",
     "test:v3": "cd backend && go test ./...",
     "inspect:v3": "cd backend && go run ./cmd/gaterook-inspect"

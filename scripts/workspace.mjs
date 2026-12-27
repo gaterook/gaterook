@@ -1,12 +1,16 @@
 // Build the desktop app into desktop/dist/workspace: the Go core, the Electron bundles, the built UI and the macOS helpers.
+// With --test it goes to desktop/.dev/test/dist, for the copy that runs beside a GateRook at work.
 import { build } from 'esbuild';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { devFolder } from '../desktop/scripts/dev-home.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
-const out = join(root, 'desktop/dist/workspace');
+const dist = join(devFolder(parseArgs({ options: { test: { type: 'boolean' } } }).values.test), 'dist');
+const out = join(dist, 'workspace');
 mkdirSync(out, { recursive: true });
 const exe = join(out, process.platform === 'win32' ? 'gaterook-core.exe' : 'gaterook-core');
 execFileSync('go', ['build', '-trimpath', '-o', exe, './cmd/gaterook-core'], {
@@ -42,5 +46,5 @@ await build({
   external: ['electron'],
   outfile: join(out, 'run-storage-preload.cjs'),
 });
-buildNativeWindow({ root: join(root, 'desktop'), dist: join(root, 'desktop/dist'), release: false });
-buildNativeBrowserKey({ root: join(root, 'desktop'), dist: join(root, 'desktop/dist') });
+buildNativeWindow({ root: join(root, 'desktop'), dist, release: false });
+buildNativeBrowserKey({ root: join(root, 'desktop'), dist });

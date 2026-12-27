@@ -13,7 +13,7 @@ npm ci
 npm run run:v3
 ```
 
-The first window opens maximized within the available work area. This development build stores its profile in `desktop/.dev/workspace-dev`. On macOS it uses the dedicated **GateRook Workspace Dev** identity for Keychain access. Earlier preview data under `desktop/.dev/workspace-v3` stays in place. Use the corresponding preview build to open it. Keep the key file and encrypted database together. Deleting the key prevents recovery. An installed GateRook and its data remain separate. A [second copy](#run-a-second-copy) can run beside this one.
+The first window opens maximized within the available work area. This development build stores its profile in `desktop/.dev/workspace-dev`. On macOS it uses the dedicated **GateRook Workspace Dev** identity for Keychain access. Earlier preview data under `desktop/.dev/workspace-v3` stays in place. Use the corresponding preview build to open it. Keep the key file and encrypted database together. Deleting the key prevents recovery. An installed GateRook and its data remain separate. [A copy for tests](#run-a-copy-for-tests) can run beside this one.
 
 1. Open **Choose app** to use a verified default account. To add or switch accounts, open **Settings → AI apps**. See [AI apps and runners](workspace-ai-apps.md) for Codex, Claude Desktop, Cursor, GitHub Copilot and Antigravity. A separate Claude Code runner requires explicit consent.
 2. GateRook connects to GRAI automatically after unlocking the workspace. It needs GRAI 0.7.2 or later on macOS and accepts every later release. If GRAI is missing or older, GateRook downloads the newest release from GitHub and puts the CLI in `~/.local/bin/grai`, where GRAI's own installers put it. Before the installation it verifies the signature of the release checksums, the archive, the Developer ID and Apple's notarization. Release 0.7.2 has no such signature, so GateRook contains its checksums. A transition build installs the CLI that it contains. GateRook then starts GRAI if it is not running and registers one client on the default endpoint. After the installation, entries that GRAI made in other AI apps point at the new CLI. GateRook changes nothing else in them. Check **Settings → GRAI** for status. Restore revoked permissions or resume a paused endpoint in GRAI. GateRook checks again in the background and when the window regains focus.
@@ -52,6 +52,18 @@ An agent can test a development build in the GateRook in which it works. It gets
 Apart from tickets, the page only reads. It refuses messages and answers to agents, runs, merges, pull requests, deletions, files, accounts, AI apps, programs and settings, also when you click there yourself. Use your own window for them. A filter that is chosen on the page and the text in a message box there stay on the page. A link to a ticket opens there. Any other link stays closed, and the agent reads its address.
 
 A check of Production does not get this page, and neither does the agent of an installed release.
+
+### Run a copy for tests
+
+Try a new build while your GateRook goes on working:
+
+```sh
+npm run run:v3-test
+```
+
+This builds and starts a GateRook that has everything apart in `desktop/.dev/test`: the build, the profile, chats and connected accounts. Your GateRook, its window and the files that it runs from stay as they are. The copy starts empty. Connect a ticket system and add a project there once, and it keeps them for the next time. Its icon in the Dock, the bar of its window and its title say **Test**. Both use the same GRAI.
+
+A run in the copy works on real tickets and folders, like everywhere else. Use a test project if nothing may change in your own.
 
 ### Run a second copy
 

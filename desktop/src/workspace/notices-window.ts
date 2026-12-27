@@ -6,7 +6,8 @@ import { Notices } from './notices.ts';
 /** How often a page that nobody sees looks after its agents. Its own timers are slow then. */
 const LOOK_MS = 3_000;
 
-export function installNotices(win: BrowserWindow, hasRun: (id: string) => boolean): void {
+/** `mark` stands on the icon before the number. */
+export function installNotices(win: BrowserWindow, hasRun: (id: string) => boolean, mark = ''): void {
   const page = win.webContents;
   const tell = (news: { look: true } | { open: string }) => {
     if (!win.isDestroyed() && isAppPage(page.getURL())) page.send('workspace:notices', news);
@@ -28,7 +29,7 @@ export function installNotices(win: BrowserWindow, hasRun: (id: string) => boole
         tell({ open: run });
       },
       badge: (count) => {
-        if (process.platform === 'darwin') app.dock?.setBadge(count ? String(count) : '');
+        if (process.platform === 'darwin') app.dock?.setBadge([mark, count || ''].filter(Boolean).join(' '));
         // The task bar of Windows takes only a picture.
         else if (process.platform === 'linux') app.setBadgeCount(count);
       },

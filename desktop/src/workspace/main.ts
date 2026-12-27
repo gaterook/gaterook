@@ -71,6 +71,9 @@ const devHome = process.env['GW_DEV_HOME'];
 const started = startedByHost(process.env);
 /** Set in a second copy, whose window agents use while it stays in the background. */
 const forAgents = app.isPackaged ? undefined : started;
+/** The copy for tests looks like the GateRook that works beside it, so it says what it is. */
+const forTests = !app.isPackaged && !!process.env['GW_DEV_TEST'];
+delete process.env['GW_DEV_TEST'];
 delete process.env['GW_DEV_LAUNCH_DIR'];
 delete process.env['GW_DEV_LAUNCH_CWD'];
 delete process.env['GW_DEV_HOME'];
@@ -130,7 +133,7 @@ async function key() {
 }
 async function launch() {
   // Both copies have the same icon in the Dock.
-  if (forAgents) app.dock?.setBadge('Test');
+  if (forAgents || forTests) app.dock?.setBadge('Test');
   const credentials = await key();
   const storage = Buffer.from(credentials.key, 'base64');
   try {
@@ -183,8 +186,12 @@ async function launch() {
   if (!app.isPackaged)
     win.on('page-title-updated', (event, title) => {
       event.preventDefault();
-      win.setTitle([title, BUILD].filter(Boolean).join(' · '));
+      win.setTitle([title, forTests && 'Test', BUILD].filter(Boolean).join(' · '));
     });
+  if (forTests) {
+    const mark = '.gw-titlebar__title::after { content: " · Test"; color: var(--gw-color-warning-fg) }';
+    wc.on('dom-ready', () => void wc.insertCSS(mark));
+  }
   if (process.platform !== 'darwin') {
     wc.ipc.on('workspace:titlebar-theme', (event, dark: unknown) => {
       if (event.senderFrame !== wc.mainFrame || !isAppPage(wc.getURL()) || typeof dark !== 'boolean') return;
@@ -215,7 +222,7 @@ async function launch() {
   const controls = installBrowser(win, home, (id) => known.has(id), core, pages);
   installGrai(win, core);
   // The person works in another window than a copy for agents, whose icon says what it is.
-  if (!forAgents) installNotices(win, (id) => known.has(id));
+  if (!forAgents) installNotices(win, (id) => known.has(id), forTests ? 'Test' : '');
   installComputer(win, core, (id) => known.has(id), {
     off: !!forAgents,
     copy: app.isPackaged ? undefined : secondCopy(join(__dirname, 'main.cjs'), home),

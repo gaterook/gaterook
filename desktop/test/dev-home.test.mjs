@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { prepareDevHome } from '../scripts/dev-home.mjs';
+import { devFolder, prepareDevHome } from '../scripts/dev-home.mjs';
+import { selectProfile } from '../src/workspace/profile.ts';
 
 const folder = t => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'gw-home-')));
@@ -24,6 +25,13 @@ test('a second copy gets a new profile, and later the same one again', t => {
   writeFileSync(join(home, 'profile.key'), '');
   symlinkSync(home, join(dir, 'link'), 'junction');
   assert.equal(prepareDevHome(join(dir, 'link')), home, 'the application takes no path with a link');
+});
+
+test('the copy for tests shares neither its build nor its profile with the usual one', () => {
+  const [usual, tests] = [devFolder(false), devFolder(true)];
+  assert.equal(relative(usual, tests), join('.dev', 'test'), 'Git leaves it out');
+  const profile = folder => selectProfile({ isPackaged: false, setName() {} }, join(folder, 'dist/workspace'), 'home');
+  assert.deepEqual([usual, tests].map(profile), [usual, tests].map(folder => join(folder, '.dev/workspace-dev')));
 });
 
 test('a folder with something else is no profile and stays as it is', t => {
