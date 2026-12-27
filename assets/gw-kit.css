@@ -13705,6 +13705,34 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
   font-weight: var(--gw-type-small-weight);
   letter-spacing: var(--gw-type-small-tracking);
 }
+.gw-studio .studio-plan-steps {
+  display: grid;
+  gap: var(--gw-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.gw-studio .studio-plan-steps[hidden] {
+  display: none;
+}
+.gw-studio .studio-plan-step {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--gw-space-2);
+  font-size: var(--gw-type-small-size);
+  line-height: var(--gw-type-small-line);
+  font-weight: var(--gw-type-small-weight);
+  letter-spacing: var(--gw-type-small-tracking);
+}
+.gw-studio .studio-plan-step > :first-child {
+  margin-block-start: calc((1lh - var(--gw-size-icon-sm)) / 2);
+}
+.gw-studio .studio-plan-step[data-state=pending] {
+  color: var(--gw-color-text-muted);
+}
+.gw-studio .studio-plan-step[aria-current] {
+  font-weight: var(--gw-font-weight-semibold);
+}
 .gw-studio .studio-repo-changes {
   min-width: 0;
 }

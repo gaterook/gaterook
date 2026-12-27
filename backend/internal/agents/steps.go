@@ -5,11 +5,13 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
-// PlanTool keeps the plan of an app that reports none of its own. Codex and Cursor do.
+// PlanTool shows the developer the plan of the work. Apps can have such a list of their own,
+// but most of them share it with nobody.
 const PlanTool = "workspace_plan"
 
 // NextTool lets an agent offer what the developer can ask for next with one click.
@@ -26,8 +28,26 @@ const maxNext, maxNextLabel, maxNextDetail = 3, 120, 200
 
 // PlanGuide asks for a plan, so that the developer can follow the work without reading
 // the conversation.
-const PlanGuide = " Before you change any file, make a short plan of your steps with your own plan or to-do tool, or with " + PlanTool + " if you have it. " +
-	"Mark each step in progress when you start it and completed when it is done."
+const PlanGuide = " Before you change any file, show the developer a short plan of your steps with " + PlanTool +
+	", a few words for each step in the language of the conversation. Send it again whenever you start a step or finish one. " +
+	"If you have no " + PlanTool + ", use your own plan or to-do tool."
+
+// onePlan keeps to the plan that the agent shows with our tool. An app can keep a list of its
+// own beside it, and the developer follows one of them.
+func onePlan(emit func(Event)) (others func(Event), planned func([]PlanStep) error) {
+	var shown atomic.Bool
+	others = func(ev Event) {
+		if ev.Kind != "plan" || !shown.Load() {
+			emit(ev)
+		}
+	}
+	planned = func(steps []PlanStep) error {
+		shown.Store(true)
+		emit(Event{Kind: "plan", Plan: steps})
+		return nil
+	}
+	return others, planned
+}
 
 // NextGuide says when to offer next steps. A conversation of Codex keeps the tools that it began with.
 const NextGuide = " When you finish work and something useful is left, such as a check that you could not run, call " + NextTool +

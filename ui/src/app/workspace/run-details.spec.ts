@@ -53,6 +53,29 @@ describe('Run details', () => {
     load.mockClear();
   });
 
+  it('begins with the plan of the agent, whatever the state of the run', () => {
+    const checkouts = [checkout('api')];
+    const plan = [{ text: 'Read the code', state: 'done' }];
+    const headings = (host: HTMLElement) => Array.from(host.querySelectorAll('h2'), (h) => h.textContent!.trim());
+    const { fixture, host } = show({ run: run({ status: 'Running', checkouts }) });
+    // It is on its way.
+    expect(headings(host).slice(0, 2)).toEqual(['AI plan', 'Chat context']);
+    expect(host.querySelector('.studio-details-close + section > .gw-toolbar')).not.toBeNull();
+    for (const status of ['Running', 'Needs you', 'Stopped', 'In review']) {
+      fixture.componentRef.setInput('run', run({ status, checkouts }));
+      fixture.componentRef.setInput('plan', plan);
+      fixture.detectChanges();
+      expect(headings(host)[0]).toBe('AI plan');
+    }
+    // Finished work without a plan, and a chat without folders, leave the part out.
+    fixture.componentRef.setInput('plan', null);
+    fixture.detectChanges();
+    expect(headings(host)[0]).toBe('Chat context');
+    fixture.componentRef.setInput('run', run({ status: 'Running', checkouts: [] }));
+    fixture.detectChanges();
+    expect(headings(host)[0]).toBe('Chat context');
+  });
+
   it('says for which folders it cannot list changes once the agent has finished', () => {
     const checkouts = [checkout('api'), notes, { ...notes, id: 'plans', name: 'plans' }];
     const { fixture, host, text } = show({ run: run({ status: 'Running', checkouts }) });

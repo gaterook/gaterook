@@ -278,7 +278,7 @@ func (r Request) offered(folders int) []fields {
 	}
 	list := tools(folders, offer{personal: r.Browser != nil, sites: r.Sites != nil, computer: r.Computer != nil,
 		commands: r.commands(folders), trusted: r.Trusted != nil, reports: r.Found != nil || r.Agent == "codex",
-		plan: r.guided() && r.Agent != "codex" && r.Agent != "cursor", next: r.guided()})
+		plan: r.guided(), next: r.guided()})
 	if r.asks() {
 		list = append(list, askTool())
 	}
@@ -651,10 +651,7 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 		return invalid
 	}
 	req.did = func(s Step) { emit(Event{Kind: "step", Step: &s}) }
-	req.planned = func(steps []PlanStep) error {
-		emit(Event{Kind: "plan", Plan: steps})
-		return nil
-	}
+	emit, req.planned = onePlan(emit)
 	req.team = newTeam(emit)
 	req.opened = new(openedFolders)
 	defer req.opened.close()
