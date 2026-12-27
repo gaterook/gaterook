@@ -98,7 +98,7 @@ func TestCodexModelCatalog(t *testing.T) {
 func TestCodexNamesTheModelOfASavedThread(t *testing.T) {
 	const (
 		thread  = "d09948e4-4709-4f83-8810-77aedb25fa18"
-		opened  = `"result":{"thread":{"id":"` + thread + `"}}`
+		opened  = `"result":{"thread":{"id":"` + thread + `"},"model":"resolved"}`
 		started = `"result":{"turn":{"id":"turn"}}`
 		catalog = `"result":{"data":[{"model":"one","supportedReasoningEfforts":[]},{"model":"two","isDefault":true}]}`
 		levels  = `"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]`
@@ -130,11 +130,20 @@ func TestCodexNamesTheModelOfASavedThread(t *testing.T) {
 			for i, answer := range tc.answers {
 				fmt.Fprintf(&frames, "{\"id\":%d,%s}\n", i+1, answer)
 			}
+			fmt.Fprintf(&frames, "{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":%q,\"turnId\":\"turn\",\"tokenUsage\":{\"total\":{\"totalTokens\":10}}}}\n", thread)
 			fmt.Fprintf(&frames, `{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"turn","status":"completed"}}}`, thread)
 			out := new(output)
 			s := session{cmd: &exec.Cmd{Dir: "/empty"}, in: out, out: bufio.NewScanner(strings.NewReader(frames.String()))}
 			tc.req.Agent, tc.req.Prompt, tc.req.current = "codex", "Hi", func() bool { return true }
-			err := s.run(t.Context(), tc.req, nil, "key", func(Event) {})
+			var used string
+			err := s.run(t.Context(), tc.req, nil, "key", func(ev Event) {
+				if ev.Kind == "usage" {
+					used = ev.UsageModel
+				}
+			})
+			if err == nil && used != "resolved" {
+				t.Fatal("missing model on the usage report", used)
+			}
 			var sent []string
 			for line := range strings.Lines(out.String()) {
 				var call struct {

@@ -237,6 +237,24 @@ describe('Usage page', () => {
     expect(location.hash).toBe('#usage/runs');
     expect(TestBed.inject(UsageView).account()).toBe('codex-work');
   });
+  it('combines Codex estimates with reported prices and keeps unpriced runs separate', () => {
+    const { texts, host, fixture } = show({
+      runs: [
+        run('estimated', { tokens: 1_010_000, cost: { micros: 1_010_000, estimated: true } }),
+        run('reported', { tokens: 200, cost: { micros: 90_000 } }),
+        run('unknown', { agent: 'antigravity', account: 'other' }),
+      ],
+    });
+    expect(texts('.gw-stat')[0]).toBe('Cost · USD ≈$1.10 $1.01 estimated');
+    expect(texts('.gw-stat')[2]).toBe('Runs 3 2 of 3 priced');
+    const rows = texts('.studio-usage-row');
+    expect(rows[0]).toContain('1,010,200 tokens ≈$1.10');
+    expect(rows[1]).toContain('— tokens —');
+    pick(host, 'usage-account', 'codex-work');
+    fixture.detectChanges();
+    expect(texts('.gw-stat')[2]).toBe('Runs 2 2 of 2 priced');
+    expect(texts('.studio-usage-row')).toEqual([rows[0]]);
+  });
   it('lists the runs of a selection, the latest first', () => {
     const { fixture, host, texts, opened } = show({ byRun: true });
     expect(texts('.studio-usage-row').map((text) => text.replace(/ tokens.*/, ''))).toEqual([

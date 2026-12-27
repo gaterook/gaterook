@@ -76,17 +76,18 @@ The line under the message field of a run shows how much of the context is free,
 
 | App | Reported values |
 | --- | --- |
-| Codex | Tokens, context, plan limits and the price of a conversation. The provider names the price after a turn |
+| Codex | Tokens, context, plan limits and the price of a conversation. GateRook can estimate the cost until Codex reports a price |
 | Claude Desktop | Tokens, context, plan limits and a cost that Claude Code estimates |
 | GitHub Copilot and Antigravity | Context, and a cost if the runner reports one |
 | Cursor | None. Its CLI sends no usage to the app that runs it |
 
 - **—** and **Not reported** mean that the app gave no value. A reported zero appears as zero. **≈** marks an estimate, and **Partial** marks a cost that leaves out some of the tokens.
+- For Codex, GateRook uses the provider's USD price or its USD estimate first. When neither is available, GateRook estimates text costs from the model's [standard short-context rates](https://developers.openai.com/api/docs/pricing/) as of December 7, 2026. It counts cache reads and writes separately from ordinary input and uses the 30-minute write rate. Subscription terms, speed, long contexts and tools can change the actual charge. A model or token category without a known rate stays unpriced.
 - Numbers belong to the account that used them. A conversation that changed its agent or account shows each of them on its own. Limits appear only for connected accounts.
 - A day begins at midnight on this computer. A conversation of several days counts on the usage page with the chosen days alone, and its own report covers all of them. A provider can name one price for the whole conversation after a later day. What each of its days cost then stays **—**.
 - A turn that you stop counts too. Claude Code gets up to a second to report what it used, and nothing else that it sends after **Stop** has an effect.
 - After a change of model or agent, the context stays empty until the new one reports it. The tokens and the cost under the message field are those of the account that answers next, or nothing until it reports some. The full report lists the other accounts of the conversation under **Also used in this run**.
-- GateRook asks a connected Codex or Claude account for its limits when you open the usage page, a run or its report, and at the end of a turn without a price. It asks at most once a minute unless a turn has ended since. This starts the runner briefly in the background without a conversation or a prompt. If the provider does not answer, the last values stay and show their age.
+- GateRook asks a connected Codex or Claude account for its limits when you open the usage page, a run or its report, and at the end of a turn without a provider price. It asks at most once a minute unless a turn has ended since. This starts the runner briefly in the background without a conversation or a prompt. If the provider does not answer, the last values stay and show their age.
 - The price of a Codex conversation can leave out its subagents, and for some minutes its last turn. It is then marked **Partial**.
 - The core checks the account before and after each reading and keeps the values in the encrypted workspace database. The window receives a display name and the numbers. Counters from GateRook 2 stay in their original database and are not part of the totals.
 
