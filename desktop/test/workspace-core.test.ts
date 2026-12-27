@@ -75,6 +75,9 @@ test(
       await assert.rejects(active.call('repository.trust', { id: own, trusted: true }), /DENIED/);
       assert.deepEqual(await active.call('repository.folders', {}), []);
       assert.equal(await active.call('repository.trust', { id: shop, trusted: true }), true);
+      const { branch } = (await active.call('repository.branches', { id: shop })) as { branch: string };
+      const defaultBranches = { [shop]: branch };
+      await active.call('project.save', { name: 'Shop', folders: [shop], defaultBranches });
       // Agents can use every site until the person blocks one, and the list outlives a restart.
       const list = async () => (await active!.call('private.sites.settings', {})) as { version: number; blocked: string[] };
       const { version, blocked } = await list();
@@ -95,10 +98,12 @@ test(
       const state = (await active.call('workspace.snapshot', {})) as {
         started: boolean;
         drafts: { launch: { text: string; revision: number } };
+        projects: { defaultBranches: Record<string, string> }[];
       };
       assert.equal(state.started, true);
       assert.equal(state.drafts.launch.text, update.draft.text);
       assert.equal(state.drafts.launch.revision, 1);
+      assert.deepEqual(state.projects[0]?.defaultBranches, defaultBranches);
       assert.deepEqual((await list()).blocked, ['bank.example']);
       assert((await list()).version > version, 'what the window knew before the restart is older');
       assert.equal(JSON.stringify(state).includes(key.toString('base64')), false);

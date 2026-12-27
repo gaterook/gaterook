@@ -146,6 +146,47 @@ describe('Projects of the workspace', () => {
     await show();
     expect(root.draft).toMatchObject({ project: '', text: 'No project here', revision: 4 });
   });
+  it('starts with each repository default and keeps overrides only for this run', async () => {
+    const defaults = { api: 'develop', web: 'release', docs: 'removed' };
+    snapshot.projects = [
+      { ...project('shop', []), folders: ['api', 'web', 'docs'], defaultBranches: defaults },
+    ];
+    snapshot.folders = { api: 'API', web: 'Web', docs: 'Docs' };
+    const heads = { main: 'aaa', develop: 'bbb', release: 'ccc' };
+    window.workspace!['repository.branches'] = async () => ({
+      value: {
+        branch: 'main',
+        head: heads.main,
+        branches: Object.keys(heads),
+        heads,
+        dirty: false,
+      },
+    });
+    await show('#new');
+    await root.branches;
+    const bases = () => root.selectedRows.map(({ base }) => base);
+    expect(bases()).toEqual(['develop', 'release', 'main']);
+    root.setRepos(
+      root.selections.map((row) => (row.id === 'api' ? { ...row, base: 'main' } : row)),
+    );
+    await root.loadBranches();
+    expect(bases()).toEqual(['main', 'release', 'main']);
+    root.selectProject('shop');
+    await root.branches;
+    const start = vi.fn(async (_input: object) => ({ error: 'DENIED' }));
+    window.workspace!['run.start'] = start;
+    root.tickets.bindings.set([]);
+    root.append('Review these branches');
+    await root.send();
+    expect(start.mock.lastCall?.[0]).toMatchObject({
+      checkouts: [
+        { id: 'api', base: 'develop', head: 'bbb', direct: false },
+        { id: 'web', base: 'release', head: 'ccc', direct: false },
+        { id: 'docs', base: 'main', head: 'aaa', direct: false },
+      ],
+    });
+  });
+
   it('ask before a chat of their own replaces an unsent one', async () => {
     await show();
     root.append('Look at the logs');

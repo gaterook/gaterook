@@ -135,6 +135,57 @@ func TestProjectGrantsAndRevisions(t *testing.T) {
 	}
 }
 
+func TestProjectDefaultBranches(t *testing.T) {
+	s := runWorkspace(t)
+	st, n, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"api", "web", "notes", "other"} {
+		st.Roots[id] = folder{Path: id, Name: id, Identity: id, Plain: id == "notes"}
+	}
+	if err := s.DB.Put("state", n, st); err != nil {
+		t.Fatal(err)
+	}
+	save := func(p Project) Project {
+		t.Helper()
+		result, err := s.Handle(t.Context(), "project.save", encodeRun(t, p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.(Project)
+	}
+	p := save(Project{Name: "Shop", Folders: []string{"api", "web", "notes"}})
+	p.DefaultBranches = map[string]string{"api": "release/2.1", "web": "develop"}
+	p.Folders = []string{"web", "api", "notes"}
+	p = save(p)
+	second := save(Project{Name: "Site", Folders: []string{"web"}, DefaultBranches: map[string]string{"web": "main"}})
+	snapshot, err := s.Handle(t.Context(), "workspace.snapshot", []byte("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects := snapshot.(map[string]any)["projects"].([]Project)
+	if !maps.Equal(projects[0].DefaultBranches, p.DefaultBranches) || !maps.Equal(projects[1].DefaultBranches, second.DefaultBranches) {
+		t.Fatal("lost project or repository association", projects)
+	}
+	for _, bad := range []map[string]string{
+		{"unknown": "main"}, {"other": "main"}, {"notes": "main"}, {"web": ""},
+		{"api": "../web"}, {"api": "one\ntwo"}, {"web": strings.Repeat("a", 1025)},
+	} {
+		next := p
+		next.DefaultBranches = bad
+		if _, err := s.Handle(t.Context(), "project.save", encodeRun(t, next)); err == nil {
+			t.Fatal("accepted invalid branch preference", bad)
+		}
+	}
+	p.DefaultBranches = nil
+	save(p)
+	st, _, err = s.read()
+	if err != nil || len(st.project(p.ID).DefaultBranches) != 0 || st.project(second.ID).DefaultBranches["web"] != "main" {
+		t.Fatal("clearing a default affected the wrong project", err)
+	}
+}
+
 func TestProjectFiltersAndOrigins(t *testing.T) {
 	gittest.Full(t)
 	s := runWorkspace(t)

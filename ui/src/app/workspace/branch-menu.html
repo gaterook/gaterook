@@ -1,16 +1,17 @@
 <button
   type="button"
   class="gw-btn"
+  [class.gw-btn--sm]="kind() === 'default'"
   data-branch-control
   [attr.autofocus]="initial() ? '' : null"
   [gwMenuTrigger]="menu"
   aria-haspopup="dialog"
-  [attr.aria-label]="label() + ': ' + value()"
-  [title]="value()"
+  [attr.aria-label]="label() + ': ' + selection()"
+  [title]="selection()"
   [disabled]="disabled()"
 >
   <svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
-  ><span class="gw-truncate">{{ value() }}</span
+  ><span class="gw-truncate">{{ selection() }}</span
   ><svg class="gw-icon gw-icon--sm" lucideIcon="chevron-down"></svg>
 </button>
 <div
@@ -63,7 +64,7 @@
         [attr.aria-selected]="branch === value()"
       >
         <svg class="gw-icon gw-menu__check" lucideIcon="check"></svg
-        ><span class="gw-menu__label gw-mono">{{ branch }}</span>
+        ><span class="gw-menu__label gw-mono">{{ branch || current }}</span>
       </button>
     }
   </div>

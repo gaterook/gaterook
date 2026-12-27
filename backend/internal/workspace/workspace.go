@@ -68,6 +68,8 @@ type Project struct {
 	Name    string   `json:"name"`
 	Folders []string `json:"folders"`
 	Sources []string `json:"sources"`
+	// Local base branches by folder ID. With no entry, new runs follow the checkout.
+	DefaultBranches map[string]string `json:"defaultBranches,omitempty"`
 	// The next three narrow which Jira tickets are suggested. An empty one lets
 	// every ticket through. None of them gives access to a ticket.
 	Assignee string `json:"assignee"`
@@ -792,6 +794,16 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			}
 		}
 		old := st.project(p.ID)
+		for id, branch := range p.DefaultBranches {
+			f, ok := st.granted(id)
+			if !ok || !slices.Contains(p.Folders, id) {
+				return nil, denied
+			}
+			// Keep an existing preference if its repository has become unavailable.
+			if !validDefaultBranch(branch) || f.Plain && (old == nil || old.DefaultBranches[id] != branch) {
+				return nil, invalid
+			}
+		}
 		if p.ID == "" && p.Revision == 0 {
 			p.ID = rand.Text()
 			p.Revision = 1
@@ -840,6 +852,22 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		}
 	}
 	return result, nil
+}
+
+// A preference is a local branch name. The branch and its tip are checked
+// against the repository at run time, since either can change after a save.
+func validDefaultBranch(name string) bool {
+	if name == "" || len(name) > 1024 || name == "HEAD" || strings.HasPrefix(name, "-") ||
+		strings.HasSuffix(name, ".") || strings.Contains(name, "..") || strings.Contains(name, "@{") ||
+		strings.ContainsAny(name, "~^:?*[\\") || strings.IndexFunc(name, func(r rune) bool { return r <= ' ' || r == 127 }) >= 0 {
+		return false
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
 }
 
 // admitTaskDraft limits the unsent instructions kept for tickets. Each

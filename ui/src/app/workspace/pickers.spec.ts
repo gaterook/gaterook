@@ -132,6 +132,25 @@ describe('RunRepos', () => {
     ]);
   });
 
+  it('restores each project branch and keeps direct edits on the checked-out branch', async () => {
+    const defaults = {
+      folders: ['api', 'web'],
+      defaultBranches: { api: 'develop', web: 'gone' },
+    };
+    const { get, act, open, host, applied } = show([row('api'), row('web')], { defaults });
+    await open();
+    const shown = () =>
+      Array.from(host.querySelectorAll('[data-branch-control]'), (b) => b.textContent.trim());
+    act(() => get('#repo-restore').click());
+    expect(shown()).toEqual(['develop', 'main']);
+    const worktree = get<HTMLInputElement>('[aria-label="Use a worktree for api"]');
+    act(() => worktree.click());
+    expect(shown()).toEqual(['main']);
+    act(() => get(apply).click());
+    expect(applied.mock.calls[0][0][0]).toMatchObject({ base: 'main', direct: true });
+    expect(defaults.defaultBranches.api).toBe('develop');
+  });
+
   it('keeps a folder with uncommitted changes in its own worktree', async () => {
     const { host, get, act, open, applied } = show([row('api'), row('web', {}, true)]);
     await open();
@@ -426,7 +445,7 @@ describe('RunRepos', () => {
       window.workspace = { 'repository.folders': decided, 'repository.branches': branches };
       const names = ['api', 'web', 'docs', 'tools'];
       const view = show([], {
-        ...{ run: started(over), defaults, save, report },
+        ...{ run: started(over), defaults: { folders: defaults }, save, report },
         folders: Object.fromEntries(names.map((id) => [id, id])),
       });
       /** Applies the change, and answers it when the test says so. */
@@ -499,6 +518,23 @@ describe('RunRepos', () => {
       expect(shown()).toBe(false);
       expect(branches).not.toHaveBeenCalled();
       expect(save).not.toHaveBeenCalled();
+    });
+
+    it('applies project branches only to repositories new to the run', async () => {
+      const { fixture, get, act, open, settled, save } = showRun();
+      fixture.componentRef.setInput('defaults', {
+        folders: ['api', 'docs'],
+        defaultBranches: { api: 'develop', docs: 'develop' },
+      });
+      await open();
+      act(() => get('#repo-restore').click());
+      await settled();
+      act(() => get(apply).click());
+      await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+      expect(save.mock.calls[0][1]).toMatchObject([
+        { id: 'api', base: 'main' },
+        { id: 'docs', base: 'develop', head: 'ddd' },
+      ]);
     });
 
     it('brings a repository back as it was', async () => {

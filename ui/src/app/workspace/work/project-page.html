@@ -40,6 +40,12 @@
             @if ($first) {
               <span class="gw-badge gw-badge--brand gw-badge--sm">Primary</span>
             }
+            @if (project().defaultBranches?.[id]; as branch) {
+              <span class="studio-meta gw-fg-muted" [title]="'Default branch: ' + branch">
+                <svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg>
+                <span class="gw-text-code-sm gw-truncate">{{ branch }}</span>
+              </span>
+            }
           </li>
         }
       </ul>

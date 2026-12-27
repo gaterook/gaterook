@@ -12,7 +12,9 @@
     ></span>
     <h2 class="gw-dialog__title">{{ heading() }}</h2>
     @if (!leaving()) {
-      <p class="gw-dialog__description">New runs use all project folders by default.</p>
+      <p class="gw-dialog__description">
+        New runs use all folders. Choose a default branch for each repository.
+      </p>
     }
     <button
       type="button"
@@ -86,7 +88,7 @@
             <ul
               id="repo-list"
               aria-labelledby="repo-heading"
-              class="gw-stack gw-stack--sm"
+              class="gw-stack gw-stack--sm studio-project-folders"
               [hidden]="!rows().length"
             >
               @for (folder of rows(); track folder.id) {
@@ -95,6 +97,30 @@
                     <svg class="gw-icon gw-icon--sm" [lucideIcon]="folderIcon(!folder.plain)"></svg
                     ><span class="gw-text-small gw-wrap-anywhere">{{ folder.name }}</span>
                   </div>
+                  @if (!folder.plain) {
+                    @if (folder.branches) {
+                      <gw-branch-menu
+                        kind="default"
+                        [index]="$index"
+                        [repository]="folder.name"
+                        [branches]="folder.branches"
+                        [value]="folder.branch"
+                        [disabled]="saving()"
+                        (picked)="pickBranch(folder, $event)"
+                      />
+                    } @else if (folder.branches === null) {
+                      <button
+                        type="button"
+                        class="gw-btn gw-btn--sm"
+                        [attr.aria-label]="'Retry loading branches for ' + folder.name"
+                        (click)="readBranches(folder)"
+                      >
+                        Retry branches
+                      </button>
+                    } @else {
+                      <gw-loading width="100%" />
+                    }
+                  }
                   <div class="gw-toolbar__end">
                     @if ($first) {
                       <span class="gw-tag gw-tag--brand">Primary</span>

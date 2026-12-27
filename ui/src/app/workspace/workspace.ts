@@ -157,7 +157,6 @@ const titles: Readonly<Record<string, string>> = {
   usage: 'Usage & limits',
 };
 const NO_EFFORTS: readonly string[] = [];
-const NO_FOLDERS: readonly string[] = [];
 const NO_MODELS: readonly AgentModelOption[] = [];
 const MODEL_REFRESH_AFTER_MS = MODEL_TTL_MS - 5 * 60_000;
 /** What a plan has left is asked for again after this time, when the person comes back to it. */
@@ -1561,13 +1560,12 @@ export class Workspace {
       return this.selectedRows.map(({ name, base, direct }) => ({ name, base, direct, branch: '' }));
     });
   }
-  /** The folders that a run in the project of this one starts with. */
-  get projectFolders() {
-    return this.state?.projects.find((p) => p.id === this.run?.project)?.folders ?? NO_FOLDERS;
+  get runProject() {
+    const id = this.run?.project ?? this.draft.project;
+    return this.state?.projects.find((p) => p.id === id);
   }
   get projectName() {
-    const id = this.run?.project ?? this.draft.project;
-    return this.state?.projects.find((p) => p.id === id)?.name ?? this.run?.repository ?? '';
+    return this.runProject?.name ?? this.run?.repository ?? '';
   }
   /** Another run is being prepared for the task on screen. */
   get drafting() {

@@ -37,11 +37,16 @@ import { active, plural } from './run-view';
 /** Stands in for the branches of a folder that was not read. */
 const UNREAD: Branches = { branch: '', head: '', heads: {}, branches: [], dirty: false };
 
+/** A missing or deleted preference follows the current local branch. */
+function defaultBase(repo: Branches, branch?: string) {
+  return branch && repo.branches.includes(branch) ? branch : repo.branch;
+}
+
 /** What the person set up for a repository, as far as its folder still allows it. */
-function still(row: Selection, repo: Branches): Selection {
+function still(row: Selection, repo: Branches, branch?: string): Selection {
   if (row.fixed) return { ...row, repo };
   const direct = !!repo.plain || (row.direct && !repo.dirty && row.base === repo.branch);
-  const base = repo.branches.includes(row.base) ? row.base : repo.branch;
+  const base = repo.branches.includes(row.base) ? row.base : defaultBase(repo, branch);
   return { ...row, repo, base, direct };
 }
 /** A repository that a run works in, or worked in. */
@@ -79,7 +84,8 @@ export async function repositoriesOf(
       lost.push(name);
       return [];
     }
-    return [{ ...still(row, repo), name, extra: added || undefined }];
+    const selection = still(row, repo, project.defaultBranches?.[id]);
+    return [{ ...selection, name, extra: added || undefined }];
   };
   const rows = await Promise.all([
     ...own.map((folder) => read(folder, false)),
@@ -152,8 +158,8 @@ export class RunRepos {
   readonly folders = input<FolderNames>({});
   /** The run has started. It keeps the base and the place of work of what it has. */
   readonly run = input<Run>();
-  /** The folders of its project. */
-  readonly defaults = input<readonly string[]>([]);
+  /** The project's folders and their starting branches. */
+  readonly defaults = input<Pick<Project, 'folders' | 'defaultBranches'>>();
   readonly disabled = input(false);
   /** Only the dialog, which something else opens. */
   readonly bare = input(false, { transform: booleanAttribute });
@@ -295,7 +301,9 @@ export class RunRepos {
     this.editing.set(this.change()?.rows ?? own);
     // The project's own folders come first, and those of this run alone last.
     const all = Object.entries(this.folders()).map(([id, name]) => ({ id, name }));
-    const defaults = this.defaults().flatMap((id) => all.filter((folder) => folder.id === id));
+    const defaults = (this.defaults()?.folders ?? []).flatMap((id) =>
+      all.filter((folder) => folder.id === id),
+    );
     const rows = this.editing();
     const removed = run?.removed ?? [];
     const back = removed.filter(({ name }) => wanted.includes(name));
@@ -323,12 +331,16 @@ export class RunRepos {
     this.update((row) => (row.included && !row.direct && !row.fixed ? { base } : {}));
     this.focus('[data-branch-control]');
   }
-  private fresh({ repo }: Selection) {
-    return { direct: !!repo.plain, base: repo.branch };
+  private fresh({ id, repo }: Pick<Selection, 'id' | 'repo'>) {
+    return {
+      direct: !!repo.plain,
+      base: defaultBase(repo, this.defaults()?.defaultBranches?.[id]),
+    };
   }
   /** Direct work happens on the branch that is checked out. */
   private place(row: Selection, worktree: boolean): Partial<Selection> {
-    return worktree ? { direct: false } : { direct: true, base: row.repo.branch };
+    if (!worktree) return { direct: true, base: row.repo.branch };
+    return row.direct ? this.fresh(row) : {};
   }
   protected isolate(id: string, worktree: boolean) {
     this.update((row) => (row.id === id ? this.place(row, worktree) : {}));
@@ -417,7 +429,7 @@ export class RunRepos {
     const had = here ?? removed?.find((c) => c.id === id);
     const added = had
       ? started(had, repo)
-      : { id, name, repo, base: repo.branch, direct: !!repo.plain, included: true, extra: true };
+      : { id, name, repo, ...this.fresh({ id, repo }), included: true, extra: true };
     this.names.update((names) => ({ ...names, [id]: name }));
     this.editing.update((rows) => [...rows, added]);
   }
@@ -445,7 +457,7 @@ export class RunRepos {
     this.adding.set(false);
     if (this.run()) {
       const [primary] = this.editing();
-      const others = this.defaults().filter((id) => id !== primary.id);
+      const others = (this.defaults()?.folders ?? []).filter((id) => id !== primary.id);
       this.editing.set([primary]);
       // The folders of the project are no new choice, so there is nothing to ask about them.
       const own = async () => others.map((id) => ({ id, name: this.names()[id] }));
@@ -490,7 +502,10 @@ export class RunRepos {
   private async readAgain(joining: readonly Selection[]) {
     for (const { id } of joining) {
       const repo = await request<Branches>('repository.branches', { id }).catch(() => undefined);
-      if (repo) this.update((row) => (row.id === id ? still(row, repo) : {}));
+      if (repo)
+        this.update((row) =>
+          row.id === id ? still(row, repo, this.defaults()?.defaultBranches?.[id]) : {},
+        );
     }
   }
   private focus(selector: string) {

@@ -2,6 +2,8 @@ export interface Project {
   id: string;
   name: string;
   folders: string[];
+  /** Local base branches by folder ID. An unset folder follows its checkout. */
+  defaultBranches?: Readonly<Record<string, string>>;
   /** Jira projects such as `jira:PAY` and repositories such as `github:acme/web` whose tasks to suggest. */
   sources: string[];
   /** These narrow down the Jira tasks. An empty value takes any. */

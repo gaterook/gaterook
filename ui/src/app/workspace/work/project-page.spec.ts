@@ -156,7 +156,8 @@ describe('Project page', () => {
   });
 
   it('names its folders after what they are', async () => {
-    await show();
+    await show({ project: { ...project, defaultBranches: { 'f-pay': 'release/2' } } });
+    expect(text('li [title="Default branch: release/2"]')).toEqual(['release/2']);
     expect(text('.gw-card__title')[0]).toBe('Repositories 2');
     fixture.componentRef.setInput('branchless', { 'f-web': true });
     fixture.detectChanges();

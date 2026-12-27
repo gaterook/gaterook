@@ -25,8 +25,7 @@ import { GwMenu, GwMenuTrigger } from '../kit/menu';
 export class BranchMenu {
   /** Tells the menus of one dialog apart. */
   readonly index = input.required<number>();
-  /** Where a run starts, or where its work goes. */
-  readonly kind = input<'source' | 'merge'>('source');
+  readonly kind = input<'source' | 'merge' | 'default'>('source');
   readonly repository = input.required<string>();
   readonly branches = input.required<readonly string[]>();
   readonly value = input.required<string>();
@@ -40,14 +39,27 @@ export class BranchMenu {
   private readonly menu = viewChild.required(GwMenu);
   protected readonly query = signal('');
   private readonly row = signal(0);
-  protected readonly purpose = computed(() =>
-    this.kind() === 'source' ? 'Base branch' : 'Merge target',
+  protected readonly purpose = computed(() => {
+    if (this.kind() === 'default') return 'Default branch';
+    return this.kind() === 'source' ? 'Base branch' : 'Merge target';
+  });
+  /** An empty project preference follows whichever local branch is checked out. */
+  private readonly options = computed(() =>
+    this.kind() === 'default' ? ['', ...this.branches()] : this.branches(),
   );
+  protected readonly current = 'Current branch';
+  protected readonly selection = computed(() => {
+    if (this.kind() !== 'default') return this.value();
+    if (!this.value()) return this.current;
+    return this.branches().includes(this.value()) ? this.value() : this.value() + ' (unavailable)';
+  });
   protected readonly label = computed(() => this.purpose() + ' for ' + this.repository());
   protected readonly id = computed(() => this.kind() + '-' + this.index());
   protected readonly visible = computed(() => {
     const words = this.query().toLowerCase().split(/\s+/).filter(Boolean);
-    return this.branches().filter((b) => words.every((word) => b.toLowerCase().includes(word)));
+    return this.options().filter((b) =>
+      words.every((word) => (b || this.current).toLowerCase().includes(word)),
+    );
   });
   protected readonly cursor = computed(() => Math.min(this.row(), this.visible().length - 1));
 
@@ -59,7 +71,7 @@ export class BranchMenu {
   }
   protected search(value: string) {
     this.query.set(value);
-    this.move(value ? 0 : Math.max(0, this.branches().indexOf(this.value())));
+    this.move(value ? 0 : Math.max(0, this.options().indexOf(this.value())));
   }
   protected clear(input: HTMLInputElement) {
     this.search('');
@@ -81,7 +93,7 @@ export class BranchMenu {
     } else if (e.key === 'Enter' && !e.isComposing) {
       e.preventDefault();
       const branch = this.visible()[this.cursor()];
-      if (!branch) return;
+      if (branch === undefined) return;
       this.picked.emit(branch);
       this.menu().close();
     }

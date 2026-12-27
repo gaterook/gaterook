@@ -12,6 +12,7 @@ import {
 } from '@angular/core';
 import { GwDialog } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
+import { BranchMenu } from '../branch-menu';
 import { request } from '../client';
 import { FolderTrust } from '../folder-trust';
 import {
@@ -26,18 +27,24 @@ import {
   type Folder,
   type FolderNames,
 } from '../folders';
-import { plain, type Project } from '../model';
-import { BusyButton } from '../parts';
+import { plain, type Branches, type Project } from '../model';
+import { BusyButton, Loading } from '../parts';
 import { TicketsStore, failure, hasError } from '../tickets/tickets-store';
 import { repositoriesFor, scopesOf, sourcesOf } from './sources';
 
 /** The core takes no longer name. */
 const NAME = 80;
 
+interface SourceFolder extends Folder {
+  readonly branch: string;
+  /** Undefined while reading, null when the folder could not be opened. */
+  readonly branches?: readonly string[] | null;
+}
+
 /** The window for the name and the folders of a project. Without a project it creates one. */
 @Component({
   selector: 'gw-project-form',
-  imports: [BusyButton, GwDialog, GwIcon],
+  imports: [BranchMenu, BusyButton, GwDialog, GwIcon, Loading],
   templateUrl: './project-form.html',
 })
 export class ProjectForm implements OnInit {
@@ -59,7 +66,7 @@ export class ProjectForm implements OnInit {
   protected readonly longest = NAME;
   protected readonly folderIcon = folderIcon;
   protected readonly name = signal('');
-  protected readonly rows = signal<readonly Folder[]>([]);
+  protected readonly rows = signal<readonly SourceFolder[]>([]);
   protected readonly memory = signal('');
   protected readonly adding = signal(false);
   protected readonly saving = signal(false);
@@ -88,10 +95,37 @@ export class ProjectForm implements OnInit {
     if (!project) return;
     this.name.set(project.name);
     this.memory.set(project.memory);
-    this.rows.set(project.folders.map((id) => this.stored(id)));
+    this.rows.set(project.folders.map((id) => this.source(this.stored(id))));
   }
   private stored(id: string): Folder {
     return { id, name: this.folders()[id] ?? '', plain: this.branchless()[id] };
+  }
+
+  private source(folder: Folder): SourceFolder {
+    const row = { ...folder, branch: this.project()?.defaultBranches?.[folder.id] ?? '' };
+    void this.readBranches(row);
+    return row;
+  }
+  private replace(row: SourceFolder, next: SourceFolder) {
+    this.rows.update((rows) => rows.map((item) => (item === row ? next : item)));
+  }
+  protected async readBranches(row: SourceFolder) {
+    if (row.branches === null) {
+      const pending = { ...row, branches: undefined };
+      this.replace(row, pending);
+      row = pending;
+    }
+    const repo = await request<Branches>('repository.branches', { id: row.id }).catch(() => null);
+    if (this.closed) return;
+    // A removed folder can already have been added again with the same ID.
+    this.replace(row, {
+      ...row,
+      plain: repo ? !!repo.plain : row.plain,
+      branches: repo?.branches ?? null,
+    });
+  }
+  protected pickBranch(row: SourceFolder, branch: string) {
+    this.replace(row, { ...row, branch });
   }
 
   protected choose() {
@@ -137,7 +171,7 @@ export class ProjectForm implements OnInit {
       throw Error(`A project can have up to ${MOST_FOLDERS} folders.`);
     await this.trust.settle(id, () => !this.closed);
     if (this.closed) return;
-    this.rows.update((rows) => [...rows, folder]);
+    this.rows.update((rows) => [...rows, this.source(folder)]);
     if (this.project() || this.name().trim()) return;
     this.name.set(this.free(name));
     this.nameError.set('');
@@ -192,10 +226,14 @@ export class ProjectForm implements OnInit {
     try {
       const sources = await this.sources();
       if (this.closed) return;
+      const defaults = this.rows().filter((row) => row.branch);
       const saved = await request<Project>('project.save', {
         ...(this.project() ?? empty),
         name,
         folders: this.rows().map(({ id }) => id),
+        defaultBranches: defaults.length
+          ? Object.fromEntries(defaults.map(({ id, branch }) => [id, branch]))
+          : undefined,
         memory: this.memory(),
         sources,
       });

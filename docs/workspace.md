@@ -297,6 +297,7 @@ A project groups folders with the tasks and chats about them. Its page shows the
 - **Task sources** selects Jira projects and the GitHub repositories whose origin matches a folder of the project. Jira tasks can be limited by assignee, status and keyword. Matching tasks appear as suggestions. A task joins the project when you add it or start a run there. The ticket itself does not change.
 - **Add task** finds any ticket that has no project yet, also outside the sources. To move a ticket or take it out, choose the project on its issue tab.
 - **Edit project** changes the name and the folders, up to 16. The first folder leads. If the project changed in the meantime, the window keeps your input and asks you to save again.
+- In **New project** or **Edit project**, choose a default branch for each repository. **Current branch** follows the local checkout. A named branch stays with its repository even if you change the primary. If the branch is missing, new runs use the current branch until the saved one is available again. You can override the choice for one run in **Repositories & branches**.
 
 ## Folders, Git and GitHub
 

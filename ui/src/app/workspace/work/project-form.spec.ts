@@ -41,6 +41,11 @@ describe('Project form', () => {
   const get = <T extends HTMLElement = HTMLButtonElement>(selector: string) =>
     host.querySelector<T>(selector)!;
   const confirm = () => get('.gw-btn--primary');
+  const branch = (name: string) => get(`[aria-label^="Default branch for ${name}:"]`);
+  const chooseBranch = async (name: string, value: string) => {
+    await press(branch(name));
+    await press(get(`[aria-label="Default branch for ${name}"] [data-value="${value}"]`));
+  };
   const name = () => get<HTMLInputElement>('#project-name');
   const rows = () =>
     Array.from(host.querySelectorAll('.studio-repo-row'), (row) =>
@@ -79,6 +84,12 @@ describe('Project form', () => {
     window.workspace = {
       'project.save': save as (input: object) => Promise<Reply>,
       'repository.pick': pick,
+      'repository.branches': async (input: object) => {
+        const { id } = input as { id: string };
+        if (id === 'f-notes' || id === 'f-api') return { value: { plain: 'none', branches: [] } };
+        const branches = ['main', id === 'f-pay' ? 'release/2' : 'develop'];
+        return { value: { branch: 'main', branches } };
+      },
       // The person has decided about every folder before.
       'repository.folders': async (input: object) => ({
         value: (input as { ids: string[] }).ids.map((id) => ({
@@ -170,6 +181,52 @@ describe('Project form', () => {
     ]);
     expect(dismiss).toHaveBeenCalledOnce();
   });
+  it('keeps default branches with their folders through creation, reordering and edits', async () => {
+    await show();
+    await press(get('#repo-suggestions button[title="payments"]'));
+    await press(get('#repo-suggestions button[title="web"]'));
+    expect(branch('payments').textContent.trim()).toBe('Current branch');
+    await chooseBranch('payments', 'release/2');
+    await chooseBranch('web', 'develop');
+    await press(get('[aria-label="Make web primary"]'));
+    confirm().click();
+    await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    const created = saved.mock.calls[0][0];
+    expect(created.folders).toEqual(['f-web', 'f-pay']);
+    expect(created.defaultBranches).toEqual({ 'f-pay': 'release/2', 'f-web': 'develop' });
+
+    fixture.destroy();
+    await show({ project: created });
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(branch('web')?.textContent.trim()).toBe('develop');
+      expect(branch('payments')?.textContent.trim()).toBe('release/2');
+    });
+    await chooseBranch('web', '');
+    expect(branch('web').textContent.trim()).toBe('Current branch');
+    await press(get('[aria-label="Remove payments"]'));
+    confirm().click();
+    await vi.waitFor(() => expect(saved).toHaveBeenCalledTimes(2));
+    expect(save.mock.calls[1][0].defaultBranches).toBeUndefined();
+    expect(created.defaultBranches).toEqual({ 'f-pay': 'release/2', 'f-web': 'develop' });
+  });
+  it('keeps saved defaults when branches are missing or unreadable', async () => {
+    const defaultBranches = { 'f-web': 'gone', 'f-pay': 'release/2' };
+    window.workspace!['repository.branches'] = async (input) =>
+      'id' in input && input.id === 'f-pay'
+        ? { error: 'DENIED' }
+        : { value: { branch: 'main', branches: ['main'] } };
+    await show({ project: { ...project, defaultBranches } });
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(branch('web')?.textContent).toContain('gone (unavailable)');
+      expect(get('[aria-label="Retry loading branches for payments"]')).not.toBeNull();
+    });
+    type('New name');
+    confirm().click();
+    await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0][0].defaultBranches).toEqual(defaultBranches);
+  });
   it('asks for a name that no other project has', async () => {
     await show({ projects: [project] });
     type('  ');
@@ -239,6 +296,8 @@ describe('Project form', () => {
       row.querySelector('.gw-toolbar__start svg')!.classList.contains('lucide-folder-git-2'),
     );
     expect(icons).toEqual([true, false, false]);
+    expect(host.querySelectorAll('[data-branch-control]')).toHaveLength(1);
+    expect(branch('web')).not.toBeNull();
     confirm().click();
     await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
     expect(save.mock.calls[0][0]).toMatchObject({

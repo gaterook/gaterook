@@ -1896,7 +1896,7 @@
             <gw-run-repos
               [project]="projectName"
               [run]="r"
-              [defaults]="projectFolders"
+              [defaults]="runProject"
               [folders]="state?.folders ?? {}"
               [save]="saveRepos"
               [report]="showProblem"
@@ -1936,6 +1936,7 @@
             } @else if (selectedRows.length) {
               <gw-run-repos
                 [project]="projectName"
+                [defaults]="selected"
                 [rows]="selections"
                 [folders]="state?.folders ?? {}"
                 [disabled]="busy"

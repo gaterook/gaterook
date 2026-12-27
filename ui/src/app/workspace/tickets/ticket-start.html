@@ -23,6 +23,7 @@
 } @else if (chosen()) {
   <gw-run-repos
     [project]="chosen()!.name"
+    [defaults]="chosen()"
     [rows]="rows()"
     [folders]="folders()"
     [disabled]="disabled()"
