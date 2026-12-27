@@ -234,7 +234,12 @@ export class Ticket {
     const [run, issue] = [this.run(), this.head()];
     if (!run || issue?.phase !== 'done') return undefined;
     const over = stageOf(run, issue) === 'Done';
-    return { over, says: over ? `${this.tracker()} says ${issue.status}` : `changed after ${issue.key} was closed` };
+    return {
+      over,
+      says: over
+        ? `${this.tracker()} says ${issue.status}`
+        : `changed after ${issue.key} was closed`,
+    };
   });
 
   private readonly pictures = inject(Pictures);

@@ -357,7 +357,9 @@ export class RunDialogs {
       (r) =>
         (!this.folder() || r.id === this.folder()) &&
         // GitHub has nothing to compare in a repository whose work it has already.
-        (kind !== 'pull' || (this.reviews.hosted(r.id) && (!!this.folder() || !r.done || this.reviews.lacks(this.run(), r)))),
+        (kind !== 'pull' ||
+          (this.reviews.hosted(r.id) &&
+            (!!this.folder() || !r.done || this.reviews.lacks(this.run(), r)))),
     );
   });
   protected readonly chosen = computed(() =>

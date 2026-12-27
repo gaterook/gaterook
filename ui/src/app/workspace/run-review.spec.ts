@@ -86,7 +86,8 @@ class Reviews {
   readonly hosted = (folder: string) => !this.local().includes(folder);
   readonly published = (changed: Run, { id }: RepoChanges) =>
     !!this.pullNumber(changed, id) && this.open()[id]?.state !== 'closed';
-  readonly lacks = (changed: Run, one: RepoChanges) => !!one.unpushed && !!one.github && !this.published(changed, one);
+  readonly lacks = (changed: Run, one: RepoChanges) =>
+    !!one.unpushed && !!one.github && !this.published(changed, one);
   /** What GitHub is asked to do now, by folder. */
   readonly acts = signal<Readonly<Record<string, PullAct>>>({});
   readonly doing = (_run: Run, folder: string) => this.acts()[folder];
@@ -820,7 +821,11 @@ describe('Finished run', () => {
 
     it('offers a pull request for merged work until GitHub has it', async () => {
       const merged = { merged: true, into: 'main', done: true, github: true, unpushed: true };
-      reviews.rows.set([repo('api', merged), repo('web', { ...merged, unpushed: false }), repo('docs', merged)]);
+      reviews.rows.set([
+        repo('api', merged),
+        repo('web', { ...merged, unpushed: false }),
+        repo('docs', merged),
+      ]);
       reviews.open.set({ docs: pull });
       const { dialog, confirm, send } = await show({ kind: 'pull' });
       // GitHub has the work of web already, and docs has its pull request.

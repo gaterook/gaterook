@@ -643,7 +643,11 @@ describe('RunReviews', () => {
     failing = {};
     await reviews.test(task(), 'Dev', ['It works']);
     expect(follow.mock.calls).toEqual([['jira.PAY-1', 'In Review']]);
-    await reviews.publish(task(), reviews.repos(task())[0], { title: 'Retry refunds', body: '', draft: false });
+    await reviews.publish(task(), reviews.repos(task())[0], {
+      title: 'Retry refunds',
+      body: '',
+      draft: false,
+    });
     expect(follow).toHaveBeenCalledTimes(2);
     found = { ...pull, number: 7, pushable: true };
     await reviews.update(task(), reviews.repos(task())[0]);
@@ -657,7 +661,9 @@ describe('RunReviews', () => {
     await reviews.load(run());
     const [api] = reviews.repos(run());
     const lacks = (over: Partial<typeof api>) => reviews.lacks(run(), { ...api, ...over });
-    expect([lacks({}), lacks({ unpushed: true }), lacks({ unpushed: true, github: true })]).toEqual([false, false, true]);
+    expect([lacks({}), lacks({ unpushed: true }), lacks({ unpushed: true, github: true })]).toEqual(
+      [false, false, true],
+    );
     opened = { api: 7 };
     expect(lacks({ unpushed: true, github: true })).toBe(false);
   });
