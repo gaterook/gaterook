@@ -308,7 +308,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
         },
       ],
     ]);
-    expect(announce).toHaveBeenLastCalledWith('Codex is testing on Dev.');
+    await vi.waitFor(() => expect(announce).toHaveBeenLastCalledWith('Codex is testing on Dev.'));
     await vi.waitFor(() => expect(document.activeElement).toBe(page.named('Stop test')));
     // Nothing else can be done with the work now, and the next message waits for the end.
     expect(page.mains()).toEqual(['Queue message']);
@@ -476,6 +476,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
     await page.settled(() => expect(page.title()).toBe('Codex is fixing the problem'));
     expect(page.text()).toBe('The reason is empty.');
     expect(page.mains()).toEqual([]);
+    await vi.waitFor(() => expect(announce).toHaveBeenLastCalledWith('Codex is fixing the problem.'));
     expect(page.words(page.host.querySelector('#agent-working'))).toBe('Codex is working');
     await vi.waitFor(() => expect(document.activeElement).toBe(prompt(page.host)));
     core.commit('bbb');
@@ -548,6 +549,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
     expect(page.named('Verify on Production').title).toBe('Codex runs 3 checks without changing anything');
     page.press('Verify on Production');
     await page.settled(() => expect(page.title()).toBe('Codex is checking Production'));
+    await vi.waitFor(() => expect(announce).toHaveBeenLastCalledWith('Codex is checking Production.'));
     expect(core.calls[0][1]).toMatchObject({ environment: 'Production' });
     const why = 'The release does not contain these commits yet. Try again after it is deployed.';
     core.report('Production', { state: 'blocked', why }, 'Merged');

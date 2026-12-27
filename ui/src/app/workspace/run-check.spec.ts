@@ -129,6 +129,7 @@ describe('Test of the finished work', () => {
       expect.objectContaining({ id: 'r1', revision: 1 }),
       'Dev',
       ['Support sees the reason', 'Old refunds stay'],
+      expect.stringMatching(/^Dev runs the reviewed/),
     );
     expect(announce).not.toHaveBeenCalledWith('Codex is testing on Dev.');
     answer();
@@ -247,6 +248,7 @@ describe('Test of the finished work', () => {
       expect.anything(),
       'Production',
       expect.anything(),
+      'The release contains the merged commits',
     );
   });
 

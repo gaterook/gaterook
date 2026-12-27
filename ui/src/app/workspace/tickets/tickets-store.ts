@@ -91,6 +91,8 @@ export interface Comment {
   own: boolean;
   edited: boolean;
   rich?: readonly Token[];
+  /** It is on its way to the ticket system. */
+  sending?: boolean;
 }
 export interface Issue {
   id: string;
@@ -177,6 +179,8 @@ interface Change {
   pending: string;
   error: string;
   unknown: boolean;
+  /** What the ticket will say. The pages and the lists show it from the press on, and a refusal takes it back. */
+  shows?: Partial<Issue>;
 }
 const settled: Change = { busy: false, part: '', pending: '', error: '', unknown: false };
 
@@ -188,6 +192,12 @@ export function failure(e: unknown) {
 }
 /** The tracker or the profile no longer lets this account see the ticket. */
 export const lostAccess = (e: unknown) => hasError(e, 'DENIED', 'AUTH_REQUIRED', 'INTEGRITY');
+
+/** What a ticket says once it has taken a transition. */
+export const moved = ({ phase }: Pick<Issue, 'phase'>, to: { name: string; phase?: Issue['phase'] }): Partial<Issue> => ({
+  status: to.name,
+  phase: to.phase ?? phase,
+});
 
 /** Enough for a day's work without holding a whole tracker in memory. */
 const OPENED_TICKETS = 60;
@@ -269,6 +279,9 @@ const rowOf = ({
   ...row
 }: Issue): Issue => row;
 
+/** A ticket as it is with a change that is on its way. */
+const changed = (issue: Issue, { shows }: Change) => (shows ? { ...issue, ...shows } : issue);
+
 /** A sprint starts and ends without a change of its tickets, so what one of them says is true for all. */
 function sprintsOf(rows: Iterable<Issue>, latest: readonly Issue[]) {
   const sprints = new Map(latest.flatMap((i) => i.sprints ?? []).map((s) => [s.id, s]));
@@ -318,9 +331,15 @@ export class TicketsStore {
     return { binding, scope: binding.scopes.includes(scope) ? scope : binding.scopes[0] };
   });
   readonly pending = signal<Binding[]>([]);
-  readonly issues = computed(() => this.sources().flatMap((s) => s.page?.issues ?? []), {
-    equal: same,
-  });
+  readonly issues = computed(
+    () => {
+      const changes = this.changes();
+      const rows = this.sources().flatMap((s) => s.page?.issues ?? []);
+      const sent = [...changes.values()].some(({ shows }) => shows);
+      return sent ? rows.map((row) => rowOf(changed(row, changes.get(row.id) ?? settled))) : rows;
+    },
+    { equal: same },
+  );
   private readonly listed = computed(() => new Map(this.issues().map((i) => [i.id, i])));
   readonly more = computed(() =>
     this.sources()
@@ -763,7 +782,7 @@ export class TicketsStore {
     if (!this.visible(issue))
       throw Object.assign(new Error('This ticket is no longer available.'), { code: 'DENIED' });
     // An answer from before a change that was saved in the meantime is out of date.
-    if (version !== this.versions.get(id)) return this.detail(id) ?? this.ask(id);
+    if (version !== this.versions.get(id)) return this.stored(id) ?? this.ask(id);
     return issue;
   }
   /**
@@ -775,8 +794,11 @@ export class TicketsStore {
     const { busy, unknown } = this.change(id);
     if (busy || unknown || this.binding(id)?.provider !== 'jira') return;
     try {
-      await this.advance(id, ({ phase, transitions = [] }) =>
-        phase === 'todo' ? transitions.find(({ name }) => name.trim().toLowerCase() === 'in progress') : undefined,
+      await this.advance(
+        id,
+        ({ phase, transitions = [] }) =>
+          phase === 'todo' ? transitions.find(({ name }) => name.trim().toLowerCase() === 'in progress') : undefined,
+        this.known(id)?.phase === 'todo' ? { status: 'In Progress', phase: 'active' } : undefined,
       );
     } catch (e) {
       if (!this.binding(id)) return;
@@ -791,18 +813,21 @@ export class TicketsStore {
     this.finishing.set(true);
     const [done, left]: [string[], string[]] = [[], []];
     let reason = '';
-    for (const { id, key } of issues) {
-      if (this.change(id).busy) continue;
+    const open = issues.filter(({ id }) => !this.change(id).busy);
+    // All of them are done from the press on. They still go one after the other.
+    for (const { id } of open) this.mark(id, { shows: { status: 'Done', phase: 'done' } });
+    for (const { id, key } of open) {
       try {
-        const moved = await this.advance(id, ending);
-        (moved ? done : left).push(key);
-        if (!moved) reason ||= 'It has several final statuses. Choose one on its page.';
+        const closed = await this.advance(id, ending, { status: 'Done', phase: 'done' });
+        (closed ? done : left).push(key);
+        if (!closed) reason ||= 'It has several final statuses. Choose one on its page.';
       } catch (e) {
         left.push(key);
         reason = failure(e);
         if (hasError(e, 'RATE_LIMITED', 'AUTH_REQUIRED')) break;
       }
     }
+    for (const { id } of open) if (this.change(id).shows) this.mark(id, { shows: undefined });
     this.finishing.set(false);
     const list = (keys: string[]) => new Intl.ListFormat('en').format(keys);
     if (done.length) this.toasts.report(done.length > 3 ? `${done.length} tickets moved to Done` : `${list(done)} moved to Done`);
@@ -812,14 +837,18 @@ export class TicketsStore {
    * Moves a ticket along one of its transitions, or leaves it when there is none to take. Closed ones are fine. A ticket
    * that has just changed, for instance because its files arrived, did not move. What it is now decides again.
    */
-  private async advance(id: string, choose: (issue: Issue) => { id: string; name: string } | undefined) {
-    this.mark(id, { busy: true, part: 'status', error: '' });
+  private async advance(
+    id: string,
+    choose: (issue: Issue) => { id: string; name: string; phase?: Issue['phase'] } | undefined,
+    shows?: Partial<Issue>,
+  ) {
+    this.mark(id, { busy: true, part: 'status', error: '', shows });
     try {
       for (let tries = 1; ; tries++) {
         const issue = await this.load(id, tries > 1);
         const target = choose(issue);
         if (!target) return issue.phase === 'done';
-        this.mark(id, { pending: target.name });
+        this.mark(id, { pending: target.name, shows: moved(issue, target) });
         try {
           const updated = await request<Issue>('issue.transition', {
             id,
@@ -839,7 +868,7 @@ export class TicketsStore {
       if (this.binding(id)) this.mark(id, { error: failure(e), unknown: hasError(e, 'OUTCOME_UNKNOWN') });
       throw e;
     } finally {
-      this.mark(id, { busy: false, part: '', pending: '' });
+      this.mark(id, { busy: false, part: '', pending: '', shows: undefined });
     }
   }
 
@@ -860,8 +889,13 @@ export class TicketsStore {
   known(id: string) {
     return this.listed().get(id) ?? this.detail(id);
   }
-  /** The last full version of a ticket, while its connection still allows it. */
+  /** The last full version of a ticket, while its connection still allows it, with a change that is on its way. */
   detail(id: string) {
+    const issue = this.stored(id);
+    return issue && changed(issue, this.change(id));
+  }
+  /** What the ticket system has said about it last. */
+  private stored(id: string) {
     const issue = this.opened().get(id);
     return issue && this.visible(issue) ? issue : undefined;
   }

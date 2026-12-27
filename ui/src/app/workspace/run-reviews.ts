@@ -1,7 +1,8 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { codeOf, request } from './client';
 import { Origins } from './folders';
-import type { Environment, Review, Run } from './model';
+import { Outbox } from './outbox';
+import type { Environment, Review, Run, Tested } from './model';
 import { changedSince, plural, repoChanges, type ChangedFile, type RepoChanges } from './run-view';
 
 /** A pull request that a run opened, as GitHub had it when it was read last. */
@@ -130,6 +131,16 @@ const moved = () =>
     'GateRook pushed nothing. The changes are different now, or the question was open for too long. Check them, then push again.',
     'STALE',
   );
+/** What a merge asks the agent for. */
+function mergeWords({ checkouts = [] }: Run, targets: Readonly<Record<string, string>>) {
+  const rows = checkouts.filter(({ id }) => targets[id]).map(({ id, name }) => [name, targets[id]]);
+  const [first, ...others] = new Set(rows.map(([, target]) => target));
+  return others.length
+    ? `Merge these changes: ${rows.map(([name, target]) => `${name} into ${target}`).join(', ')}.`
+    : `Merge these changes into ${first}.`;
+}
+const testWords = { Dev: 'Test these changes on Dev.', Production: 'Check the release on Production.' };
+
 /** Why the agent did not begin with a test, a repair or a merge. */
 function notStarted({ ticket }: Run, e: unknown) {
   const code = codeOf(e);
@@ -159,6 +170,8 @@ const access = (code: string) => (code === 'DENIED' ? 'GITHUB_ACCESS' : code);
 @Injectable({ providedIn: 'root' })
 export class RunReviews {
   private readonly origins = inject(Origins);
+  /** What a button asks the agent for stands in the conversation at once, in the words of the core. */
+  private readonly outbox = inject(Outbox);
   private readonly readings = signal<ReadonlyMap<string, Reading>>(new Map());
   private readonly pulls = signal<ReadonlyMap<string, Pull>>(new Map());
   /** What is on its way, by pull request. */
@@ -354,9 +367,15 @@ export class RunReviews {
   }
 
   /** Lets the agent repair what its test on Dev has found, in the mode of the run. */
-  async repair(run: Run) {
+  async repair(run: Run, test?: Tested) {
     try {
-      await request('check.fix', { id: run.id, revision: run.revision });
+      const input = { id: run.id, revision: run.revision };
+      const [first, ...others] = test?.checks.filter(({ result }) => result === 'failed') ?? [];
+      const words = others.length
+        ? ['Fix the problems from the Dev test:', ...[first, ...others].map((c) => `- ${c.title}: ${c.finding}`)].join('\n')
+        : `Fix the problem from the Dev test: ${first?.finding ?? ''}`;
+      const fix = () => request<Run>('check.fix', input);
+      await this.outbox.during(run.id, words, fix, test && { ...test, fixing: true });
     } catch (e) {
       throw notStarted(run, e);
     }
@@ -384,7 +403,8 @@ export class RunReviews {
    */
   async merge(run: Run, targets: Readonly<Record<string, string>>) {
     try {
-      await request('run.merge', { id: run.id, revision: run.revision, targets });
+      const input = { id: run.id, revision: run.revision, targets };
+      await this.outbox.during(run.id, mergeWords(run, targets), () => request<Run>('run.merge', input));
     } catch (e) {
       throw notStarted(run, e);
     }
@@ -456,7 +476,13 @@ export class RunReviews {
    * Gives the work to its agent for a test. It is about all changes of the run together, as the
    * person saw them, so the backend refuses it for any other ones. The next try is about those.
    */
-  async test(run: Run, environment: Environment, checks: readonly string[]) {
+  async test(run: Run, environment: Environment, checks: readonly string[], first = '') {
+    const start = () => this.startTest(run, environment, checks);
+    const titles = [first, ...checks].filter(Boolean).map((title) => ({ title }));
+    const test = { environment, state: 'running', agent: run.agent, checks: titles } as const;
+    await this.outbox.during(run.id, testWords[environment], start, test);
+  }
+  private async startTest(run: Run, environment: Environment, checks: readonly string[]) {
     // The changes can still be on their way to the page.
     if (!this.ready(run)) await this.load(run, true);
     const reading = this.readings().get(run.id);
@@ -464,7 +490,7 @@ export class RunReviews {
     try {
       const { folder, digest, revision } = reading;
       if (revision !== run.revision) throw outdated();
-      await request('check.start', { id: run.id, revision, environment, folder, digest, checks });
+      return await request<Run>('check.start', { id: run.id, revision, environment, folder, digest, checks });
     } catch (e) {
       const reason = notStarted(run, e);
       if (codeOf(reason) !== 'STALE') throw reason;
