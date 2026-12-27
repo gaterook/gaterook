@@ -231,7 +231,7 @@ describe('Lists of work', () => {
     fixture.componentRef.setInput('runs', list);
     fixture.detectChanges();
     expect(titles(host)[0]).toBe('Chat asks');
-    // What waits for the person stands above this list.
+    // What waits for the person stands above the recent work, and first in its stage.
     fixture.componentRef.setInput('waiting', [list[7]]);
     fixture.detectChanges();
     expect(titles(host)).toEqual(['Chat done', 'Chat w5', 'Chat w4', 'Chat w3', 'Chat w2']);
@@ -241,7 +241,7 @@ describe('Lists of work', () => {
     fixture.componentRef.setInput('runs', list);
     fixture.detectChanges();
     expect(tab('In progress').getAttribute('aria-selected')).toBe('true');
-    expect(titles(host)).toHaveLength(6);
+    expect(titles(host)).toEqual(['Chat asks', 'Chat w5', 'Chat w4', 'Chat w3', 'Chat w2', 'Chat w1', 'Chat w0']);
     tab('Merged');
     expect(host.querySelector('.gw-empty')?.textContent?.trim()).toBe('No merged work with an open ticket');
     tab('Recent work');

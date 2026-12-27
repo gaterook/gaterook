@@ -1,7 +1,8 @@
 import { Component, computed, input } from '@angular/core';
 import { GwIcon } from '../../kit/icons';
 import { DiffStats } from '../run-review';
-import { atWork, looks, stages, type Group, type Reason, type Stage, type Worked } from './stages';
+import type { Issue } from '../tickets/tickets-store';
+import { atWork, signOf, stageOf, stages, type Reason, type Stage, type Worked } from './stages';
 
 /** The stage of a task as an icon with a name of its own. A spinner shows its agent at work. */
 @Component({
@@ -10,21 +11,23 @@ import { atWork, looks, stages, type Group, type Reason, type Stage, type Worked
   template: `@if (working()) {
       <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
     } @else {
-      <svg class="gw-icon" [lucideIcon]="run()?.status === 'Stopped' && group() !== 'Done' ? 'circle-pause' : looks[group()][0]"></svg>
-    }<span class="gw-sr-only">{{ group() }}</span>`,
+      <svg class="gw-icon" [lucideIcon]="run()?.status === 'Stopped' && stage() !== 'Done' ? 'circle-pause' : sign()[0]"></svg>
+    }<span class="gw-sr-only">{{ name() }}</span>`,
   host: {
-    '[class]': "'studio-meta gw-nav__icon gw-fg-' + looks[group()][1]",
-    '[title]': 'group()',
+    '[class]': "'studio-meta gw-nav__icon gw-fg-' + sign()[1]",
+    '[title]': 'name()',
   },
 })
 export class StageMark {
-  readonly group = input.required<Group>();
   readonly run = input<Worked>();
-  protected readonly looks = looks;
+  readonly issue = input<Issue>();
+  protected readonly stage = computed(() => stageOf(this.run(), this.issue()));
+  protected readonly sign = computed(() => signOf(this.run(), this.issue()));
+  protected readonly name = computed(() => [...new Set([this.stage(), this.sign()[2]])].join(' · '));
   protected readonly working = computed(() => atWork(this.run()));
 }
 
-/** Why a task stands in its group. */
+/** Why a task stands in its stage. */
 @Component({
   selector: 'gw-stage-reason',
   imports: [DiffStats],

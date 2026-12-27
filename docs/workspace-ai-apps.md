@@ -140,7 +140,7 @@ Codex conversations keep the tools that they started with. Start a new run if an
 
 ## Answer an agent's questions
 
-An agent that needs a decision asks in a card at the end of the conversation. The task then stands under **Needs you** in every list and under **Waiting for you** on **Home**.
+An agent that needs a decision asks in a card at the end of the conversation. The task then says **Needs you** in every list and stands under **Waiting for you** on **Home**.
 
 - Select a suggested answer to send it. To answer in your own words, choose **Write my own answer** and use the message box.
 - Several questions come one after the other, and the card says which one you see. A suggested answer leads to the next question. After your own words, or when a question takes several answers, select **Next**. **Back** returns to an earlier question and keeps your answers. **Send answers** after the last question sends them all.

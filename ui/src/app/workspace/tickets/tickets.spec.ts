@@ -126,7 +126,7 @@ describe('Workspace task filters', () => {
   };
   it('puts each ticket into one group, by the run that says how it stands', () => {
     const [done, asks, busy] = [work('one', 'In review'), work('two', 'Needs you'), work('three', 'Running')];
-    expect(placed(issue, [done, asks, busy])).toEqual(['Needs you', 'two']);
+    expect(placed(issue, [done, asks, busy])).toEqual(['In progress', 'two']);
     expect(placed(issue, [done, busy])).toEqual(['In progress', 'three']);
     expect(placed(issue, [done, busy], 'one')).toEqual(['In progress', 'three']);
     const again = work('four', 'In review');
@@ -151,8 +151,16 @@ describe('Workspace task filters', () => {
     expect(placed(closed, [work('one', 'Stopped')])).toEqual(['Done', 'one']);
     expect(placed(issue, [work('one', 'Stopped')])).toEqual(['In progress', 'one']);
     // An agent at work, or its question, brings a closed ticket back.
-    for (const [status, stage] of [['Needs you', 'Needs you'], ['Running', 'In progress']])
-      expect(placed(closed, [work('one', 'Merged'), work('two', status)])).toEqual([stage, 'two']);
+    for (const status of ['Needs you', 'Running'])
+      expect(placed(closed, [work('one', 'Merged'), work('two', status)])).toEqual(['In progress', 'two']);
+  });
+  it('puts the tasks that need the person first in their stage', () => {
+    const issues = ['g.1', 'g.2', 'g.3'].map((id) => ({ ...issue, id }));
+    const runs = ['Running', 'Stopped', 'Needs you'].map((status, n) => work(status, status, { ticket: issues[n].id }));
+    const page = groupTasks(issues, runs, empty());
+    expect(page.groups.map(({ stage, rows }) => [stage, rows.map((row) => row.run?.id)])).toEqual([
+      ['In progress', ['Needs you', 'Running', 'Stopped']],
+    ]);
   });
   it('counts every group while one of them is on screen', () => {
     const issues = [issue, { ...issue, id: 'g.2' }, { ...issue, id: 'g.3', phase: 'done' as const }];

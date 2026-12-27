@@ -4,15 +4,16 @@ import { requestPath, runPath } from '../run-view';
 import type { TaskRun } from '../tickets/task-view';
 import { TicketsStore, type Issue } from '../tickets/tickets-store';
 import { Arrival } from './arrival';
-import { groupOf, unmerged } from './stages';
+import { needsYou, stageOf, unmerged } from './stages';
 
 /** What a row offers besides opening the task. Nothing is decided in the list itself, apart from closing a ticket. */
 export function actionOf(run?: TaskRun, issue?: Issue): 'answer' | 'request' | 'review' | 'finish' | undefined {
-  const group = groupOf(run, issue);
   if (!run) return undefined;
-  if (group === 'Needs you' && run.waits) return run.waits.question || !run.waits.request ? 'answer' : 'request';
-  if ((group === 'In progress' || group === 'In review') && unmerged(run) && run.standing?.files) return 'review';
-  return group === 'Merged' && issue ? 'finish' : undefined;
+  const { waits, standing } = run;
+  if (needsYou(run, issue)) return waits && (waits.question || !waits.request ? 'answer' : 'request');
+  const stage = stageOf(run, issue);
+  if ((stage === 'In progress' || stage === 'In review') && unmerged(run) && standing?.files) return 'review';
+  return stage === 'Merged' && issue ? 'finish' : undefined;
 }
 
 /** The one button of a row, beside its link. */

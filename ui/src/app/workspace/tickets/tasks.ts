@@ -92,7 +92,6 @@ export class Tasks {
     );
   });
   readonly settings = output<void>();
-  readonly newTicket = output<void>();
   readonly openTicket = output<string>();
   readonly openRun = output<string>();
   readonly search = viewChild<ElementRef<HTMLInputElement>>('query');
