@@ -147,6 +147,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"list-filter","size":24,"node":[["path",{"d":"M2 5h20","key":"1fs1ex"}],["path",{"d":"M6 12h12","key":"8npq4p"}],["path",{"d":"M9 19h6","key":"456am0"}]]},
   // LucideListTodo
   {"name":"list-todo","size":24,"node":[["path",{"d":"M13 5h8","key":"a7qcls"}],["path",{"d":"M13 12h8","key":"h98zly"}],["path",{"d":"M13 19h8","key":"c3s6r1"}],["path",{"d":"m3 17 2 2 4-4","key":"1jhpwq"}],["rect",{"x":"3","y":"4","width":"6","height":"6","rx":"1","key":"cif1o7"}]]},
+  // LucideLoaderCircle
+  {"name":"loader-circle","size":24,"node":[["path",{"d":"M21 12a9 9 0 1 1-6.219-8.56","key":"13zald"}]],"aliases":["loader-2"]},
   // LucideLock
   {"name":"lock","size":24,"node":[["rect",{"width":"18","height":"11","x":"3","y":"11","rx":"2","ry":"2","key":"1w4ew1"}],["path",{"d":"M7 11V7a5 5 0 0 1 10 0v4","key":"fwvmzm"}]]},
   // LucideLogIn

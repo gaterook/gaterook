@@ -14,6 +14,7 @@ type Input = Record<string, unknown>;
 const reads: ReadonlySet<string> = new Set<Method>([
   'agent.list',
   'agent.models',
+  'assist.get',
   'context.picture',
   'integration.scopes',
   'integration.status',

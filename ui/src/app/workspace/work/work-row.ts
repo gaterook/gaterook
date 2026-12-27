@@ -1,5 +1,6 @@
 import { Component, ElementRef, computed, inject, input, signal } from '@angular/core';
 import { GwIcon } from '../../kit/icons';
+import { AssistStore } from '../assist/assist-store';
 import { sources } from '../parts';
 import { plural, splitTitle } from '../run-view';
 import { peopleOf, type TaskRun, type taskUsage } from '../tickets/task-view';
@@ -35,6 +36,7 @@ export class WorkRow {
   readonly usage = input<ReturnType<typeof taskUsage>>(null);
 
   protected readonly store = inject(TicketsStore);
+  private readonly assist = inject(AssistStore);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   /** Escape puts the names away until the person comes back to the row. */
   protected readonly hidden = signal(false);
@@ -44,7 +46,7 @@ export class WorkRow {
   /** Whose task it is, unless it is the person's own or the row has something to do. */
   protected readonly somebody = computed(() => {
     const issue = this.issue();
-    if (!issue || actionOf(this.run(), issue)) return undefined;
+    if (!issue || actionOf(this.run(), issue, !!this.assist.releaseOf(this.run()))) return undefined;
     const people = peopleOf(issue);
     return people.owners.length === 1 && people.owners[0] === 'You' ? undefined : people;
   });

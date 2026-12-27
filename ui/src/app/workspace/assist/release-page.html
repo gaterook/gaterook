@@ -1,0 +1,342 @@
+@if (release(); as release) {
+  <div class="gw-page gw-page--narrow studio-catalog studio-release">
+    <header class="gw-page-header">
+      <div class="gw-toolbar">
+        <h1 class="gw-page-header__title">{{ title() }}</h1>
+        @if (badge(); as badge) {
+          <span class="gw-badge" [class]="'gw-badge--' + badge[0]" role="status"
+            ><svg class="gw-icon gw-icon--sm" [lucideIcon]="badge[1]"></svg>{{ badge[2] }}</span
+          >
+        }
+        <div class="gw-toolbar__end">
+          @switch (release.state) {
+            @case ('sending') {
+              <button type="button" class="gw-btn gw-btn--primary" disabled>
+                <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>{{ release.returning ? 'Rolling back…' : 'Releasing…' }}
+              </button>
+            }
+            @case ('ready') {
+              <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" [attr.aria-disabled]="saving.busy() || null" (click)="act('prepare')">
+                Check again
+              </button>
+              <button type="button" class="gw-btn gw-btn--primary" aria-haspopup="dialog" (click)="ask(false)">
+                <svg class="gw-icon gw-icon--sm" lucideIcon="rocket"></svg>Release…
+              </button>
+            }
+            @case ('out') {
+              @if (release.back.length) {
+                <button type="button" class="gw-btn gw-btn--sm" aria-haspopup="dialog" (click)="ask(true)">
+                  <svg class="gw-icon gw-icon--sm" lucideIcon="undo-2"></svg>Roll back…
+                </button>
+              }
+            }
+            @case ('stopped') {
+              @if (release.step) {
+                <button type="button" class="gw-btn gw-btn--primary" aria-haspopup="dialog" (click)="ask(!!release.returning)">
+                  Go on with step {{ release.step }}…
+                </button>
+              } @else {
+                <button type="button" class="gw-btn gw-btn--primary" [gwBusy]="saving.busy()" (click)="act('prepare')">Try again</button>
+              }
+            }
+            @case ('') {
+              <button type="button" class="gw-btn gw-btn--primary" [gwBusy]="saving.busy()" (click)="act('prepare')">
+                <svg class="gw-icon gw-icon--sm" lucideIcon="flask-conical"></svg>Prepare release
+              </button>
+            }
+          }
+        </div>
+      </div>
+    </header>
+    @if (saving.error() && !returning() && release.state !== 'ready') {
+      <p class="gw-field__error" role="alert">{{ saving.error() }}</p>
+    }
+    @if (release.state === 'failing') {
+      <div class="gw-alert gw-alert--danger" role="alert">
+        <svg class="gw-icon gw-alert__icon" lucideIcon="triangle-alert"></svg>
+        <div class="gw-alert__content">
+          <p class="gw-alert__title">{{ release.why }}</p>
+          <p class="gw-alert__body">Assist merges nothing in {{ release.name }} until you raise its level again.</p>
+          <div class="gw-alert__actions">
+            @if (release.back.length) {
+              <button type="button" class="gw-btn gw-btn--sm gw-btn--primary" aria-haspopup="dialog" (click)="ask(true)">
+                <svg class="gw-icon gw-icon--sm" lucideIcon="undo-2"></svg>Roll back{{ release.before ? ' to ' + release.before : '' }}…
+              </button>
+            }
+            <button type="button" class="gw-btn gw-btn--sm" (click)="fix()">
+              <svg class="gw-icon gw-icon--sm" lucideIcon="wrench"></svg>Fix it and release again
+            </button>
+          </div>
+        </div>
+      </div>
+    }
+    @if (release.state === 'stopped' || release.state === 'broken') {
+      <div class="gw-alert" [class.gw-alert--warning]="release.state === 'stopped'" [class.gw-alert--danger]="release.state === 'broken'" role="alert">
+        <svg class="gw-icon gw-alert__icon" lucideIcon="triangle-alert"></svg>
+        <div class="gw-alert__content">
+          <p class="gw-alert__title">{{ release.why }}</p>
+          @if (release.log) {
+            <details class="studio-disclosure">
+              <summary>What the command said</summary>
+              <pre class="gw-text-code-sm gw-wrap-anywhere">{{ release.log }}</pre>
+            </details>
+          }
+        </div>
+      </div>
+    }
+    @if (release.state === 'asks') {
+      <section class="gw-card" aria-labelledby="release-question">
+        <header class="gw-card__header">
+          <h2 class="gw-card__title" id="release-question">{{ release.question || 'How is ' + release.name + ' released?' }}</h2>
+        </header>
+        <div class="gw-card__body gw-stack gw-stack--sm">
+          <textarea
+            #words
+            class="gw-textarea"
+            rows="3"
+            maxlength="4000"
+            aria-labelledby="release-question"
+            placeholder="For example: a tag starts the deployment."
+            [value]="answer()"
+            (input)="answer.set(words.value)"
+          ></textarea>
+          <div class="gw-toolbar">
+            <div class="gw-toolbar__end">
+              <button
+                type="button"
+                class="gw-btn gw-btn--sm gw-btn--primary"
+                [gwBusy]="saving.busy()"
+                [disabled]="!answer().trim()"
+                (click)="act('answer', { text: answer() })"
+              >
+                Save and check again
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    }
+    @if (!sent() && todo().length) {
+      <section class="gw-card" aria-labelledby="release-todo">
+        <header class="gw-card__header"><h2 class="gw-card__title" id="release-todo">Only you can do this</h2></header>
+        <div class="gw-card__body">
+          <ul class="studio-waiting">
+            @for (row of todo(); track row.at) {
+              <li>
+                <span class="gw-checkbox"
+                  ><input
+                    #done
+                    type="checkbox"
+                    class="gw-checkbox__input"
+                    [id]="'todo-' + row.at"
+                    [attr.aria-describedby]="'why-' + row.at"
+                    [checked]="row.done"
+                    (change)="act('tick', { row: row.at, done: done.checked })" /><span class="gw-checkbox__control" aria-hidden="true"></span
+                ></span>
+                <label class="studio-subject" [for]="'todo-' + row.at"
+                  ><span class="gw-text-h3">{{ row.title }}</span
+                  ><span class="gw-text-small gw-fg-secondary" [id]="'why-' + row.at">{{ row.why }}</span></label
+                >
+              </li>
+            }
+          </ul>
+        </div>
+      </section>
+    }
+    @if (sent()) {
+      <section class="gw-card" aria-labelledby="release-since">
+        <header class="gw-card__header">
+          <h2 class="gw-card__title" id="release-since">Since the release</h2>
+          @if (watching(); as until) {
+            <div class="gw-card__actions">
+              <span class="gw-text-caption gw-fg-muted">Assist looks at Production until {{ until | date: 'HH:mm' }}</span>
+            </div>
+          }
+        </header>
+        <div class="gw-card__body">
+          @if (checks().length) {
+            <ul class="studio-waiting">
+              @for (row of checks(); track row.title) {
+                <li>
+                  <span class="studio-meta" [class]="row.failed ? 'gw-fg-danger' : 'gw-fg-success'"
+                    ><svg class="gw-icon" [lucideIcon]="row.failed ? 'circle-x' : 'circle-check'"></svg
+                  ></span>
+                  <span class="studio-subject"
+                    ><span class="gw-text-h3">{{ row.title }}</span
+                    ><span class="gw-text-small gw-fg-secondary">{{ row.result }}</span></span
+                  >
+                </li>
+              }
+            </ul>
+          } @else {
+            <p class="gw-text-small gw-fg-secondary">
+              {{ release.state === 'back' ? 'The version before it runs again.' : watching() ? 'Nothing to report yet.' : 'Assist has not looked at Production.' }}
+            </p>
+          }
+          @if (release.state === 'out' && unclosed().length) {
+            <div class="gw-toolbar">
+              <div class="gw-toolbar__end">
+                <button type="button" class="gw-btn gw-btn--sm" [gwBusy]="closing()" (click)="closeTickets()">
+                  Move {{ unclosed().length === 1 ? unclosed()[0].key : unclosed().length + ' tickets' }} to Done
+                </button>
+              </div>
+            </div>
+          }
+        </div>
+      </section>
+    }
+    <section class="gw-card" aria-labelledby="release-changes">
+      <header class="gw-card__header">
+        <h2 class="gw-card__title" id="release-changes">
+          Changes <span class="gw-counter">{{ changes().length }}</span>
+        </h2>
+      </header>
+      <div class="gw-card__body">
+        <ul class="studio-waiting">
+          @for (row of changes(); track $index) {
+            <li>
+              <span class="studio-meta" [class]="row.look ? 'gw-fg-warning' : 'gw-fg-success'"
+                ><svg class="gw-icon" [lucideIcon]="row.look ? 'eye' : 'circle-check'"></svg
+              ></span>
+              @if (row.href) {
+                <a class="studio-subject" [href]="row.href"
+                  ><span class="gw-text-h3 gw-truncate">{{ row.title }}</span
+                  >@if (row.look) {<span class="gw-text-small gw-fg-secondary">{{ row.look }}</span>}</a
+                >
+              } @else {
+                <span class="studio-subject"
+                  ><span class="gw-text-h3 gw-truncate">{{ row.title }}</span
+                  >@if (row.look) {<span class="gw-text-small gw-fg-secondary">{{ row.look }}</span>}</span
+                >
+              }
+              @if (row.ref) {
+                <span class="gw-text-code-sm gw-fg-muted">{{ row.ref }}</span>
+              }
+            </li>
+          }
+          @for (row of later(); track row.href) {
+            <li>
+              <span class="studio-meta gw-fg-info"><svg class="gw-icon" lucideIcon="loader-circle"></svg></span>
+              <a class="studio-subject" [href]="row.href"
+                ><span class="gw-text-h3 gw-truncate">{{ row.title }}</span
+                ><span class="gw-text-small gw-fg-secondary">Still being built. It goes out later unless you wait</span></a
+              >
+            </li>
+          }
+        </ul>
+      </div>
+    </section>
+    @if (!sent() && checks().length) {
+      <section class="gw-card" aria-labelledby="release-checks">
+        <header class="gw-card__header">
+          <h2 class="gw-card__title" id="release-checks">Checked</h2>
+          @if (release.prepared) {
+            <div class="gw-card__actions">
+              <span class="gw-text-caption gw-fg-muted">{{ release.prepared | date: 'MMM d, HH:mm' }}</span>
+            </div>
+          }
+        </header>
+        <div class="gw-card__body">
+          <ul class="studio-waiting">
+            @for (row of checks(); track $index) {
+              <li>
+                <span class="studio-meta" [class]="row.failed ? 'gw-fg-danger' : 'gw-fg-success'"
+                  ><svg class="gw-icon" [lucideIcon]="row.failed ? 'circle-x' : 'circle-check'"></svg
+                ></span>
+                <span class="studio-subject"
+                  ><span class="gw-text-h3">{{ row.title }}</span
+                  ><span class="gw-text-small gw-fg-secondary">{{ row.result }}</span></span
+                >
+              </li>
+            }
+          </ul>
+        </div>
+      </section>
+    }
+    @if (release.notes.length) {
+      <details class="studio-disclosure">
+        <summary>Release notes</summary>
+        <ul class="studio-bullets">
+          @for (note of release.notes; track $index) {
+            <li>{{ note }}</li>
+          }
+        </ul>
+      </details>
+    }
+    @if (conversation(); as conversation) {
+      <p>
+        <a class="gw-link gw-text-small" [href]="conversation.href">{{ conversation.busy ? 'Watch the checks' : 'How this was checked' }}</a>
+      </p>
+    }
+  </div>
+} @else if (loaded()) {
+  <div class="gw-page gw-page--narrow">
+    <div class="gw-empty">
+      <p class="gw-empty__title" role="status">Nothing to release</p>
+    </div>
+  </div>
+}
+<dialog
+  class="gw-dialog gw-dialog--md"
+  [class.gw-dialog--warning]="returning()"
+  id="release-window"
+  gwDialog
+  gwDialogStatic
+  gwDialogInShell
+  aria-labelledby="release-window-title"
+>
+  <header class="gw-dialog__header">
+    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"
+      ><svg class="gw-icon" [lucideIcon]="returning() ? 'undo-2' : 'rocket'"></svg
+    ></span>
+    <h2 class="gw-dialog__title" id="release-window-title">
+      {{ returning() ? 'Roll back' + (release()?.before ? ' to ' + release()?.before : '') : 'Release ' + title() }}?
+    </h2>
+    <button type="button" class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close" aria-label="Close" (click)="close()">
+      <svg class="gw-icon" lucideIcon="x"></svg>
+    </button>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      @if (!returning() && left().length) {
+        <div class="gw-alert gw-alert--warning">
+          <svg class="gw-icon gw-alert__icon" lucideIcon="triangle-alert"></svg>
+          <div class="gw-alert__content">
+            <p class="gw-alert__title">Not done yet</p>
+            <ul class="studio-bullets">
+              @for (row of left(); track row.at) {
+                <li>{{ row.title }}</li>
+              }
+            </ul>
+          </div>
+        </div>
+      }
+      <ol class="studio-steps gw-text-small">
+        @for (step of steps(); track $index) {
+          <li [class.gw-fg-muted]="$index + 1 < from()">
+            {{ step.title }}
+            <div class="gw-mono gw-wrap-anywhere">{{ step.command }}</div>
+          </li>
+        }
+        @if (!returning()) {
+          @if (closes()) {
+            <li>Move {{ closes() }} to Done</li>
+          }
+          <li>Look at Production for 30 minutes, without changing anything</li>
+        }
+      </ol>
+      @if (from() > 1) {
+        <p class="gw-text-small gw-fg-secondary">Goes on with step {{ from() }}. The steps before it went through.</p>
+      }
+      @if (saving.error()) {
+        <p class="gw-field__error" role="alert">{{ saving.error() }}</p>
+      }
+    </div>
+  </div>
+  <footer class="gw-dialog__footer">
+    <button type="button" class="gw-btn" autofocus (click)="close()">Cancel</button>
+    <button type="button" class="gw-btn gw-btn--primary" [gwBusy]="saving.busy()" (click)="send()">
+      {{ returning() ? 'Roll back' : 'Release to Production' }}
+    </button>
+  </footer>
+</dialog>

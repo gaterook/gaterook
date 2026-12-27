@@ -32,6 +32,10 @@ type pilot struct {
 	skipped map[string]time.Time
 	// due are the projects whose release the developer wants to have prepared.
 	due map[string]bool
+	// moved are the tickets that got another status last. Only the loop of pilots uses refused,
+	// which counts how often a ticket did not take its status.
+	moved   []movedTicket
+	refused map[string]int
 }
 
 // ticketDesk stands in for the ticket systems in a test.
@@ -43,7 +47,7 @@ type ticketDesk struct {
 
 func newPilot() pilot {
 	// A later start of the core has higher numbers than this one.
-	return pilot{wake: make(chan struct{}, 1), version: time.Now().UnixMilli(), skipped: map[string]time.Time{}, due: map[string]bool{}}
+	return pilot{wake: make(chan struct{}, 1), version: time.Now().UnixMilli(), skipped: map[string]time.Time{}, due: map[string]bool{}, refused: map[string]int{}}
 }
 
 func (p *pilot) touch() { p.version++ }
@@ -444,7 +448,7 @@ func (s *Service) startTicket(ctx context.Context, st *state, q queuedTicket, in
 	if err != nil {
 		return err
 	}
-	if s.beginTicket(ctx, issue) {
+	if moved, _ := s.moveTicket(ctx, issue.ID, startsWork); moved {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if st, n, err := s.read(); err == nil {
@@ -497,23 +501,9 @@ func tellTicket(issue trackers.Issue) errand {
 // worker is who does the work that Assist starts: the app and model of the last run of the
 // developer, or else the first connected app.
 func (st *state) worker() (choice, string) {
-	var last *run
-	for i := range st.Runs {
-		r := &st.Runs[i]
-		agent := r.Agent
-		if r.Lent != nil {
-			agent = r.Lent.Choice.Agent
-		}
-		if r.Kind == "" && st.Connected[agent] && st.Bindings[agent] != "" && (last == nil || r.Updated.After(last.Updated)) {
-			last = r
-		}
-	}
-	if last != nil {
-		c := choice{Agent: last.Agent, Model: last.Model, Effort: last.Effort}
-		if last.Lent != nil {
-			c = choice{Agent: last.Lent.Choice.Agent, Model: last.Lent.Choice.Model, Effort: last.Lent.Choice.Effort}
-		}
-		return c, st.Bindings[c.Agent]
+	if last := st.lately(func(c choice) bool { return st.Connected[c.Agent] && st.Bindings[c.Agent] != "" }); last != nil {
+		c := last.own()
+		return choice{Agent: c.Agent, Model: c.Model, Effort: c.Effort}, st.Bindings[c.Agent]
 	}
 	for _, id := range agents.All() {
 		if st.Connected[id] && st.Bindings[id] != "" {
@@ -521,6 +511,26 @@ func (st *state) worker() (choice, string) {
 		}
 	}
 	return choice{}, ""
+}
+
+// own is who the run belongs to, also while another agent sits in.
+func (r *run) own() choice {
+	if r.Lent != nil {
+		return r.Lent.Choice
+	}
+	return choice{r.Agent, r.Model, r.Effort, r.Fast, r.Ultra}
+}
+
+// lately is the run that was used last by an agent that fits. What the developer has begun comes
+// before the tasks of Autopilot, which only repeat their choices.
+func (st *state) lately(fits func(choice) bool) (last *run) {
+	for i := range st.Runs {
+		if r := &st.Runs[i]; r.Kind == "" && fits(r.own()) &&
+			(last == nil || last.Taken && !r.Taken || last.Taken == r.Taken && r.Updated.After(last.Updated)) {
+			last = r
+		}
+	}
+	return last
 }
 
 // noBranches is a project whose first folder has no branches, so nothing keeps the work of a
@@ -586,31 +596,6 @@ func branchOf(i trackers.Issue, taken []string) string {
 	return branch
 }
 
-// beginTicket moves a ticket whose work has begun to In Progress, like the window after a start
-// of the developer. A ticket that is further already stays where the team has put it. It returns
-// true when the ticket has moved.
-func (s *Service) beginTicket(ctx context.Context, issue trackers.Issue) bool {
-	for range 2 {
-		i := slices.IndexFunc(issue.Transitions, func(t trackers.Transition) bool { return strings.EqualFold(strings.TrimSpace(t.Name), "in progress") })
-		if issue.Phase != "todo" || i < 0 {
-			return false
-		}
-		if s.desk.move != nil {
-			return s.desk.move(ctx, issue.ID, issue.Transitions[i].Name) == nil
-		}
-		raw, _ := json.Marshal(map[string]string{"id": issue.ID, "revision": issue.Revision, "status": issue.Transitions[i].ID})
-		moved, err := s.binding(ctx, "issue.transition", raw)
-		s.hear("issue.transition", raw, moved, err)
-		if err == nil || err.Error() != stale.Error() {
-			return err == nil
-		}
-		if issue, err = s.issue(ctx, issue.ID); err != nil {
-			return false
-		}
-	}
-	return false
-}
-
 // firstLook tells an agent that nobody has looked at its ticket yet.
 func (r *run) firstLook() string {
 	if !r.Taken || len(r.Messages) > 0 {
@@ -626,8 +611,10 @@ func (s *Service) pilots(ctx context.Context, inspect inspectApp, begin runTurn)
 	for {
 		var later <-chan time.Time
 		next := s.takeTasks(ctx, inspect, begin)
-		if at := s.tendReleases(ctx, inspect, begin); !at.IsZero() && (next.IsZero() || at.Before(next)) {
-			next = at
+		for _, at := range []time.Time{s.tendReleases(ctx, inspect, begin), s.tellReviews(ctx)} {
+			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
+				next = at
+			}
 		}
 		if !next.IsZero() {
 			later = time.After(max(time.Until(next), time.Second))

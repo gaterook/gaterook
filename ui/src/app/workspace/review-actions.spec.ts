@@ -987,6 +987,23 @@ describe('Next step in the conversation', () => {
       expect(reviews.test).not.toHaveBeenCalled();
     });
 
+    it('leads merged work to its release, which closes the ticket as well', async () => {
+      reviews.rows.set([repo('api', { merged: true, into: 'main', done: true })]);
+      const closing = { label: 'Move PAY-318 to Done', still: 'Jira still says In Review', busy: false, run: vi.fn(async () => undefined) };
+      const block = showWith(undefined, { status: 'Merged', standing: { files: 0, added: 0, removed: 0, into: ['main'] } });
+      block.fixture.componentRef.setInput('closing', closing);
+      block.fixture.detectChanges();
+      expect([block.title(), block.label()]).toEqual(['Merged into main', 'Move PAY-318 to Done']);
+      block.fixture.componentRef.setInput('release', { name: 'Payments 4.2.0', path: 'release/pay' });
+      block.fixture.detectChanges();
+      expect([block.label(), block.note(), block.quick().includes('Move PAY-318 to Done')]).toEqual(['Open release', 'Goes out with Payments 4.2.0', false]);
+      const at = location.href;
+      await new Promise((done) => setTimeout(done, 600));
+      block.main()!.click();
+      expect([location.hash, closing.run.mock.calls.length]).toEqual(['#release/pay', 0]);
+      history.replaceState(null, '', at);
+    });
+
     it('keeps the result on screen while the present work is being read', () => {
       reviews.rows.set([repo('api')]);
       const block = showWith({ Dev: tested('failed', { fixing: true }) });

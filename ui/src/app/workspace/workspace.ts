@@ -38,6 +38,13 @@ import { WebPeek } from './browser/web-peek';
 import { AppRequest } from './computer/app-request';
 import { AppPane, AppWindow } from './computer/app-window';
 import { Computer } from './computer/computer';
+import { AssistControl } from './assist/assist-control';
+import { AssistFlow } from './assist/assist-flow';
+import { AssistSettingsPage } from './assist/assist-settings';
+import { AssistStore, releaseName, releasePath } from './assist/assist-store';
+import { AssistWindow } from './assist/assist-window';
+import { QueueBar } from './assist/queue-bar';
+import { ReleasePage } from './assist/release-page';
 import { AtWork } from './at-work';
 import { FolderSettings, FolderTrustDialog } from './folder-trust';
 import { PaneEdge } from './pane-edge';
@@ -157,6 +164,7 @@ const titles: Readonly<Record<string, string>> = {
   grai: 'GRAI',
   settings: 'Settings',
   usage: 'Usage & limits',
+  release: 'Release',
 };
 const NO_EFFORTS: readonly string[] = [];
 const NO_MODELS: readonly AgentModelOption[] = [];
@@ -252,6 +260,12 @@ interface Setup {
     GwToasts,
     GraiConsole,
     ApprovalRequestCard,
+    AssistControl,
+    AssistFlow,
+    AssistSettingsPage,
+    AssistWindow,
+    QueueBar,
+    ReleasePage,
     PictureTile,
     PictureViewer,
     Loading,
@@ -310,6 +324,7 @@ export class Workspace {
   readonly desktopTitlebar = window.workspaceTitlebar === true;
   readonly theme = inject(ThemeService);
   readonly tickets = inject(TicketsStore);
+  readonly assist = inject(AssistStore);
   private readonly memory = inject(MemoryStore);
   private readonly computer = inject(Computer);
   readonly change = inject(ChangeDetectorRef);
@@ -362,6 +377,8 @@ export class Workspace {
   private readonly inOrder = new InOrder();
   /** The runs as the core has told them last. Those on screen have their next words already. */
   private told: Run[] = [];
+  /** The conversations of Assist itself. No list shows them, but each has a page, and what they use counts. */
+  private helpers: readonly Run[] = [];
   /** The runs that start on the page of their task, by their unsent message. */
   private readonly departures = new Map<string, Departure>();
   /** The run that has just been sent off on this page. It takes the place of the page until the person goes on. */
@@ -512,7 +529,7 @@ export class Workspace {
     afterEveryRender({
       read: () => {
         // The icon of the app says the same as the bell, whatever has changed it.
-        if (this.state) this.notices.count(this.waiting.length);
+        if (this.state) this.notices.count(this.waits);
         const shown = document.getElementById('thread');
         if (shown !== thread) {
           room?.disconnect();
@@ -529,6 +546,14 @@ export class Workspace {
     effect(() => {
       this.outbox.all();
       untracked(() => this.showSent());
+    });
+    let raised: string | undefined;
+    effect(() => {
+      const view = this.assist.view();
+      if (!view || (view.raised ?? '') === raised) return;
+      const first = raised === undefined;
+      raised = view.raised ?? '';
+      untracked(() => this.adoptAssist(!first));
     });
     // The numbers beside the memory of a project come from the core.
     effect(() => {
@@ -582,20 +607,25 @@ export class Workspace {
     // Nobody sees the page, and its own timers are slow. An agent can finish or ask something meanwhile.
     const unheard = this.notices.listen(
       () => {
-        if (document.hidden && this.state?.runs.some((r) => this.active(r))) void this.poll();
+        // Assist can begin something meanwhile, and the browser of its agents needs to hear of it.
+        if (document.hidden && (this.moves() || (this.assist.on() && ++this.looks % 2 === 0))) void this.poll();
       },
       (id) => {
         const run = this.state?.runs.find((r) => r.id === id);
+        const release = this.assist.view()?.releases.find((r) => r.run === id);
         if (run) this.go(runPath(run));
+        else if (release) this.go(releasePath(release));
       },
     );
     const refresh = window.setInterval(() => {
-      if (!document.hidden && this.state?.runs.some((r) => this.active(r))) void this.poll();
+      if (!document.hidden && this.moves()) void this.poll();
       // GateRook is installing or updating GRAI.
       if (!document.hidden && this.state && this.hub.state === 'checking') void this.probe('background');
     }, 1400);
     const status = window.setInterval(() => {
       if (!document.hidden && this.state) void this.probe('background');
+      // Assist can begin something while no agent works.
+      if (!document.hidden && this.assist.on() && !this.moves()) void this.poll();
     }, 10000);
     inject(DestroyRef).onDestroy(() => {
       unheard();
@@ -608,6 +638,19 @@ export class Workspace {
       room?.disconnect();
     });
   }
+  /** How often the desktop has asked a page that nobody sees. */
+  private looks = 0;
+  /** An agent is at work, or a release is on its way. */
+  private moves() {
+    const releases = this.assist.view()?.releases ?? [];
+    const runs = [...(this.state?.runs ?? []), ...this.helpers];
+    return runs.some((r) => this.active(r)) || releases.some(({ state }) => state === 'sending') || this.assist.stirs();
+  }
+  /** All that has used an AI app. */
+  get everything() {
+    return this.everythingOnce([this.state?.runs, this.helpers], () => [...(this.state?.runs ?? []), ...this.helpers]);
+  }
+  private readonly everythingOnce = remembered<Run[]>();
   private async boot() {
     await this.attempt(async () => {
       await this.reload(true);
@@ -652,8 +695,11 @@ export class Workspace {
     this.reportTests(state);
     this.notify(state);
     const over = this.justOver(state);
+    this.helpers = state.runs.filter(({ kind }) => kind);
+    state.runs = state.runs.filter(({ kind }) => !kind);
     this.told = state.runs;
-    this.outbox.settle(state.runs, this.thread);
+    this.outbox.settle([...state.runs, ...this.helpers], this.thread);
+    void this.assist.follow(state.assist).catch(() => undefined);
     // The first page has to know which old work is over, and the ticket systems answer later.
     if (includeModels) this.tickets.remember(Object.values(state.knownTickets ?? {}));
     this.state = state;
@@ -731,6 +777,8 @@ export class Workspace {
     for (const run of runs) {
       const { id, test } = run;
       if (!test || test.state === 'running' || id === this.run?.id) continue;
+      // Assist goes on by itself after its own tests.
+      if (test.environment === 'Branch') continue;
       if (this.toldOf(id)?.test?.state !== 'running') continue;
       this.toasts.report(testEnd(test), workTitle(run), test.state === 'passed' ? 'success' : 'warning');
     }
@@ -1534,7 +1582,7 @@ export class Workspace {
     // The page shows a run that the core does not have yet.
     if (this.setOff) return undefined;
     const runs = this.state?.runs;
-    if (this.page === 'chat') return runs?.find((r) => r.id === this.id);
+    if (this.page === 'chat') return [...(runs ?? []), ...this.helpers].find((r) => r.id === this.id);
     return this.page === 'task' ? runs?.find((r) => r.id === this.tab && r.ticket === this.id) : undefined;
   }
   /** The ticket of the unsent message. */
@@ -1545,12 +1593,14 @@ export class Workspace {
   get ticketDetail() {
     return this.tickets.detail(this.draft.ticket);
   }
-  /** What the start of a run does to its ticket. The person makes every later move. */
+  /** What the start of a run does to its ticket. */
   get startNote() {
     const { issue, ticketDetail } = this;
     if (issue?.source !== 'jira') return 'The issue stays open on GitHub until you close it.';
     // Not every team has such a status. Its page knows that once the ticket is read.
     const moves = issue.phase === 'todo' && (!ticketDetail?.transitions || !!beginning(ticketDetail));
+    if (moves && this.draft.mode === 'assist')
+      return 'Assist moves the ticket to In Progress and, once the work is finished, to In Review.';
     return moves
       ? 'The start moves the ticket to In Progress. You make every later move.'
       : 'The ticket keeps its status until you move it.';
@@ -1570,6 +1620,10 @@ export class Workspace {
     const runs = this.state?.runs;
     const { tickets } = this;
     return this.waitingOnce([runs, tickets.issues(), tickets.seen()], () => waitingOf(runs ?? [], (id) => this.known(id)));
+  }
+  /** How much waits for the person: work of theirs, and releases. */
+  get waits() {
+    return this.waiting.length + this.assist.waiting().length;
   }
   /** Old work can still turn out to wait for the person, because nobody knows its ticket yet. */
   get unsure() {
@@ -1729,6 +1783,7 @@ export class Workspace {
     const sections = [...this.settings.map(([path]) => path), 'usage', 'usage/runs'];
     let path = this.path;
     if (this.page === 'project' ? !this.project : this.page === 'chat' ? !this.run : !titles[this.page]) path = 'home';
+    else if (this.page === 'release' && !this.state?.projects.some(({ id }) => id === this.id)) path = 'home';
     else if (['settings', 'usage'].includes(this.page) && !sections.includes(path)) path = this.page;
     // The desktop shows GRAI only on these two pages.
     else if (this.page === 'grai' && !/^grai(\/request\/[\w-]{1,64})?$/.test(path)) path = this.page;
@@ -1827,14 +1882,33 @@ export class Workspace {
   /** A new run starts with the settings of the run on this task that was open last, or else of the last one at all. */
   private prepared(ticket: string): Draft {
     const runs = this.ticketRuns;
-    const last = runs.find((r) => r.id === this.lastRun.get(ticket)) ?? runs.at(-1) ?? this.state?.runs.at(-1);
+    const last = runs.find((r) => r.id === this.lastRun.get(ticket)) ?? runs.at(-1) ?? this.lastOwn;
     return { ...blank(), ticket, project: this.projectFor(ticket), ...this.settingsOf(last) };
+  }
+  /** The last run that the person has begun. What Autopilot works with is none of their choices. */
+  private get lastOwn() {
+    return this.state?.runs.filter(({ taken }) => !taken).at(-1);
   }
   /** How a run goes on now, for the one after it. An app that is no longer connected leaves its place to another. */
   private settingsOf(run?: Run): Partial<Draft> {
-    if (!run) return {};
+    const mode = this.modeAfter(run);
+    if (!run) return mode ? { mode } : {};
     const { agent, model, effort, fast = false, ultra = false } = run.next ?? run;
-    return { mode: run.mode, ...(this.state?.connected[agent] ? { agent, model, effort, fast, ultra } : {}) };
+    return { mode, ...(this.state?.connected[agent] ? { agent, model, effort, fast, ultra } : {}) };
+  }
+  /** The mode of the next run. Assist builds and tests what the person starts, until they choose another mode again. */
+  private modeAfter(run?: Run) {
+    const chosen = Date.parse(run?.asked ?? '') > Date.parse(this.assist.view()?.raised ?? '');
+    return this.assist.reaches('review') && !chosen ? 'assist' : (run?.mode ?? '');
+  }
+  /** Assist has just been turned on, or its settings are here. A message that the person has set up themselves stays as it is. */
+  private adoptAssist(now: boolean) {
+    const mode = this.modeAfter(this.lastOwn);
+    for (const [id, draft] of this.drafts) {
+      const fresh = this.inherited.has(id) || (now && !draft.text.trim());
+      if (mode && fresh && !this.toldOf(id)) draft.mode = mode;
+    }
+    this.change.markForCheck();
   }
   /** The project of a ticket, or the one that the person opened it from when it fits there. */
   private projectFor(ticket: string) {
@@ -1892,7 +1966,7 @@ export class Workspace {
     if (this.messaging) void this.loadBranches();
   }
   /** The unsent chat of the last session, never with a task. It begins in the first project, as the last run did. */
-  private launch(saved: Draft = { ...blank(), ...this.settingsOf(this.state?.runs.at(-1)) }): Draft {
+  private launch(saved: Draft = { ...blank(), ...this.settingsOf(this.lastOwn) }): Draft {
     const { text, ticket, project } = saved;
     const settled = project !== UNDECIDED && (!!text || (!!project && !ticket));
     return { ...saved, ticket: '', project: settled ? project : (this.state?.projects[0]?.id ?? '') };
@@ -2169,6 +2243,10 @@ export class Workspace {
     if (this.page === 'task') return this.taskKey || 'Task';
     if (this.requested) return 'Review request';
     if (this.project && this.memoryEntry !== undefined) return 'Memory';
+    if (this.page === 'release') {
+      const release = this.assist.view()?.releases.find(({ project }) => project === this.id);
+      if (release) return 'Release ' + releaseName(release);
+    }
     return this.run?.title ?? this.project?.name ?? titles[this.page] ?? '';
   }
   private entitle() {
@@ -2215,7 +2293,8 @@ export class Workspace {
     const { state } = this;
     const issues = this.tickets.issues();
     const bindings = this.tickets.bindings();
-    return this.placesOnce([state, issues, bindings, this.tickets.seen()], () => {
+    const assist = this.assist.view();
+    return this.placesOnce([state, issues, bindings, this.tickets.seen(), assist], () => {
       const projects = state?.projects ?? [];
       const last = new Map<string, Run>();
       for (const run of state?.runs ?? []) if (run.ticket) last.set(run.ticket, run);
@@ -2233,9 +2312,11 @@ export class Workspace {
       });
       const rest = [
         ...navigation.map(([path, name, icon]) => row(path, name, icon)),
+        ...(assist?.releases ?? []).map((release) => row(releasePath(release), 'Release ' + releaseName(release), 'rocket', 'Release')),
         ...(bindings.length ? [row(NEW_TICKET, 'New ticket', 'ticket-plus', 'Create a task')] : []),
         row('settings/general', 'Settings', 'settings-2'),
         row('settings', 'Ticket systems', 'blocks', 'Jira · GitHub'),
+        row('settings/assist', 'Assist', 'radar', 'Autopilot · Tests · Releases'),
         row('settings/apps', 'AI apps', 'bot', 'Connect · Disconnect'),
         row('settings/folders', 'Folders', 'folder-git-2', 'Trusted folders'),
         row('settings/browser', 'Browser', 'globe', 'Import cookies · Computer access'),
@@ -2721,7 +2802,7 @@ export class Workspace {
   }
   private createTicket(purpose: TicketOrigin['purpose'], text = '', project = '', setup?: TicketOrigin['setup']) {
     const list = purpose === 'list';
-    const { agent, model = '', mode = 'manual' } = list ? this.settingsOf(this.state?.runs.at(-1)) : this.draft;
+    const { agent, model = '', mode = 'manual' } = list ? { ...blank(), ...this.settingsOf(this.lastOwn) } : this.draft;
     const worker = this.available.find((a) => a.id === agent) ?? this.app ?? this.available.at(0);
     const recent = this.state?.runs.filter((r) => this.known(r.ticket)).at(-1);
     if (recent) this.tickets.suggest(recent.ticket);
@@ -3377,6 +3458,16 @@ export class Workspace {
     this.focus();
   }
   /** Pushing is a request to the agent like any other, and the person sends it. */
+  /** What a release has made worse gets a chat of its own, and Assist brings it to the next release. */
+  repairRelease(request: string) {
+    const project = this.id;
+    this.go('new');
+    Object.assign(this.draft, { project, ticket: '', text: request, mode: 'assist' });
+    this.chosen.add(this.draftID);
+    this.edited();
+    void this.loadBranches();
+    this.focus();
+  }
   askPush(branches: readonly string[]) {
     this.append(`Push ${new Intl.ListFormat('en').format(branches)} to GitHub.`);
   }
@@ -3516,6 +3607,12 @@ export class Workspace {
   get closing() {
     return this.page === 'task' ? this.taskPage()?.closing() : undefined;
   }
+  /** The release that takes the merged work of the run on screen to Production. */
+  get releaseOfRun() {
+    const release = this.assist.releaseOf(this.run);
+    return this.releaseOnce([release], () => release && { name: releaseName(release), path: releasePath(release) });
+  }
+  private readonly releaseOnce = remembered<{ name: string; path: string } | undefined>();
   /** The page has a message box in sight. An error shows above it instead of moving the page. */
   get composing() {
     return !this.covered && this.messaging;

@@ -146,6 +146,10 @@ export interface Run extends Choice, Share {
   fits?: readonly Fitting[];
   /** How Assist goes on with it. Only a run in this mode has it. */
   assist?: Assisted;
+  /** Autopilot has begun it. */
+  taken?: boolean;
+  /** A conversation of Assist itself, such as the one that prepares a release. No list shows it. */
+  kind?: string;
 }
 /** What Assist does with a run between two turns. */
 export interface Assisted {
@@ -334,6 +338,8 @@ export interface Snapshot {
   runs: Run[];
   /** How many entries the memory of each project has. */
   memories?: Record<string, number>;
+  /** Goes up with every change of what Assist does or may do. */
+  assist?: number;
   accounts?: Account[];
   migration: Migration;
 }
@@ -542,6 +548,7 @@ export const navigation = [
 ];
 export const settings = [
   ['settings', 'Ticket systems', 'blocks'],
+  ['settings/assist', 'Assist', 'radar'],
   ['settings/apps', 'AI apps', 'bot'],
   ['settings/folders', 'Folders', 'folder-git-2'],
   ['settings/browser', 'Browser', 'globe'],

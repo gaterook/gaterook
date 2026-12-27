@@ -115,6 +115,8 @@ export class ReviewActions {
   readonly closing = input<Closing>();
   readonly moving = input<Moving>();
   readonly closedTicket = input<ClosedTicket>();
+  /** The release that takes the merged work to Production. It closes the ticket as well. */
+  readonly release = input<{ readonly name: string; readonly path: string }>();
   /** The acceptance criteria of the ticket, which a test checks. */
   readonly criteria = input<readonly string[]>();
   /** Whether the AI app of the run can work. The page shows what it lacks. */
@@ -194,6 +196,7 @@ export class ReviewActions {
       return broken.environment !== 'Production'
         ? { label: `Ask ${this.agent()} to fix it`, icon: 'wrench' }
         : { label: 'Fix in a new ' + (this.run().ticket ? 'run' : 'chat'), icon: 'git-branch-plus' };
+    if (this.leaves()) return { label: 'Open release', icon: 'rocket' };
     const { first } = this.fits();
     if (first) return this.acts()[first];
     if (this.ends()) {
@@ -207,6 +210,8 @@ export class ReviewActions {
     const label = text + (work ? ' #' + work.number : '') + (stage === 'reading' ? '…' : '');
     return { label, icon, opens: stage !== 'several' };
   });
+  /** The work is merged, and the next step is its release. */
+  private readonly leaves = computed(() => (this.lead() === 'merged' ? this.release() : undefined));
   /** Nothing is left but the ticket. */
   private readonly ends = computed(
     () => this.lead() === 'merged' || (this.lead() === 'none' && !this.files().length),
@@ -252,7 +257,7 @@ export class ReviewActions {
       : [];
     if (this.followed()) return on;
     const { first, others } = this.fits();
-    const [closing, moving] = [first && this.ends() ? this.closing() : undefined, this.moving()];
+    const [closing, moving] = [first && !this.leaves() && this.ends() ? this.closing() : undefined, this.moving()];
     const ticket: Quick[] = [];
     if (closing)
       ticket.push({ name: 'close', label: closing.label, icon: 'ticket-check', hint: closing.still, waits: closing.busy });
@@ -270,7 +275,7 @@ export class ReviewActions {
   protected readonly rest = computed(() => {
     const { possible, first } = this.fits();
     const shown = new Set<Action | undefined>(this.quick().map(({ name }) => name));
-    if (!this.broken()) shown.add(first);
+    if (!this.broken() && !this.leaves()) shown.add(first);
     const list = possible.filter((name) => !shown.has(name)).map(this.named);
     const asks = (name: Action) => name === 'code_review' || name === 'push';
     return { ways: list.filter(({ name }) => !asks(name)), asks: list.filter(({ name }) => asks(name)) };
@@ -294,7 +299,9 @@ export class ReviewActions {
       // The title says already that the work is merged and where.
       const pulls = note.replace(/ (is|are) merged.*$/, '');
       const open = this.opened().map(({ pull }) => stateOfPull(pull));
-      facts.push(
+      const release = this.leaves();
+      if (release) facts.push('Goes out with ' + release.name, ...open);
+      else facts.push(
         ...open,
         this.fits().possible.includes('push') ? 'GitHub does not have it yet' : open.length ? '' : pulls,
         this.closing()?.still ?? '',
@@ -439,6 +446,8 @@ export class ReviewActions {
     if (this.busy() || !this.meant()) return;
     const broken = this.broken();
     if (broken) return broken.environment !== 'Production' ? void this.repair() : this.startOver.emit(repairOf(broken.found));
+    const release = this.leaves();
+    if (release) return void (location.hash = release.path);
     const { first } = this.fits();
     if (first) return this.begin(first, 'main');
     if (this.ends()) return void this.act(run, () => this.closing()?.run());

@@ -1,0 +1,92 @@
+<dialog class="gw-dialog gw-dialog--md" id="assist-window" gwDialog gwDialogStatic gwDialogInShell aria-labelledby="assist-window-title">
+  <header class="gw-dialog__header">
+    @if (about() === 'autopilot') {
+      <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"><svg class="gw-icon" lucideIcon="infinity"></svg></span>
+    }
+    <h2 class="gw-dialog__title" id="assist-window-title">{{ title() }}</h2>
+    @if (place()) {
+      <p class="gw-dialog__description">{{ place() }}</p>
+    }
+    <button type="button" class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close" aria-label="Close" (click)="close()">
+      <svg class="gw-icon" lucideIcon="x"></svg>
+    </button>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      @if (about() === 'autopilot') {
+        <p>GateRook takes new tasks by itself, builds, tests and merges them, and prepares the release. Only you release.</p>
+      }
+      @switch (step()) {
+        @case ('level') {
+          <fieldset class="gw-stack gw-stack--sm studio-choices">
+            <legend class="gw-sr-only">How far</legend>
+            @for (name of levelNames; track name) {
+              <label class="gw-choice-card gw-choice-card--compact"
+                ><input
+                  type="radio"
+                  class="gw-choice-card__input"
+                  name="assist-how-far"
+                  [value]="name"
+                  [attr.aria-labelledby]="'far-' + name"
+                  [attr.aria-describedby]="'far-' + name + '-d'"
+                  [checked]="name === level()"
+                  [attr.autofocus]="name === level() ? '' : null"
+                  (change)="level.set(name)" /><span class="gw-choice-card__icon"
+                  ><svg class="gw-icon" [lucideIcon]="levels[name][1]"></svg></span
+                ><span class="gw-choice-card__title" [id]="'far-' + name">{{ levels[name][0] }}</span
+                ><span class="gw-choice-card__description" [id]="'far-' + name + '-d'">{{ levels[name][2] }}</span></label
+              >
+            }
+          </fieldset>
+        }
+        @case ('source') {
+          <fieldset class="gw-stack gw-stack--sm studio-choices">
+            <legend class="gw-sr-only">Which tasks</legend>
+            @for (name of sourceNames; track name) {
+              <label class="gw-choice-card gw-choice-card--compact"
+                ><input
+                  type="radio"
+                  class="gw-choice-card__input"
+                  name="assist-source"
+                  [value]="name"
+                  [attr.aria-labelledby]="'source-' + name"
+                  [attr.aria-describedby]="'source-' + name + '-d'"
+                  [checked]="name === source()"
+                  [attr.autofocus]="name === source() ? '' : null"
+                  (change)="source.set(name)" /><span class="gw-choice-card__title" [id]="'source-' + name">{{ sources[name][0] }}</span
+                ><span class="gw-choice-card__description" [id]="'source-' + name + '-d'">{{ sources[name][1] }}</span></label
+              >
+            }
+          </fieldset>
+        }
+        @case ('kinds') {
+          <div class="gw-stack gw-stack--sm">
+            @for (kind of kindNames; track kind) {
+              <label class="gw-checkbox"
+                ><input
+                  #look
+                  type="checkbox"
+                  class="gw-checkbox__input"
+                  [checked]="chosen().has(kind)"
+                  (change)="this.look(kind, look.checked)" /><span class="gw-checkbox__control" aria-hidden="true"></span
+                ><span class="gw-checkbox__label"
+                  ><strong>{{ kinds[kind][0] }}</strong> <span class="gw-fg-secondary">{{ kinds[kind][2] }}</span></span
+                ></label
+              >
+            }
+          </div>
+        }
+      }
+      @if (saving.error()) {
+        <p class="gw-field__error" role="alert">{{ saving.error() }}</p>
+      }
+    </div>
+  </div>
+  <footer class="gw-dialog__footer">
+    @if (!first()) {
+      <button type="button" class="gw-btn gw-btn--ghost" (click)="back()">Back</button>
+    }
+    <button type="button" class="gw-btn" (click)="close()">Cancel</button>
+    <button type="button" class="gw-btn gw-btn--primary" [gwBusy]="saving.busy()" (click)="next()">{{ confirm() }}</button>
+  </footer>
+</dialog>

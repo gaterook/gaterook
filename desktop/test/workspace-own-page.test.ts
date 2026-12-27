@@ -40,7 +40,7 @@ function setup() {
 }
 
 const open = [
-  'agent.list', 'agent.models', 'context.picture', 'integration.scopes', 'integration.status', 'issue.fields', 'issue.get', 'issue.list',
+  'agent.list', 'agent.models', 'assist.get', 'context.picture', 'integration.scopes', 'integration.status', 'issue.fields', 'issue.get', 'issue.list',
   'issue.picture', 'issue.resolve', 'issue.stages', 'memory.list', 'memory.read', 'preferences.get', 'pull.read', 'repository.branches', 'repository.folders', 'repository.origins',
   'repository.search', 'review.diff', 'run.delete.preview', 'run.items', 'run.picture', 'services.refresh', 'services.status', 'workspace.snapshot',
 ];

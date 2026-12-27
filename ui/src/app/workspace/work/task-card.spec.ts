@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, describe, expect, it } from 'vitest';
+import { AssistStore, type AssistView } from '../assist/assist-store';
 import type { Run } from '../model';
 import { ticketIcons } from '../tickets/ticket-icons';
 import type { Issue } from '../tickets/tickets-store';
@@ -53,6 +54,25 @@ describe('The card of a task', () => {
     };
   }
   afterEach(() => TestBed.resetTestingModule());
+
+  it('says when Autopilot takes a ticket that nobody has begun', () => {
+    TestBed.configureTestingModule({ providers: [ticketIcons], imports: [TaskCard] });
+    const queue = ['j.0', 'j.1'].map((id) => ({ id, key: '', title: '', project: '' }));
+    const store = TestBed.inject(AssistStore);
+    store.view.set({ on: true, level: 'autopilot', queue } as unknown as AssistView);
+    const [todo, first] = [issue({ status: 'To Do', phase: 'todo' }), issue({ id: 'j.0', status: 'To Do', phase: 'todo' })];
+    const line = (issue: Issue, over: Partial<Run> | null = null) => {
+      const fixture = TestBed.createComponent(TaskCard);
+      for (const [name, value] of Object.entries({ name: 'Retry refunds', key: 'PAY-1', issue, run: over ? run('In review', over) : undefined }))
+        fixture.componentRef.setInput(name, value);
+      fixture.detectChanges();
+      return words(fixture.nativeElement.querySelector('.studio-task-line'));
+    };
+    expect([line(first), line(todo)]).toEqual(['Retry refunds Next for Autopilot', 'Retry refunds Autopilot, after 1 other']);
+    expect(line(todo, { standing: work })).not.toContain('Autopilot');
+    store.view.set({ on: true, level: 'merge', queue } as unknown as AssistView);
+    expect(line(todo)).toBe('Retry refunds');
+  });
 
   it('shows the title, the ticket with its status, and how far the plan is', () => {
     const steps = { done: 2, total: 4, now: 'Run the tests' };

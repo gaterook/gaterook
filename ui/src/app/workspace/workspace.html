@@ -56,14 +56,17 @@
       <span class="gw-divider gw-divider--vertical"></span>
       <button
         class="gw-btn gw-btn--ghost gw-btn--icon"
-        [attr.aria-label]="waiting.length ? 'Notifications, ' + waiting.length + ' waiting' : 'Notifications'"
+        [attr.aria-label]="waits ? 'Notifications, ' + waits + ' waiting' : 'Notifications'"
         title="Notifications"
         aria-haspopup="dialog"
         data-action="inbox"
         (click)="open('Waiting for you')"
         ><svg lucideIcon="bell" class="gw-icon"></svg
-        >@if (waiting.length) {<span class="gw-counter gw-counter--attention" aria-hidden="true">{{ waiting.length }}</span>}</button
+        >@if (waits) {<span class="gw-counter gw-counter--attention" aria-hidden="true">{{ waits }}</span>}</button
       >
+      @if (!welcome) {
+        <gw-assist-control [runs]="state!.runs" />
+      }
       <button
         class="gw-btn gw-btn--ghost gw-btn--icon"
         data-action="appearance"
@@ -119,7 +122,7 @@
       <div class="gw-nav__group"
         ><ul class="gw-nav__list">
           @for (item of nav; track item[0]) {
-            @let count = item[0] === 'home' ? waiting.length : 0;
+            @let count = item[0] === 'home' ? waits : 0;
             <li
               ><a
                 class="gw-nav__item"
@@ -314,6 +317,7 @@
         />
       }
     }
+    <gw-assist-window />
     <div id="screen">
       @if (state; as s) {
         @if (talk; as r) {
@@ -504,11 +508,14 @@
             >
             <ng-container *ngTemplateOutlet="composer"></ng-container>
             @if (page === 'home') {
-              @if (waiting.length) {
+              @if (assist.takes()) {
+                <nav gwAssistFlow [runs]="s.runs"></nav>
+              }
+              @if (waits) {
                 <section class="gw-card studio-waits" id="waiting" aria-labelledby="waiting-title">
                   <header class="gw-card__header"
                     ><h2 class="gw-card__title" id="waiting-title"
-                      >Waiting for you <span class="gw-counter gw-counter--attention">{{ waiting.length }}</span></h2
+                      >Waiting for you <span class="gw-counter gw-counter--attention">{{ waits }}</span></h2
                     ></header
                   >
                   <div class="gw-card__body"
@@ -611,6 +618,12 @@
             [target]="graiTarget"
             (retry)="probe()"
           />
+        } @else if (page === 'release') {
+          @defer (on immediate) {
+            <gw-release-page [project]="id" [runs]="everything" (repair)="repairRelease($event)" />
+          } @error {
+            <p class="gw-text-small gw-fg-danger" role="alert">The page did not load. Restart GateRook.</p>
+          }
         } @else if (page === 'settings') {
           <div class="gw-page gw-page--narrow studio-catalog studio-settings">
             <header class="gw-page-header"
@@ -659,6 +672,9 @@
                     [browserAuth]="!!s.capabilities?.browserAuth"
                     (browse)="go('tasks')"
                   />
+                }
+                @case ('assist') {
+                  <gw-assist-settings [projects]="s.projects" [apps]="available" />
                 }
                 @case ('apps') {
                   <section id="ai-apps" class="gw-stack" aria-labelledby="apps-title">
@@ -929,7 +945,7 @@
           @defer (on immediate) {
             <div
               gwUsagePage
-              [runs]="s.runs"
+              [runs]="everything"
               [accounts]="s.accounts ?? []"
               [byRun]="id === 'runs'"
               (open)="showUsage($event)"
@@ -1149,7 +1165,7 @@
                 This replaces the current unsent chat draft.
               }
               @case ('Waiting for you') {
-                @if (waiting.length) {
+                @if (waits) {
                   <ul gwWaitingRows [runs]="waiting" (leave)="close()"></ul>
                 } @else {
                   {{ unsure ? 'Loading tasks…' : 'Nothing is waiting for you.' }}
@@ -1460,6 +1476,9 @@
 </ng-template>
 <ng-template #composer>
   @let provider = pickerApp;
+  @if (page === 'task' && !run && !ticketRuns.length) {
+    <gw-queue-bar [ticket]="id" />
+  }
   @if (run && thread && !questions.length && !approval) {
     <div id="next-step">
       @if (reviewable) {
@@ -1469,6 +1488,7 @@
           [closing]="closing"
           [moving]="moving"
           [closedTicket]="closedTicket"
+          [release]="releaseOfRun"
           [criteria]="criteria"
           [allowed]="canWork"
           [refresh]="refresh"

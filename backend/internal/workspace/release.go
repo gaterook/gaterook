@@ -107,6 +107,8 @@ type releases struct {
 type releaseView struct {
 	Project string `json:"project"`
 	Name    string `json:"name"`
+	// Tickets are those of its tasks. They are closed once it is out.
+	Tickets []string `json:"tickets"`
 	release
 }
 
@@ -212,9 +214,9 @@ func (s *Service) releaseViews(st *state, a assistance) ([]releaseView, error) {
 			if rel.State == relReady || rel.State == relAsks || rel.State == relBroken || rel.State == relStopped && !rel.Returning && rel.Step == 0 {
 				view.Tasks = tasks
 			}
-			list = append(list, releaseView{p.ID, p.Name, view})
+			list = append(list, releaseView{p.ID, p.Name, st.ticketsOf(view.Tasks), view})
 		case len(tasks) > 0 && a.reaches(p.ID, assist.Merging):
-			list = append(list, releaseView{p.ID, p.Name, release{Tasks: tasks}})
+			list = append(list, releaseView{p.ID, p.Name, st.ticketsOf(tasks), release{Tasks: tasks}})
 		}
 	}
 	for i := range list {
@@ -625,7 +627,7 @@ func (s *Service) sendRelease(ctx context.Context, project, id string, back bool
 	if rel == nil || p == nil || rel.ID != id || id == "" {
 		return stale
 	}
-	from := 0
+	from, tasks := 0, rel.Tasks
 	steps := rel.Steps
 	if back {
 		if steps = rel.Back; !slices.Contains([]string{relOut, relFailing, relStopped}, rel.State) {
@@ -637,6 +639,13 @@ func (s *Service) sendRelease(ctx context.Context, project, id string, back bool
 	if rel.State == relStopped && rel.Returning == back && rel.Step > 0 {
 		// It goes on with the step that did not go through.
 		from = rel.Step - 1
+	} else if !back {
+		// Everything that the page has shown goes out.
+		a, _, err := s.assistance()
+		if err != nil {
+			return err
+		}
+		tasks, _ = a.due(st, project, all)
 	}
 	if len(steps) == 0 || from >= len(steps) {
 		return stale
@@ -657,17 +666,22 @@ func (s *Service) sendRelease(ctx context.Context, project, id string, back bool
 		if rel.State == relSending {
 			return false
 		}
-		rel.State, rel.Returning, rel.Step, rel.Why, rel.Log = relSending, back, from+1, "", ""
+		rel.State, rel.Returning, rel.Step, rel.Why, rel.Log, rel.Tasks = relSending, back, from+1, "", "", tasks
 		return true
 	}); err != nil {
 		return err
 	}
 	private := s.private()
-	s.jobs.Go(func() { s.runSteps(s.Ctx, project, rel, steps, from, back, roots, private) })
+	s.jobs.Go(func() {
+		if s.runSteps(s.Ctx, project, rel, steps, from, back, roots, private) && !back {
+			s.closeTickets(s.Ctx, st.ticketsOf(tasks))
+		}
+	})
 	return nil
 }
 
-func (s *Service) runSteps(ctx context.Context, project string, rel *release, steps []agents.ReleaseStep, from int, back bool, roots map[string]string, private []string) {
+// runSteps carries out the commands one after the other, and tells whether all of them went through.
+func (s *Service) runSteps(ctx context.Context, project string, rel *release, steps []agents.ReleaseStep, from int, back bool, roots map[string]string, private []string) bool {
 	made := map[int]string{}
 	defer func() {
 		for root, dir := range made {
@@ -685,31 +699,31 @@ func (s *Service) runSteps(ctx context.Context, project string, rel *release, st
 		step := steps[i]
 		if step.Root >= len(rel.Places) || roots[rel.Places[step.Root]] == "" {
 			stop("A repository of this release is not part of the project any more.", "")
-			return
+			return false
 		}
 		if s.amendRelease(project, rel.ID, func(rel *release, _ *releases) bool { rel.Step = i + 1; return true }) != nil {
-			return
+			return false
 		}
 		if made[step.Root] == "" {
 			place := rel.Places[step.Root]
 			dir := filepath.Join(s.Root, "checkouts", "release-"+strings.ToLower(rel.ID)+"-"+strconv.Itoa(step.Root))
 			if err := git.Checkout(ctx, roots[place], rel.Commits[place], dir); err != nil {
 				stop("GateRook could not prepare a clean checkout of this release.", "")
-				return
+				return false
 			}
 			made[step.Root] = dir
 		}
 		output, err := s.step(ctx, private, made[step.Root], step.Command)
 		if ctx.Err() != nil {
 			// The next start of the core says so.
-			return
+			return false
 		}
 		if err != nil {
 			stop(fmt.Sprintf("%s did not go through: %v.", step.Title, err), output[max(0, len(output)-4000):])
-			return
+			return false
 		}
 	}
-	_ = s.amendRelease(project, rel.ID, func(rel *release, all *releases) bool {
+	err := s.amendRelease(project, rel.ID, func(rel *release, all *releases) bool {
 		now := time.Now().UTC()
 		if rel.Step, rel.State = 0, relBack; !back {
 			rel.State, rel.Out, rel.Looks, rel.Look, rel.Seen = relOut, now, 0, "", nil
@@ -718,6 +732,7 @@ func (s *Service) runSteps(ctx context.Context, project string, rel *release, st
 		return true
 	})
 	s.wakeAssist()
+	return err == nil
 }
 
 // watchRelease lets the agent look at Production twice after a release. It can only read there.

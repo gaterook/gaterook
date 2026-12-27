@@ -37,6 +37,11 @@ describe('The stage of a task', () => {
     // Jira learns a moment later that an agent has begun.
     ['an agent at work', run('Running'), todo, 'In progress'],
     ['a question of an agent that has just begun', run('Needs you'), todo, 'In progress, needs you'],
+    // Assist goes on by itself until it leaves the work to the person.
+    ['an app that failed under Assist', run('Failed', { assist: { going: true } }), active, 'In progress'],
+    ['work that Assist has left', run('In review', { standing: work, assist: { held: 'Why' } }), active, 'In progress, needs you'],
+    ['left work that somebody has closed', run('In review', { standing: work, assist: { held: 'Why' } }), closed, 'Done'],
+    ['left work that is merged by now', run('Merged', { assist: { held: 'Why' } }), reviewed, 'In review'],
     ['a chat at work about a new ticket', run('Running', { ticket: '' }), todo, 'To do'],
     // It keeps its stage when it needs the person.
     ['a question of the agent', run('Needs you'), active, 'In progress, needs you'],
@@ -209,6 +214,14 @@ describe('The stage of a task', () => {
     const landed = { files: 0, added: 0, removed: 0, into: ['main', 'develop'] };
     expect(reasonOf(run('Merged', { standing: landed }), active)).toEqual(success('Merged into main and develop', 'git-merge', 'Merged'));
     expect(reasonOf(run('Merged', { standing: landed }), closed)).toBeUndefined();
+    // What Assist has left to the person says why, and what it goes on with asks for nothing.
+    const held = 'The test passed. This changes payments, so you merge it.';
+    expect(review(work, { assist: { held, yours: true } }, active)).toEqual(success(held, 'circle-check', 'Tested'));
+    expect(review(work, { assist: { held: 'The last fixes changed nothing.' } }, active)).toEqual(
+      warning('The last fixes changed nothing.', 'circle-pause', 'Needs you'),
+    );
+    const after = new Date(2026, 0, 2, 14, 35).toISOString();
+    expect(reasonOf(run('Failed', { assist: { going: true, after, waits: 'Codex stopped with an error.' } }), active)).toEqual({ text: 'Goes on at 14:35' });
     // The word of the ticket system says more only when it is another one.
     expect(reasonOf(undefined, ticket('active', 'Ready for QA'))).toEqual({ text: 'Ready for QA' });
     expect(reasonOf(undefined, ticket('active', 'in review'))).toBeUndefined();

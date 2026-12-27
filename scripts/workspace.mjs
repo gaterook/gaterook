@@ -36,6 +36,7 @@ for (const entry of ['main', 'preload']) {
 for (const subdir of ['ui', 'browser-extension']) rmSync(join(out, subdir), { recursive: true, force: true });
 cpSync(join(root, 'desktop/browser-extension'), join(out, 'browser-extension'), { recursive: true });
 cpSync(join(root, 'ui/dist/workspace/browser'), join(out, 'ui'), { recursive: true });
+cpSync(join(root, 'assets/gaterook/gaterook-mark-mono.png'), join(out, 'menu-bar.png'));
 import { buildNativeWindow, buildNativeBrowserKey } from '../desktop/scripts/build-native-window.mjs';
 await build({
   entryPoints: [join(root, 'desktop/src/preload/run-storage.ts')],

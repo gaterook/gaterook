@@ -23,7 +23,7 @@ const desktop = window as Window & Desktop;
 export class Notices {
   private counted?: number;
 
-  show(run: Run, title: string, body: string) {
+  show(run: Pick<Run, 'id'>, title: string, body: string) {
     if (!document.hasFocus()) desktop.workspaceNotices?.('show', { run: run.id, title, body });
   }
   count(waiting: number) {
@@ -43,6 +43,8 @@ export class Notices {
 
 /** What has happened to a run that needs the person or that has ended without a result. Empty for anything else. */
 export function newsOf(before: Run, now: Run) {
+  // Assist says itself what came of its own conversations.
+  if (now.kind) return '';
   // Assist goes on by itself, so nothing of it needs the person yet.
   if (now.assist?.going) return '';
   const agent = agentName(now.agent);

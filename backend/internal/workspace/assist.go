@@ -42,6 +42,8 @@ type driven struct {
 	// Why the developer has to go on, and whether only the merge is left to them.
 	Held  string `json:",omitempty"`
 	Yours bool   `json:",omitempty"`
+	// Told is true once the ticket says that the work is finished.
+	Told bool `json:",omitempty"`
 }
 
 // assistLine is what the window sees of it.
@@ -406,6 +408,9 @@ func (s *Service) begin(ctx context.Context, st *state, r *run, set reviewSet, f
 		words = repair
 		now.Fixes++
 	case assist.Merge:
+		if s.merging(st, r, set.targets()) {
+			return busy
+		}
 		words = mergeWork(ctx, set.targets())
 	case assist.Test:
 		words, sits = r.branchTest(set, s.guide(r.Project)), s.testers(st, r)
@@ -448,6 +453,17 @@ func (s *Service) begin(ctx context.Context, st *state, r *run, set reviewSet, f
 		}
 	}
 	return rest
+}
+
+// merging tells whether another agent of Assist brings its work into one of these branches at this
+// moment. The branch would move on under this one, and it would have to begin again.
+func (s *Service) merging(st *state, r *run, targets map[string]string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.ContainsFunc(st.Runs, func(other run) bool {
+		return other.ID != r.ID && s.turns[other.ID] != nil && other.Driven.Step == assist.Merge &&
+			slices.ContainsFunc(other.Checkouts, func(c checkout) bool { return c.Base != "" && targets[c.ID] == c.Base })
+	})
 }
 
 // taken tells whether another run works in one of the folders at this moment.
@@ -551,11 +567,8 @@ func (s *Service) testers(st *state, r *run) (list []lending) {
 // no speed that costs more.
 func (st *state) lastChoice(agent string) choice {
 	c := choice{Agent: agent}
-	var last time.Time
-	for i := range st.Runs {
-		if r := &st.Runs[i]; r.Agent == agent && r.Lent == nil && r.Updated.After(last) {
-			last, c.Model, c.Effort = r.Updated, r.Model, r.Effort
-		}
+	if last := st.lately(func(c choice) bool { return c.Agent == agent }); last != nil {
+		c.Model, c.Effort = last.own().Model, last.own().Effort
 	}
 	return c
 }

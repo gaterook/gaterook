@@ -96,7 +96,7 @@ func TestWhatTheDeveloperDecidesAboutAssist(t *testing.T) {
 // waitingTicket is a ticket of Jira in To do.
 func waitingTicket(id, key, title, priority string) trackers.Issue {
 	return trackers.Issue{ID: id, Source: "jira", Scope: "APP", Key: key, Title: title, Phase: "todo", Status: "To Do", Priority: priority, Assignees: []string{"You"}, Type: "Task",
-		Transitions: []trackers.Transition{{Option: trackers.Option{ID: "21", Name: "In Progress"}, Phase: "active"}}}
+		Transitions: []trackers.Transition{{Option: trackers.Option{ID: "21", Name: "In Progress"}, Phase: "active"}, {Option: trackers.Option{ID: "31", Name: "In Review"}, Phase: "active"}, {Option: trackers.Option{ID: "41", Name: "Done"}, Phase: "done"}}}
 }
 
 func TestTheOrderOfTheQueue(t *testing.T) {
@@ -266,7 +266,9 @@ func newPilotDesk(t *testing.T, issues ...trackers.Issue) *pilotDesk {
 			d.mu.Lock()
 			defer d.mu.Unlock()
 			i := find(id)
-			i.Phase, i.Status = "active", status
+			if i.Phase, i.Status = "active", status; status == "Done" {
+				i.Phase = "done"
+			}
 			d.moved = append(d.moved, i.Key+" "+status)
 			return nil
 		},

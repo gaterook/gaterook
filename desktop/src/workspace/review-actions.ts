@@ -6,6 +6,9 @@ export interface KnownRun {
   id: string;
   title: string;
   mode: string;
+  status?: string;
+  /** A conversation of Assist itself. */
+  kind?: string;
   revision: number;
   checkouts: { id: string; name: string; base: string; branch: string; direct: boolean }[] | null;
 }

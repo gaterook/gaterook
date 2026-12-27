@@ -17,6 +17,8 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFile
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { APP_URL, isAppPage, routeAppUrl, serveUi } from '../main/app-protocol.ts';
+import { confirmAssist, confirmRelease, type AssistSettings, type KnownRelease } from './assist.ts';
+import { installBackground } from './background-window.ts';
 import { rendererMethods } from './renderer-methods.ts';
 import { installBrowser } from './browser.ts';
 import { installComputer } from './computer-window.ts';
@@ -223,6 +225,8 @@ async function launch() {
   installGrai(win, core);
   // The person works in another window than a copy for agents, whose icon says what it is.
   if (!forAgents) installNotices(win, (id) => known.has(id), forTests ? 'Test' : '');
+  // Assist goes on while the window is closed. A copy for agents ends with its host.
+  const background = forAgents ? undefined : installBackground(win, core, __dirname);
   installComputer(win, core, (id) => known.has(id), {
     off: !!forAgents,
     copy: app.isPackaged ? undefined : secondCopy(join(__dirname, 'main.cjs'), home),
@@ -472,6 +476,12 @@ async function launch() {
           await confirmEdits(confirm, direct, input['mode'], path, known);
           data = { ...input, checkouts, directConfirmed: direct.length > 0 };
         }
+        if (method === 'assist.save')
+          data = await confirmAssist(confirm, attended, (await core.call('assist.get', {})) as AssistSettings, input);
+        if (method === 'assist.release') {
+          const releases = async () => ((await core.call('assist.get', {})) as { releases: KnownRelease[] }).releases;
+          data = await confirmRelease(confirm, attended, releases, input);
+        }
         if (method === 'run.checkouts.set') data = await confirmRepositories(confirm, input, known, path);
         if (method === 'run.configure') await confirmSettings(confirm, input, known);
         if (method === 'run.delete')
@@ -487,7 +497,11 @@ async function launch() {
         if (!valid()) throw new Error('DENIED');
         const value = await core.call(method, data);
         if (method === 'pull.preview') publication = value as typeof publication;
-        if (method === 'workspace.snapshot') known = latest(known, (value as { runs: KnownRun[] }).runs);
+        if (method === 'workspace.snapshot') {
+          known = latest(known, (value as { runs: KnownRun[] }).runs);
+          background?.follow([...known.values()]);
+        }
+        if (method.startsWith('assist.')) background?.settle(value);
         if (method === 'run.delete') {
           known.delete(String(input['id']));
           controls.end(String(input['id']));

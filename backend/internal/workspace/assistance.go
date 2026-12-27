@@ -38,8 +38,10 @@ type assistance struct {
 	Keep int `json:"keep"`
 	// Kinds are the ideas that it looks for.
 	Kinds []string `json:"kinds"`
-	// Since is when the developer turned it on first. What was merged before is no news.
-	Since time.Time `json:"since,omitzero"`
+	// Since is when the developer turned it on first. What was merged before is no news. Raised is
+	// when it began to build and test what they start, so an older choice of a mode does not count.
+	Since  time.Time `json:"since,omitzero"`
+	Raised time.Time `json:"raised,omitzero"`
 }
 
 type assistedProject struct {
@@ -134,6 +136,10 @@ func (s *Service) saveAssistance(raw json.RawMessage) (any, error) {
 	if next.Since = before.Since; next.On && next.Since.IsZero() {
 		next.Since = time.Now().UTC()
 	}
+	drives := func(a assistance) bool { return a.On && a.Level.Reaches(assist.Review) }
+	if next.Raised = before.Raised; drives(next) && !drives(before) {
+		next.Raised = time.Now().UTC()
+	}
 	if err := s.DB.Put(assistKey, n, next); err != nil {
 		return nil, err
 	}
@@ -179,6 +185,8 @@ type assistView struct {
 	Held     string         `json:"held,omitempty"`
 	Queue    []queuedTicket `json:"queue"`
 	Releases []releaseView  `json:"releases"`
+	// Moved are the tickets that have got another status from Assist.
+	Moved []movedTicket `json:"moved"`
 }
 
 // viewAssistance is for the window. The caller holds s.mu.
@@ -187,7 +195,7 @@ func (s *Service) viewAssistance() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	view := assistView{assistance: a, Queue: []queuedTicket{}, Releases: []releaseView{}}
+	view := assistView{assistance: a, Queue: []queuedTicket{}, Releases: []releaseView{}, Moved: append([]movedTicket{}, s.pilot.moved...)}
 	st, _, err := s.read()
 	if err != nil {
 		return nil, err
