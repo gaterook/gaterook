@@ -47,6 +47,7 @@ type Service struct {
 	tickets      knownTickets
 	pending      publication
 	drafts       drafting
+	mapping      *draftJob
 	DB           *store.Store
 	Root, Legacy string
 	Ctx          context.Context
@@ -580,6 +581,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.showTicketPicture(ctx, b)
 	case "private.issue.download":
 		return s.saveTicketFile(ctx, b)
+	case "issue.stages", "issue.stages.map", "issue.stages.set":
+		return s.issueStages(ctx, m, b, agents.Run)
 	case "issue.draft":
 		return s.draftIssue(ctx, b, agents.Run)
 	case "issue.draft.prepare":
@@ -724,6 +727,9 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		}
 		if !st.Connected[app] || old != binding {
 			s.drafts.cancel(app)
+			if s.mapping != nil && s.mapping.app == app {
+				s.mapping.stop()
+			}
 			s.sites.forget(app)
 			s.computer.forget(app)
 			for _, r := range st.Runs {

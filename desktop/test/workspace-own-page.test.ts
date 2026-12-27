@@ -41,7 +41,7 @@ function setup() {
 
 const open = [
   'agent.list', 'agent.models', 'context.picture', 'integration.scopes', 'integration.status', 'issue.fields', 'issue.get', 'issue.list',
-  'issue.picture', 'issue.resolve', 'memory.list', 'memory.read', 'preferences.get', 'pull.read', 'repository.branches', 'repository.folders', 'repository.origins',
+  'issue.picture', 'issue.resolve', 'issue.stages', 'memory.list', 'memory.read', 'preferences.get', 'pull.read', 'repository.branches', 'repository.folders', 'repository.origins',
   'repository.search', 'review.diff', 'run.delete.preview', 'run.items', 'run.picture', 'services.refresh', 'services.status', 'workspace.snapshot',
 ];
 const asked = ['comment.create', 'comment.edit', 'issue.create', 'issue.edit', 'issue.transition'];
@@ -57,7 +57,7 @@ test('an agent only reads on the page of GateRook, and everything else is refuse
       assert.deepEqual(names(), [], method + ' reached the core');
       if (!kept.includes(method)) assert.deepEqual(reply, { error: 'AGENT_PAGE' }, method);
     }
-    const quiet = [...open, ...kept, 'issue.draft.cancel', 'issue.draft.prepare', 'workspace.welcome'].includes(method);
+    const quiet = [...open, ...kept, 'issue.draft.cancel', 'issue.draft.prepare', 'issue.stages.map', 'workspace.welcome'].includes(method);
     assert.equal(tab.notes.length > 0, !quiet, method + ': ' + tab.notes.join());
   }
   // What the page of the window has beside the methods is refused as well, and so is a method that nobody knows.

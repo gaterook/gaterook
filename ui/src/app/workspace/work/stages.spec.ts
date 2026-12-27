@@ -27,6 +27,10 @@ describe('The stage of a task', () => {
     ['a ticket that somebody works on', undefined, active, 'In progress'],
     ['a ticket in a review of the team', undefined, ticket('active', 'Code Review'), 'In review'],
     ['a ticket that waits for a test', undefined, ticket('active', 'Ready for QA'), 'In review'],
+    ['a ticket ready to ship', undefined, ticket('active', 'Ready for release'), 'In review'],
+    ['a ticket that waits for deployment', run('Merged'), ticket('active', ' Ready  to DEPLOY '), 'In review'],
+    ['a closed release', undefined, ticket('done', 'Ready for release'), 'Done'],
+    ['a future release', undefined, ticket('todo', 'Ready for release'), 'To do'],
     ['a ticket under test', undefined, ticket('active', 'Testing'), 'In review'],
     ['a ticket about something else', undefined, ticket('active', 'Latest changes'), 'In progress'],
     ['a closed ticket', undefined, closed, 'Done'],
@@ -255,6 +259,13 @@ describe('The next status of a ticket', () => {
     expect(at(['Testing', 'Code Review'])).toBe('Code Review');
     expect(at(['Blocked', 'Ready for QA'])).toBe('Ready for QA');
     expect(at(['Blocked'])).toBeUndefined();
+    expect(at(['Ready for release'])).toBeUndefined();
+    expect(at(['Ready for release', 'Ready for QA'])).toBe('Ready for QA');
+    expect(at(['In Review'], 'Ready for release')).toBeUndefined();
+    const workflow = new Map([['control', 'review'], ['salida', 'release']] as const);
+    const mapped = issue('In Progress', 'active', { workflow, transitions: [step('Salida'), step('Control')] });
+    expect(next(finished, mapped)).toBe('Control');
+    expect(next(finished, { ...mapped, status: 'Control' })).toBeUndefined();
     const late = (names: string[]) => next(finished, issue('QA', 'active', { revision: before, transitions: names.map((name) => step(name)) }));
     expect([late(['In Development']), late(['In Development', 'Blocked'])]).toEqual(['back to In Development', undefined]);
   });

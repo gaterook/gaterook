@@ -1,5 +1,6 @@
 import type { Run } from '../model';
 import { agentName } from '../parts';
+import { roleOf } from '../tickets/jira-stages';
 import type { Issue, Option } from '../tickets/tickets-store';
 
 /**
@@ -29,13 +30,10 @@ export const nothing: Readonly<Record<string, string>> = {
   Done: 'Nothing done yet',
 };
 
-/** Ticket systems have words of their own for work that somebody looks at or tests. */
-export const inReview = /review|\bqa\b|\btest|\bverif/i;
-
 /** What the stage of a run depends on. */
 export type Worked = Pick<Run, 'status' | 'agent' | 'ticket'> &
   Partial<Pick<Run, 'id' | 'test' | 'waits' | 'standing' | 'steps' | 'checkouts' | 'updated' | 'fits'>>;
-export type Tracked = Pick<Issue, 'source' | 'phase' | 'status' | 'moved'>;
+export type Tracked = Pick<Issue, 'source' | 'phase' | 'status' | 'moved' | 'workflow'>;
 
 export const atWork = (run?: Pick<Worked, 'status'>) => run?.status === 'Running';
 /** The agent is in the middle of a turn. */
@@ -80,7 +78,7 @@ export const stuck = ({ status, standing }: Worked) =>
  */
 export function stageOf(run?: Worked, issue?: Tracked): Stage {
   if (issue?.phase === 'done') return 'Done';
-  if (issue?.phase === 'active') return inReview.test(issue.status) ? 'In review' : 'In progress';
+  if (issue?.phase === 'active') return roleOf(issue.status, issue.workflow) === 'work' ? 'In progress' : 'In review';
   if (!run) return 'To do';
   const { status, ticket } = run;
   // Jira learns a moment later that an agent has begun on its ticket.
@@ -195,7 +193,7 @@ export function reasonOf(run?: Worked, issue?: Tracked): Reason | undefined {
     if (!looked) return standing || !run.checkouts?.length ? { text: 'No changes' } : undefined;
     // Work without changes stands here for a reason of the team, such as "Ready for QA".
     const word = issue?.status ?? '';
-    return inReview.test(word) && word.toLowerCase() !== 'in review' ? { text: word } : undefined;
+    return word && word.toLowerCase() !== 'in review' ? { text: word } : undefined;
   }
   return undefined;
 }
@@ -217,14 +215,17 @@ export function suggested(run: Worked, issue: Issue): Suggestion | undefined {
   const { source, phase, status, transitions = [] } = issue;
   if (source !== 'jira' || !finished.includes(run.status) || !(run.status === 'Merged' || leaves(run))) return undefined;
   const steps = transitions.filter((step) => !step.phase || step.phase === 'active');
-  const named = (name: string) => steps.find((step) => step.name.trim().toLowerCase() === name);
-  const others = steps.filter(({ name }) => !inReview.test(name));
-  const work = named('in progress') ?? (others.length === 1 ? others[0] : undefined);
-  const looked = named('in review') ?? steps.find(({ name }) => /\breview\b/i.test(name)) ?? steps.find(({ name }) => inReview.test(name));
+  const role = (name: string) => roleOf(name, issue.workflow);
+  const working = steps.filter(({ name }) => role(name) === 'work');
+  const reviews = steps.filter(({ name }) => role(name) === 'review');
+  const work = working.find(({ name }) => name.trim().toLowerCase() === 'in progress') ??
+    (working.length === 1 ? working[0] : undefined);
+  const looked = reviews.find(({ name }) => name.trim().toLowerCase() === 'in review') ??
+    reviews.find(({ name }) => /\breview\b/i.test(name)) ?? reviews[0];
   // Nobody reviews what the agent has not finished.
   const review = unfinished(run) ? undefined : looked;
   if (phase === 'todo') return run.status === 'Merged' ? review : (work ?? review);
-  if (phase === 'active' && !inReview.test(status)) return review;
+  if (phase === 'active' && role(status) === 'work') return review;
   // It has to be tested again, so its review begins anew.
   const next = begun(run) ? phase === 'done' && review : work;
   return next && changedSince(run, issue) ? { ...next, back: true } : undefined;

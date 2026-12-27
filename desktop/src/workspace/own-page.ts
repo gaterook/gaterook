@@ -22,6 +22,7 @@ const reads: ReadonlySet<string> = new Set<Method>([
   'issue.list',
   'issue.picture',
   'issue.resolve',
+  'issue.stages',
   'memory.list',
   'memory.read',
   'pull.read',
@@ -46,7 +47,7 @@ const changes: ReadonlySet<string> = new Set<Method>([
   'issue.transition',
 ]);
 /** The page asks for these on its own and does without. The agent has done nothing that it should hear about. */
-const unasked: ReadonlySet<string> = new Set<Method>(['issue.draft.cancel', 'issue.draft.prepare', 'workspace.welcome']);
+const unasked: ReadonlySet<string> = new Set<Method>(['issue.draft.cancel', 'issue.draft.prepare', 'issue.stages.map', 'workspace.welcome']);
 
 export interface OwnPageOptions {
   readonly core: Pick<Core, 'call'>;

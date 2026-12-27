@@ -4,6 +4,7 @@ import type { Token } from 'marked';
 import { Toasts } from '../../kit/toast';
 import { codeOf, request } from '../client';
 import type { Attachment } from '../model';
+import { JiraStages, type Workflow } from './jira-stages';
 import type { Metadata, TicketEdit } from './ticket-edit';
 import { issueURL, ticketNames, type TicketName } from './ticket-name';
 
@@ -112,6 +113,8 @@ export interface Issue {
   rich?: readonly Token[];
   status: string;
   phase: 'todo' | 'active' | 'done';
+  /** Local grouping only. The status and phase above always come from the tracker. */
+  readonly workflow?: Workflow;
   /** When its phase changed last, where the ticket system says so. */
   moved?: string;
   type: string;
@@ -319,6 +322,7 @@ function merge(old: readonly Issue[], rows: readonly Issue[], { scopes }: Bindin
 /** No issues, account details or drafts go to browser storage. The backend owns the binding. */
 @Injectable({ providedIn: 'root' })
 export class TicketsStore {
+  readonly stages = new JiraStages();
   private readonly sources = signal<SourceState[]>([]);
   readonly bindings = signal<Binding[]>([]);
   /** Where the last new ticket went, or the account that the person has chosen for them since. */
@@ -340,7 +344,7 @@ export class TicketsStore {
       const changes = this.changes();
       const rows = this.sources().flatMap((s) => s.page?.issues ?? []);
       const sent = [...changes.values()].some(({ shows }) => shows);
-      return sent ? rows.map((row) => rowOf(changed(row, changes.get(row.id) ?? settled))) : rows;
+      return rows.map((row) => this.stages.apply(sent ? rowOf(changed(row, changes.get(row.id) ?? settled)) : row));
     },
     { equal: same },
   );
@@ -381,7 +385,10 @@ export class TicketsStore {
   /** What was known about the tickets of runs before this start. It counts until a ticket system says more. */
   private readonly before = signal<ReadonlyMap<string, Issue>>(new Map());
   /** Changes with everything that `known` depends on besides the lists. */
-  readonly seen = computed(() => [this.opened(), this.before(), this.bindings(), this.denied(), this.ready()]);
+  readonly seen = computed(() => [
+    this.opened(), this.before(), this.bindings(), this.denied(), this.ready(),
+    ...this.stages.projects().map((p) => p.workflow()),
+  ]);
   /** A change goes on while the person looks at something else, so its state is not in the page. */
   private readonly changes = signal<ReadonlyMap<string, Change>>(new Map());
   /** How many changes of a ticket were saved. */
@@ -414,6 +421,7 @@ export class TicketsStore {
       window.clearTimeout(this.wake);
       window.removeEventListener('focus', active);
       this.epoch++;
+      this.stages.connect([]);
     });
   }
 
@@ -431,6 +439,8 @@ export class TicketsStore {
         }),
       );
     }
+    this.stages.connect(active.filter((b) => !this.denied().includes(b.id)));
+    this.stages.restore(this.before().values());
     this.pending.set(bindings.filter((b) => b.pending));
     this.forget((id) => !active.some((b) => id.startsWith(b.id + '.')));
     this.ready.set(true);
@@ -659,6 +669,7 @@ export class TicketsStore {
           since: source.checked!.toISOString(),
         });
         if (epoch !== this.epoch) return;
+        this.stages.observe(issues);
         this.publish(id, (now) => ({
           ...this.put(now, issues),
           checked: new Date(started),
@@ -670,6 +681,9 @@ export class TicketsStore {
       const answer = await this.batches(source, more, depth ?? source.batches ?? 1, epoch);
       if (!answer) return;
       const { issues, partial, next, batches } = answer;
+      // A full list restores access after a denial.
+      if (source.denied) this.stages.connect(this.bindings().filter((b) => b.id === id || !this.denied().includes(b.id)));
+      this.stages.observe(issues);
       this.publish(id, (now) => {
         const { page, binding } = now;
         if (more) {
@@ -738,7 +752,10 @@ export class TicketsStore {
     const denied = lostAccess(e);
     const refused = hasError(e, 'AUTH_REQUIRED');
     const error = refused ? refusedText(source.binding) : failure(e);
-    if (denied) this.forget((ticket) => ticket.startsWith(id + '.'));
+    if (denied) {
+      this.forget((ticket) => ticket.startsWith(id + '.'));
+      this.stages.connect(this.bindings().filter((b) => b.id !== id && !this.denied().includes(b.id)));
+    }
     this.publish(id, (now) => {
       const state = { ...(denied ? { binding: now.binding } : now), error, denied, refused };
       if (!denied && extent !== 'loaded') return state;
@@ -910,7 +927,7 @@ export class TicketsStore {
   }
   private remembered(id: string) {
     const issue = this.before().get(id);
-    return issue && (!this.ready() || this.visible(issue)) ? changed(issue, this.change(id)) : undefined;
+    return issue && (!this.ready() || this.visible(issue)) ? this.stages.apply(changed(issue, this.change(id))) : undefined;
   }
   /**
    * Reads tickets that no list has, one after the other, because a ticket system limits how much it answers. `asked`
@@ -931,7 +948,7 @@ export class TicketsStore {
   /** The last full version of a ticket, while its connection still allows it, with a change that is on its way. */
   detail(id: string) {
     const issue = this.stored(id);
-    return issue && changed(issue, this.change(id));
+    return issue && this.stages.apply(changed(issue, this.change(id)));
   }
   /** What the ticket system has said about it last. */
   private stored(id: string) {
@@ -939,6 +956,7 @@ export class TicketsStore {
     return issue && this.visible(issue) ? issue : undefined;
   }
   keep(issue: Issue) {
+    this.stages.observe([issue]);
     const rows = [...this.opened()].filter(([id]) => id !== issue.id);
     rows.push([issue.id, issue]);
     this.opened.set(new Map(rows.slice(-OPENED_TICKETS)));
@@ -1030,10 +1048,10 @@ export class TicketsStore {
   at({ account, url }: TicketName) {
     const bindings = this.bindings();
     const named = (i: Issue) => i.id.startsWith(account + '.') && issueURL(i, bindings) === url;
-    return (
-      this.issues().find(named) ??
-      [...this.opened().values()].find((i) => named(i) && this.visible(i))
-    );
+    const listed = this.issues().find(named);
+    if (listed) return listed;
+    const opened = [...this.opened().values()].find(named);
+    return opened && this.detail(opened.id);
   }
   /** The ticket that an address leads to, if it is known. */
   local(url: string) {

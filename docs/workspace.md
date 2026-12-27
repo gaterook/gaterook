@@ -92,7 +92,7 @@ One scale says where a task stands. The list beside a task, **Home**, **Tasks**,
 | --- | --- |
 | **To do** | Its ticket says so |
 | **In progress** | Its ticket is in work |
-| **In review** | Its ticket has a status about a review or a test |
+| **In review** | Its ticket is ready for review, testing or release, or is being reviewed or tested |
 | **Done** | Its ticket is closed. A chat is done with its answer, and a day after it ended without one |
 
 A ticket says the stage of its task, so GateRook and [Jira](#keep-a-task-and-its-jira-ticket-together) always agree. What happens to the work is said on the task itself: **Ready to test** or **Ready for review** once the agent has finished, **Not finished** when it says that something is left to do, and **Merged** once the branch that the run started from has the work.
@@ -116,9 +116,13 @@ The status of the ticket gives the task its stage, so GateRook and Jira say the 
 | Category of the status in Jira | Stage |
 | --- | --- |
 | To Do | **To do** |
-| In Progress | **In progress** |
-| In Progress, with a name about a review or a test, such as *Code Review*, *Testing* or *Ready for QA* | **In review** |
+| In Progress, while development is underway | **In progress** |
+| In Progress, awaiting or undergoing review, testing or release, such as *Code Review*, *Testing*, *Ready for QA* or *Ready for release* | **In review** |
 | Done | **Done** |
+
+In **Settings → Ticket systems**, expand **Task stages** under a Jira account to choose **In progress** or **In review** for an active status in that project. Choose **Automatic** to restore the default. This changes how GateRook groups work across lists and ticket pages. It leaves Jira untouched.
+
+GateRook recognizes common statuses immediately. When it encounters unfamiliar active statuses on tickets or in their available transitions, it asks a connected AI app to classify the names together. It uses the ticket drafting app when connected, then a recently used or another connected app. The app receives only the unfamiliar names, without ticket content, project details, tools or tracker access. GateRook saves the answers in the encrypted profile for that Jira account and project. While the app is unavailable, GateRook uses familiar review and test terms and puts other active statuses in **In progress**. Manual choices always take priority.
 
 GateRook moves a ticket by itself only once: from To Do to **In Progress**, when an agent starts on it. You make every later move. A test, a pull request, a merge and new changes of the agent leave the ticket where it is.
 

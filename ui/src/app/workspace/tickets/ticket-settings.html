@@ -261,6 +261,44 @@
                   </button>
                 </div>
               </div>
+              @if (p.id === 'jira' && !refused) {
+                @for (project of store.stages.projects(); track project) {
+                  @if (project.account === account.id && project.rows().length) {
+                    <details class="studio-disclosure">
+                      <summary>Task stages · {{ account.scopeNames?.[project.scope] || project.scope }}</summary>
+                      <p class="gw-text-small gw-fg-secondary">
+                        Choose where GateRook shows each active Jira status. This leaves Jira unchanged.
+                        A connected AI app classifies unfamiliar status names once for this project.
+                      </p>
+                      @for (row of project.rows(); track row.name) {
+                        <label class="gw-toolbar">
+                          <span class="gw-card__heading">{{ row.label }}</span>
+                          <span class="gw-toolbar__end">
+                            <select
+                              class="gw-select gw-select--sm"
+                              [attr.aria-label]="'Stage for ' + row.label + ' in ' + project.scope"
+                              [disabled]="project.saving()"
+                              [value]="row.manual"
+                              #choice
+                              (change)="project.set(row.name, choice)"
+                            >
+                              <option value="">Automatic · {{ row.automatic }}</option>
+                              <option value="work">In progress</option>
+                              <option value="review">In review</option>
+                            </select>
+                          </span>
+                        </label>
+                      }
+                      @if (project.mapping()) {
+                        <p class="gw-text-small gw-fg-muted" role="status">Matching unfamiliar statuses…</p>
+                      }
+                      @if (project.error()) {
+                        <p class="gw-field__error" role="alert">{{ project.error() }}</p>
+                      }
+                    </details>
+                  }
+                }
+              }
             </li>
           }
         </ul>
