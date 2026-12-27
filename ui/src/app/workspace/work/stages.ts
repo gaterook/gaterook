@@ -113,8 +113,9 @@ export function reasonOf(run?: Worked, issue?: Tracked): Reason | undefined {
   const group = groupOf(run, issue);
   if (!run) {
     // The word of the ticket system says more only when it is another one.
-    const known = !issue || issue.status.toLowerCase() === group.toLowerCase();
-    return known || group === 'To do' || group === 'Done' ? undefined : { text: issue.status };
+    const word = issue?.status ?? '';
+    const same = word.toLowerCase() === group.toLowerCase();
+    return !word || same || group === 'To do' || group === 'Done' ? undefined : { text: word };
   }
   const { status, waits, standing, steps, checkouts = [] } = run;
   if (group === 'Needs you') {
