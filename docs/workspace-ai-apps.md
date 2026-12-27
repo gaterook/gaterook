@@ -139,7 +139,7 @@ Codex conversations keep the tools that they started with. Start a new run if an
 
 ## Answer an agent's questions
 
-An agent that needs a decision asks in a card at the end of the conversation. The run then says **Needs you** and appears under **Waiting for you** on **Home**.
+An agent that needs a decision asks in a card at the end of the conversation. The task then stands under **Needs you** in every list and under **Waiting for you** on **Home**.
 
 - Select a suggested answer to send it. To answer in your own words, choose **Write my own answer** and use the message box.
 - Several questions come one after the other, and the card says which one you see. A suggested answer leads to the next question. After your own words, or when a question takes several answers, select **Next**. **Back** returns to an earlier question and keeps your answers. **Send answers** after the last question sends them all.
@@ -157,6 +157,14 @@ If Codex ends its turn before you answer, the question stays in the conversation
 An agent can also ask in the text of its reply. Answer with your next message then. Some models of Codex do this during a turn and wait. A message that you send at that time reaches Codex at once and does not wait for the end of the turn.
 
 An agent can ask up to 12 questions at once, with up to 16 answers each. GateRook tells the agent when a question does not fit, so that it can ask in its reply.
+
+## Follow the plan and the next steps
+
+Before an agent changes a file, GateRook asks it for a short plan. **Details** shows the plan with its finished steps, and the lists and the bar above the message box show how far the agent is, for example **Step 3 of 4**. Codex and Cursor report a plan of their own. For every other app GateRook has a tool that keeps it. A chat without folders needs no plan.
+
+At the end of a turn an agent can offer up to three next steps, for example a check that it could not run. They stand above the message box. One press sends a step as your message, and the text that you are writing stays where it is. Any later message replaces them. An agent offers no commits, merges, pushes or pull requests, because [the main button](workspace.md#finish-the-work-of-a-run) is for these. An older Codex conversation keeps the tools that it began with, so it offers no steps.
+
+When an account has used up its plan, the bar says when its limit renews. **Switch to Claude Desktop**, or to another connected app, chooses that app for your next message. It [reads the conversation first](#change-the-agent-of-a-conversation). **Try again** goes on with the same one.
 
 ## Follow subagents
 

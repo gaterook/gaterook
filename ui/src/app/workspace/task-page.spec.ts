@@ -945,6 +945,40 @@ describe('Task page', () => {
     expect(move).toHaveBeenCalledOnce();
   });
 
+  it('looks after its agents while nobody sees the page, and tells the desktop', async () => {
+    const tell = vi.fn();
+    let hear!: (news: object) => void;
+    vi.stubGlobal('workspaceNotices', tell);
+    vi.stubGlobal('onWorkspaceNotices', (listener: typeof hear) => ((hear = listener), () => undefined));
+    window.workspace!['workspace.snapshot'] = async () => ({ value: structuredClone(snapshot) });
+    snapshot.runs = [started('r1', { status: 'Running' })];
+    const { root, settled } = await open('#task/b.10001/issue');
+    expect(tell.mock.calls).toEqual([['count', 0]]);
+    tell.mockClear();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    snapshot.runs = [started('r1', { status: 'Needs you', revision: 2, waits: { since: '', question: 'How many?' } })];
+    hear({ look: true });
+    await settled(() => expect(root.state?.runs[0].status).toBe('Needs you'));
+    expect(tell.mock.calls).toEqual([
+      ['show', { run: 'r1', title: 'PAY-318 · Show the refund reason', body: 'Codex asks: How many?' }],
+      ['count', 1],
+    ]);
+    // A press on the notice leads to the run.
+    hear({ open: 'gone' });
+    hear({ open: 'r1' });
+    await settled(() => expect(location.hash).toBe('#task/b.10001/r1'));
+    tell.mockClear();
+    snapshot.runs = [started('r1', { revision: 3 })];
+    hear({ look: true });
+    await vi.waitFor(() => expect(tell).toHaveBeenCalledWith('show', expect.objectContaining({ body: 'Codex has finished' })));
+    expect(tell).toHaveBeenCalledWith('count', 0);
+    // Without an agent at work there is nothing to look after.
+    const reads = vi.spyOn(root, 'reload');
+    hear({ look: true });
+    expect(reads).not.toHaveBeenCalled();
+  });
+
   it('asks an account what is left when the person comes to its numbers', async () => {
     const refresh = vi.fn(async (_input: object): Promise<Reply> => ({ value: false }));
     window.workspace!['usage.refresh'] = refresh;

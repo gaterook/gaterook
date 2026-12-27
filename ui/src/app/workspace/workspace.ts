@@ -55,6 +55,7 @@ import { RunDetails, type RunRepository } from './run-details';
 import { RunRepos, placement, repositoriesOf, type SaveRepos } from './run-repos';
 import { RemedyButton } from './remedy';
 import { nextStep } from './next-step';
+import { Notices, newsOf, resultOf } from './notices';
 import { ReviewActions, type Following } from './review-actions';
 import { RunBar } from './run-bar';
 import { DiffStats, RunDialogs, revisionsOf, type ReviewStep } from './run-review';
@@ -401,6 +402,7 @@ export class Workspace {
   /** The run whose changes or next step the person comes for. */
   private toWork?: { readonly run: string; readonly part: Part };
   private readonly arrival = inject(Arrival);
+  private readonly notices = inject(Notices);
   /** The request on the page of GRAI: the run that waits for it, and what that one is called here. */
   requested?: { readonly run: Run; readonly request: string; readonly name: string; seen?: number };
   private failedWrites = new Set<string>();
@@ -479,6 +481,16 @@ export class Workspace {
       listed = this.tickets.ready();
     });
     void this.boot();
+    // Nobody sees the page, and its own timers are slow. An agent can finish or ask something meanwhile.
+    const unheard = this.notices.listen(
+      () => {
+        if (document.hidden && this.state?.runs.some((r) => this.active(r))) void this.poll();
+      },
+      (id) => {
+        const run = this.state?.runs.find((r) => r.id === id);
+        if (run) this.go(runPath(run));
+      },
+    );
     const refresh = window.setInterval(() => {
       if (!document.hidden && this.state?.runs.some((r) => this.active(r))) void this.poll();
       // GateRook is installing or updating GRAI.
@@ -488,6 +500,7 @@ export class Workspace {
       if (!document.hidden && this.state) void this.probe('background');
     }, 10000);
     inject(DestroyRef).onDestroy(() => {
+      unheard();
       window.clearInterval(refresh);
       window.clearInterval(status);
       window.clearTimeout(this.timer);
@@ -537,6 +550,7 @@ export class Workspace {
     this.holdWaiting();
     this.holdSteps();
     this.reportTests(state);
+    this.notify(state);
     const over = this.justOver(state);
     this.state = state;
     if (includeModels && this.state.cachedModels) {
@@ -554,8 +568,22 @@ export class Workspace {
     }
     this.matchRun();
     if (this.page) this.entitle();
+    this.notices.count(this.waiting.length);
     this.change.markForCheck();
     for (const run of over) void this.afterTurn(run);
+  }
+  /** Tells somebody in another app what an agent needs, and where it could not go on. */
+  private notify({ runs }: Snapshot) {
+    for (const run of runs) {
+      const before = this.state?.runs.find(({ id }) => id === run.id);
+      const news = before && newsOf(before, run);
+      if (news) this.notices.show(run, this.nameOf(run), news);
+    }
+  }
+  /** The name of the work of a run, with the key of its ticket. */
+  private nameOf(run: Run) {
+    const { key, title } = this.known(run.ticket) ?? splitTitle(run.title);
+    return [run.ticket && key, title].filter(Boolean).join(' · ');
   }
   /** The runs whose agents have finished since the last snapshot. A test asks for no new work. */
   private justOver({ runs }: Snapshot) {
@@ -568,6 +596,7 @@ export class Workspace {
   private async afterTurn({ id }: Run) {
     await this.survey(id);
     const run = this.state?.runs.find((r) => r.id === id);
+    if (run && finished(run)) this.notices.show(run, this.nameOf(run), resultOf(run));
     const { files, committed } = run?.standing ?? {};
     if (run?.ticket && run.status === 'In review' && (files || committed)) void this.tickets.follow(run.ticket, 'In Review');
   }
@@ -2876,9 +2905,7 @@ export class Workspace {
       const next = workOf(runs ?? [], this.lastRun).find(
         ({ id, run: other }) => id !== task && !!other.standing?.files && groupOf(other, this.known(other.ticket)) === 'In review',
       )?.run;
-      if (!next) return undefined;
-      const { key, title } = this.known(next.ticket) ?? splitTitle(next.title);
-      return { path: runPath(next), name: [key, title].filter(Boolean).join(' · ') };
+      return next && { path: runPath(next), name: this.nameOf(next) };
     });
   }
   /** Nothing is lost, and the next message goes on from there. */

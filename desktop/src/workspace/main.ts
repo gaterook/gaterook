@@ -23,6 +23,7 @@ import { installComputer } from './computer-window.ts';
 import { installGrai } from './grai.ts';
 import { addDropped, addFolders, addPasted, SENT_FILES } from './context.ts';
 import { Core } from './core.ts';
+import { installNotices } from './notices-window.ts';
 import { watchDevLauncher } from './dev-launch.ts';
 import { selectProfile } from './profile.ts';
 import { addFolder, GitHubSignIn, installProgram } from './programs.ts';
@@ -213,6 +214,8 @@ async function launch() {
   const pages = app.isPackaged ? undefined : { build: BUILD, preload: join(__dirname, 'preload.cjs'), serve };
   const controls = installBrowser(win, home, (id) => known.has(id), core, pages);
   installGrai(win, core);
+  // The person works in another window than a copy for agents, whose icon says what it is.
+  if (!forAgents) installNotices(win, (id) => known.has(id));
   installComputer(win, core, (id) => known.has(id), {
     off: !!forAgents,
     copy: app.isPackaged ? undefined : secondCopy(join(__dirname, 'main.cjs'), home),
