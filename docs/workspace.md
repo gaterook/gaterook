@@ -165,7 +165,7 @@ With a ticket system connected, Enter in a new chat asks **Track this work?** be
 - An agent that needs a decision shows a [card with its questions](workspace-ai-apps.md#answer-an-agents-questions). Select a suggested answer or write your own.
 - Each reply starts with the files and tools that the agent used. GateRook records only their names. You can read the changes while the agent waits for an answer. You can choose another [model, effort](workspace-ai-apps.md#choose-a-model-and-effort) or [agent](workspace-ai-apps.md#change-the-agent-of-a-conversation) for the next message at any time. A new approval mode counts from the next edit.
 - **Details** on the right has what belongs to the run: the plan of the agent, the changes, the [subagents](workspace-ai-apps.md#follow-subagents) with their steps and answers, chats that are linked to the task, and the folders. The ticket has its own tab. The line under the message field shows its [context, tokens and cost](workspace-ai-apps.md#check-usage-and-limits).
-- **Waiting for you** on **Home** lists every task and chat that cannot go on without you. What GRAI declines first on its own is at the top, then what waits longest. Each row says what the agent asks. **Answer** leads to the question, **Review** to the [request in GRAI](#decide-what-grai-asks), and **Open** to a run that ended without a result or whose test failed. The bell opens the same list on any page. Its number and the one beside **Home** count this work. Nothing is answered or approved in the list itself.
+- **Waiting for you** on **Home** lists every task and chat that cannot go on without you. What GRAI declines first on its own is at the top, then what waits longest. Each row says what the agent asks. **Answer** leads to the question, **Review** to the [request in GRAI](#decide-what-grai-asks), and **Open** to a run that ended without a result or whose test failed. The bell opens the same list on any page. Its number and the one beside **Home** count this work. Nothing is answered or approved in the list itself. A run that failed or was interrupted and a failed test are there only while their ticket is open. GateRook keeps what it last knew about the tickets of your runs, encrypted on this computer, so the lists are right as soon as it starts. Jira or GitHub then brings them up to date. If you disconnect an account, GateRook forgets its tickets.
 - **Browser** opens a separate browser for the selected run beside its conversation. A link that asks for a window of its own opens a new tab there. On macOS, **Import cookies** copies the sign-ins of the sites that you select from a browser profile. Agents can use [every site that you have not blocked](workspace-ai-apps.md#web-pages-that-agents-can-use) there. While the browser is closed, a [card in the conversation](workspace-ai-apps.md#see-what-an-agent-has-open) shows the page that the agent works on.
 - On a Mac, an agent can ask to use [an app](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac), for example the build that it has just made. It works in the background, and a [card in the conversation](workspace-ai-apps.md#see-what-an-agent-has-open) shows its window live.
 
@@ -221,7 +221,9 @@ The agent chooses these actions at the end of its turn, because it knows what yo
 
 #### Other ways to go on
 
-**Changes** in **Details** on the right has the files of the run. Besides the actions that the agent left out, **More** has these:
+In **Details**, **Changes** shows lines added and removed for each repository. Click the totals to show or hide its branch and files. Select a file to see its diff, or choose **Review changes** for the whole repository. When several repositories have changes, the totals beside **Changes** open all of them together.
+
+Besides the actions that the agent left out, **More** has these:
 
 - **Create PR** opens a pull request in place of a merge on this computer, or after one. **View PR** takes its place then, and the bar says what the pull request waits for. Both are missing for work that cannot go to GitHub, because its origin is somewhere else or nobody is signed in.
 - **Merge to…** opens a window in which you choose another local branch for each repository.
@@ -253,9 +255,10 @@ Your next message gets through wherever the agent has left its folder. GateRook 
 
 The trash icon is in the heading of a chat or a run, and on the row of a chat under the pointer. An agent at work has to stop first. **Stop** is in the message box, and beside **Needs you** while the agent waits for an answer.
 
-A deleted run cannot come back. Its conversation, its unsent message and its worktrees go. What the AI apps have recorded of the conversation in the folders that GateRook has for them goes too, also that of subagents and of an app that worked in the run before. These stay:
+A deleted run cannot come back. Its conversation, its unsent message and its worktrees go. The [memory of the task](workspace-ai-apps.md#keep-what-is-worth-knowing) goes with its last run, and the window names it before. What the AI apps have recorded of the conversation in the folders that GateRook has for them goes too, also that of subagents and of an app that worked in the run before. These stay:
 
 - The ticket, a pull request on GitHub and files in original folders.
+- What an agent has noted for later tasks in the memory of the project.
 - Branches with commits. A branch that nobody has committed to goes with its worktree.
 - Requests that wait in GRAI.
 - What the provider of an AI app keeps on its own servers.
@@ -296,6 +299,7 @@ A project groups folders with the tasks and chats about them. Its page shows the
 
 - **Task sources** selects Jira projects and the GitHub repositories whose origin matches a folder of the project. Jira tasks can be limited by assignee, status and keyword. Matching tasks appear as suggestions. A task joins the project when you add it or start a run there. The ticket itself does not change.
 - **Add task** finds any ticket that has no project yet, also outside the sources. To move a ticket or take it out, choose the project on its issue tab.
+- **Memory** has what agents and you know about the project, such as decisions, how to test and pitfalls. Every agent that works in the project reads it. See [Keep what is worth knowing](workspace-ai-apps.md#keep-what-is-worth-knowing).
 - **Edit project** changes the name and the folders, up to 16. The first folder leads. If the project changed in the meantime, the window keeps your input and asks you to save again.
 - In **New project** or **Edit project**, choose a default branch for each repository. **Current branch** follows the local checkout. A named branch stays with its repository even if you change the primary. If the branch is missing, new runs use the current branch until the saved one is available again. You can override the choice for one run in **Repositories & branches**.
 

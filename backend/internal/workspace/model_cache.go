@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
-	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
 const modelCacheKey = "agent-models-v1"
@@ -79,9 +78,5 @@ func (s *Service) addModelPreviews(snap map[string]any, st *state) {
 	if len(previews) == 0 {
 		return
 	}
-	// Never crowd out the workspace state in a large startup response.
-	snap["cachedModels"] = previews
-	if data, err := json.Marshal(snap); err != nil || len(data) > ipc.MaxReplyBytes-256 {
-		delete(snap, "cachedModels")
-	}
+	addIfSmall(snap, "cachedModels", previews)
 }

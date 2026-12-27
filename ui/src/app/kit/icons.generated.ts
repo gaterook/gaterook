@@ -25,6 +25,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"bookmark","size":24,"node":[["path",{"d":"M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z","key":"oz39mx"}]]},
   // LucideBot
   {"name":"bot","size":24,"node":[["path",{"d":"M12 8V4H8","key":"hb8ula"}],["rect",{"width":"16","height":"12","x":"4","y":"8","rx":"2","key":"enze0r"}],["path",{"d":"M2 14h2","key":"vft8re"}],["path",{"d":"M20 14h2","key":"4cs60a"}],["path",{"d":"M15 13v2","key":"1xurst"}],["path",{"d":"M9 13v2","key":"rq6x2g"}]]},
+  // LucideBrain
+  {"name":"brain","size":24,"node":[["path",{"d":"M12 18V5","key":"adv99a"}],["path",{"d":"M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4","key":"1e3is1"}],["path",{"d":"M17.598 6.5A3 3 0 1 0 12 5a3 3 0 1 0-5.598 1.5","key":"1gqd8o"}],["path",{"d":"M17.997 5.125a4 4 0 0 1 2.526 5.77","key":"iwvgf7"}],["path",{"d":"M18 18a4 4 0 0 0 2-7.464","key":"efp6ie"}],["path",{"d":"M19.967 17.483A4 4 0 1 1 12 18a4 4 0 1 1-7.967-.517","key":"1gq6am"}],["path",{"d":"M6 18a4 4 0 0 1-2-7.464","key":"k1g0md"}],["path",{"d":"M6.003 5.125a4 4 0 0 0-2.526 5.77","key":"q97ue3"}]]},
   // LucideBug
   {"name":"bug","size":24,"node":[["path",{"d":"M12 20v-9","key":"1qisl0"}],["path",{"d":"M14 7a4 4 0 0 1 4 4v3a6 6 0 0 1-12 0v-3a4 4 0 0 1 4-4z","key":"uouzyp"}],["path",{"d":"M14.12 3.88 16 2","key":"qol33r"}],["path",{"d":"M21 21a4 4 0 0 0-3.81-4","key":"1b0z45"}],["path",{"d":"M21 5a4 4 0 0 1-3.55 3.97","key":"5cxbf6"}],["path",{"d":"M22 13h-4","key":"1jl80f"}],["path",{"d":"M3 21a4 4 0 0 1 3.81-4","key":"1fjd4g"}],["path",{"d":"M3 5a4 4 0 0 0 3.55 3.97","key":"1d7oge"}],["path",{"d":"M6 13H2","key":"82j7cp"}],["path",{"d":"m8 2 1.88 1.88","key":"fmnt4t"}],["path",{"d":"M9 7.13V6a3 3 0 1 1 6 0v1.13","key":"1vgav8"}]]},
   // LucideCheck
@@ -99,6 +101,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"folder-open","size":24,"node":[["path",{"d":"m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2","key":"usdka0"}]]},
   // LucideFolderPlus
   {"name":"folder-plus","size":24,"node":[["path",{"d":"M12 10v6","key":"1bos4e"}],["path",{"d":"M9 13h6","key":"1uhe8q"}],["path",{"d":"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z","key":"1kt360"}]]},
+  // LucideFolderUp
+  {"name":"folder-up","size":24,"node":[["path",{"d":"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z","key":"1kt360"}],["path",{"d":"M12 10v6","key":"1bos4e"}],["path",{"d":"m9 13 3-3 3 3","key":"1pxg3c"}]]},
   // LucideFunnel
   {"name":"funnel","size":24,"node":[["path",{"d":"M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z","key":"sc7q7i"}]],"aliases":["filter"]},
   // LucideGauge

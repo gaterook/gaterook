@@ -279,6 +279,10 @@ const rowOf = ({
   ...row
 }: Issue): Issue => row;
 
+/** The move when an agent starts on a ticket. One that is further already stays where the team has put it. */
+export const beginning = ({ phase, transitions = [] }: Pick<Issue, 'phase' | 'transitions'>) =>
+  phase === 'todo' ? transitions.find(({ name }) => name.trim().toLowerCase() === 'in progress') : undefined;
+
 /** A ticket as it is with a change that is on its way. */
 const changed = (issue: Issue, { shows }: Change) => (shows ? { ...issue, ...shows } : issue);
 
@@ -366,10 +370,18 @@ export class TicketsStore {
   );
   readonly busy = signal(false);
   readonly ready = signal(false);
+  /** A list has not been read since it was connected or since the start, so nobody can say what is not there. */
+  readonly reading = computed(
+    () => !this.ready() || this.sources().some(({ page, error, binding }) => !page && !error && !binding.limited),
+  );
   readonly error = signal('');
   readonly drafts = new Map<string, Draft>();
   /** Tickets opened in this session, most recent last. A return visit starts from them. */
   private readonly opened = signal<ReadonlyMap<string, Issue>>(new Map());
+  /** What was known about the tickets of runs before this start. It counts until a ticket system says more. */
+  private readonly before = signal<ReadonlyMap<string, Issue>>(new Map());
+  /** Changes with everything that `known` depends on besides the lists. */
+  readonly seen = computed(() => [this.opened(), this.before(), this.bindings(), this.denied(), this.ready()]);
   /** A change goes on while the person looks at something else, so its state is not in the page. */
   private readonly changes = signal<ReadonlyMap<string, Change>>(new Map());
   /** How many changes of a ticket were saved. */
@@ -796,8 +808,7 @@ export class TicketsStore {
     try {
       await this.advance(
         id,
-        ({ phase, transitions = [] }) =>
-          phase === 'todo' ? transitions.find(({ name }) => name.trim().toLowerCase() === 'in progress') : undefined,
+        beginning,
         this.known(id)?.phase === 'todo' ? { status: 'In Progress', phase: 'active' } : undefined,
       );
     } catch (e) {
@@ -885,9 +896,37 @@ export class TicketsStore {
     this.changes.update((all) => new Map(all).set(id, { ...this.change(id), ...change }));
   }
 
-  /** A ticket from the lists, or one that was opened. */
+  /** What is known about a ticket, if only from before this start. */
   known(id: string) {
+    return this.told(id) ?? this.remembered(id);
+  }
+  /** What its ticket system has said since the start: a ticket from the lists, or one that was opened. */
+  told(id: string) {
     return this.listed().get(id) ?? this.detail(id);
+  }
+  /** The core has already left out what no account here may show. */
+  remember(issues: readonly Issue[]) {
+    this.before.set(new Map(issues.map((issue) => [issue.id, issue])));
+  }
+  private remembered(id: string) {
+    const issue = this.before().get(id);
+    return issue && (!this.ready() || this.visible(issue)) ? changed(issue, this.change(id)) : undefined;
+  }
+  /**
+   * Reads tickets that no list has, one after the other, because a ticket system limits how much it answers. `asked`
+   * gets those that need no other try.
+   */
+  async complete(ids: readonly string[], asked: Set<string>) {
+    for (const id of ids) asked.add(id);
+    for (const id of ids) {
+      try {
+        this.keep(await this.load(id));
+      } catch (e) {
+        // Its own page says what went wrong. After a limit the ticket comes with a later list.
+        if (hasError(e, 'RATE_LIMITED')) return ids.slice(ids.indexOf(id)).forEach((left) => asked.delete(left));
+        if (lostAccess(e)) this.forget((other) => other === id);
+      }
+    }
   }
   /** The last full version of a ticket, while its connection still allows it, with a change that is on its way. */
   detail(id: string) {
@@ -911,6 +950,7 @@ export class TicketsStore {
     const without = <T>(rows: ReadonlyMap<string, T>) =>
       [...rows.keys()].some(gone) ? new Map([...rows].filter(([id]) => !gone(id))) : rows;
     this.opened.update(without);
+    this.before.update(without);
     this.changes.update(without);
     if (this.issues().some((i) => gone(i.id)))
       this.sources.update((rows) =>

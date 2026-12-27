@@ -32,7 +32,7 @@ import { NewTicket, type CreatedTicket, type SentTicket, type TicketOrigin } fro
 import type { TicketName } from './tickets/ticket-name';
 import type { UsualProject } from './tickets/ticket-start';
 import { initials } from './tickets/ticket-icons';
-import { Tasks, Ticket, TicketSettings, TicketsStore, systemName, type Issue } from './tickets/tickets';
+import { Tasks, Ticket, TicketSettings, TicketsStore, beginning, systemName, type Issue } from './tickets/tickets';
 import { AccessBanner, WorkspaceBrowser, BrowserSettings } from './browser/browser';
 import { WebPeek } from './browser/web-peek';
 import { AppRequest } from './computer/app-request';
@@ -89,14 +89,16 @@ import { UsagePage } from './usage/usage-page';
 import { Chats } from './work/chats';
 import { Pictures, PictureTile, PictureViewer, type Viewing } from './pictures';
 import { ProjectForm } from './work/project-form';
+import { MemoryPage } from './memory/memory-page';
+import { MemoryStore } from './memory/memory-store';
 import { ProjectPage } from './work/project-page';
 import { RecentWork } from './work/recent-work';
 import { WaitingRows } from './work/waiting-rows';
 import { Arrival, type Part } from './work/arrival';
 import { Finishing, FinishWindow } from './work/finish-window';
 import { StageList } from './work/stage-list';
-import { inWork, needsYou, signOf, stageOf, unmerged } from './work/stages';
-import { waitingOf, workOf } from './work/work';
+import { inWork, signOf, stageOf, stuck, unmerged } from './work/stages';
+import { undecided, waitingOf, workOf } from './work/work';
 import {
   blank,
   navigation,
@@ -206,6 +208,8 @@ const STARTING = 'starting/';
 const TYPING_MS = 300;
 /** Conversations stay in memory, so going back to a run shows it at once. */
 const THREADS = 12;
+/** So many tickets of old work are read for the list of what waits when no list of tickets has them. */
+const OLD_TICKETS = 10;
 /** The search is the one window that says nothing about an error, and the one that its own shortcut closes. */
 const SEARCH = 'Search workspace';
 /** The results of the search that open the window for a new ticket, empty or with the words of the search. */
@@ -251,6 +255,7 @@ interface Setup {
     PictureViewer,
     Loading,
     ProjectForm,
+    MemoryPage,
     ProjectPage,
     ProjectPicker,
     Questions,
@@ -304,6 +309,7 @@ export class Workspace {
   readonly desktopTitlebar = window.workspaceTitlebar === true;
   readonly theme = inject(ThemeService);
   readonly tickets = inject(TicketsStore);
+  private readonly memory = inject(MemoryStore);
   private readonly computer = inject(Computer);
   readonly change = inject(ChangeDetectorRef);
   readonly sheet = viewChild.required<ElementRef<HTMLDialogElement>>('sheet');
@@ -503,6 +509,8 @@ export class Workspace {
           });
     afterEveryRender({
       read: () => {
+        // The icon of the app says the same as the bell, whatever has changed it.
+        if (this.state) this.notices.count(this.waiting.length);
         const shown = document.getElementById('thread');
         if (shown !== thread) {
           room?.disconnect();
@@ -520,12 +528,27 @@ export class Workspace {
       this.outbox.all();
       untracked(() => this.showSent());
     });
+    // The numbers beside the memory of a project come from the core.
+    effect(() => {
+      if (this.memory.version()) untracked(() => void this.reload().catch(() => undefined));
+    });
     effect(() => {
       this.tickets.issues();
       this.tickets.detail(this.id);
       untracked(() => {
         this.followTicket();
         if (this.page === 'task') this.entitle();
+      });
+    });
+    // Only its ticket tells whether old work still waits, and not every ticket is in a list.
+    const asked = new Set<string>();
+    effect(() => {
+      if (this.tickets.reading() || this.tickets.busy()) return;
+      this.tickets.issues();
+      untracked(() => {
+        const old = undecided(this.state?.runs ?? [], (id) => this.tickets.told(id));
+        const missing = old.filter((id) => !asked.has(id) && this.tickets.binding(id));
+        void this.tickets.complete(missing.slice(0, OLD_TICKETS - asked.size), asked);
       });
     });
     // A press in a list leads to a part of a run. Its link opens the page.
@@ -629,6 +652,8 @@ export class Workspace {
     const over = this.justOver(state);
     this.told = state.runs;
     this.outbox.settle(state.runs, this.thread);
+    // The first page has to know which old work is over, and the ticket systems answer later.
+    if (includeModels) this.tickets.remember(Object.values(state.knownTickets ?? {}));
     this.state = state;
     this.showSent();
     if (includeModels && this.state.cachedModels) {
@@ -646,7 +671,6 @@ export class Workspace {
     }
     this.matchRun();
     if (this.page) this.entitle();
-    this.notices.count(this.waiting.length);
     this.change.markForCheck();
     for (const run of over) void this.afterTurn(run);
   }
@@ -690,11 +714,12 @@ export class Workspace {
   }
   /**
    * Compares finished runs with Git, or only the one that has just finished. Somebody can have merged or changed their
-   * work in the meantime, and the lists show that although nobody has opened the runs.
+   * work in the meantime, and the lists show that although nobody has opened the runs. The page of the run that has just
+   * finished asks Git as well. If its answer was first, the core has no news here, and the window reads the runs all the same.
    */
   private async survey(id = '') {
     try {
-      if (await request<boolean>('runs.survey', id ? { id } : {})) await this.reload();
+      if ((await request<boolean>('runs.survey', id ? { id } : {})) || id) await this.reload();
     } catch {
       // The lists keep what they know. The page of a run says why its changes cannot be read.
     }
@@ -1518,6 +1543,16 @@ export class Workspace {
   get ticketDetail() {
     return this.tickets.detail(this.draft.ticket);
   }
+  /** What the start of a run does to its ticket. The person makes every later move. */
+  get startNote() {
+    const { issue, ticketDetail } = this;
+    if (issue?.source !== 'jira') return 'The issue stays open on GitHub until you close it.';
+    // Not every team has such a status. Its page knows that once the ticket is read.
+    const moves = issue.phase === 'todo' && (!ticketDetail?.transitions || !!beginning(ticketDetail));
+    return moves
+      ? 'The start moves the ticket to In Progress. You make every later move.'
+      : 'The ticket keeps its status until you move it.';
+  }
   /** The issue linked to the chat on screen. */
   get linkedIssue() {
     return this.known(this.run?.linked ?? '');
@@ -1528,10 +1563,15 @@ export class Workspace {
   get list() {
     return [...(this.state?.runs ?? [])].sort((a, b) => b.updated.localeCompare(a.updated));
   }
-  /** What cannot go on without the person. Home, its place in the menu and the bell show the same list. */
+  /** What cannot go on without the person. Home, its place in the menu, the bell and the icon of the app say the same. */
   get waiting() {
     const runs = this.state?.runs;
-    return this.waitingOnce([runs, this.tickets.issues()], () => waitingOf(runs ?? [], (id) => this.known(id)));
+    const { tickets } = this;
+    return this.waitingOnce([runs, tickets.issues(), tickets.seen()], () => waitingOf(runs ?? [], (id) => this.known(id)));
+  }
+  /** Old work can still turn out to wait for the person, because nobody knows its ticket yet. */
+  get unsure() {
+    return this.tickets.reading() && undecided(this.state?.runs ?? [], (id) => this.known(id)).length > 0;
   }
   /** Whose workspace this is. Without a connected ticket system nobody has a name yet. */
   get person() {
@@ -1563,6 +1603,11 @@ export class Workspace {
   get runProject() {
     const id = this.run?.project ?? this.draft.project;
     return this.state?.projects.find((p) => p.id === id);
+  }
+  /** The project of the run on screen, or of the one being prepared, for as long as there is such a project. */
+  get projectID() {
+    const id = this.run?.project ?? this.draft.project;
+    return this.state?.projects.some((p) => p.id === id) ? id : '';
   }
   get projectName() {
     return this.runProject?.name ?? this.run?.repository ?? '';
@@ -1616,7 +1661,7 @@ export class Workspace {
     this.panel = false;
     this.panelAsked = false;
     this.browserAsked = false;
-    const last = { path: this.path, page: this.page };
+    const last = { path: this.path, page: this.page, memory: this.memoryEntry !== undefined };
     const from = this.page === 'project' ? this.id : '';
     const before = this.id;
     // Settings leads back to the conversation that the person came from. Its own tabs change nothing.
@@ -1667,7 +1712,8 @@ export class Workspace {
     this.renewUsage(this.page !== last.page);
     this.entitle();
     if (this.page === 'new' || (this.arriving && [this.tab, this.id].includes(this.arriving))) this.focus();
-    else if (last.path && (this.page !== last.page || this.id !== before)) this.land(this.page === last.page);
+    else if (last.path && (this.page !== last.page || this.id !== before || last.memory !== (this.memoryEntry !== undefined)))
+      this.land(this.page === last.page);
     this.arriving = '';
     if (this.toAnswer !== this.run?.id) this.toAnswer = '';
     if (this.toWork?.run !== this.run?.id) this.toWork = undefined;
@@ -1719,9 +1765,20 @@ export class Workspace {
     this.announcer.announce(`${outcomes[state] ?? 'The request no longer waits.'} Back in ${requested.name}.`);
     location.replace('#' + runPath(run));
   }
+  /** The memory of the project is open: the entry that the link has named, or nothing in particular. */
+  get memoryEntry(): string | undefined {
+    const [page, , part, entry = ''] = this.path.split('/');
+    if (page !== 'project' || part !== 'memory') return undefined;
+    try {
+      return decodeURIComponent(entry);
+    } catch {
+      return '';
+    }
+  }
   /** The link in the title bar that leads back. */
   get back(): readonly [path: string, name: string] {
     if (this.requested) return [runPath(this.requested.run), this.requested.name];
+    if (this.project && this.memoryEntry !== undefined) return ['project/' + this.project.id, this.project.name];
     const name = this.page === 'task' ? 'Tasks' : this.run ? 'Chats' : 'Home';
     return [name.toLowerCase(), name];
   }
@@ -2109,6 +2166,7 @@ export class Workspace {
   title() {
     if (this.page === 'task') return this.taskKey || 'Task';
     if (this.requested) return 'Review request';
+    if (this.project && this.memoryEntry !== undefined) return 'Memory';
     return this.run?.title ?? this.project?.name ?? titles[this.page] ?? '';
   }
   private entitle() {
@@ -2155,7 +2213,7 @@ export class Workspace {
     const { state } = this;
     const issues = this.tickets.issues();
     const bindings = this.tickets.bindings();
-    return this.placesOnce([state, issues, bindings], () => {
+    return this.placesOnce([state, issues, bindings, this.tickets.seen()], () => {
       const projects = state?.projects ?? [];
       const last = new Map<string, Run>();
       for (const run of state?.runs ?? []) if (run.ticket) last.set(run.ticket, run);
@@ -2164,6 +2222,7 @@ export class Workspace {
       // What is in work comes before the pages, with its stage. The lists below leave it out.
       const begun = workOf(state?.runs ?? []).flatMap(({ run }) => {
         const issue = this.known(run.ticket);
+        if (run.ticket && !issue && this.tickets.reading() && !active(run)) return [];
         if (!inWork(stageOf(run, issue))) return [];
         const [icon, , sign] = signOf(run, issue);
         const { key, title } = run.ticket ? (issue ?? splitTitle(run.title)) : { key: '', title: run.title };
@@ -3323,11 +3382,11 @@ export class Workspace {
   get following() {
     const { run } = this;
     const runs = this.state?.runs;
-    return this.followingOnce([runs, run?.id, this.tickets.issues()], () => {
+    return this.followingOnce([runs, run?.id, this.tickets.issues(), this.tickets.seen()], () => {
       const task = run?.ticket || run?.id;
       const next = workOf(runs ?? [], this.lastRun).find(({ id, run: other }) => {
         const issue = this.known(other.ticket);
-        if (id === task || !unmerged(other) || needsYou(other, issue)) return false;
+        if (id === task || !unmerged(other) || stuck(other)) return false;
         return inWork(stageOf(other, issue));
       })?.run;
       return next && { path: runPath(next), name: this.nameOf(next) };

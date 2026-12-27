@@ -35,7 +35,7 @@ export const inReview = /review|\bqa\b|\btest|\bverif/i;
 /** What the stage of a run depends on. */
 export type Worked = Pick<Run, 'status' | 'agent' | 'ticket'> &
   Partial<Pick<Run, 'id' | 'test' | 'waits' | 'standing' | 'steps' | 'checkouts' | 'updated' | 'fits'>>;
-type Tracked = Pick<Issue, 'source' | 'phase' | 'status' | 'moved'>;
+export type Tracked = Pick<Issue, 'source' | 'phase' | 'status' | 'moved'>;
 
 export const atWork = (run?: Pick<Worked, 'status'>) => run?.status === 'Running';
 /** The agent is in the middle of a turn. */
@@ -71,7 +71,7 @@ const forgotten = ({ ticket, status, updated }: Worked) =>
   !ticket && ended.includes(status) && Date.now() - time(updated) > DAY;
 
 /** The run asks, it has ended without a result, or its test failed. */
-const stuck = ({ status, standing }: Worked) =>
+export const stuck = ({ status, standing }: Worked) =>
   ['Needs you', 'Failed', 'Interrupted'].includes(status) || (status === 'In review' && !!standing?.failed);
 
 /**
@@ -98,12 +98,14 @@ const putBack = (run: Worked, issue?: Tracked) =>
   issue?.phase === 'todo' && time(issue.moved) > time(run.updated);
 /**
  * The task cannot go on without the person. That is no stage of its own: the task stays where its ticket is. A question waits for its
- * answer in any case. What went wrong no longer matters once somebody has closed the ticket or put it back.
+ * answer in any case. What went wrong no longer matters once somebody has closed the ticket or put it back, so old work asks
+ * for nothing as long as nobody knows its ticket.
  */
 export const needsYou = (run?: Worked, issue?: Tracked) =>
   !!run &&
   stuck(run) &&
-  (run.status === 'Needs you' || (stageOf(run, issue) !== 'Done' && !putBack(run, issue)));
+  (run.status === 'Needs you' ||
+    ((!run.ticket || !!issue) && stageOf(run, issue) !== 'Done' && !putBack(run, issue)));
 /** What needs the person comes first. Everything else keeps its order. */
 export const needsFirst = <T extends { readonly run?: Worked; readonly issue?: Tracked }>(rows: readonly T[]) =>
   [true, false].flatMap((first) => rows.filter(({ run, issue }) => needsYou(run, issue) === first));

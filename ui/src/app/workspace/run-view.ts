@@ -1,6 +1,7 @@
 import {
   relevant,
   type Branches,
+  type Kept,
   type Message,
   type Project,
   type Requested,
@@ -316,15 +317,25 @@ export interface Entry {
   readonly brief?: { readonly key: string; readonly title: string; readonly text: string };
   /** What the agent did before it wrote the text. */
   readonly activity?: { readonly label: string; readonly lines: readonly string[] };
+  /** What the note is about: an entry that the agent has made for later tasks. */
+  readonly kept?: Kept;
 }
 
 /** The core keeps this many steps of one message. */
 const STEPS = 100;
 const verbs = { read: 'Read', changed: 'Changed', listed: 'Listed', used: 'Used', ran: 'Ran' };
 
+/** What an agent does with the memory. */
+const recalled: Readonly<Record<string, readonly [string, string]>> = {
+  'memory · search': ['Searched', 'the memory'],
+  'memory · read': ['Read', 'an entry of the memory'],
+  'memory · save': ['Wrote', 'an entry of the memory'],
+  'memory · forget': ['Deleted', 'an entry of the memory'],
+};
 /** What a step did, and with which file or tool. */
 export const stepWords = ({ kind, name }: Step) =>
-  [verbs[kind], kind === 'ran' ? name : name === '.' ? 'the project folder' : name.replace(/\/\.$/, '')] as const;
+  (kind === 'used' && recalled[name]) ||
+  ([verbs[kind], kind === 'ran' ? name : name === '.' ? 'the project folder' : name.replace(/\/\.$/, '')] as const);
 
 /** What a test has found. A later test replaces the card, and the conversation keeps this. */
 function findings({ environment, checks }: Tested): Entry['activity'] {
@@ -373,8 +384,16 @@ export const workTitle = ({ ticket, title }: Pick<Run, 'ticket' | 'title'>) =>
 export function conversation(messages: readonly Message[], agent: string): Entry[] {
   const list: Entry[] = [];
   let brief: Entry['brief'];
-  const say = (entry: Omit<Entry, 'heading'>) =>
+  /** What the agent has made for later tasks stands below its answer, and does not cut it in two. */
+  let kept: Entry[] = [];
+  const say = (entry: Omit<Entry, 'heading'>) => {
+    if (entry.by !== 'agent') settle();
     list.push({ ...entry, heading: entry.by === 'agent' && list.at(-1)?.by !== 'agent' });
+  };
+  const settle = () => {
+    list.push(...kept);
+    kept = [];
+  };
   for (const m of messages) {
     const { text, time } = m;
     const files = m.files ?? [];
@@ -393,6 +412,9 @@ export function conversation(messages: readonly Message[], agent: string): Entry
         const shown = pictures.filter(({ id }) => id);
         say({ by: 'you', agent: '', text, time, files: others, pictures: shown });
       }
+    } else if (m.kept) {
+      // Nobody has to read about an entry that is not there any more.
+      if (!m.kept.gone) kept.push({ by: 'note', agent, text, time, files, heading: false, kept: m.kept });
     } else if (m.role === 'Status')
       say({
         by: m.note ? 'note' : 'failure',
@@ -408,6 +430,7 @@ export function conversation(messages: readonly Message[], agent: string): Entry
     }
   }
   if (brief) say({ by: 'agent', agent, text: '', files: [], brief });
+  settle();
   return list;
 }
 

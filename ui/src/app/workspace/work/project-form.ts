@@ -55,6 +55,8 @@ export class ProjectForm implements OnInit {
   /** The ones among them that have no branches. */
   readonly branchless = input<Readonly<Record<string, boolean>>>({});
   readonly simulated = input(false, { transform: booleanAttribute });
+  /** How many entries the memory of the project has. */
+  readonly known = input(0);
   readonly saved = output<Project>();
   readonly deleted = output<Project>();
   readonly dismiss = output<void>();
@@ -81,7 +83,7 @@ export class ProjectForm implements OnInit {
   protected readonly error = signal('');
   private closed = false;
 
-  protected readonly known = computed(() =>
+  protected readonly quick = computed(() =>
     Object.keys(this.folders())
       .filter((id) => !this.rows().some((row) => row.id === id))
       .map((id) => this.stored(id)),

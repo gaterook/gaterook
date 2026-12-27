@@ -72,6 +72,12 @@ describe('The stage of a task', () => {
     ['an answer without changes, on a closed ticket', run('In review'), closed, 'Done'],
     ['a stopped run of a closed ticket', run('Stopped'), closed, 'Done'],
     ['a failed run of a closed ticket', run('Failed'), closed, 'Done'],
+    // At a start its ticket can still be on its way, and it may be closed. Only a question waits in any case.
+    ['a failed run of a ticket that nobody knows yet', run('Failed'), undefined, 'In progress'],
+    ['a run that was cut off, of such a ticket', run('Interrupted'), undefined, 'In progress'],
+    ['a failed test of such a ticket', run('In review', { standing: { ...work, failed: true } }), undefined, 'In progress'],
+    ['a question of such a ticket', run('Needs you'), undefined, 'In progress, needs you'],
+    ['a chat that failed', run('Failed', { ticket: '', updated: new Date().toISOString() }), undefined, 'In progress, needs you'],
     ['an agent at work on a closed ticket', run('Running'), closed, 'Done'],
     // A test asks for no new work.
     ['work under test', run('Running', { test: { environment: 'Dev', state: 'running', done: 0, total: 3 } }), active, 'In progress'],

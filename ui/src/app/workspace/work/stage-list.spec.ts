@@ -103,6 +103,26 @@ describe('The list of tasks beside a conversation', () => {
     finish.mockClear();
   });
 
+  it('leaves old work out until its ticket is known, and says so', async () => {
+    issues = [issue(1, { status: 'Done', phase: 'done' }), issue(5, { status: 'In Progress', phase: 'active' })];
+    fixture = TestBed.createComponent(StageList);
+    host = fixture.nativeElement;
+    const store = TestBed.inject(TicketsStore);
+    const empty = () => words(host.querySelector('.studio-stage-empty'));
+    set({ runs: [run(1, 'Failed')] });
+    expect([groups(), empty()]).toEqual([[], 'Loading tasks…']);
+    expect(filters()).toEqual(['In progress', 'In review', 'To do']);
+    // An agent at work and a question are there in any case, and so is a task that was known before.
+    store.remember([issue(5, { status: 'In Progress', phase: 'active' })]);
+    const runs = [run(1, 'Failed'), run(2, 'Running'), run(3, 'Needs you'), run(4, 'Merged'), run(5, 'Failed')];
+    set({ runs });
+    expect(groups()).toEqual([['In progress', ['PAY-5', 'PAY-3', 'PAY-2']]]);
+    await store.refresh();
+    fixture.detectChanges();
+    expect(empty()).toBeUndefined();
+    expect(filters()[0]).toMatch(/^In progress \d$/);
+  });
+
   it('puts the work into its stages, with what waits for the person first', async () => {
     issues = [
       issue(1, { status: 'In Review', phase: 'active' }),

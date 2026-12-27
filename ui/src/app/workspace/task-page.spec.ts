@@ -791,6 +791,7 @@ describe('Task page', () => {
     await settled(() =>
       expect(card()).toContain('New branch · update/pay-318-show-the-refund-reason'),
     );
+    expect(card()).toContain('The start moves the ticket to In Progress. You make every later move.');
     get('.studio-run-picker').click();
     await settled(() => expect(get('[data-add-repo="tools"]')).toBeTruthy());
     get('[data-add-repo="tools"]').click();
@@ -971,6 +972,24 @@ describe('Task page', () => {
     await settled(() => expect(survey).toHaveBeenCalledTimes(4));
     // Only the person moves it, whatever the agent has changed.
     expect(move).not.toHaveBeenCalled();
+  });
+
+  it('knows how finished work stands also when the page of the run has asked Git first', async () => {
+    const standing = { files: 1, added: 3, removed: 0, since: '2026-01-01T10:00:00Z' };
+    // The answer to the page is stored already, so the comparison finds nothing new.
+    const survey = vi.fn(async (_input: object) => {
+      snapshot.runs = [{ ...snapshot.runs[0], standing }];
+      return { value: false };
+    });
+    Object.assign(window.workspace!, {
+      'runs.survey': survey,
+      'workspace.snapshot': async () => ({ value: structuredClone(snapshot) }),
+    });
+    snapshot.runs = [started('r1', { status: 'Running' })];
+    const { root, settled } = await open('#task/b.10001/issue');
+    snapshot.runs = [started('r1', { status: 'In review', revision: 2 })];
+    await root.poll();
+    await settled(() => expect(root.state?.runs[0].standing).toEqual(standing));
   });
 
   it('says in the heading that closed work is in no branch, and lets it be merged', async () => {
@@ -1523,6 +1542,10 @@ describe('Task page', () => {
     });
     await root.poll();
     get('#details-toggle').click();
+    const summary = '#studio-changes .studio-pr-head > button[aria-expanded]';
+    await settled(() => expect(get(summary)?.getAttribute('aria-expanded')).toBe('false'));
+    expect(get('#studio-changes').textContent).not.toContain('x.ts');
+    get(summary).click();
     await settled(() => expect(get('#studio-changes').textContent).toContain('x.ts'));
     // The question comes first: nothing acts on the changes yet.
     expect(host.querySelector('#questions')?.textContent).toContain('How many?');

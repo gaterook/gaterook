@@ -156,6 +156,59 @@ describe('Finished run', () => {
       host.querySelector<HTMLButtonElement>(`[data-value="${mode}"]`)!.click();
     };
 
+    const summary = (host: HTMLElement) =>
+      host.querySelector<HTMLButtonElement>('.studio-pr-head > button[aria-expanded]')!;
+
+    it('shows only totals and PR controls until the file list is opened', () => {
+      const file = { ...changedFiles(patch)[0], added: 39667, removed: 59719 };
+      reviews.rows.set([repo('api', { files: [file] })]);
+      const { fixture, host, steps } = show();
+      const toggle = summary(host);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(toggle.querySelector('gw-diff-stats')?.textContent).toBe('+39,667−59,719');
+      expect(host.textContent).not.toContain('refund.ts');
+      expect(host.textContent).not.toContain('update/r1');
+      expect(host.querySelector('.gw-counter')).toBeNull();
+      choose(host, 'draft');
+      fixture.detectChanges();
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+      toggle.focus();
+      toggle.click();
+      fixture.detectChanges();
+      expect(document.activeElement).toBe(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(host.textContent).toContain('update/r1');
+      expect(host.querySelector('.gw-counter')?.textContent).toBe('1');
+      const files = host.querySelector('#' + toggle.getAttribute('aria-controls'))!;
+      files.querySelector<HTMLButtonElement>('[title="src/refund.ts"]')!.click();
+      expect(steps).toEqual([{ kind: 'changes', folder: 'api', path: 'src/refund.ts' }]);
+
+      toggle.click();
+      fixture.detectChanges();
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(host.querySelector('.studio-file')).toBeNull();
+      expect(create(host).textContent?.trim()).toBe('Create draft PR');
+    });
+
+    it('opens files per repository and run, and still offers a review of all changes', () => {
+      reviews.rows.set([repo('api'), repo('web')]);
+      const { fixture, host, steps } = show();
+      const [api, web] = host.querySelectorAll<HTMLElement>('.studio-repo-changes');
+      summary(web).click();
+      fixture.detectChanges();
+      expect(api.querySelector('.studio-file')).toBeNull();
+      expect(web.querySelector('.studio-file')).toBeTruthy();
+      web.querySelector<HTMLButtonElement>('[title="Review changes in web"]')!.click();
+      const all = host.querySelector<HTMLButtonElement>('[title="Review all changes"]')!;
+      expect(all.querySelector('gw-diff-stats')?.textContent).toBe('+4−2');
+      all.click();
+      expect(steps).toEqual([{ kind: 'changes', folder: 'web' }, { kind: 'changes' }]);
+      fixture.componentRef.setInput('run', { ...run, id: 'r2' });
+      fixture.detectChanges();
+      expect(host.querySelector('.studio-file')).toBeNull();
+    });
+
     it.each([
       ['it is not on GitHub', {}, ['api'], {}, 'This repository has no remote on GitHub.'],
       ['the agent asks', { status: 'Needs you' }, [], {}, 'Answer the agent first'],
@@ -171,6 +224,8 @@ describe('Finished run', () => {
       const button = create(host);
       expect(button.getAttribute('aria-disabled')).toBe('true');
       const note = host.querySelector('#' + button.getAttribute('aria-describedby'));
+      expect(note?.hasAttribute('hidden')).toBe(true);
+      expect(button.title).toContain(reason);
       expect(note?.textContent?.replace(/\s+/g, ' ')).toContain(reason);
       button.click();
       expect(reviews.publish).not.toHaveBeenCalled();
@@ -190,12 +245,14 @@ describe('Finished run', () => {
       fixture.detectChanges();
       expect(notes()).toEqual([note('docs'), note('web')]);
       expect(create(host).getAttribute('aria-disabled')).toBeNull();
-      expect(buttons(host).at(-1)).toBe('Review changes');
+      expect(summary(host).getAttribute('aria-expanded')).toBe('false');
     });
 
     it('publishes work that a local branch has already', async () => {
       reviews.rows.set([repo('api', { merged: true, into: 'develop' })]);
-      const { host, changed } = show({ status: 'Merged' });
+      const { fixture, host, changed } = show({ status: 'Merged' });
+      summary(host).click();
+      fixture.detectChanges();
       expect(host.textContent).toContain('Merged into develop.');
       create(host).click();
       await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());

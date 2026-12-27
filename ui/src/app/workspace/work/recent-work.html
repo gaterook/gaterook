@@ -23,7 +23,7 @@
     >All tasks <svg class="gw-icon gw-icon--sm" lucideIcon="arrow-right"></svg
   ></a>
 </div>
-<div id="work-list" role="tabpanel" aria-label="Work items">
+<div id="work-list" role="tabpanel" aria-label="Work items" [attr.aria-busy]="reading()">
   @for (row of rows(); track row.id) {
     <div class="studio-entry">
       <a
@@ -41,7 +41,9 @@
     </div>
   } @empty {
     <div class="gw-empty gw-empty--compact">
-      @if (tab() === 'All') {
+      @if (loading()) {
+        <p class="gw-empty__title" role="status">Loading tasks…</p>
+      } @else if (tab() === 'All') {
         <p class="gw-empty__title">{{ waiting().length ? 'No other work' : 'No recent work' }}</p>
         <p>Chats and tasks you start will appear here.</p>
       } @else {

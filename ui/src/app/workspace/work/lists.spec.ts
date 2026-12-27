@@ -37,7 +37,8 @@ describe('Lists of work', () => {
 
   beforeEach(() => {
     TestBed.configureTestingModule({ providers: [workspaceIcons()] });
-    TestBed.inject(TicketsStore);
+    // No ticket system is connected, so no list is on its way.
+    TestBed.inject(TicketsStore).ready.set(true);
   });
   afterEach(() => {
     TestBed.resetTestingModule();
@@ -203,6 +204,36 @@ describe('Lists of work', () => {
     expect(select('In progress')).toEqual(['#chat/patch']);
     // The ticket of merged work is still open.
     expect(select('In review')).toEqual(['#task/b.PAY-3/merged', '#chat/tested']);
+  });
+
+  it('says that tasks are on their way instead of that there are none', () => {
+    const store = TestBed.inject(TicketsStore);
+    store.ready.set(false);
+    const ticket: Issue = {
+      ...{ id: 'b.PAY-1', source: 'jira', scope: 'PAY', key: 'PAY-1', title: 'Known', type: 'Task' },
+      ...{ status: 'Done', phase: 'done', assignees: ['You'], revision: '2026-01-01T00:00:00Z' },
+    };
+    const fixture = TestBed.createComponent(RecentWork);
+    const host: HTMLElement = fixture.nativeElement;
+    const show = (...runs: Run[]) => {
+      fixture.componentRef.setInput('runs', runs);
+      fixture.detectChanges();
+      return host.querySelector('.gw-empty__title')?.textContent?.trim();
+    };
+    const [one, two] = [run('one', 1, { ticket: 'b.PAY-1' }), run('two', 2, { ticket: 'b.PAY-2' })];
+    expect(show(one, two)).toBe('Loading tasks…');
+    // Without a task the answer of a ticket system changes nothing.
+    expect(show()).toBe('No recent work');
+    // What was known before the start is there at once. How much there is in all, nobody can say yet.
+    store.remember([ticket]);
+    expect(show(one, two)).toBeUndefined();
+    expect(titles(host)).toEqual(['Known']);
+    expect(host.querySelector('.gw-tabs__count')).toBeNull();
+    const todo = () => Array.from(host.querySelectorAll<HTMLElement>('[role=tab]')).find((tab) => tab.textContent.includes('To do'))!;
+    todo().click();
+    expect(show(one, two)).toBe('Loading tasks…');
+    store.ready.set(true);
+    expect(show(one, two)).toBe('Nothing left to do');
   });
 
   it('shows five entries of recent work and all of them with a status', () => {
