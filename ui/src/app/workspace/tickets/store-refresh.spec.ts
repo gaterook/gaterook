@@ -105,10 +105,17 @@ describe('A task list that stays open', () => {
   it('begins with what was known before the start, until a ticket system says more', async () => {
     const opened = open(2);
     const [first, second] = site.issues;
-    store.remember([{ ...first, status: 'Done', phase: 'done' }, { ...second, id: 'j.1.9.9', key: 'WEB-9' }]);
+    store.remember([
+      { ...first, status: 'Done', phase: 'done' },
+      { ...second, id: 'j.1.9.9', key: 'WEB-9' },
+    ]);
     const known = (id: string) => [store.known(id)?.status, store.told(id)?.status];
     // The core has left out what no account may show, so it counts before the connections are here.
-    expect([store.reading(), known(first.id), known(second.id)]).toEqual([true, ['Done', undefined], [undefined, undefined]]);
+    expect([store.reading(), known(first.id), known(second.id)]).toEqual([
+      true,
+      ['Done', undefined],
+      [undefined, undefined],
+    ]);
     await opened;
     expect([store.reading(), known(first.id)]).toEqual([false, ['Open', 'Open']]);
     // No list has this one, so the last word about it still counts.
@@ -137,15 +144,21 @@ describe('A task list that stays open', () => {
     const [{ id, ...rest }] = site.issues;
     const get = vi.fn(async (input: object) => {
       const { id: asked } = input as { id: string };
-      return asked === 'j.1.7.7' ? { value: { ...rest, id: asked } } : { error: asked === 'j.1.8.8' ? 'DENIED' : 'RATE_LIMITED' };
+      return asked === 'j.1.7.7'
+        ? { value: { ...rest, id: asked } }
+        : { error: asked === 'j.1.8.8' ? 'DENIED' : 'RATE_LIMITED' };
     });
     window.workspace!['issue.get'] = get;
-    store.remember(['j.1.7.7', 'j.1.8.8', 'j.1.9.9'].map((ticket) => ({ ...rest, id: ticket, status: 'Old' })));
+    store.remember(
+      ['j.1.7.7', 'j.1.8.8', 'j.1.9.9'].map((ticket) => ({ ...rest, id: ticket, status: 'Old' })),
+    );
     await opened;
     const asked = new Set<string>();
     await store.complete(['j.1.7.7', 'j.1.8.8', 'j.1.9.9', 'j.1.6.6'], asked);
     expect(get).toHaveBeenCalledTimes(3);
-    expect(['j.1.7.7', 'j.1.8.8', 'j.1.9.9', id].map((ticket) => store.known(ticket)?.status)).toEqual(['Open', undefined, 'Old', 'Open']);
+    expect(
+      ['j.1.7.7', 'j.1.8.8', 'j.1.9.9', id].map((ticket) => store.known(ticket)?.status),
+    ).toEqual(['Open', undefined, 'Old', 'Open']);
     // After a limit the rest gets another try.
     expect([...asked]).toEqual(['j.1.7.7', 'j.1.8.8']);
   });
