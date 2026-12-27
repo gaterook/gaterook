@@ -396,13 +396,19 @@ describe('A run under test', { timeout: 20_000 }, () => {
     const page = await open('#task/b.10001/r1');
     await page.settled(() => expect(page.title()).toBe('Codex is testing on Dev'));
     page.root.showChanges();
-    await page.settled(() => expect(page.words(page.host.querySelector('#details'))).toContain('Changes 1'));
+    const summary = () => page.host.querySelector<HTMLButtonElement>('#studio-changes .studio-pr-head > button');
+    await page.settled(() => expect(page.words(summary())).toContain('+1−1'));
+    expect(summary()?.getAttribute('aria-expanded')).toBe('false');
+    summary()!.click();
+    const file = () => page.host.querySelector('#studio-changes .studio-file');
+    await page.settled(() => expect(page.words(file())).toContain('x.ts'));
     // Without a message the button of the message box stops the agent.
     expect(page.mains()).toEqual([]);
     // Each result raises the revision, and the work stays the same.
     core.report('Dev', { checks: checks.map(good) });
     await page.root.poll();
     await page.settled(() => expect(page.text()).toBe('2 of 2 checks done'));
+    expect(page.words(file())).toContain('x.ts');
     expect(reads).toHaveBeenCalledTimes(1);
   });
 
