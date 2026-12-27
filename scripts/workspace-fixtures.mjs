@@ -118,12 +118,12 @@ const views = {
     opens: "dialog[open] #files",
   },
   "run-populated": { task: "PAY-318", query: "", ready: ".studio-answer" },
-  "allow-site-populated": {
+  "browser-options-populated": {
     task: "PAY-318",
     query: "browser=open",
     ready: ".studio-answer",
-    press: "Allow agent access to https://dev.acme.example",
-    opens: "dialog[open] .gw-btn--primary",
+    press: "Browser options",
+    opens: "dialog[open] #options-block",
   },
   // The desktop draws the page itself, so the app leaves its place empty here.
   "browser-populated": {
@@ -1427,6 +1427,7 @@ function install({
         ]
       : [],
     unavailable: null,
+    blocked: [],
   };
   // One run has a page open. No run asks for access to this computer.
   const page = (title, address) => ({
@@ -1439,7 +1440,7 @@ function install({
     back: false,
     forward: false,
     selecting: false,
-    sites: [],
+    rule: "",
   });
   const opened = state.runs.find((r) => r.title.startsWith("PAY-318"))?.id;
   const pages = new Map([
@@ -1484,11 +1485,6 @@ function install({
     if (action === "end") pages.delete(input.runId);
     const open = pages.get(input.runId);
     if (!open) return { value: { closed: true } };
-    if (action === "site") return { value: { connected: true } };
-    const others = open.sites.filter((site) => site !== input.origin);
-    if (action === "siteAllow")
-      return { value: (open.sites = [...others, input.origin]) };
-    if (action === "siteRevoke") return { value: (open.sites = others) };
     return { value: open };
   };
   const pageNews = new Set();

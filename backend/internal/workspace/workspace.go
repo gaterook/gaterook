@@ -113,6 +113,8 @@ type state struct {
 	// turned off their use.
 	Apps    []savedApp `json:",omitempty"`
 	AppsOff bool       `json:",omitempty"`
+	// The domains that no agent may use in the browser of a run.
+	Blocked []string `json:",omitempty"`
 	Runs    []run
 	// The worktrees of deleted runs that are still on the disk, and the sessions without a run
 	// that an AI app can still have a record of.
@@ -142,6 +144,7 @@ func (s *Service) Recover() error {
 	if e != nil {
 		return e
 	}
+	s.sites.blocked = st.Blocked
 	s.restoreModels(st)
 	dirty, now := false, time.Now().UTC()
 	for i := range st.Runs {
@@ -441,7 +444,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.trust(ctx, b)
 	case "private.access.inspect", "private.access.arm", "private.access.poll", "private.access.finish", "private.access.stop":
 		return s.personal(m, b)
-	case "private.sites.inspect", "private.sites.allow", "private.sites.revoke", "private.sites.next", "private.sites.finish":
+	case "private.sites.next", "private.sites.finish", "private.sites.revoke", "private.sites.settings", "private.sites.save":
 		return s.site(ctx, m, b)
 	case "private.page.ask", "private.page.wait":
 		return s.pageCall(ctx, m, b)

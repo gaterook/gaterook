@@ -1,5 +1,5 @@
 // The agent's hold on one tab of the run's browser. The page keeps the size and the content that the
-// person sees. A frame of a site that is not allowed stays out of reach, and the person comes first.
+// person sees. A frame that is closed to agents stays out of reach, and the person comes first.
 import type { WebContents } from 'electron';
 import {
   CdpTab,
@@ -18,7 +18,7 @@ import { loopbackName } from '../main/run-browser-policy.ts';
 export type Box = { x: number; y: number; width: number; height: number };
 export type Size = { width: number; height: number };
 export type SiteTabOptions = {
-  /** Whether the developer allowed this exact origin for the run. */
+  /** Whether the agent of the run may use pages of this exact origin. */
   allowed: (origin: string) => boolean;
   /** Turns a capture of the page into the agent's picture, without the hidden parts. */
   draw: (jpeg: Buffer, view: Size, hidden: readonly Box[], part?: Box) => string;
@@ -154,6 +154,7 @@ export class SiteTab extends CdpTab {
   /** Fields that were a password once. A page can show what they hold as plain text. */
   private readonly passwords = new Set<number>();
   private signal?: AbortSignal;
+  private resting = false;
 
   constructor(contents: WebContents, site: SiteTabOptions) {
     super(contents, {
@@ -196,6 +197,21 @@ export class SiteTab extends CdpTab {
     } catch {
       // The page ended the session itself.
     }
+  }
+
+  /**
+   * A page that believes to have the focus is drawn all the time, also where nobody sees it. So it gives the focus back
+   * while the agent does nothing there. The agent keeps its hold and the references.
+   */
+  rest(): void {
+    if (this.resting || this.contents.isDestroyed()) return;
+    this.resting = true;
+    void super.send('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => undefined);
+  }
+  async wake(): Promise<void> {
+    if (!this.resting) return;
+    await super.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    this.resting = false;
   }
 
   override url(): string {
@@ -252,7 +268,7 @@ export class SiteTab extends CdpTab {
   }
 
   /**
-   * The frames of an allowed site with the document that each one shows, and the outermost frames of the others. A
+   * The frames that the agent may use with the document that each one shows, and the outermost ones of the others. A
    * frame in another process always counts as another site.
    */
   private async reach(): Promise<{ open: Map<string, string>; closed: string[] }> {
@@ -401,7 +417,7 @@ export class SiteTab extends CdpTab {
     if ((await this.fields()).guarded.has(node) && !(await this.mayFill(node))) throw new ToolError('secure_field', '');
   }
 
-  /** The element that gets the next key, if it is on an allowed site. */
+  /** The element that gets the next key, if the agent may use its part of the page. */
   private async focused(): Promise<number> {
     const { open } = await this.reach();
     for (let frame = this.mainFrame; open.has(frame); ) {
@@ -420,7 +436,7 @@ export class SiteTab extends CdpTab {
     throw new ToolError('not_granted', '');
   }
 
-  /** The element of a reference, while its part of the page shows an allowed site. */
+  /** The element of a reference, while the agent may use its part of the page. */
   private async own(ref: string): Promise<Ref> {
     const element = this.refNode(ref);
     const frame = this.home.get(element.node);

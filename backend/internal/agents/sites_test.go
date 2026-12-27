@@ -84,7 +84,7 @@ func TestSitePictureReachesTheAllowedApp(t *testing.T) {
 			got = append(got, a)
 			switch a.Action {
 			case "click":
-				return BrowserResult{Text: "leaked", JPEG: "leaked"}, errors.New("No site is allowed here.")
+				return BrowserResult{Text: "leaked", JPEG: "leaked"}, errors.New("This site is blocked.")
 			case "press":
 				return BrowserResult{Text: "leaked", JPEG: "leaked"}, SiteFailure{errors.New("The tab now shows another site.")}
 			}
@@ -112,7 +112,7 @@ func TestSitePictureReachesTheAllowedApp(t *testing.T) {
 	if _, v := use(`{"action":"screenshot"}`); !strings.Contains(v, `{"data":"cGljdHVyZQ==","mimeType":"image/jpeg","type":"image"}`) || !strings.Contains(v, "Page words") {
 		t.Fatal("no picture", v)
 	}
-	if _, v := use(`{"action":"click","ref":"e1"}`); !strings.Contains(v, `"isError":true`) || !strings.Contains(v, "No site is allowed here.") || strings.Contains(v, "leaked") {
+	if _, v := use(`{"action":"click","ref":"e1"}`); !strings.Contains(v, `"isError":true`) || !strings.Contains(v, "This site is blocked.") || strings.Contains(v, "leaked") {
 		t.Fatal("a refused action returned content", v)
 	}
 	if _, v := use(`{"action":"click","ref":"e1","origin":"https://other.example"}`); !strings.Contains(v, `"isError":true`) || len(got) != 2 {

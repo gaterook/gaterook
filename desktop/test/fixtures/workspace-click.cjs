@@ -77,7 +77,7 @@ async function exercise() {
     </dialog>
     <button data-web="import">Import cookies</button>
     <dialog><ul id="signin-review"></ul><button data-import-profile="example">Import 2 sites</button></dialog>
-    <dialog><button data-allow-site="https://shop.example" data-run-id="run">Allow for run</button></dialog>
+    <button data-unblock-site="shop.example">Unblock for agents</button>
     <dialog><p id="trust-place">~/work/orders</p><button data-trust-folder="orders">Trust folder</button></dialog>
     <dialog><button data-delete-run="run">Delete chat</button></dialog>
     <section id="app-access"><button data-app-answer="run" data-question-id="apps" data-run-id="run">Allow for run</button></section>
@@ -118,10 +118,10 @@ async function exercise() {
         if(mode==='delayed')setTimeout(submit,0);
         else { submit();submit(); }
       };
-      const allow=document.querySelector('[data-allow-site]');
-      const site={origin:'https://shop.example',runId:'run'};
-      allow.onclick=()=>{
-        const submit=()=>window.workspaceBrowser('siteAllow',site).then(r=>replies.push(r.error??r.value));
+      const unblock=document.querySelector('[data-unblock-site]');
+      const site={domain:'shop.example'};
+      unblock.onclick=()=>{
+        const submit=()=>window.workspaceBrowser('unblock',site).then(r=>replies.push(r.error??r.value));
         if(mode==='delayed')setTimeout(submit,0);
         else { submit();submit(); }
       };
@@ -275,26 +275,21 @@ async function exercise() {
     await waitFor('replies.length===' + expected.length);
     assert.deepEqual(await evaluate('replies.sort()'), expected);
   }
-  // Only a real click on the button that names this site and this run allows it, and only once.
-  await evaluate("copy.closest('dialog').close(); allow.closest('dialog').showModal(); allow.focus()");
-  await evaluate('replies=[]; allow.click()');
+  // Only a real click on the button that names this rule opens the site to agents again, and only once.
+  await evaluate("copy.closest('dialog').close(); unblock.focus()");
+  await evaluate('replies=[]; unblock.click()');
   await waitFor('replies.length===2');
   assert.deepEqual(await evaluate('replies'), ['DENIED', 'DENIED']);
   for (const [setup, expected] of [
-    ["site.origin='https://other.example'", ['DENIED', 'DENIED']],
-    ["site.origin='https://shop.example'; site.runId='other'", ['DENIED', 'DENIED']],
-    ["site.runId='run'; mode='delayed'", ['DENIED']],
-    ["mode='direct'; allow.closest('dialog').close(); allow.closest('dialog').show(); allow.focus()", ['DENIED', true]],
+    ["site.domain='other.example'", ['DENIED', 'DENIED']],
+    ["site.domain='shop.example'; mode='delayed'", ['DENIED']],
+    ["mode='direct'", ['DENIED', true]],
   ]) {
     await evaluate('replies=[];' + setup);
     space();
     await waitFor('replies.length===' + expected.length);
     assert.deepEqual(await evaluate('replies.sort()'), expected);
   }
-  await evaluate("replies=[]; document.body.append(allow); allow.focus()");
-  space();
-  await waitFor('replies.length===2');
-  assert.deepEqual(await evaluate('replies'), ['DENIED', 'DENIED'], 'outside of its question');
   // An app is allowed only by a real click on the button of its question, for this run and this answer, and only once.
   await evaluate("apps.focus(); replies=[]; apps.click()");
   await waitFor('replies.length===2');
@@ -383,7 +378,7 @@ async function exercise() {
     ['excludeSite', { profile: 'example', domain: 'mail.example' }],
     ['profiles', {}],
     ['import', { profile: 'example' }],
-    ['siteAllow', { origin: 'https://shop.example', runId: 'run' }],
+    ['unblock', { domain: 'shop.example' }],
   ]);
   win.close();
 }
