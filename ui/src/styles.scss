@@ -88,6 +88,15 @@ gw-tasks {
   }
 }
 
+gw-ticket .gw-toolbar:has(> .gw-page-header__title) {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+
+  > .gw-btn--icon {
+    flex-shrink: 0;
+  }
+}
+
 // The desktop workspace shares the top row with the native window controls.
 gw-root.workspace-desktop {
   --workspace-titlebar-height: max(var(--gw-layout-titlebar-height), env(titlebar-area-height, 0px));
