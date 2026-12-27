@@ -710,6 +710,8 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}) {
 			return nil, stale
 		}
+		// A queued message may have arrived while the question was open.
+		defer t.nudge()
 		var reply map[string]string
 		select {
 		case reply = <-answers:
@@ -747,9 +749,12 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 		return resolved, nil
 	}
-	// A message that is sent while the agent waits for the developer does not wait for the agent.
+	// An agent that accepts input during a turn can listen before the first message arrives.
 	nextMessage := func(call context.Context) (string, error) {
 		for {
+			if err := call.Err(); err != nil {
+				return "", err
+			}
 			if text := s.take(ctx, &r, t); text != "" {
 				return text, nil
 			}

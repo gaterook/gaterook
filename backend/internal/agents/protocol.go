@@ -445,6 +445,7 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 	}
 	said := newReplies(own, s, id, turn)
 	defer func() { said.close() }()
+	said.listen(req)
 	branches, names, working, done := map[string]*branch{}, map[string]string{}, 0, false
 	var spent, helped Tokens
 	var held, window int64
@@ -465,6 +466,7 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 				return err
 			}
 			said, done = newReplies(own, s, id, turn), false
+			said.listen(req)
 		}
 		var f frame
 		if len(s.pending) > 0 {
@@ -482,7 +484,9 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 		}
 		if f.Method == "" {
 			// The answer to an interrupted subagent says nothing. Its turn reports the end.
-			said.confirmed(f)
+			if said.confirmed(f) && !done {
+				said.listen(req)
+			}
 			continue
 		}
 		if f.Method == "account/updated" {
@@ -592,14 +596,7 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 			if time.Now().After(next) {
 				flush()
 			}
-		case "item/started":
-			if n.Item.Type == "sleep" {
-				said.wait(n.Item.ID, req)
-			}
 		case "item/completed":
-			if n.Item.Type == "sleep" {
-				said.wake(n.Item.ID)
-			}
 			if n.Item.Type != "agentMessage" || seen[n.Item.ID] {
 				continue
 			}
