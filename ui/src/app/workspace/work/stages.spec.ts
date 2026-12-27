@@ -81,6 +81,14 @@ describe('The stage of a task', () => {
     expect(present([one, { ...chat, status: 'Needs you' }])?.id).toBe('chat');
   });
 
+  it('takes a run as the core sends it, also without its folders or its times', () => {
+    const bare = { checkouts: null, standing: undefined, updated: undefined, waits: undefined } as unknown as Partial<Worked>;
+    for (const status of ['Running', 'Needs you', 'In review', 'Merged', 'Stopped', 'Failed', 'Interrupted', 'Later'])
+      for (const issue of [undefined, todo, active, closed])
+        for (const ticket of ['', 'b.PAY-1'])
+          expect(() => reasonOf(run(status, { ...bare, ticket }), issue), `${status} ${ticket}`).not.toThrow();
+  });
+
   it('says in a few words why a task stands where it stands', () => {
     const request = { id: 'q', connection: 'orders-dev', tool: 'sql_execute' };
     const asks = (waits: Worked['waits']) => reasonOf(run('Needs you', { waits }), active);
