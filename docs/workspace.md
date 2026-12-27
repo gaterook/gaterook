@@ -131,6 +131,7 @@ In the other direction the status of the ticket gives the task its stage:
 - What happened last counts. When somebody closes a ticket, puts it back to To Do or opens it again, the task goes along. An agent at work or its question changes no stage. Only a ticket in To Do or Done gives way while an agent works, because there is work again.
 - A closed ticket ends the task, also when no branch has the work. The list, the heading and the bar then say **Not merged**, and you can still merge it. If the agent changes something later, the task comes back, because nobody has seen these changes. The ticket stays closed until you move it.
 - GateRook chooses only a status that the ticket can get. A ticket in another state, such as *Ready for QA*, stays where your team has put it. Without a status for a review the task stays in progress until it is merged.
+- A ticket can change while GateRook moves it, for instance because its files have just arrived. GateRook then reads it again and decides once more. If the ticket still does not move, a message says so, and you choose the status by hand.
 - An issue on GitHub is only open or closed, and a chat has no ticket. There the test on Dev or the pull request itself begins the review.
 
 ## Work on a task
