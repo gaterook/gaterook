@@ -131,7 +131,8 @@ var (
 	settling = []time.Duration{time.Second, 2 * time.Second}
 )
 
-func safeBranch(name string) bool {
+// ValidPullBranch reports whether a branch can be used in GitHub pull requests.
+func ValidPullBranch(name string) bool {
 	if !branchName.MatchString(name) || name == "HEAD" || strings.Contains(name, "..") || strings.HasPrefix(name, "refs/") {
 		return false
 	}
@@ -273,7 +274,7 @@ func (c *client) pull(bindings []Binding, t PullTarget, from Source, create bool
 	worded := t.Number > 0 || (!create || strings.TrimSpace(t.Title) != "") &&
 		utf8.RuneCountInString(t.Title) <= 256 && !strings.ContainsAny(t.Title, "\r\n\x00") &&
 		utf8.RuneCountInString(t.Body) <= 32000 && !strings.ContainsRune(t.Body, 0)
-	if !worded || !validScope("github", t.Scope) || !safeBranch(t.Head) || !safeBranch(t.Base) || t.Head == t.Base ||
+	if !worded || !validScope("github", t.Scope) || !ValidPullBranch(t.Head) || !ValidPullBranch(t.Base) || t.Head == t.Base ||
 		!oid.MatchString(t.HeadSHA) || (create || t.BaseSHA != "") && !oid.MatchString(t.BaseSHA) ||
 		slices.ContainsFunc(t.Before, func(sha string) bool { return !oid.MatchString(sha) }) ||
 		create && t.BindingID == "" {
@@ -427,7 +428,7 @@ func (c *client) openedPull(ref PullRef) (pullResponse, error) {
 		return p, err
 	}
 	if p.Number != ref.Number || p.NodeID == "" || p.Draft == nil || p.Merged == nil || p.State != "closed" && (p.State != "open" || *p.Merged) ||
-		p.Head.Ref != ref.Head || !oid.MatchString(p.Head.SHA) || !safeBranch(p.Base.Ref) ||
+		p.Head.Ref != ref.Head || !oid.MatchString(p.Head.SHA) || !ValidPullBranch(p.Base.Ref) ||
 		p.Head.Repo.ID.String() != c.container || p.Base.Repo.ID.String() != c.container ||
 		!strings.EqualFold(p.Head.Repo.FullName, c.scope) || !strings.EqualFold(p.Base.Repo.FullName, c.scope) {
 		return p, conflict
@@ -449,7 +450,7 @@ func (c *client) shown(p pullResponse) PullPreview {
 
 func (c *client) readPull(bindings []Binding, ref PullRef) (PullPreview, error) {
 	ref.Scope = strings.ToLower(ref.Scope)
-	if !validScope("github", ref.Scope) || !safeBranch(ref.Head) || ref.Number <= 0 {
+	if !validScope("github", ref.Scope) || !ValidPullBranch(ref.Head) || ref.Number <= 0 {
 		return PullPreview{}, invalid
 	}
 	if err := c.selectRepository(bindings, ref.Scope, "", ref.path()); err != nil {
@@ -474,7 +475,7 @@ func (c *client) readPull(bindings []Binding, ref PullRef) (PullPreview, error) 
 // confirmedPull reads the pull request again right before an action, and stops
 // when it is no longer the one that the person confirmed.
 func (c *client) confirmedPull(bindings []Binding, ref PullRef) (pullResponse, error) {
-	if !validScope("github", ref.Scope) || !safeBranch(ref.Head) || !safeBranch(ref.Base) || !oid.MatchString(ref.HeadSHA) || ref.Number <= 0 {
+	if !validScope("github", ref.Scope) || !ValidPullBranch(ref.Head) || !ValidPullBranch(ref.Base) || !oid.MatchString(ref.HeadSHA) || ref.Number <= 0 {
 		return pullResponse{}, invalid
 	}
 	if err := c.selectRepository(bindings, ref.Scope, "", ref.path()); err != nil {

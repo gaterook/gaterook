@@ -640,6 +640,23 @@ describe('RunReviews', () => {
     expect(lacks({ unpushed: true, github: true })).toBe(false);
   });
 
+  it('uses the selected target for the preview and errors, then creates from that preview alone', async () => {
+    await reviews.load(run());
+    const [repo] = reviews.repos(run());
+    const preview = vi.spyOn(window.workspace!, 'pull.preview');
+    const create = vi.spyOn(window.workspace!, 'pull.create');
+    const text = { title: 'Retry refunds', body: '', draft: false, base: 'release/1' };
+    const target = { id: 'r1', folder: 'api', digest: digest('api') };
+    failing = { 'preview api': 'BASE_MISSING' };
+    await expect(reviews.publish(run(), repo, text)).rejects.toThrow('no branch release/1 in acme/api');
+    expect(create).not.toHaveBeenCalled();
+    expect(preview).toHaveBeenCalledExactlyOnceWith({ ...target, ...text });
+    failing = {};
+    await reviews.publish(run(), repo, text);
+    expect(create).toHaveBeenCalledExactlyOnceWith({ ...target, preview: 'p1' });
+    expect(repo.base).toBe('main');
+  });
+
   it('creates a pull request, or shows the one that is open already', async () => {
     await reviews.load(run());
     const [api, web] = reviews.repos(run());

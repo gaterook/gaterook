@@ -68,6 +68,15 @@ func GitHubScope(ctx context.Context, root string) (string, error) {
 	return strings.ToLower(origin), nil
 }
 
+// OriginBranches lists branches seen on origin without contacting the remote.
+func (r Repository) OriginBranches(ctx context.Context) ([]string, error) {
+	refs, err := command(ctx, r.Root, "for-each-ref", "--format=%(refname:strip=3)", "refs/remotes/origin/")
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(refs), nil
+}
+
 // Fetched returns the commit that the last fetch or push found on a branch of
 // origin, and nothing without one. The repository keeps it, so it says nothing
 // certain about GitHub.

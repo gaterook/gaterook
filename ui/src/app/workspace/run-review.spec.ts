@@ -137,6 +137,25 @@ describe('Finished run', () => {
       .map(({ title }) => title);
   const refusal = (text: string, code: string) => Object.assign(new Error(text), { code });
 
+  const branch = (host: Element, index = 0) =>
+    host.querySelectorAll<HTMLButtonElement>('[data-branch-control]')[index];
+  async function pickBranch(host: Element, index: number, value: string) {
+    const trigger = branch(host, index);
+    trigger.querySelector<SVGElement>('.lucide-chevron-down')!.dispatchEvent(
+      new MouseEvent('click', { bubbles: true }),
+    );
+    const menu = trigger.parentElement!;
+    await vi.waitFor(() => {
+      TestBed.tick();
+      expect(menu.querySelector('[role=option]')).toBeTruthy();
+    });
+    expect(menu.querySelector('[data-value="update/r1"]')).toBeNull();
+    menu.querySelector<HTMLButtonElement>(`[data-value="${value}"]`)!.click();
+    TestBed.tick();
+    expect(trigger.title).toBe(value);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  }
+
   describe('changes in Details', () => {
     function show(over: Partial<Run> = {}) {
       const fixture = TestBed.createComponent(RunChanges);
@@ -248,6 +267,68 @@ describe('Finished run', () => {
       expect(summary(host).getAttribute('aria-expanded')).toBe('false');
     });
 
+    it('picks the target from the sidebar arrow independently of PR mode, repository and run', async () => {
+      const branches = vi.fn(async () => ({ value: { branches: ['main', 'release/1', 'update/r1'] } }));
+      window.workspace = { 'repository.branches': branches };
+      reviews.rows.set([repo('api'), repo('web')]);
+      const { fixture, host, changed } = show();
+      expect(branches).not.toHaveBeenCalled();
+      expect(branch(host).getAttribute('aria-label')).toBe('PR target for api: main');
+      await pickBranch(host, 0, 'release/1');
+      expect(branches).toHaveBeenCalledExactlyOnceWith({ id: 'api', pull: true });
+      expect(branch(host, 1).title).toBe('main');
+      expect(summary(host).getAttribute('aria-expanded')).toBe('false');
+      expect(reviews.publish).not.toHaveBeenCalled();
+      fixture.componentRef.setInput('run', { ...run, id: 'r2' });
+      fixture.detectChanges();
+      expect(branch(host).title).toBe('main');
+      fixture.componentRef.setInput('run', run);
+      fixture.detectChanges();
+      choose(host, 'draft');
+      create(host).click();
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+      expect(reviews.publish.mock.calls[0][2]).toMatchObject({ base: 'release/1', draft: true });
+      reviews.open.set({ api: { ...pull, base: 'release/1' } });
+      fixture.detectChanges();
+      expect(host.querySelectorAll('[data-branch-control]')).toHaveLength(1);
+      summary(host).click();
+      fixture.detectChanges();
+      expect(host.textContent).toContain('release/1');
+    });
+
+    it('keeps a search while loading and can reopen the list after a failed read', async () => {
+      let answer!: (result: { value: { branches: string[] } }) => void;
+      window.workspace = { 'repository.branches': async () => ({ error: 'DENIED' }) };
+      reviews.rows.set([repo('api')]);
+      const { host } = show();
+      const trigger = branch(host);
+      trigger.click();
+      await vi.waitFor(() => {
+        TestBed.tick();
+        expect(host.querySelector('.gw-menu__note')?.textContent).toContain('Could not load branches');
+      });
+      expect(host.querySelector('[role=option]')?.textContent?.trim()).toBe('main');
+      trigger.click();
+      TestBed.tick();
+      window.workspace['repository.branches'] = () => new Promise((resolve) => (answer = resolve));
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      TestBed.tick();
+      expect(host.querySelector('.gw-menu__note')?.textContent).toContain('Loading branches');
+      const input = host.querySelector<HTMLInputElement>('[role=combobox]')!;
+      input.value = 'release';
+      input.dispatchEvent(new Event('input'));
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      answer({ value: { branches: ['main', 'release/1', 'update/r1'] } });
+      await vi.waitFor(() => {
+        TestBed.tick();
+        expect(host.querySelector('[role=option]')?.textContent?.trim()).toBe('release/1');
+      });
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      TestBed.tick();
+      expect(trigger.title).toBe('release/1');
+      expect(reviews.publish).not.toHaveBeenCalled();
+    });
+
     it('publishes work that a local branch has already', async () => {
       reviews.rows.set([repo('api', { merged: true, into: 'develop' })]);
       const { fixture, host, changed } = show({ status: 'Merged' });
@@ -280,6 +361,7 @@ describe('Finished run', () => {
       await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
       // The key of the ticket is in the text.
       expect(reviews.publish).toHaveBeenLastCalledWith(run, reviews.rows()[0], {
+        base: 'main',
         title: 'Show the refund reason',
         body: 'The last answer',
         draft: true,
@@ -827,6 +909,38 @@ describe('Finished run', () => {
       expect(dialog.querySelector('[role="alert"]')).toBeNull();
     });
 
+    it('shares targets with Details and keeps each repository’s own selection through confirmation', async () => {
+      window.workspace = {
+        'repository.branches': async () => ({ value: { branches: ['main', 'develop', 'update/r1'] } }),
+      };
+      reviews.rows.set([repo('api'), repo('web', { base: 'master' })]);
+      const details = TestBed.createComponent(RunChanges);
+      details.componentRef.setInput('run', run);
+      details.detectChanges();
+      await pickBranch(details.nativeElement, 0, 'develop');
+      const { dialog, fixture, send } = await show({ kind: 'pull' });
+      expect(branch(dialog).title).toBe('develop');
+      expect(branch(dialog, 1).title).toBe('master');
+      expect(branch(dialog).getAttribute('aria-controls')).not.toBe(
+        branch(details.nativeElement).getAttribute('aria-controls'),
+      );
+      const include = dialog.querySelector<HTMLInputElement>('#pull-1')!;
+      include.click();
+      fixture.detectChanges();
+      expect(branch(dialog, 1).disabled).toBe(true);
+      include.click();
+      fixture.detectChanges();
+      await pickBranch(dialog, 1, 'main');
+      expect(branch(details.nativeElement, 1).title).toBe('main');
+      expect(include.checked).toBe(true);
+      await send();
+      expect(reviews.publish.mock.calls.map(([, repo, text]) => [repo.id, text])).toMatchObject([
+        ['api', { base: 'develop' }],
+        ['web', { base: 'main' }],
+      ]);
+      expect(reviews.rows().map((r) => r.base)).toEqual(['main', 'master']);
+    });
+
     it('commits before a pull request can point at the work', async () => {
       reviews.rows.set([repo('api', { dirty: true }), repo('web')]);
       const { fixture, dialog, confirm, send } = await show({ kind: 'pull' });
@@ -850,6 +964,7 @@ describe('Finished run', () => {
       await send();
       await vi.waitFor(() => expect(dialog.open).toBe(false));
       expect(reviews.publish).toHaveBeenCalledExactlyOnceWith(run, reviews.rows()[0], {
+        base: 'main',
         title: 'Show the refund reason',
         body: 'The last answer',
         draft: false,
@@ -913,7 +1028,9 @@ describe('Finished run', () => {
     ] as const)('still creates a %s pull request after the commit', async (mode, label, draft) => {
       reviews.rows.set([repo('api', { dirty: true })]);
       const say = vi.spyOn(TestBed.inject(Announcer), 'announce');
+      window.workspace = { 'repository.branches': async () => ({ value: { branches: ['develop'] } }) };
       const { fixture, dialog, confirm, send } = await show({ kind: 'pull', folder: 'api', mode });
+      await pickBranch(dialog, 0, 'develop');
       expect(confirm().textContent?.trim()).toBe('Commit changes');
       reviews.commit.mockImplementationOnce(async () => {
         reviews.rows.set([repo('api')]);
@@ -925,12 +1042,13 @@ describe('Finished run', () => {
       expect(notes(dialog)).toEqual([pushes]);
       if (mode === 'manual') {
         expect(dialog.querySelector('h2')?.textContent).toBe('Manually create PR');
-        type(dialog.querySelector('input')!, 'Refund reason');
+        type(dialog.querySelector('input[required]')!, 'Refund reason');
         fixture.detectChanges();
       }
       await send();
       await vi.waitFor(() => expect(dialog.open).toBe(false));
       expect(reviews.publish).toHaveBeenCalledExactlyOnceWith(run, reviews.rows()[0], {
+        base: 'develop',
         title: mode === 'manual' ? 'Refund reason' : 'Show the refund reason',
         body: 'The last answer',
         draft,
@@ -994,7 +1112,7 @@ describe('Finished run', () => {
           reviews.publish.mockImplementationOnce(refuse({ dirty: true, ...both }));
           const { fixture, dialog, confirm, send } = await show({ kind, folder: 'api' });
           if (kind === 'manual') {
-            type(dialog.querySelector('input')!, 'Refund reason');
+            type(dialog.querySelector('input[required]')!, 'Refund reason');
             type(dialog.querySelector('textarea')!, 'Asked by support.');
             fixture.detectChanges();
           }
@@ -1019,6 +1137,7 @@ describe('Finished run', () => {
           await send();
           await vi.waitFor(() => expect(dialog.open).toBe(false));
           expect(reviews.publish).toHaveBeenLastCalledWith(run, reviews.rows()[0], {
+            base: 'main',
             title: kind === 'manual' ? 'Refund reason' : 'Show the refund reason',
             body: kind === 'manual' ? 'Asked by support.' : 'The last answer',
             draft: false,

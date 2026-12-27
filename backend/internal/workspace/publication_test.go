@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -230,6 +231,61 @@ func TestAPullRequestPushesTheReviewedBranch(t *testing.T) {
 	}
 	if v, err = p.create(id, true); err != nil || v.(trackers.PullPreview).Number != 15 || !strings.HasSuffix(p.remote(), " "+p.Git(worktree, "rev-parse", "HEAD")) {
 		t.Fatal(v, err, p.remote())
+	}
+}
+
+func TestPullTargetBelongsToTheConfirmedPreview(t *testing.T) {
+	p := publishedRun(t)
+	const base = "release/1"
+	p.Git(p.bare, "branch", base, "main")
+	p.Git(p.root, "fetch", "--quiet", p.bare, "refs/heads/*:refs/remotes/origin/*")
+	p.Git(p.root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	p.says("base=" + base + "\n")
+	// Only the pull request picker includes branches that exist just on origin.
+	options, err := p.s.Handle(t.Context(), "repository.branches", encodeRun(t, map[string]any{"id": "one", "pull": true}))
+	if err != nil || !slices.Equal(options.(map[string][]string)["branches"], []string{"develop", "main", base, "update/safe123"}) {
+		t.Fatal(options, err)
+	}
+	if slices.Contains(readBranches(t, p.s, "one").Branches, base) {
+		t.Fatal("the pull target became a local branch")
+	}
+	preview := func() string {
+		t.Helper()
+		v, err := p.act("pull.preview", map[string]any{"title": "Work", "base": base})
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := v.(map[string]any)["pull"].(trackers.PullPreview)
+		if plan.Base != base || plan.BaseSHA != p.Git(p.bare, "rev-parse", base) || !plan.Push || plan.Earlier != 0 {
+			t.Fatal(plan)
+		}
+		return v.(map[string]any)["preview"].(string)
+	}
+	for _, name := range []string{"update/safe123", "../main", "develop"} {
+		if _, err := p.act("pull.preview", map[string]any{"title": "Work", "base": name}); err == nil {
+			t.Fatal("accepted source, unsafe or missing branch", name)
+		}
+	}
+	id := preview()
+	before := p.remote()
+	if _, err := p.act("pull.create", map[string]any{"preview": id, "push": true, "base": "main"}); err != invalid || p.remote() != before {
+		t.Fatal("changed the confirmed branch", err)
+	}
+	p.Git(p.bare, "update-ref", "refs/heads/"+base, p.Git(p.bare, "commit-tree", "main^{tree}", "-p", "main", "-m", "later"))
+	before = p.remote()
+	if _, err := p.create(id, true); err == nil || err.Error() != "STALE" || p.remote() != before {
+		t.Fatal("the selected branch moved", err)
+	}
+	if _, err := p.create(preview(), true); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(filepath.Join(p.bare, "opened"))
+	var posted struct{ Base string }
+	if err != nil || json.Unmarshal(body, &posted) != nil || posted.Base != base || p.shown().Base != "main" {
+		t.Fatal("wrong pull target or changed review base", string(body), err)
+	}
+	if _, err := p.act("pull.preview", map[string]any{"update": true, "base": "main"}); err != invalid {
+		t.Fatal("accepted a new target for an existing pull request", err)
 	}
 }
 
