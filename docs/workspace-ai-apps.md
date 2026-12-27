@@ -77,12 +77,14 @@ The line under the message field of a run shows how much of the context is free,
 | App | Reported values |
 | --- | --- |
 | Codex | Tokens, context, plan limits and the price of a conversation. GateRook can estimate the cost until Codex reports a price |
-| Claude Desktop | Tokens, context, plan limits and a cost that Claude Code estimates |
+| Claude Desktop | Tokens, context, plan limits and a cost estimated by Claude Code or GateRook |
 | GitHub Copilot and Antigravity | Context, and a cost if the runner reports one |
 | Cursor | None. Its CLI sends no usage to the app that runs it |
 
 - **—** and **Not reported** mean that the app gave no value. A reported zero appears as zero. **≈** marks an estimate, and **Partial** marks a cost that leaves out some of the tokens.
-- For Codex, GateRook uses the provider's USD price or its USD estimate first. When neither is available, GateRook estimates text costs from the model's [standard short-context rates](https://developers.openai.com/api/docs/pricing/) as of December 7, 2026. It counts cache reads and writes separately from ordinary input and uses the 30-minute write rate. Subscription terms, speed, long contexts and tools can change the actual charge. A model or token category without a known rate stays unpriced.
+- GateRook uses the provider's USD price or estimate first. When a price is missing, it estimates text costs from the model family. A listed rate for a specific release takes precedence. For example, GPT-6.3-Astra uses the Astra rate, while GPT-6-Astra has its own rate. Codex families include Astra, Sol, Terra and Luna. Claude families include Opus, Fable, Mythos, Sonnet and Haiku.
+- Estimates count ordinary input, cache reads, cache writes and output separately. They use standard short-context rates and the 30-minute Codex or 5-minute Claude cache write rate. Subscription terms, speed, long contexts and tools can change the actual charge. See [OpenAI pricing](https://developers.openai.com/api/docs/pricing/) and [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing).
+- For older runs saved without a model name, GateRook can show an estimate using the connected account's current default model. An unknown family or missing token breakdown leaves the cost unavailable.
 - Numbers belong to the account that used them. A conversation that changed its agent or account shows each of them on its own. Limits appear only for connected accounts.
 - A day begins at midnight on this computer. A conversation of several days counts on the usage page with the chosen days alone, and its own report covers all of them. A provider can name one price for the whole conversation after a later day. What each of its days cost then stays **—**.
 - A turn that you stop counts too. Claude Code gets up to a second to report what it used, and nothing else that it sends after **Stop** has an effect.

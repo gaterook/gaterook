@@ -153,6 +153,43 @@ func TestCodexBackfillsSavedSessionsAndDays(t *testing.T) {
 	}
 }
 
+func TestAstraCostsReachTheUsagePage(t *testing.T) {
+	s := runWorkspace(t)
+	app := signedIn("codex", "private-work", "private-identity", "dev@example.org")
+	app.DefaultModel = "gpt-6.3-astra"
+	app.Models, app.ModelsCheckedAt = []string{app.DefaultModel}, time.Now().UnixMilli()
+	connect(t, s, app)
+	change(t, s, func(st *state) {
+		for i := range 16 {
+			r := run{Binding: app.Binding, summary: summary{ID: fmt.Sprint(i), Agent: "codex", Status: "In review",
+				Tokens: 4_700_000, Counts: &counts{Input: 4_600_000, CacheReads: 4_500_000, Output: 100_000}, Used: time.Now().UTC()}}
+			if i%2 == 0 {
+				r.Model = app.DefaultModel
+			}
+			st.Runs = append(st.Runs, r)
+		}
+	})
+	if err := s.Recover(); err != nil {
+		t.Fatal(err)
+	}
+	snap := usageOf(t, s)
+	account := snap.account("dev@example.org").ID
+	var micros int64
+	for _, r := range snap.Runs {
+		if r.Account != account || account == "" || r.Cost == nil || !r.Cost.Estimated || r.Cost.Partial {
+			t.Fatal("missing account estimate", r)
+		}
+		micros += r.Cost.Micros
+	}
+	if len(snap.Runs) != 16 || micros != 105_600_000 {
+		t.Fatal(len(snap.Runs), micros)
+	}
+	connect(t, s, signedIn("codex", "private-home", "private-other", "other@example.org"))
+	if got := usageOf(t, s).Runs; got[0].Cost == nil || got[1].Cost != nil {
+		t.Fatal("used another account's default", got[:2])
+	}
+}
+
 func TestProviderCanReplaceACodexEstimate(t *testing.T) {
 	s := runWorkspace(t)
 	connect(t, s, signedIn("codex", "private-work", "private-identity", "work@example.com"))

@@ -237,6 +237,31 @@ describe('Usage page', () => {
     expect(location.hash).toBe('#usage/runs');
     expect(TestBed.inject(UsageView).account()).toBe('codex-work');
   });
+  it('shows the same Astra estimate for the account and all runs with prices', () => {
+    const astra = Array.from({ length: 15 }, (_, i) =>
+      run('astra-' + i, {
+        model: i % 2 ? '' : 'gpt-6.3-astra',
+        tokens: 4_700_000,
+        counts: { input: 4_600_000, cacheReads: 4_500_000, output: 100_000 },
+        cost: { micros: 6_600_000, estimated: true },
+      }),
+    );
+    astra.push(run('total-only', { model: 'gpt-6.3-astra', tokens: 100_000 }));
+    const missing = ['a', 'b', 'b'].map((account, i) =>
+      run('silent-' + i, { agent: 'antigravity', account }),
+    );
+    const { texts, fixture, host } = show({ runs: [...astra, ...missing] });
+    expect(texts('.gw-stat')[0]).toBe('Cost · USD ≈$99.00 $99.00 estimated');
+    expect(texts('.gw-stat')[2]).toBe('Runs 19 15 of 19 priced');
+    expect(texts('.studio-usage-row')[0]).toContain('70,600,000 tokens ≈$99.00 Partial');
+    pick(host, 'usage-account', 'codex-work');
+    fixture.detectChanges();
+    expect(texts('.gw-stat')[2]).toBe('Runs 16 15 of 16 priced');
+    fixture.componentRef.setInput('byRun', true);
+    fixture.detectChanges();
+    expect(texts('.studio-usage-row')).toHaveLength(16);
+    expect(texts('.studio-usage-row').filter((row) => row.includes('≈$6.60'))).toHaveLength(15);
+  });
   it('combines Codex estimates with reported prices and keeps unpriced runs separate', () => {
     const { texts, host, fixture } = show({
       runs: [

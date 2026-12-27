@@ -90,13 +90,14 @@ func TestClaudeReportsWhatTheTurnUsed(t *testing.T) {
 		{"replies count once each until the result", []string{reply("one", "null", 5, 1), reply("one", "null", 5, 1), reply("two", `"tool"`, 7, 1), reply("three", "null", 9, 1), result("success", fmt.Sprintf(models, "list")+`,"total_cost_usd":0.0189305`)},
 			[]report{{total: 16, used: 16}, {total: 34, used: 16}, {total: 54, used: 20}, {66, 20, 200, Cost{Micros: 18931, Estimated: true}}}, true},
 		{"a turn that failed was charged for", []string{result("error_during_execution", fmt.Sprintf(models, "list")+`,"total_cost_usd":0.5`)}, []report{{total: 66, cost: Cost{Micros: 500000, Estimated: true}}}, false},
-		{"a model without a price", []string{result("success", fmt.Sprintf(models, "unknown")+`,"total_cost_usd":0.5`)}, []report{{total: 66}}, true},
+		{"unknown billing basis uses family rates", []string{result("success", fmt.Sprintf(models, "unknown")+`,"total_cost_usd":0.5`)}, []report{{total: 66, cost: Cost{Micros: 321, Estimated: true}}}, true},
 		{"prices by model alone", []string{result("success", `,"modelUsage":{"opus":{"inputTokens":60,"costUSD":0.02},"haiku":{"inputTokens":3,"costUSD":0.001}}`)}, []report{{total: 63, cost: Cost{Micros: 21000, Estimated: true}}}, true},
-		{"missing model price", []string{result("success", `,"modelUsage":{"opus":{"inputTokens":60,"costUSD":0.02},"haiku":{"inputTokens":3}}`)}, []report{{total: 63}}, true},
+		{"one price and one family rate", []string{result("success", `,"modelUsage":{"opus":{"inputTokens":60,"costUSD":0.02},"haiku":{"inputTokens":3}}`)}, []report{{total: 63, cost: Cost{Micros: 20003, Estimated: true}}}, true},
+		{"missing model price", []string{result("success", `,"modelUsage":{"opus":{"inputTokens":60,"costUSD":0.02},"unlisted":{"inputTokens":3}}`)}, []report{{total: 63}}, true},
 		{"no counts by model", []string{result("success", `,"total_cost_usd":0`)}, []report{{total: 55, cost: Cost{Estimated: true}}}, true},
 		{"what came since the last answer", []string{result("success", fmt.Sprintf(models, "list")+`,"total_cost_usd":0.5,"model_usage_since_last_result":{"opus":{"inputTokens":30,"outputTokens":5,"cacheReadInputTokens":20,"cacheCreationInputTokens":4,"costUSD":0.02,"costBasis":"list"},"haiku":{"inputTokens":3,"outputTokens":1,"costUSD":0.001}}`)},
 			[]report{{total: 63, cost: Cost{Micros: 21000, Estimated: true}}}, true},
-		{"a new model without a price", []string{result("success", `,"total_cost_usd":0.5,"model_usage_since_last_result":{"opus":{"inputTokens":60,"costUSD":0.02,"costBasis":"unknown"}}`)}, []report{{total: 60}}, true},
+		{"a new model without a price", []string{result("success", `,"total_cost_usd":0.5,"model_usage_since_last_result":{"unlisted":{"inputTokens":60,"costUSD":0.02,"costBasis":"unknown"}}`)}, []report{{total: 60}}, true},
 		{"nothing since the last answer", []string{result("success", `,"total_cost_usd":0.5,"model_usage_since_last_result":"later"`)}, []report{{total: 55}}, true},
 		{"counts that make no sense", []string{result("success", `,"modelUsage":{"opus":{"inputTokens":-900}},"total_cost_usd":-1`)}, []report{{total: 55}}, true},
 		{"other shapes", []string{result("success", `,"modelUsage":[],"total_cost_usd":"free"`)}, []report{{total: 55}}, true},
@@ -382,6 +383,46 @@ func TestCodexTokenPrices(t *testing.T) {
 	} {
 		if got := EstimateCodex("gpt-6.2-sol", bad); got != nil {
 			t.Error("invalid estimate", bad, got)
+		}
+	}
+}
+
+func TestModelFamilyRates(t *testing.T) {
+	for _, test := range []struct {
+		agent, model string
+		micros       int64
+	}{
+		{"codex", "GPT-6.3-Astra", 8000},
+		{"codex", "astra", 8000},
+		{"codex", "openai/gpt-7.12-astra", 8000},
+		{"codex", "GPT Astra 6", 10000},
+		{"codex", "gpt-6-astra", 10000},
+		{"codex", "gpt-7-sol", 2000},
+		{"codex", "Luna", 100},
+		{"codex", "gpt-6.4-terra", 1000},
+		{"codex", "gpt-5.4", 2500},
+		{"codex", "gpt-5.3-codex", 1750},
+		{claudeID, "Opus", 5000},
+		{claudeID, "opus[1m]", 5000},
+		{claudeID, "claude-opus-4-1-20250805", 15000},
+		{claudeID, "Claude Opus 4.1 (1M context)", 15000},
+		{claudeID, "anthropic/claude-fable-5-2", 10000},
+		{claudeID, "claude-3-5-haiku-20241022", 800},
+		{claudeID, "claude-sonnet-4-6", 3000},
+		{claudeID, "claude-sonnet-5", 2000},
+		{"codex", "claude-opus-5", 0},
+		{claudeID, "gpt-6.3-astra", 0},
+		{"codex", "gpt-6.3-astral", 0},
+		{"codex", "gpt-6.3-astra-sol", 0},
+		{"cursor", "gpt-6.3-astra", 0},
+	} {
+		got := EstimateCost(test.agent, test.model, Tokens{Total: 1000, Input: 1000})
+		if test.micros == 0 {
+			if got != nil {
+				t.Error("unexpected price", test, got)
+			}
+		} else if got == nil || !got.Estimated || got.Micros != test.micros {
+			t.Error(test, got)
 		}
 	}
 }

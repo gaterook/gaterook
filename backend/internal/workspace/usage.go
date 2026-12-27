@@ -241,10 +241,10 @@ func (r *run) use(ev agents.Event, before spent) {
 		// this turn all start from the same counts and price.
 		model := cmp.Or(ev.UsageModel, before.model)
 		if ev.Turn {
-			report.cost = report.estimate(model, ev.Helped)
+			report.cost = report.estimate(r.Agent, model, ev.Helped)
 		} else if report.tokens > before.tokens {
 			turn := report.minus(before, false)
-			turn.cost = turn.estimate(model, ev.Helped)
+			turn.cost = turn.estimate(r.Agent, model, ev.Helped)
 			report.cost = before.plus(turn).cost
 		}
 	}
