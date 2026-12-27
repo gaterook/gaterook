@@ -10,6 +10,7 @@ import {
   input,
   linkedSignal,
   output,
+  signal,
   untracked,
 } from '@angular/core';
 import { Announcer } from '../kit/announcer';
@@ -17,22 +18,36 @@ import { GwIcon } from '../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../kit/menu';
 import { Toasts } from '../kit/toast';
 import type { Run, Thread } from './model';
+import { NextBar } from './next-bar';
 import { lag, nextStep, type Stage } from './next-step';
 import { BusyButton, agentName, meantFor } from './parts';
 import { RemedyButton } from './remedy';
 import { DiffStats, changedPull, problem, type Problem, type ReviewStep } from './run-review';
 import { RunReviews } from './run-reviews';
-import { workTitle } from './run-view';
-import { testOf, type TestNow } from './test-state';
+import { joined, plural, workTitle } from './run-view';
+import { environments, repairOf, testSignal } from './test-state';
 
 /** The change that finishes the ticket of a run. The person makes it, and no merge does. */
 export interface Closing {
   readonly label: string;
+  /** What the ticket system still says, such as "Jira still says In Progress". */
+  readonly still: string;
   /** Another change of the ticket is on its way. */
   readonly busy: boolean;
   readonly run: () => Promise<void>;
 }
-/** The label and the icon of the main button in each stage. */
+/** The next work that waits for a review. */
+export interface Following {
+  readonly path: string;
+  readonly name: string;
+}
+interface Main {
+  readonly label: string;
+  readonly icon: string;
+  /** A window opens first. */
+  readonly opens?: boolean;
+}
+/** The label and the icon of the main button in each stage. A merge names its branches as well. */
 const buttons: Readonly<Partial<Record<Stage, readonly [label: string, icon: string]>>> = {
   create: ['Create PR', 'git-pull-request'],
   away: ['Manage repos', 'folder-plus'],
@@ -41,30 +56,41 @@ const buttons: Readonly<Partial<Record<Stage, readonly [label: string, icon: str
   update: ['Update PR', 'git-pull-request'],
   view: ['View PR', 'git-pull-request'],
   several: ['Pull requests', 'git-pull-request'],
-  local: ['Merge to…', 'git-merge'],
+  local: ['Merge to', 'git-merge'],
 };
 /** How soon to ask GitHub again: whether it can merge takes seconds, and its checks take minutes. */
 const [SOON, LATER, TRIES] = [4_000, 30_000, 5];
 
 /**
- * What the person can do with a finished run. One main button takes its work to the next stage, and
- * the test of this work goes inside, below it. While the agent tests or repairs, that is all there is
- * to do.
+ * The bar of a finished run: where its work stands, one main button that takes it to the next stage, the changes beside
+ * it, and the rest in a menu. After a failed test the main button lets the agent repair what it found. While the agent
+ * tests, its card has all there is to do.
  */
 @Component({
   selector: 'gw-review-actions',
-  imports: [BusyButton, DiffStats, GwIcon, GwMenu, GwMenuTrigger, RemedyButton],
+  imports: [BusyButton, DiffStats, GwIcon, GwMenu, GwMenuTrigger, NextBar, RemedyButton],
   templateUrl: './review-actions.html',
-  host: { class: 'gw-stack', id: 'review-actions', role: 'group', 'aria-label': 'Next steps' },
+  host: { id: 'review-actions', '[style.display]': "atWork() ? 'none' : 'block'" },
 })
 export class ReviewActions {
   readonly run = input.required<Run>();
   /** The conversation, which has the results of the tests. */
   readonly thread = input<Thread>();
   readonly closing = input<Closing>();
+  /** Whether the AI app of the run can work. The page shows what it lacks. */
+  readonly allowed = input<() => boolean>(() => true);
+  /** Reads the run again. */
+  readonly refresh = input<() => Promise<void>>(async () => undefined);
+  readonly following = input<Following>();
+  /** The person sends what the agent has offered. */
+  readonly offered = output<string>();
+  /** Merged work stays as it is, so its fix begins with this request in a run or a chat of its own. */
+  readonly startOver = output<string>();
+  /** Draft a request to push the branches that have the work. */
+  readonly push = output<readonly string[]>();
   readonly show = output<ReviewStep>();
   /** Draft a request for a code review. */
-  readonly ask = output<void>();
+  readonly inspect = output<void>();
   /** Open the list of pull requests in Details. */
   readonly pulls = output<void>();
   /** Open the repositories of the run. The named ones left it and have to come back. */
@@ -80,15 +106,7 @@ export class ReviewActions {
   private readonly destroyRef = inject(DestroyRef);
   private readonly host: HTMLElement = inject(ElementRef).nativeElement;
   protected readonly agent = computed(() => agentName(this.run().agent));
-  /** While something is being read again the test stays as it was, and a new page waits for it. */
-  readonly test = linkedSignal<{ run: string; now?: TestNow }, TestNow | undefined>({
-    source: () => ({
-      run: this.run().id,
-      now: testOf(this.run(), this.thread(), this.reviews),
-    }),
-    computation: ({ run, now }, before) =>
-      now ?? (before?.source.run === run ? before.value : undefined),
-  });
+  readonly test = testSignal(this.run, this.thread, this.reviews);
   protected readonly atWork = computed(() =>
     ['running', 'fixing'].includes(this.test()?.state ?? ''),
   );
@@ -96,37 +114,111 @@ export class ReviewActions {
   protected readonly files = computed(() => this.repos().flatMap((r) => r.files));
   protected readonly next = computed(() => nextStep(this.run(), this.reviews));
   /** A merge on this computer is the quickest way on, so it comes before a new pull request. */
-  private readonly lead = computed<Stage>(() => {
-    const { stage, mergeable } = this.next();
-    return stage === 'create' && mergeable ? 'local' : stage;
+  protected readonly lead = computed<Stage>(() => {
+    const { stage, merges } = this.next();
+    return stage === 'create' && merges.length ? 'local' : stage;
   });
-  /** The pull request then stands beside it. */
-  protected readonly pullable = computed(() => !this.atWork() && this.lead() !== this.next().stage);
-  /** The code review stands alone when there is nothing else to do with the work. A menu has it otherwise. */
-  protected readonly extra = computed(() => {
-    const { stage, mergeable } = this.next();
-    if (this.atWork()) return undefined;
-    if (stage === 'none') return 'review';
-    return stage !== 'merged' || mergeable ? 'menu' : undefined;
+  /** The run whose agent is asked to do something at this moment. */
+  private readonly asking = signal('');
+  /** What the last test found, while it is about the present work. */
+  protected readonly broken = computed(() => {
+    const test = this.test();
+    if (test?.state !== 'failed') return undefined;
+    const found = test.last?.checks.filter((c) => c.result === 'failed') ?? [];
+    return { ...test, found };
   });
-  protected readonly main = computed(() => {
+  /** The branches that a merge on this computer goes to. */
+  protected readonly targets = computed(() => joined(this.next().merges.map((repo) => repo.base)));
+  /** The branches here that have the work, and GitHub does not. */
+  protected readonly unpushed = computed(() => {
+    const repos = this.repos();
+    const { unpushed, into = [] } = this.run().standing ?? {};
+    // No changes are left once the branch of the run has moved on with the merge.
+    if (!repos.length) return unpushed ? into : [];
+    return [...new Set(repos.flatMap((r) => (r.unpushed ? (r.into ?? r.base) : [])))];
+  });
+  /** A new pull request is one more way on, before a merge on this computer and after it. */
+  protected readonly pullable = computed(
+    () =>
+      (this.next().stage === 'create' && this.lead() !== 'create') ||
+      (this.lead() === 'merged' && this.repos().some((r) => r.unpushed && r.github)),
+  );
+  protected readonly main = computed<Main | undefined>(() => {
     if (this.atWork()) return undefined;
+    const broken = this.broken();
+    // Merged work is finished. Its fix needs a branch and a pull request of its own.
+    if (broken)
+      return broken.environment === 'Dev'
+        ? { label: `Ask ${this.agent()} to fix it`, icon: 'wrench' }
+        : { label: 'Fix in a new ' + (this.run().ticket ? 'run' : 'chat'), icon: 'git-branch-plus' };
     const stage = this.lead();
-    if (stage === 'merged') {
+    if (stage === 'merged' || (stage === 'none' && !this.files().length)) {
       const label = this.closing()?.label;
-      return label ? { label, icon: 'ticket-check', opens: false } : undefined;
+      return label ? { label, icon: 'ticket-check' } : undefined;
     }
     const [text, icon] = buttons[stage] ?? [];
     if (!text || !icon) return undefined;
+    if (stage === 'local') return { label: `${text} ${this.targets()}`, icon };
     const { work } = this.next();
     const label = text + (work ? ' #' + work.number : '') + (stage === 'reading' ? '…' : '');
     return { label, icon, opens: stage !== 'several' };
   });
-  /** The menu has the changes too, unless it would stand alone then. */
-  protected readonly tucked = computed(() => this.extra() === 'menu' && !!this.main());
+  /** What the bar says: its icon with a tone, the title, and the facts apart from the size of the change. */
+  protected readonly view = computed(() => {
+    const [repos, run, { work, note, into }] = [this.repos(), this.run(), this.next()];
+    const facts: string[] = [];
+    const say = (icon: string, tone: string, heading: string) => ({ icon, tone, heading, facts: facts.filter(Boolean) });
+    const broken = this.broken();
+    if (broken) {
+      const { last, found, environment } = broken;
+      const checks = last?.checks ?? [];
+      const passed = checks.filter((c) => c.result === 'passed').length;
+      facts.push(`${passed} of ${plural(checks.length, 'check')} passed`, found[0]?.finding ?? '');
+      return say('circle-alert', 'danger', environments[environment].name + ' failed');
+    }
+    const stage = this.lead();
+    if (stage === 'merged') {
+      const branches = joined(into.length ? into : (run.standing?.into ?? []));
+      // The title says already that the work is merged and where.
+      const pulls = note.replace(/ (is|are) merged.*$/, '');
+      facts.push(this.unpushed().length ? 'GitHub does not have it yet' : pulls, this.closing()?.still ?? '');
+      return say('git-merge', 'success', branches ? 'Merged into ' + branches : 'Merged');
+    }
+    if (stage === 'none') {
+      facts.push(repos.length ? '' : 'No files changed', note);
+      return repos.length
+        ? say('git-pull-request', 'brand', 'Ready for review')
+        : say('circle-check', 'success', `${this.agent()} has finished`);
+    }
+    const named = work ? `PR #${work.number} ` : '';
+    // Work that somebody has committed waits only for its merge.
+    const committed = stage === 'local' && this.next().merges.every((r) => !r.dirty && !r.merged);
+    if (stage === 'local') facts.push(committed ? `Committed, but not in ${this.targets()}` : this.tested());
+    // A part of the work is merged, or all of it into another branch.
+    if (into.length && stage !== 'several') facts.push('in ' + joined(into));
+    facts.push(note);
+    const headings: Readonly<Partial<Record<Stage, string>>> = {
+      away: 'A repository is missing',
+      several: 'Pull requests are open',
+      reading: `Reading ${named}`.trim(),
+      merge: named + 'is ready to merge',
+      update: named + 'is out of date',
+      view: named + (work?.pull?.draft ? 'is a draft' : 'has to wait'),
+    };
+    return say(
+      stage === 'away' ? 'folder-plus' : 'git-pull-request',
+      committed ? 'warning' : 'brand',
+      committed ? 'Not merged yet' : (headings[stage] ?? 'Ready for review'),
+    );
+  });
+  private tested() {
+    const state = this.test()?.state;
+    return state === 'passed' ? 'Dev test passed' : state === 'outdated' ? 'Dev test is out of date' : 'not tested on Dev';
+  }
   private readonly meant = meantFor(computed(() => this.run().id + '/' + this.main()?.label));
   protected readonly busy = computed(() => {
     const { stage, work } = this.next();
+    if (this.asking() === this.run().id) return true;
     if (stage === 'merged') return !!this.closing()?.busy;
     return !!work && !!this.reviews.doing(this.run(), work.repo.id);
   });
@@ -135,19 +227,13 @@ export class ReviewActions {
     source: computed(() => this.run().id + '/' + this.next().stage),
     computation: () => undefined,
   });
-  /** The menu has the merge on this computer while something else comes first. */
+  /** The menu has the window for a merge into any other branch on this computer. */
   protected readonly mergeable = computed(
-    () => this.next().mergeable && !['local', 'away'].includes(this.lead()),
+    () => this.next().merges.length > 0 && this.lead() !== 'away',
   );
   /** A repository comes from GitHub, and nobody is signed in who can open its pull requests. */
   protected readonly unconnected = computed(() =>
     this.repos().some((r) => !r.direct && !r.github && this.reviews.hosted(r.id)),
-  );
-  protected readonly merged = computed(() =>
-    this.repos()
-      .filter((r) => r.merged)
-      .map((r) => r.name + ' → ' + (r.into ?? r.base))
-      .join(' · '),
   );
 
   constructor() {
@@ -159,7 +245,7 @@ export class ReviewActions {
       if (over()) untracked(() => this.changed.emit());
     });
     const steps = computed(() =>
-      [!!this.main(), this.pullable(), !!this.files().length, this.extra()].join(),
+      [!!this.main(), this.pullable(), !!this.files().length, this.lead()].join(),
     );
     effect(() => {
       steps();
@@ -198,17 +284,21 @@ export class ReviewActions {
     const run = this.run();
     const { work, back } = this.next();
     const stage = this.lead();
-    if (this.busy() || stage === 'reading' || !this.meant()) return;
+    if (this.busy() || !this.meant()) return;
+    const broken = this.broken();
+    if (broken) return broken.environment === 'Dev' ? void this.repair() : this.startOver.emit(repairOf(broken.found));
+    if (stage === 'reading') return;
     switch (stage) {
       case 'create':
         return this.show.emit({ kind: 'pull' });
       case 'local':
-        return this.show.emit({ kind: 'merge' });
+        return this.mergeHome();
       case 'away':
         return this.manage.emit(back);
       case 'several':
         return this.pulls.emit();
       case 'merged':
+      case 'none':
         return void this.act(run, () => this.closing()?.run());
     }
     if (!work) return;
@@ -227,6 +317,30 @@ export class ReviewActions {
       await this.reviews.update(run, repo);
       this.announcer.announce(`PR #${number} has the latest changes`);
     });
+  }
+  /**
+   * Asks the agent to merge into these branches, by folder. It goes on in the conversation like after
+   * a message, so the person can write, look elsewhere or stop it meanwhile.
+   */
+  async merge(targets: Readonly<Record<string, string>>) {
+    await this.ask(this.run(), (run) => this.reviews.merge(run, targets));
+  }
+  /** Into the branches that the run started from. */
+  protected mergeHome() {
+    void this.merge(Object.fromEntries(this.next().merges.map(({ id, base }) => [id, base])));
+  }
+  private async repair() {
+    await this.ask(this.run(), (run) => this.reviews.repair(run));
+    if (this.atWork()) this.announcer.announce(`${this.agent()} is fixing the problem.`);
+  }
+  private async ask(run: Run, turn: (run: Run) => Promise<void>) {
+    if (this.busy() || !this.allowed()()) return;
+    this.asking.set(run.id);
+    await this.act(run, async () => {
+      await turn(run);
+      await this.refresh()();
+    });
+    this.asking.set('');
   }
   private async act(run: Run, action: () => Promise<void> | undefined) {
     this.error.set(undefined);
@@ -253,7 +367,7 @@ export class ReviewActions {
     afterNextRender(
       () => {
         if (document.activeElement !== document.body) return;
-        const next = this.host.querySelector<HTMLElement>('.gw-btn');
+        const next = this.host.querySelector<HTMLElement>('.gw-btn--primary, .studio-offer');
         (next ?? document.getElementById('prompt'))?.focus({ preventScroll: true });
       },
       { injector: this.injector },

@@ -263,7 +263,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
       mains: () =>
         Array.from(
           host.querySelectorAll(
-            '#thread .gw-btn--primary, #composer [type="submit"].gw-btn--primary',
+            '#thread .gw-btn--primary, #next-step .gw-btn--primary, #composer [type="submit"].gw-btn--primary',
           ),
           (b) => words(b) || b.getAttribute('aria-label'),
         ),
@@ -295,7 +295,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
     page.root.draft.text = 'Not sent yet';
     await page.settled(() => expect(page.title()).toBe('Test on Dev'));
     expect(page.text()).toBe('Codex runs 3 checks with test data.');
-    expect(page.mains()).toEqual(['Merge to…']);
+    expect(page.mains()).toEqual(['Merge to main']);
     page.press('Start test');
     await page.settled(() => expect(page.title()).toBe('Codex is testing on Dev'));
     expect(core.calls).toEqual([
@@ -311,10 +311,8 @@ describe('A run under test', { timeout: 20_000 }, () => {
     expect(document.activeElement).toBe(page.named('Stop test'));
     // Nothing else can be done with the work now, and the next message waits for the end.
     expect(page.mains()).toEqual(['Queue message']);
-    // The card says what the agent does.
-    expect(page.host.querySelector('#agent-working')).toBeNull();
-    expect(page.named('More')).toBeUndefined();
-    expect(page.named('Review changes')).toBeTruthy();
+    // The card says what the agent does, so nothing stands above the message box.
+    expect(page.host.querySelector('.studio-next')).toBeNull();
 
     const { checks } = core.tests.Dev!;
     core.report('Dev', { checks: [good(checks[0]), checks[1], checks[2]] });
@@ -328,7 +326,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
     core.report('Dev', { state: 'passed', checks: checks.map(good) }, 'In review');
     await page.reads('Dev test passed');
     expect(page.offered()).toEqual(['Test again']);
-    expect(page.mains()).toEqual(['Merge to…']);
+    expect(page.mains()).toEqual(['Merge to main']);
     await vi.waitFor(() => expect(announce).toHaveBeenLastCalledWith('Dev test passed.'));
     expect(document.activeElement).toBe(page.named('Test again'));
     // The conversation keeps the result when a later test replaces the card. Its code loads apart from the page.
@@ -382,7 +380,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
       await page.reads('Dev test stopped');
       expect(page.text()).toBe('1 of 3 checks finished. The rest did not run.');
       expect(page.root.run?.status).toBe('In review');
-      expect(page.mains()).toEqual(['Merge to…']);
+      expect(page.mains()).toEqual(['Merge to main']);
       expect(core.calls.map(([name]) => name)).toEqual(['check.start', 'check.stop']);
     },
   );
@@ -396,7 +394,8 @@ describe('A run under test', { timeout: 20_000 }, () => {
     core.report('Dev', {}, 'Running');
     const page = await open('#task/b.10001/r1');
     await page.settled(() => expect(page.title()).toBe('Codex is testing on Dev'));
-    await page.settled(() => expect(page.named('Review changes')).toBeTruthy());
+    page.root.showChanges();
+    await page.settled(() => expect(page.words(page.host.querySelector('#details'))).toContain('Changes 1'));
     // Without a message the button of the message box stops the agent.
     expect(page.mains()).toEqual([]);
     // Each result raises the revision, and the work stays the same.
@@ -455,15 +454,15 @@ describe('A run under test', { timeout: 20_000 }, () => {
   it('lets the agent fix a problem on Dev, and the changed code has to pass again', async () => {
     const page = await failing();
     const announce = said();
-    // The problem comes first now.
+    // The problem comes first now, and the merge is still there.
     expect(page.mains()).toEqual(['Ask Codex to fix it']);
-    expect(page.named('Merge to…')).toBeTruthy();
+    expect(page.host.querySelector('#review-more')!.textContent).toContain('Merge to main');
     page.press('Ask Codex to fix it');
     await page.settled(() => expect(page.title()).toBe('Codex is fixing the problem'));
     expect(page.text()).toBe('The reason is empty.');
     expect(page.mains()).toEqual([]);
-    expect(page.words(page.host.querySelector('#agent-working'))).toBe('Codex is working…');
-    await vi.waitFor(() => expect(document.activeElement).toBe(page.named('Review changes')));
+    expect(page.words(page.host.querySelector('#agent-working'))).toBe('Codex is working');
+    await vi.waitFor(() => expect(document.activeElement).toBe(prompt(page.host)));
     core.commit('bbb');
     core.report('Dev', { fixing: false }, 'In review');
     const titles = new Set<string | undefined>();
@@ -475,7 +474,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
     // The old result does not show again on the way.
     expect(titles).not.toContain('Dev test failed');
     expect(page.text()).toBe('The code changed after the last test.');
-    expect(page.mains()).toEqual(['Merge to…']);
+    expect(page.mains()).toEqual(['Merge to main']);
     await vi.waitFor(() =>
       expect(announce).toHaveBeenLastCalledWith(
         'Codex has finished. Changes are ready for review.',
@@ -490,20 +489,20 @@ describe('A run under test', { timeout: 20_000 }, () => {
       ...[{ id: 'api', name: 'API', base: 'main', branch: 'update/r1', direct: false }],
     ].map((c) => ({ ...c, merged: false, pull: 7 }));
     const page = await failing({ checkouts: own }, { state: 'open', headSHA: 'aaa' });
-    await page.settled(() => expect(page.named('Merge PR #7')).toBeTruthy());
+    await page.settled(() => expect(page.mains()).toEqual(['Ask Codex to fix it']));
     page.press('Ask Codex to fix it');
     await page.settled(() => expect(page.title()).toBe('Codex is fixing the problem'));
     core.commit('bbb');
     core.report('Dev', { fixing: false }, 'In review');
     await page.reads('Dev test is out of date');
     await page.settled(() => expect(page.mains()).toEqual(['Update PR #7']));
-    expect(page.host.querySelector('#next-step-note')?.textContent).toBe(
+    expect(page.host.querySelector('#next-step-note')?.textContent).toContain(
       'PR #7 doesn’t have the latest changes yet.',
     );
     page.press('Update PR #7');
     await page.settled(() => expect(page.mains()).toEqual(['Merge PR #7']));
     expect(core.pull?.headSHA).toBe('bbb');
-    expect(page.host.querySelector('#next-step-note')).toBeNull();
+    expect(page.host.querySelector('#next-step-note')?.textContent).not.toContain('PR #7');
     // GitHub has the fix now, and nobody has tested it yet.
     expect(page.title()).toBe('Dev test is out of date');
   });
@@ -565,7 +564,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
 
   it('continues after a failed check of Production in a new run', async () => {
     const page = await broken({}, '#task/b.10001/r1');
-    expect(page.offered()).toEqual(['Fix in a new run', 'Check again']);
+    expect(page.offered()).toEqual(['Check again']);
     expect(page.mains()).toEqual(['Fix in a new run']);
     const before = core.run;
     page.press('Fix in a new run');
@@ -586,7 +585,7 @@ describe('A run under test', { timeout: 20_000 }, () => {
 
   it('continues after a failed check of Production in a new chat', async () => {
     const page = await broken({ ticket: '', title: 'Webhook', mode: 'auto' }, '#chat/r1');
-    expect(page.offered()).toEqual(['Fix in a new chat', 'Check again']);
+    expect(page.mains()).toEqual(['Fix in a new chat']);
     // An unsent chat gives way only when the person agrees.
     const unsent = { ...{ text: 'Unsent', project: '', ticket: '', agent: 'codex', model: '' } };
     snapshot.drafts['launch'] = { ...unsent, effort: '', mode: 'manual', revision: 3 };

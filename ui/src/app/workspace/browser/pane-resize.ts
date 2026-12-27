@@ -11,7 +11,7 @@ export class PaneLayout {
 @Directive({
   selector: '[gwPaneResize]',
   host: {
-    class: 'studio-web-resize',
+    class: 'studio-edge',
     role: 'separator',
     tabindex: '0',
     'aria-orientation': 'vertical',

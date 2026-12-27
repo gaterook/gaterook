@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   Component,
   computed,
@@ -17,8 +18,9 @@ import { Loading, SourceMark } from './parts';
 import { RemedyButton, hasRemedy } from './remedy';
 import { RunChanges, type ReviewStep } from './run-review';
 import { RunReviews } from './run-reviews';
+import { RunPlan, awaitsPlan } from './run-plan';
 import { RunSubagents } from './run-subagents';
-import { active, briefOf, runPath } from './run-view';
+import { active, briefOf, finished, runPath } from './run-view';
 import { TicketsStore, limitText } from './tickets/tickets-store';
 
 /** One folder of a run. A run that has not started has no branch of its own yet. */
@@ -33,7 +35,18 @@ export interface RunRepository {
 /** What a run works on, what it plans, who helps it, what it changed and where. */
 @Component({
   selector: 'aside[gwRunDetails]',
-  imports: [Formatted, GwIcon, Linked, Loading, RemedyButton, RunChanges, RunSubagents, SourceMark],
+  imports: [
+    Formatted,
+    GwIcon,
+    Linked,
+    Loading,
+    NgTemplateOutlet,
+    RemedyButton,
+    RunChanges,
+    RunPlan,
+    RunSubagents,
+    SourceMark,
+  ],
   templateUrl: './run-details.html',
   host: { class: 'studio-details', id: 'details', 'aria-label': 'Run details' },
 })
@@ -72,11 +85,7 @@ export class RunDetails {
   protected readonly runPath = runPath;
   protected readonly folderIcon = folderIcon;
   protected readonly encode = encodeURIComponent;
-  protected readonly look = {
-    done: ['circle-check', 'success'],
-    current: ['circle-dot', 'brand'],
-    pending: ['circle', 'muted'],
-  } as const;
+  protected readonly awaitsPlan = awaitsPlan;
 
   protected readonly full = computed(() => this.store.detail(this.issueID()));
   /** A task list row can be newer than a ticket read earlier. */
@@ -103,11 +112,13 @@ export class RunDetails {
     return source === 'jira' ? 'Jira issue' : source === 'github' ? 'GitHub issue' : 'Issue';
   });
   protected readonly brief = computed(() => briefOf(this.full()?.description ?? ''));
-  protected readonly steps = computed(() => this.plan() ?? []);
-  protected readonly done = computed(() => this.steps().filter((s) => s.state === 'done').length);
   protected readonly hasChanges = computed(() => {
     const run = this.run();
     return this.reviews.repos(run).length + this.reviews.unread(run).length > 0;
+  });
+  protected readonly reviewed = computed(() => {
+    const run = this.run();
+    return !!run && finished(run) && this.hasChanges();
   });
   /** The folders whose changes nobody can list. */
   protected readonly unlisted = computed(() => {

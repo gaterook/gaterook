@@ -36,7 +36,9 @@ import { AccessBanner, WebPeek, WorkspaceBrowser, BrowserSettings } from './brow
 import { AppRequest } from './computer/app-request';
 import { AppPane, AppWindow } from './computer/app-window';
 import { Computer } from './computer/computer';
+import { AtWork } from './at-work';
 import { FolderSettings, FolderTrustDialog } from './folder-trust';
+import { PaneEdge } from './pane-edge';
 import { DeleteRunButton, RunDelete } from './run-delete';
 import { AddContext } from './add-context';
 import { MOST_FILES, TOO_MANY, forMessage, takeFiles } from './attachments';
@@ -55,9 +57,11 @@ import { RunDetails, type RunRepository } from './run-details';
 import { RunRepos, placement, repositoriesOf, type SaveRepos } from './run-repos';
 import { RemedyButton } from './remedy';
 import { nextStep } from './next-step';
-import { ReviewActions } from './review-actions';
+import { Notices, newsOf, resultOf } from './notices';
+import { ReviewActions, type Following } from './review-actions';
+import { RunBar } from './run-bar';
 import { DiffStats, RunDialogs, revisionsOf, type ReviewStep } from './run-review';
-import { RunCheck } from './run-check';
+import { RunTest } from './run-test';
 import { RunReviews } from './run-reviews';
 import {
   active,
@@ -85,10 +89,16 @@ import { ProjectForm } from './work/project-form';
 import { ProjectPage } from './work/project-page';
 import { RecentWork } from './work/recent-work';
 import { WaitingRows } from './work/waiting-rows';
-import { waitingOf } from './work/work';
+import { Arrival, type Part } from './work/arrival';
+import { Finishing, FinishWindow } from './work/finish-window';
+import { StageList } from './work/stage-list';
+import { groupOf, looks } from './work/stages';
+import { waitingOf, workOf } from './work/work';
 import {
   blank,
   navigation,
+  modelAge,
+  MODEL_TTL_MS,
   nextMatch,
   relevant,
   settings,
@@ -118,7 +128,6 @@ const titles: Readonly<Record<string, string>> = {
 const NO_EFFORTS: readonly string[] = [];
 const NO_FOLDERS: readonly string[] = [];
 const NO_MODELS: readonly AgentModelOption[] = [];
-const MODEL_TTL_MS = 60 * 60_000;
 const MODEL_REFRESH_AFTER_MS = MODEL_TTL_MS - 5 * 60_000;
 /** What a plan has left is asked for again after this time, when the person comes back to it. */
 const USAGE_TTL_MS = 10 * 60_000;
@@ -132,15 +141,9 @@ const outcomes: Readonly<Record<string, string>> = {
   expired: 'The request expired.',
 };
 
-function modelAge(app: Agent) {
-  const now = Date.now();
-  const age = now - (app.modelsCheckedAt ?? now);
-  return age >= 0 ? age : Infinity;
-}
-
 function catalogOf(app: Agent): ModelCatalog {
-  const { models, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels } = app;
-  return { models, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels };
+  const { models, draftModels, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels } = app;
+  return { models, draftModels, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels };
 }
 
 function withCatalogTime(app: Agent) {
@@ -169,10 +172,6 @@ function remembered<T>() {
 const TASK = 'task/';
 /** Conversations stay in memory, so going back to a run shows it at once. */
 const THREADS = 12;
-/** The sidebar lists this many tasks and chats under Recent. */
-const RECENT = 6;
-/** It remembers more of them, so that an earlier one takes the place of a deleted chat. */
-const REMEMBERED = 2 * RECENT;
 /** The search is the one window that says nothing about an error, and the one that its own shortcut closes. */
 const SEARCH = 'Search workspace';
 /** The results of the search that open the window for a new ticket, empty or with the words of the search. */
@@ -206,6 +205,7 @@ interface Setup {
     AppRequest,
     AppWindow,
     DiffStats,
+    FinishWindow,
     Formatted,
     Linked,
     GwMenu,
@@ -223,12 +223,16 @@ interface Setup {
     Questions,
     RemedyButton,
     ReviewActions,
-    RunCheck,
+    AtWork,
+    PaneEdge,
+    RunBar,
     RunDetails,
     RunDialogs,
     RunRepos,
     RunState,
+    RunTest,
     RunUsage,
+    StageList,
     SourceMark,
     TaskPicker,
     Transcript,
@@ -289,6 +293,7 @@ export class Workspace {
   private readonly injector = inject(Injector);
   private readonly taskPage = viewChild(Ticket);
   private readonly dialogs = viewChild(RunDialogs);
+  private readonly nextSteps = viewChild(ReviewActions);
   private readonly repos = viewChild(RunRepos);
   state?: Snapshot;
   returnTo = '';
@@ -328,11 +333,6 @@ export class Workspace {
   files: Attachment[] = [];
   /** The message box asks whether its new work gets a ticket. Until the answer, the message stays unsent. */
   choosing = false;
-  /** What the person opened last. The core keeps these ids for the next start, each write after the one before. */
-  history: string[] = [];
-  private recalled = Promise.resolve();
-  /** Tasks in Recent that the lists leave out, once they were asked for. */
-  private readonly recalling = new Set<string>();
   panel = false;
   /** The person has opened or closed Details on this page. Until then it follows the run. */
   private panelAsked = false;
@@ -384,6 +384,8 @@ export class Workspace {
   /** A project created from a picker is chosen there. */
   private picker: '' | 'workspace' | 'repo' = '';
   private readonly waitingOnce = remembered<readonly Run[]>();
+  private readonly substituteOnce = remembered<{ readonly id: string; readonly name: string } | undefined>();
+  private readonly followingOnce = remembered<Following | undefined>();
   private readonly ticketRunsOnce = remembered<Run[]>();
   private readonly linkedChatsOnce = remembered<Run[]>();
   private readonly repositoriesOnce = remembered<readonly RunRepository[]>();
@@ -403,6 +405,11 @@ export class Workspace {
   private arriving = '';
   /** The run whose question gets the focus as soon as it is on screen. */
   private toAnswer = '';
+  /** The run whose changes or next step the person comes for. */
+  private toWork?: { readonly run: string; readonly part: Part };
+  private readonly arrival = inject(Arrival);
+  private readonly notices = inject(Notices);
+  protected readonly finishing = inject(Finishing);
   /** The request on the page of GRAI: the run that waits for it, and what that one is called here. */
   requested?: { readonly run: Run; readonly request: string; readonly name: string; seen?: number };
   private failedWrites = new Set<string>();
@@ -461,8 +468,10 @@ export class Workspace {
         if (this.page === 'task') this.entitle();
       });
     });
+    // A press in a list leads to a part of a run. Its link opens the page.
     effect(() => {
-      if (this.tickets.ready() && !this.tickets.busy()) untracked(() => this.recallTasks());
+      const to = this.arrival.to();
+      if (to) untracked(() => this.leadTo(to));
     });
     // A held Enter key must not answer what it has just opened. In a text it adds lines.
     const held = (e: KeyboardEvent) => {
@@ -479,6 +488,16 @@ export class Workspace {
       listed = this.tickets.ready();
     });
     void this.boot();
+    // Nobody sees the page, and its own timers are slow. An agent can finish or ask something meanwhile.
+    const unheard = this.notices.listen(
+      () => {
+        if (document.hidden && this.state?.runs.some((r) => this.active(r))) void this.poll();
+      },
+      (id) => {
+        const run = this.state?.runs.find((r) => r.id === id);
+        if (run) this.go(runPath(run));
+      },
+    );
     const refresh = window.setInterval(() => {
       if (!document.hidden && this.state?.runs.some((r) => this.active(r))) void this.poll();
       // GateRook is installing or updating GRAI.
@@ -488,6 +507,7 @@ export class Workspace {
       if (!document.hidden && this.state) void this.probe('background');
     }, 10000);
     inject(DestroyRef).onDestroy(() => {
+      unheard();
       window.clearInterval(refresh);
       window.clearInterval(status);
       window.clearTimeout(this.timer);
@@ -496,12 +516,12 @@ export class Workspace {
     });
   }
   private async boot() {
-    this.recalled = this.recall();
     await this.attempt(async () => {
       await this.reload(true);
       for (const id of appCatalog) void this.discoverApp(id);
       void this.probe('initial');
       void this.tickets.refresh();
+      void this.survey();
       if (!location.hash) {
         const legacy =
           location.pathname === '/tasks/trackers'
@@ -537,6 +557,8 @@ export class Workspace {
     this.holdWaiting();
     this.holdSteps();
     this.reportTests(state);
+    this.notify(state);
+    const over = this.justOver(state);
     this.state = state;
     if (includeModels && this.state.cachedModels) {
       const { cachedModels, ...workspace } = this.state;
@@ -553,7 +575,48 @@ export class Workspace {
     }
     this.matchRun();
     if (this.page) this.entitle();
+    this.notices.count(this.waiting.length);
     this.change.markForCheck();
+    for (const run of over) void this.afterTurn(run);
+  }
+  /** Tells somebody in another app what an agent needs, and where it could not go on. */
+  private notify({ runs }: Snapshot) {
+    for (const run of runs) {
+      const before = this.state?.runs.find(({ id }) => id === run.id);
+      const news = before && newsOf(before, run);
+      if (news) this.notices.show(run, this.nameOf(run), news);
+    }
+  }
+  /** The name of the work of a run, with the key of its ticket. */
+  private nameOf(run: Run) {
+    const { key, title } = this.known(run.ticket) ?? splitTitle(run.title);
+    return [run.ticket && key, title].filter(Boolean).join(' · ');
+  }
+  /** The runs whose agents have finished since the last snapshot. A test asks for no new work. */
+  private justOver({ runs }: Snapshot) {
+    return runs.filter((run) => {
+      const before = this.state?.runs.find(({ id }) => id === run.id);
+      return finished(run) && !!before && active(before) && before.test?.state !== 'running';
+    });
+  }
+  /** What the agent has left is compared with Git at once, and the ticket follows work that waits for a review. */
+  private async afterTurn({ id }: Run) {
+    await this.survey(id);
+    const run = this.state?.runs.find((r) => r.id === id);
+    if (run && finished(run)) this.notices.show(run, this.nameOf(run), resultOf(run));
+    const { files, committed } = run?.standing ?? {};
+    if (run?.ticket && run.status === 'In review' && (files || committed)) void this.tickets.follow(run.ticket, 'In Review');
+  }
+  /**
+   * Compares finished runs with Git, or only the one that has just finished. Somebody can have merged or changed their
+   * work in the meantime, and the lists show that although nobody has opened the runs.
+   */
+  private async survey(id = '') {
+    try {
+      if (await request<boolean>('runs.survey', id ? { id } : {})) await this.reload();
+    } catch {
+      // The lists keep what they know. The page of a run says why its changes cannot be read.
+    }
   }
   /** A test goes on while the person is on another page, where its card does not show how it ended. */
   private reportTests({ runs }: Snapshot) {
@@ -645,8 +708,8 @@ export class Workspace {
     this.prefetchedModels.add(app);
     void this.refreshModels();
   }
-  async refreshModels() {
-    const app = this.app;
+  async refreshModels(agent?: string) {
+    const app = agent ? this.available.find((a) => a.id === agent) : this.app;
     if (!app || this.modelsLoading(app)) return;
     if (app.models?.length && modelAge(app) < MODEL_REFRESH_AFTER_MS) return;
     this.refreshingModels.add(app);
@@ -677,7 +740,7 @@ export class Workspace {
   private invalidateModels(app: Agent) {
     if (this.app === app) this.error = 'Check the account and reconnect the app in Settings.';
     this.apps = this.apps.map(a => a === app
-      ? { ...a, reconnect: true, models: [], modelLabels: {}, efforts: [], modelEfforts: {} }
+      ? { ...a, reconnect: true, models: [], draftModels: [], modelLabels: {}, efforts: [], modelEfforts: {} }
       : a);
   }
   private async scanApps() {
@@ -709,6 +772,7 @@ export class Workspace {
   resumeDiscovery() {
     if (!this.state || document.hidden) return;
     void this.probe('resume');
+    void this.survey();
     // A pull request can be merged or closed on GitHub in the meantime.
     if (this.run) {
       void this.reviews.readPulls(this.run, 30_000);
@@ -1386,7 +1450,7 @@ export class Workspace {
   /** What cannot go on without the person. Home, its place in the menu and the bell show the same list. */
   get waiting() {
     const runs = this.state?.runs;
-    return this.waitingOnce([runs], () => waitingOf(runs ?? []));
+    return this.waitingOnce([runs, this.tickets.issues()], () => waitingOf(runs ?? [], (id) => this.known(id)));
   }
   /** Whose workspace this is. Without a connected ticket system nobody has a name yet. */
   get person() {
@@ -1396,63 +1460,6 @@ export class Workspace {
   get letters() {
     const { identity } = this.state ?? {};
     return identity ? initials(identity.name.replace('@', '')) : 'GR';
-  }
-  get recent() {
-    const chats = this.list.filter((r) => !r.ticket);
-    const ids = [...new Set([...this.history, ...chats.map((r) => r.id)])];
-    return ids
-      .flatMap((id) => {
-        if (id.startsWith('task/')) {
-          const ticket = id.slice(5);
-          const run = this.list.find((r) => r.ticket === ticket);
-          const title = this.known(ticket)?.title || splitTitle(run?.title ?? '').title;
-          return title
-            ? [
-                {
-                  id: run?.id || id,
-                  ticket,
-                  title,
-                  href: '#task/' + encodeURIComponent(ticket),
-                },
-              ]
-            : [];
-        }
-        const r = chats.find((c) => c.id === id);
-        return r ? [{ id, ticket: '', title: r.title, href: '#chat/' + id }] : [];
-      })
-      .slice(0, RECENT);
-  }
-  /** What the person opened before the last restart. */
-  private async recall() {
-    try {
-      const saved = await request<unknown>('preferences.get', { id: 'recent' });
-      if (!Array.isArray(saved)) return;
-      const ids = saved.filter((id): id is string => typeof id === 'string' && !!id);
-      this.history = [...new Set([...this.history, ...ids])].slice(0, REMEMBERED);
-      if (this.tickets.ready() && !this.tickets.busy()) this.recallTasks();
-      this.change.markForCheck();
-    } catch {
-      // Recent starts with what the person opens now.
-    }
-  }
-  /** The lists leave out older tasks, so those under Recent come one by one. */
-  private recallTasks() {
-    for (const entry of this.history.slice(0, RECENT)) {
-      const ticket = entry.startsWith(TASK) ? entry.slice(TASK.length) : '';
-      if (!ticket || this.recalling.has(ticket) || this.known(ticket) || !this.tickets.binding(ticket)) continue;
-      this.recalling.add(ticket);
-      void this.readTicket(ticket);
-    }
-  }
-  private remember(entry: string) {
-    this.keepRecent([entry, ...this.history.filter((id) => id !== entry)].slice(0, REMEMBERED));
-  }
-  private keepRecent(next: string[]) {
-    if (next.length === this.history.length && next.every((id, i) => id === this.history[i])) return;
-    this.history = next;
-    this.recalled = this.recalled
-      .then(async () => void (await request('preferences.save', { id: 'recent', value: this.history })))
-      .catch(() => undefined);
   }
   /** The runs of the task on screen, in the order they started. */
   get ticketRuns() {
@@ -1569,7 +1576,6 @@ export class Workspace {
     if (this.path !== last.path) this.leaveTask();
     this.useDraft(this.run?.id ?? (this.tab === 'new' ? TASK + this.id : 'launch'));
     this.followTicket();
-    if (this.page === 'task' || this.run) this.remember(this.page === 'task' ? TASK + this.id : this.id);
     if (this.run) this.toEnd();
     if (this.run || this.requested) void this.poll();
     this.renewUsage(this.page !== last.page);
@@ -1578,7 +1584,9 @@ export class Workspace {
     else if (last.path && (this.page !== last.page || this.id !== before)) this.land(this.page === last.page);
     this.arriving = '';
     if (this.toAnswer !== this.run?.id) this.toAnswer = '';
+    if (this.toWork?.run !== this.run?.id) this.toWork = undefined;
     this.toQuestion();
+    this.toChanges();
     document.querySelector('main')?.scrollTo?.(0, 0);
     if (this.page === 'settings') this.showTab();
   }
@@ -1640,14 +1648,21 @@ export class Workspace {
     if (!thread || !this.run) return;
     const title = document.querySelector('#agent-question, #agent-request');
     const card = title?.closest<HTMLElement>('.gw-card');
-    const stayed = Math.abs(thread.scrollTop - this.end) < 1;
+    // Messages that load above a card move the scroll position, and the card stays where the person sees it.
+    const place = () => (card?.offsetTop ?? 0) - thread.scrollTop;
+    const stayed = Math.abs(thread.scrollTop - this.end) < 1 || Math.abs(place() - this.place) < 1;
     const fresh = card !== this.introduced || stayed || title === document.activeElement;
     this.introduced = card;
     thread.scrollTop = thread.scrollHeight;
     // A question or a request that is longer than the window shows from its start, until the person goes on to its end.
-    if (card && fresh && card.offsetHeight > thread.clientHeight) card.scrollIntoView({ block: 'start' });
+    // The space below the card would push the title out of sight as well.
+    const room = thread.clientHeight - (parseFloat(getComputedStyle(thread).paddingBottom) || 0);
+    if (card && fresh && card.offsetHeight > room) card.scrollIntoView({ block: 'start' });
     this.end = thread.scrollTop;
+    this.place = place();
   }
+  /** Where the last question or request stood in the window then. */
+  private place = 0;
   /** The last question or request that the person has seen from its start. */
   private introduced?: HTMLElement | null;
   /** Whether the person reads the latest messages, also when more has appeared below them since. */
@@ -1798,10 +1813,26 @@ export class Workspace {
     });
     this.change.markForCheck();
   }
-  /** Leads to the question of a run, also when its page is open already. The link opens any other page. */
-  answerTo(run: Run) {
-    this.toAnswer = run.id;
+  /** Leads to a part of a run, also when its page is open already. The link opens any other page. */
+  private leadTo({ run, part }: { readonly run: Pick<Run, 'id' | 'ticket'>; readonly part: Part }) {
+    this.arrival.to.set(undefined);
+    if (part === 'question') this.toAnswer = run.id;
+    else this.toWork = { run: run.id, part };
     if (location.hash === '#' + runPath(run)) this.route();
+  }
+  /** The changes open, or the main button gets the focus, once the work of the run has been read. */
+  private toChanges() {
+    const { run, toWork } = this;
+    if (!run || toWork?.run !== run.id || (finished(run) && !this.reviews.ready(run))) return;
+    this.toWork = undefined;
+    afterNextRender(
+      () => {
+        if (toWork.part === 'changes' && this.changed) this.show({ kind: 'changes' });
+        else document.querySelector<HTMLElement>('#next-step .gw-btn--primary')?.focus({ preventScroll: true });
+      },
+      { injector: this.injector },
+    );
+    this.change.markForCheck();
   }
   /** The question gets the focus once its conversation is there, unless the person has gone on to something else. */
   private toQuestion() {
@@ -1836,16 +1867,18 @@ export class Workspace {
     );
   }
   private stepsHeld = false;
-  /** While the agent tests, it can need the person. What it asks then takes the place of the steps and of their focus. */
+  /** While the agent tests, it can need the person. What it asks then takes the place of the card and of its focus. */
   private holdSteps() {
-    if (!document.activeElement?.closest('#review-actions')) return;
+    if (!document.activeElement?.closest('#review-check, #next-step')) return;
     this.stepsHeld = true;
     afterNextRender(() => this.goOn(), { injector: this.injector });
   }
   /** The keyboard goes on with what is there now. The card of a request loads a moment later, and calls again. */
   goOn() {
     if (!this.stepsHeld) return;
-    const next = document.querySelector<HTMLElement>('#agent-question, #agent-request, #review-actions .gw-btn');
+    const next = document.querySelector<HTMLElement>(
+      '#agent-question, #agent-request, #review-check .gw-btn, #next-step .gw-btn--primary',
+    );
     if (!next && this.approval) return;
     this.stepsHeld = false;
     if (document.activeElement !== document.body) return;
@@ -1912,7 +1945,9 @@ export class Workspace {
         const review = readable && run.checkouts?.length ? this.reviews.load(run) : undefined;
         if (review) {
           void review.then((fresh) => {
-            if (fresh && id === this.run?.id) this.follow();
+            if (id !== this.run?.id) return;
+            if (fresh) this.follow();
+            this.toChanges();
           });
           void this.reviews.readPulls(run);
         }
@@ -2004,7 +2039,16 @@ export class Workspace {
       for (const run of state?.runs ?? []) if (run.ticket) last.set(run.ticket, run);
       const known = new Set(issues.map((i) => i.id));
       const row = (path: string, name: string, icon: string, hint = '') => [path, name, icon, hint] as const;
-      return [
+      // What is in work comes before the pages, with its stage. The lists below leave it out.
+      const begun = workOf(state?.runs ?? []).flatMap(({ run }) => {
+        const issue = this.known(run.ticket);
+        const group = groupOf(run, issue);
+        if (group === 'Done' || group === 'To do') return [];
+        const { key, title } = run.ticket ? (issue ?? splitTitle(run.title)) : { key: '', title: run.title };
+        const path = run.ticket ? TASK + encodeURIComponent(run.ticket) : runPath(run);
+        return [row(path, (key && key + '  ') + title, looks[group][0], group)];
+      });
+      const rest = [
         ...navigation.map(([path, name, icon]) => row(path, name, icon)),
         ...(bindings.length ? [row(NEW_TICKET, 'New ticket', 'ticket-plus', 'Create a task')] : []),
         row('settings/general', 'Settings', 'settings-2'),
@@ -2035,6 +2079,8 @@ export class Workspace {
             );
           }),
       ];
+      const first = new Set(begun.map(([path]) => path));
+      return [...begun, ...rest.filter(([path]) => !first.has(path))];
     });
   }
   /** The repository of the last run on a ticket, or else the one that the next run will most likely use. */
@@ -2148,7 +2194,10 @@ export class Workspace {
     }
     if (this.choosing) this.choiceKey(e);
     if (e.key === '/' && !(e.target as Element)?.closest('input,textarea,select,[contenteditable]')) {
-      const search = document.querySelector<HTMLInputElement>('main input[type=search]');
+      // The search of the page comes before the one above the list of tasks, which the other pages hide.
+      const search =
+        document.querySelector<HTMLInputElement>('main input[type=search]') ??
+        document.querySelector<HTMLInputElement>('#task-list:not([hidden]) #find-task');
       if (search) {
         e.preventDefault();
         search.focus();
@@ -2223,8 +2272,6 @@ export class Workspace {
     const open = this.run?.id === run.id;
     if (this.state) this.state = { ...this.state, runs: this.state.runs.filter(({ id }) => id !== run.id) };
     for (const kept of [this.threads, this.drafts, this.dirtyDrafts, this.attachments, this.setups]) kept.delete(run.id);
-    this.keepRecent(this.history.filter((id) => id !== run.id));
-    this.recallTasks();
     if (open) {
       // Nothing is at its address anymore, so the way back does not lead there.
       history.replaceState(history.state, '', run.ticket ? '#' + TASK + encodeURIComponent(run.ticket) : '#chats');
@@ -2799,6 +2846,7 @@ export class Workspace {
         await this.loadBranches();
         throw Error('The project or its repositories changed. Check where this run works, then send it again.');
       });
+      if (!r && run.ticket) void this.tickets.follow(run.ticket, 'In Progress');
       this.drafts.delete(id);
       this.attachments.delete(id);
       this.chosen.delete(id);
@@ -2828,6 +2876,51 @@ export class Workspace {
       }
       this.arriving = run.id;
       this.go(runPath(run));
+    });
+  }
+  /** Sends what the agent has offered, or lets it go on. The text in the message box stays. */
+  goOnWith(label = 'Continue') {
+    const { run } = this;
+    if (!run || this.busy || !this.canWork()) return;
+    void this.attempt(async () => {
+      this.busy = true;
+      try {
+        await request('run.next', { id: run.id, revision: run.revision, label });
+      } finally {
+        this.busy = false;
+      }
+      await this.poll();
+      this.toEnd();
+    });
+  }
+  /** Another connected app for a run whose own one has used up its plan. */
+  get substitute() {
+    const { run } = this;
+    if (run?.status !== 'Failed' || run.next) return undefined;
+    return this.substituteOnce([this.apps, run], () => {
+      const app = this.available.find((a) => a.id !== run.agent);
+      return app && { id: app.id, name: agentName(app.id) };
+    });
+  }
+  /** The next message goes to that app. It reads the conversation first, so the person sends it. */
+  useInstead(agent: string) {
+    this.handOver(agent);
+    this.focus();
+  }
+  /** Pushing is a request to the agent like any other, and the person sends it. */
+  askPush(branches: readonly string[]) {
+    this.append(`Push ${new Intl.ListFormat('en').format(branches)} to GitHub.`);
+  }
+  /** The next work that waits for a review, for somebody who has just finished with this one. */
+  get following() {
+    const { run } = this;
+    const runs = this.state?.runs;
+    return this.followingOnce([runs, run?.id, this.tickets.issues()], () => {
+      const task = run?.ticket || run?.id;
+      const next = workOf(runs ?? [], this.lastRun).find(
+        ({ id, run: other }) => id !== task && !!other.standing?.files && groupOf(other, this.known(other.ticket)) === 'In review',
+      )?.run;
+      return next && { path: runPath(next), name: this.nameOf(next) };
     });
   }
   /** Nothing is lost, and the next message goes on from there. */
@@ -2905,18 +2998,24 @@ export class Workspace {
   get stops() {
     return this.run?.status === 'Running' && !this.draft.text.trim() && this.outgoing !== this.draftID;
   }
+  /** Words to send have taken the place of Stop in the message box, so it stands beside the working agent. */
+  get overtaken() {
+    return !!this.draft.text.trim() && this.outgoing !== this.draftID;
+  }
   /** The conversation has a main button of its own, so Send is not another one. */
   get leads() {
     const [question, ...more] = this.questions;
     const decides = more.length > 0 || !!question?.multiple || !!question?.apps || !!question?.id.startsWith('consent-');
-    return !!this.approval || decides || this.goesOn;
+    const ended = ['Stopped', 'Failed', 'Interrupted'].includes(this.run?.status ?? '');
+    return !!this.approval || decides || ended || this.goesOn;
   }
   /** The work of the run on screen has a next step here. */
   private get goesOn() {
     if (!this.run || !this.reviewable) return false;
     if (testOf(this.run, this.thread, this.reviews)?.state === 'failed') return true;
     const { stage } = nextStep(this.run, this.reviews);
-    return stage === 'merged' ? !!this.closing : stage !== 'none';
+    if (stage === 'none') return !this.changed && !!this.closing;
+    return stage !== 'merged' || !!this.closing;
   }
   /** The agent tests the finished work, or repairs what the test has found. */
   get testing() {
@@ -2994,6 +3093,10 @@ export class Workspace {
   }
   show(step: ReviewStep) {
     this.dialogs()?.open(step);
+  }
+  /** The window with the branches has closed. The main button shows that the agent is asked. */
+  mergeInto(targets: Readonly<Record<string, string>>) {
+    void this.nextSteps()?.merge(targets);
   }
   get changed() {
     return this.reviews.repos(this.run).length > 0;

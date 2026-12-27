@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { workspaceIcons } from '../icons';
-import type { Project } from '../model';
+import type { ModelCatalog, Project } from '../model';
 import { NewTicket, headline, type CreatedTicket, type TicketOrigin } from './new-ticket';
 import type { Proposal } from './ticket-draft';
 import { TicketsStore, type Binding } from './tickets-store';
@@ -134,9 +134,15 @@ describe('New ticket', () => {
     delete window.workspace;
   });
 
-  async function open(over: Partial<TicketOrigin> = {}, projects: Project[] = [], usual = '') {
+  async function open(
+    over: Partial<TicketOrigin> = {},
+    projects: Project[] = [],
+    usual = '',
+    catalogs: (ModelCatalog & { id: string })[] = [],
+  ) {
     const fixture = TestBed.createComponent(NewTicket);
     fixture.componentRef.setInput('origin', { ...origin, ...over });
+    fixture.componentRef.setInput('catalogs', catalogs);
     fixture.componentRef.setInput('projects', projects);
     fixture.componentRef.setInput('folders', { api: 'api', web: 'web' });
     fixture.componentRef.setInput('usual', () => usual);
@@ -544,6 +550,104 @@ describe('New ticket', () => {
       expect(one.find('#ticket-write')).not.toBeNull();
       expect(one.find('#draft-agent')).toBeNull();
       expect(draft).toHaveBeenCalledOnce();
+    });
+
+    const luna = { id: 'gpt-6-luna', label: 'GPT-6 Luna' };
+    const mini = { id: 'gpt-6-mini', label: 'GPT-6 Mini' };
+    const catalogs = [
+      { id: 'codex', draftModels: [luna, mini] },
+      { id: 'claude-desktop', draftModels: [{ id: 'haiku', label: 'Haiku 5.5' }] },
+    ];
+    const picker = '[aria-controls="draft-model"]';
+    it('uses the chosen small model for early starts, drafts, answers and rewrites', async () => {
+      const t = await open({ text: 'Fix it' }, [], '', catalogs);
+      expect(t.find(picker).textContent.trim()).toBe('Haiku 5.5');
+      await t.press('[aria-controls="draft-agent"]');
+      await t.press('#draft-agent [data-value="codex"]');
+      expect(t.find(picker).textContent.trim()).toBe('GPT-6 Luna');
+      expect(t.find('#draft-model').querySelectorAll('[role="option"]')).toHaveLength(2);
+      expect(early).toHaveBeenLastCalledWith({ agent: 'codex', model: luna.id });
+      await t.press(picker);
+      await t.press('#draft-model [data-value="gpt-6-mini"]');
+      const choice = { agent: 'codex', model: mini.id };
+      expect(early).toHaveBeenLastCalledWith(choice);
+      expect(saved).toHaveBeenLastCalledWith({ id: 'ticketDrafter', value: choice });
+      const finish = later();
+      await t.press('#ticket-ask');
+      expect(t.find<HTMLButtonElement>(picker).disabled).toBe(true);
+      expect(draft).toHaveBeenCalledExactlyOnceWith({ ...choice, text: 'Fix it' });
+      finish({ value: { ...proposal, question: 'Where?', options: ['Here'] } });
+      await t.settle();
+      expect(early).toHaveBeenLastCalledWith(choice);
+      expect(t.find(picker).textContent.trim()).toBe('GPT-6 Mini');
+      await t.press('#ticket-suggestions button');
+      expect(draft).toHaveBeenLastCalledWith({
+        ...choice,
+        text: 'Fix it',
+        question: 'Where?',
+        answer: 'Here',
+      });
+      await t.press(picker);
+      await t.press('#draft-model [data-value="gpt-6-luna"]');
+      await t.press('#ticket-write');
+      expect(draft).toHaveBeenLastCalledWith(
+        expect.objectContaining({ agent: 'codex', model: luna.id }),
+      );
+      expect(t.window.origin().worker).toEqual(origin.worker);
+      t.fixture.destroy();
+      const again = await open({}, [], '', catalogs);
+      expect(again.window.app()?.id).toBe('codex');
+      expect(again.find(picker).textContent.trim()).toBe('GPT-6 Luna');
+    });
+
+    it('restores the drafting preference without sending a message to a different app', async () => {
+      window.workspace!['preferences.get'] = async (input) => ({
+        value:
+          (input as { id: string }).id === 'ticketDrafter'
+            ? { agent: 'codex', model: mini.id }
+            : null,
+      });
+      const t = await open(message, [], '', catalogs);
+      expect(t.find(picker).textContent.trim()).toBe('GPT-6 Mini');
+      expect(draft).not.toHaveBeenCalled();
+      await t.press('#ticket-ask');
+      expect(draft).toHaveBeenCalledExactlyOnceWith({
+        agent: 'codex',
+        model: mini.id,
+        text: message.text,
+      });
+    });
+
+    it('keeps the saved model for a message sent before model discovery finishes', async () => {
+      const choice = { agent: 'codex', model: mini.id };
+      window.workspace!['preferences.get'] = async (input) => ({
+        value: (input as { id: string }).id === 'ticketDrafter' ? choice : null,
+      });
+      await open({ ...message, preferred: 'codex' }, [], '', [{ id: 'codex' }]);
+      expect(draft).toHaveBeenCalledExactlyOnceWith({ ...choice, text: message.text });
+    });
+
+    it('falls back to available choices and accepts late catalogs without losing the text', async () => {
+      window.workspace!['preferences.get'] = async () => ({
+        value: { agent: 'codex', model: 'old' },
+      });
+      const t = await open({ apps: [apps[1]] });
+      expect(t.find(picker)).toBeNull();
+      await t.type('#ticket-request', 'Keep this');
+      t.fixture.componentRef.setInput('catalogs', catalogs);
+      await t.settle();
+      expect(t.find(picker).textContent.trim()).toBe('GPT-6 Luna');
+      expect(t.find('#draft-agent')).toBeNull();
+      await t.press('#ticket-ask');
+      expect(draft).toHaveBeenCalledExactlyOnceWith({
+        agent: 'codex',
+        model: luna.id,
+        text: 'Keep this',
+      });
+      t.fixture.destroy();
+      const other = await open({ apps: [apps[0]] }, [], '', catalogs);
+      expect(other.find(picker).textContent.trim()).toBe('Haiku 5.5');
+      expect(saved).not.toHaveBeenCalled();
     });
 
     it('takes no text that is too long for an app, and leaves the form to it', async () => {

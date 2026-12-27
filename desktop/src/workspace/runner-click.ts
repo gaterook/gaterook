@@ -27,8 +27,6 @@ export class RunnerClick {
     account?: string;
     /** What the person decided about apps of this computer. */
     choice?: string;
-    /** The branch that the window named for each repository of a merge. */
-    targets?: Record<string, string>;
     /** The window named the work that is lost with a deleted run. */
     unsaved?: boolean;
   };
@@ -59,19 +57,9 @@ export class RunnerClick {
     }
     const { agentAction, agentId, trackerAction, trackerProvider, trackerId, excludeSite, allowSite, runId } =
       button.dataset;
-    const { web, importProfile, trustFolder, appAnswer, questionId, mergeRun, deleteRun } = button.dataset;
-    if (mergeRun) {
-      // The window names each repository with its branch, so the click counts for exactly these. The second click of
-      // a double click still belongs to what opened the window.
-      const rows = button.closest('dialog[open]')?.querySelectorAll<HTMLElement>('#merge-targets [data-merge-folder]');
-      const targets = Object.fromEntries(
-        Array.from(rows ?? [], ({ dataset }) => [dataset.mergeFolder!, dataset.mergeTarget ?? '']),
-      );
-      if (event.detail < 2 && rows?.length === Object.keys(targets).length && rows.length)
-        this.pending = { event, method: 'review.allow', id: mergeRun, targets };
-      return;
-    }
+    const { web, importProfile, trustFolder, appAnswer, questionId, deleteRun } = button.dataset;
     if (deleteRun) {
+      // The second click of a double click still belongs to what opened the window.
       const question = button.closest('dialog[open]');
       if (question && event.detail < 2)
         this.pending = { event, method: 'run.delete', id: deleteRun, unsaved: !!question.querySelector('#unsaved-work') };
@@ -153,11 +141,6 @@ export class RunnerClick {
         (p.signin ? args['method'] === 'signin' : !Object.hasOwn(args, 'method'))
       );
     if (!Object.hasOwn(args, 'id') || args['id'] !== p.id) return false;
-    if (method === 'review.allow') {
-      const shown = new Map<string, unknown>(Object.entries(p.targets ?? {}));
-      const named = Object.entries(args['targets'] ?? {});
-      return named.length > 0 && named.every(([folder, target]) => !!target && shown.get(folder) === target);
-    }
     if (method === 'run.delete') return args['unsaved'] !== true || !!p.unsaved;
     if (method !== 'integration.result') return true;
     const scopes = args['scopes'];

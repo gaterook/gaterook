@@ -15,7 +15,11 @@ import { FormsModule } from '@angular/forms';
 import { GwIcon } from '../../kit/icons';
 import type { Project } from '../model';
 import { BusyButton } from '../parts';
+import { runPath } from '../run-view';
 import { placeOf } from '../work/work';
+import { Finishing } from '../work/finish-window';
+import { RowAction } from '../work/row-action';
+import { nothing } from '../work/stages';
 import { WorkRow } from '../work/work-row';
 import { NamedTickets } from './named-tickets';
 import { SavedFilters } from './saved-filters';
@@ -31,6 +35,7 @@ import {
   facets,
   groupTasks,
   nameOf,
+  plansOf,
   projectNames,
   taskPage,
   signature,
@@ -48,6 +53,7 @@ import {
     FormsModule,
     GwIcon,
     NgTemplateOutlet,
+    RowAction,
     SavedFilters,
     SourceNotes,
     TaskFilter,
@@ -68,17 +74,6 @@ export class Tasks {
     if (!Number.isFinite(Date.parse(start)) || !Number.isFinite(Date.parse(end)))
       return 'Dates unavailable';
     return this.dates.formatRange(new Date(start), new Date(end));
-  }
-  summary(active: number, done: number, total: number) {
-    if (done === total) return 'All done';
-    return (
-      [active ? active + ' in progress' : '', done ? done + ' done' : '']
-        .filter(Boolean)
-        .join(' · ') || 'Not started'
-    );
-  }
-  progress(active: number, done: number, total: number) {
-    return `${total - active - done} to do · ${active} in progress · ${done} done`;
   }
   readonly store = inject(TicketsStore);
   readonly view = inject(TaskView);
@@ -107,6 +102,9 @@ export class Tasks {
   readonly providers = providers;
   readonly limitText = limitText;
   readonly tabs = tabs;
+  readonly nothing = nothing;
+  protected readonly finishing = inject(Finishing);
+  readonly runPath = runPath;
   readonly filter = this.view.current;
   /** The tickets that the search names. They are in the results, also when no list has them. */
   readonly named = new NamedTickets(() => this.filter().query);
@@ -141,14 +139,15 @@ export class Tasks {
       extra: Math.max(0, people.length - 4),
     };
   });
-  readonly allGroups = computed(() => groupTasks(this.store.issues(), [], empty()).groups);
+  /** The sprints of all tickets, and what stands in none. */
+  readonly plans = computed(() => plansOf(this.store.issues()).all);
   /** What the filter's codes are called, for its tags and for the saved filters. */
   readonly names = computed<Names>(() => ({
     projects: projectNames(this.store.bindings(), this.store.issues()),
-    sprints: new Map(this.allGroups().map((g) => [g.id, g.title])),
+    sprints: new Map(this.plans().map((g) => [g.id, g.title])),
   }));
   readonly sprintOptions = computed(() => {
-    const groups = this.allGroups();
+    const groups = this.plans();
     const { sprint } = this.filter();
     // A chosen sprint stays in the list after its last task has left it.
     const gone = sprint && !groups.some((g) => g.id === sprint);
@@ -166,6 +165,12 @@ export class Tasks {
     ),
     computation: () => new Set<string>(),
   });
+  /** The merged tickets of the list, whatever page they are on. */
+  readonly merged = computed(() =>
+    this.results()
+      .groups.filter(({ stage }) => stage === 'Merged')
+      .flatMap(({ rows }) => rows.map(({ issue }) => issue)),
+  );
   readonly filtered = computed(() => signature(this.filter()) !== signature(empty()));
   /** A search has its own button, and each status tab leads back to All. */
   readonly clearable = computed(() => {

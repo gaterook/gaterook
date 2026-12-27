@@ -39,6 +39,8 @@ const errors: Record<string, string> = {
   GITHUB_CLI_REQUIRED: 'GateRook opens pull requests with the GitHub CLI, and this computer has no recent version of it.',
   GITHUB_SIGN_IN: 'Sign in to GitHub to work with pull requests.',
   FOLDER_PRIVATE: 'This folder holds private data of your account or your apps. Choose another folder.',
+  FOLDER_CHANGED:
+    'A folder of this run was moved or deleted, or an original folder is on another branch. Put it back, then try again.',
 };
 /** The code of a refusal, or nothing for any other error. */
 export const codeOf = (e: unknown) =>

@@ -204,34 +204,37 @@ func TestNobodyWaitsForTheGitHubCLI(t *testing.T) {
 	}
 }
 
-// Where GitHub takes part, work in a branch on this computer has not arrived.
-func TestALocalMergeWaitsForGitHub(t *testing.T) {
+// A merge into the branch that the run started from ends it. That GitHub lacks the work is
+// said beside it. In another branch the work is on its way until GitHub has it.
+func TestALocalMergeEndsTheRun(t *testing.T) {
 	p := publishedRun(t)
-	merge := func(target string) {
+	is := func(name, status string, done, unpushed bool) {
 		t.Helper()
-		if _, err := p.act("review.execute", map[string]any{"target": target}); err != nil {
-			t.Fatal(err)
+		p.is(name, status, false, done)
+		if row := p.shown(); row.Unpushed != unpushed {
+			t.Fatal(name, "unpushed", row.Unpushed)
 		}
 	}
-	merge("main")
-	p.is("a local merge", "In review", false, false)
+	mergeInto(t, p.root, "update/safe123", "develop")
+	is("a merge into another branch", "In review", false, true)
+	merge := func() { p.Git(p.root, "merge", "--quiet", "--no-edit", "update/safe123") }
+	merge()
+	is("a local merge", "Merged", true, true)
 	// This is what a push of the branch leaves behind.
 	p.Git(p.root, "update-ref", "refs/remotes/origin/main", "main")
-	p.is("a push of main", "Merged", false, true)
+	is("a push of main", "Merged", true, false)
 
 	p.commit("more")
-	merge("main")
-	p.is("a merge after the push", "In review", false, false)
-	// Without an account a merge on this computer is all there is.
+	if row := p.shown(); row.Done || row.Unpushed {
+		t.Fatal("later work", row)
+	}
+	merge()
+	is("a merge after the push", "Merged", true, true)
+	// Without an account nobody asks what GitHub has.
 	p.signIn("")
-	if row := p.shown(); row.GitHub || !row.Done || stored(t, p.s, p.run.ID).Status != "Merged" {
+	if row := p.shown(); row.GitHub || row.Unpushed || !row.Done || stored(t, p.s, p.run.ID).Status != "Merged" {
 		t.Fatal("signed out", row)
 	}
-	// A new account does not open the run again. Its next work does.
-	p.signIn("octo-dev")
-	p.is("signed in later", "Merged", false, false)
-	p.commit("last")
-	p.is("new work", "In review", false, false)
 }
 
 func TestAnAccountOfTheSettingsCounts(t *testing.T) {

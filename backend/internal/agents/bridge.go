@@ -119,7 +119,7 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		response["result"] = fields{}
 	case "tools/list":
-		if !b.reach(b.listed) {
+		if !b.reach(b.toolsListed()) {
 			failed()
 			break
 		}
@@ -140,7 +140,7 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		select {
-		case <-b.listed:
+		case <-b.toolsListed():
 		default:
 			w.WriteHeader(403)
 			return
@@ -174,6 +174,11 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if result.JPEG != "" {
 			content = append(content, fields{"type": "image", "data": result.JPEG, "mimeType": "image/jpeg"})
 		}
+		// MCP has no live input channel. Keep the tool's own result intact
+		// and pass pending notes as separate text blocks to the main agent.
+		if b.req.hasThreads() && b.req.team.title(actor) == "" {
+			content = b.req.Threads.withNotes(content)
+		}
 		response["result"] = fields{"isError": invokeErr != nil, "content": content}
 	default:
 		failed()
@@ -198,11 +203,26 @@ func (b *turnBridge) invoke(ctx context.Context, actor, tool string, args json.R
 	return invokeTool(ctx, b.req.by(actor), b.files, tool, args)
 }
 
+// A replacement Antigravity worker must introduce itself and list the tools
+// before the first prompt, even if the previous worker already did so.
+func (b *turnBridge) resetWorker() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.initialized = false
+	b.listed = make(chan struct{})
+}
+
 // ready is closed once a prompt can follow. Cursor lists the tools only with it.
 func (b *turnBridge) ready(agent string) chan struct{} {
 	if agent == "cursor" {
 		return b.opened
 	}
+	return b.toolsListed()
+}
+
+func (b *turnBridge) toolsListed() chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	return b.listed
 }
 

@@ -1,28 +1,23 @@
-import {
-  Component,
-  ElementRef,
-  booleanAttribute,
-  computed,
-  inject,
-  input,
-  signal,
-} from '@angular/core';
+import { Component, ElementRef, computed, inject, input, signal } from '@angular/core';
 import { GwIcon } from '../../kit/icons';
-import { RunState, SourceMark, sources } from '../parts';
+import { sources } from '../parts';
 import { plural, splitTitle } from '../run-view';
 import { peopleOf, type TaskRun, type taskUsage } from '../tickets/task-view';
 import { initials, personTone } from '../tickets/ticket-icons';
 import { TicketsStore, type Issue } from '../tickets/tickets-store';
+import { actionOf } from './row-action';
+import { StageMark, StageReason } from './stage-parts';
+import { groupOf, reasonOf } from './stages';
 import { age, sourceOf, type Place } from './work';
 
-/** A ticket or a chat in a list of work: where it comes from, who takes part and how its run stands. */
+/** A ticket or a chat in a list of work: its stage, where it comes from and why it stands there. */
 @Component({
   selector: 'a[gwWorkRow]',
-  imports: [GwIcon, RunState, SourceMark],
+  imports: [GwIcon, StageMark, StageReason],
   templateUrl: './work-row.html',
   host: {
     class: 'studio-row',
-    '[attr.aria-describedby]': "issue() ? 'people-' + issue()!.id : null",
+    '[attr.aria-describedby]': "somebody() ? 'people-' + issue()!.id : null",
     '[attr.data-hide-people]': "hidden() ? '' : null",
     '(keydown.escape)': 'hidden.set(true)',
     '(blur)': 'hidden.set(false)',
@@ -34,11 +29,9 @@ import { age, sourceOf, type Place } from './work';
 export class WorkRow {
   /** The ticket of the row. A chat has none, nor has work whose ticket this account cannot see. */
   readonly issue = input<Issue>();
+  readonly showTrackerStatus = input(false);
   readonly run = input<TaskRun>();
-  readonly status = input.required<string>();
   readonly place = input.required<Place>();
-  /** The status in the ticket system goes along. */
-  readonly detailed = input(false, { transform: booleanAttribute });
   readonly usage = input<ReturnType<typeof taskUsage>>(null);
 
   protected readonly store = inject(TicketsStore);
@@ -47,7 +40,20 @@ export class WorkRow {
   protected readonly hidden = signal(false);
   /** The names go under the row where there is no room above it. */
   protected readonly below = signal(false);
-  protected readonly peopleOf = peopleOf;
+  protected readonly group = computed(() => groupOf(this.run(), this.issue()));
+  protected readonly reason = computed(() => reasonOf(this.run(), this.issue()));
+  /** Whose task it is, unless it is the person's own or the row has something to do. */
+  protected readonly somebody = computed(() => {
+    const issue = this.issue();
+    if (!issue || actionOf(this.run(), issue)) return undefined;
+    const people = peopleOf(issue);
+    return people.owners.length === 1 && people.owners[0] === 'You' ? undefined : people;
+  });
+  /** A list says how much context is left only once there is little of it. */
+  protected readonly low = computed(() => {
+    const usage = this.usage();
+    return usage?.percent != null && usage.percent <= 20 ? usage : undefined;
+  });
   protected readonly initials = initials;
   protected readonly personTone = personTone;
   protected readonly plural = plural;

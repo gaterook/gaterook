@@ -1,7 +1,8 @@
 import { relevant, type Project, type Run } from '../model';
 import { agentName, type Source } from '../parts';
-import { listedRun, peopleOf } from '../tickets/task-view';
+import { peopleOf } from '../tickets/task-view';
 import type { Issue, TicketsStore } from '../tickets/tickets-store';
+import { atWork, groupOf, needsYou, present } from './stages';
 
 /** Where a ticket belongs: its work project, or the projects whose sources it matches. */
 export interface Place {
@@ -68,21 +69,37 @@ export interface Work {
 }
 
 const latest = (times: readonly string[]) => Math.max(...times.map((t) => Date.parse(t) || 0));
-const waitsSince = (run: Run) => Date.parse(run.waits?.since ?? '') || 0;
+const waitsSince = (run: Run) => Date.parse(run.waits?.since ?? run.updated) || 0;
 const waitsUntil = (run: Run) => Date.parse(run.waits?.request?.deadline ?? '') || Infinity;
+/** The runs of each ticket, and each chat on its own. */
+function tasksOf(runs: readonly Run[]) {
+  const tasks = new Map<string, Run[]>();
+  for (const run of runs) {
+    const id = run.ticket || run.id;
+    const task = tasks.get(id);
+    if (task) task.push(run);
+    else tasks.set(id, [run]);
+  }
+  return tasks;
+}
 /**
  * The runs that cannot go on without the person, one for each ticket and chat. What GRAI declines
- * first on its own comes first, then what waits longest.
+ * first on its own comes first, then what waits longest. A closed ticket waits for nothing.
  */
-export function waitingOf(runs: readonly Run[]) {
-  const listed = new Set<string>();
-  return runs
-    .filter((run) => run.status === 'Needs you')
-    .sort((a, b) => {
-      const [first, second] = [waitsUntil(a), waitsUntil(b)];
-      return first === second ? waitsSince(a) - waitsSince(b) : first - second;
+export function waitingOf(
+  runs: readonly Run[],
+  known: (ticket: string) => Issue | undefined = () => undefined,
+) {
+  const first = (a: Run, b: Run) => {
+    const [one, other] = [waitsUntil(a), waitsUntil(b)];
+    return one === other ? waitsSince(a) - waitsSince(b) : one - other;
+  };
+  return [...tasksOf(runs).values()]
+    .flatMap((task) => {
+      const run = task.filter(({ status }) => status === 'Needs you').sort(first)[0] ?? present(task);
+      return run && groupOf(run, known(run.ticket)) === 'Needs you' ? run : [];
     })
-    .filter(({ ticket, id }) => !listed.has(ticket || id) && listed.add(ticket || id));
+    .sort(first);
 }
 
 /**
@@ -93,21 +110,13 @@ export function waitingOf(runs: readonly Run[]) {
 export function workOf(
   runs: readonly Run[],
   opened: ReadonlyMap<string, string> = new Map(),
-  status = 'All',
   above: readonly Run[] = [],
 ) {
-  const groups = new Map<string, Run[]>();
-  for (const run of runs) {
-    const id = run.ticket || run.id;
-    const group = groups.get(id);
-    if (group) group.push(run);
-    else groups.set(id, [run]);
-  }
   const list: Work[] = [];
-  for (const [id, group] of groups) {
-    let run = listedRun(group, opened.get(id), status);
-    if (run?.status === 'Needs you' && above.some((r) => (r.ticket || r.id) === id))
-      run = group.find((r) => r.status === 'Running' || r.status === 'In review');
+  for (const [id, group] of tasksOf(runs)) {
+    let run = present(group, opened.get(id));
+    if (above.some((r) => (r.ticket || r.id) === id))
+      run = group.find((r) => !needsYou(r) && (atWork(r) || r.status === 'In review'));
     if (!run) continue;
     const updated = latest(group.map((r) => r.updated));
     list.push({ id, run, updated, asked: latest(group.map((r) => r.asked || r.updated)) });

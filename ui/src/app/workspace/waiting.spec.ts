@@ -16,6 +16,7 @@ const issue = (key: string, title: string): Issue => ({
   status: 'In progress',
   type: 'Bug',
   phase: 'active',
+  assignees: ['You'],
   revision: at(0),
 });
 const run = (id: string, over: Partial<Run> = {}): Run => ({
@@ -199,8 +200,8 @@ describe('Work that waits for the person', () => {
     // Of a ticket in the list above, only a run that is still in work is news here.
     expect(recent()).toEqual(['#task/b.PAY-311/r2', '#chat/c2']);
     expect(
-      Array.from(host.querySelectorAll('[role=tab]'), (tab) => tab.textContent!.trim()),
-    ).toEqual(['Recent work', 'Running', 'In review']);
+      Array.from(host.querySelectorAll('[role=tab]'), (tab) => tab.firstChild!.textContent!.trim()),
+    ).toEqual(['Recent work', 'In progress', 'In review', 'Merged', 'To do', 'Done']);
     // Nothing is answered in the list, so no row has a button of its own.
     expect(host.querySelector('.studio-waiting button, #waiting .gw-btn--primary')).toBeNull();
     click(bell);
@@ -222,7 +223,7 @@ describe('Work that waits for the person', () => {
     get('.gw-nav a[href="#home"]').click();
     await settled(() => expect(waiting('#waiting')).toEqual(order.slice(0, 3)));
     expect(numbers()).toEqual(['3', '3', '3']);
-    expect(recent()).toContain('#task/b.PAY-311/r1');
+    expect(recent()).toEqual(['#task/b.PAY-311/r2', '#chat/c2']);
     // The conversation stays with its page, so the agent gets its answer.
     click('#waiting a[aria-label="Answer: Out of reach"]');
     await settled(() => expect(document.activeElement).toBe(get('#agent-question')));
@@ -232,11 +233,31 @@ describe('Work that waits for the person', () => {
     ]);
   });
 
+  it('begins with five on Home, and shows the others at a press', async () => {
+    const [one] = snapshot.runs.filter((r) => r.id === 'c1');
+    snapshot.runs = Array.from({ length: 7 }, (_, n) => ({
+      ...{ ...one, id: 'c' + n, title: 'Chat ' + n },
+      waits: { since: `2026-01-01T00:0${n}:00Z`, question: 'Which one?' },
+    }));
+    const { host, get, click, settled, numbers, waiting } = await open();
+    expect(numbers()).toEqual(['7', '7', '7']);
+    expect(waiting('#waiting')).toHaveLength(5);
+    const more = () => get('#waiting .gw-card__body > button');
+    expect(more().textContent!.trim()).toBe('Show 2 more');
+    click('#waiting .gw-card__body > button');
+    await settled(() => expect(waiting('#waiting')).toHaveLength(7));
+    expect(more()).toBeNull();
+    // The keyboard goes on with the first of them.
+    await settled(() => expect(document.activeElement).toBe(host.querySelectorAll('#waiting .studio-subject')[5]));
+    click(bell);
+    expect(waiting('dialog[open]')).toHaveLength(7);
+  });
+
   it('leaves no empty block or number', async () => {
     snapshot.runs = snapshot.runs.filter((r) => r.status !== 'Needs you');
     const { host, get, click } = await open();
     expect(
-      host.querySelector('#waiting, .gw-nav .gw-counter, ' + bell + ' .gw-counter'),
+      host.querySelector('#waiting, [data-stage="Needs you"], [href="#home"] .gw-counter, ' + bell + ' .gw-counter'),
     ).toBeNull();
     expect(get('.gw-nav a[href="#home"]').getAttribute('aria-label')).toBe('Home');
     expect(get(bell).getAttribute('aria-label')).toBe('Notifications');

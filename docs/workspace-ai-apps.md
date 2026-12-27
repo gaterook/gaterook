@@ -117,7 +117,7 @@ The modes count for the folders of the run. A change in a [trusted folder](works
 Every AI app can use Git and the GitHub CLI in the folders of its run and in the folders that you trust. GateRook starts [the copies that it uses itself](workspace.md#folders-git-and-github). GitHub sees the account that is signed in to the GitHub CLI.
 
 - A command that only reads runs at once, for example `git log`, `git diff`, `gh pr view` or `gh run list`. Git runs in a sandbox that opens this repository alone, changes nothing and has no network. The GitHub CLI reads the repositories of the run and that of the trusted folder.
-- Any other command waits for you, for example `git commit`, `git push` or `gh pr create`. The conversation shows the exact command and its folder, and your answer counts for this command alone. It then runs with your user rights. Agents are told to commit, push, merge or open a pull request only when you ask for it.
+- Any other command waits for you, for example `git commit`, `git push` or `gh pr create`. The conversation shows the exact command and its folder, and your answer counts for this command alone. It then runs with your user rights. Agents are told to commit, push, merge or open a pull request only when you ask for it, and [how to merge](workspace.md#merge-on-this-computer).
 - Hooks of a repository do not run with a command that you allow, because the agent can have changed what they start. For the same reason Git takes no bare repository that lies among the files of a project.
 - Files that can hold secrets, such as `.env`, `.npmrc` and keys, stay closed to a command that only reads. A diff, a search and the patch of a pull request leave out what is in them, whatever the project says in `.gitattributes`. A command that could show or test their contents waits for you, for example `git show HEAD:.env` or `git log -S`.
 - A request to the GitHub API waits for you when the answer can contain files, patches or tokens.
@@ -139,7 +139,7 @@ Codex conversations keep the tools that they started with. Start a new run if an
 
 ## Answer an agent's questions
 
-An agent that needs a decision asks in a card at the end of the conversation. The run then says **Needs you** and appears under **Waiting for you** on **Home**.
+An agent that needs a decision asks in a card at the end of the conversation. The task then stands under **Needs you** in every list and under **Waiting for you** on **Home**.
 
 - Select a suggested answer to send it. To answer in your own words, choose **Write my own answer** and use the message box.
 - Several questions come one after the other, and the card says which one you see. A suggested answer leads to the next question. After your own words, or when a question takes several answers, select **Next**. **Back** returns to an earlier question and keeps your answers. **Send answers** after the last question sends them all.
@@ -157,6 +157,22 @@ If Codex ends its turn before you answer, the question stays in the conversation
 An agent can also ask in the text of its reply. Answer with your next message then. Some models of Codex do this during a turn and wait. A message that you send at that time reaches Codex at once and does not wait for the end of the turn.
 
 An agent can ask up to 12 questions at once, with up to 16 answers each. GateRook tells the agent when a question does not fit, so that it can ask in its reply.
+
+## Follow the plan and the next steps
+
+Before an agent changes a file, GateRook asks it for a short plan. **AI plan** at the top of **Details** shows its steps, the one at hand and how much is done, and the lists and the end of the conversation show how far the agent is, for example **Step 3 of 4**. Press the number to fold the steps. Finished plans are folded already. A tool of GateRook keeps the plan for every app. If an app reports a list of its own as well, the plan from the tool counts. A chat without folders needs no plan. An older Codex conversation keeps the tools that it began with, so it shows no plan until you start a new run.
+
+At the end of a turn an agent can offer up to three next steps, for example a check that it could not run. They stand above the message box. One press sends a step as your message, and the text that you are writing stays where it is. Any later message replaces them. An agent offers no commits, merges, pushes or pull requests, because [the main button](workspace.md#finish-the-work-of-a-run) is for these. An older Codex conversation keeps the tools that it began with, so it offers no steps.
+
+When an account has used up its plan, the bar says when its limit renews. **Switch to Claude Desktop**, or to another connected app, chooses that app for your next message. It [reads the conversation first](#change-the-agent-of-a-conversation). **Try again** goes on with the same one.
+
+## Coordinate work across runs
+
+When two runs in the same project work on the same Git repository, their agents can exchange short notes. For example, one can say which files it is changing so the other can avoid overlapping edits. Both conversations show who sent the note and which branch the other agent is working on.
+
+The main agent can use `workspace_threads` to list other active runs and send a note to one of them. The list shows the app and branches for shared repositories. It gives no access to the other conversation or worktree. Only the current turn can receive notes. Tests, chats without repositories and finished runs stay out of the list. An older Codex session can receive notes even if it lacks the tool to send them.
+
+Codex receives notes as it works. Other apps receive them with the next GateRook tool result in that turn. If the agent finishes first, the note remains visible in both conversations. A note never starts another turn, answers a question or approves an action. Each turn can send and receive up to 12 notes in total, with up to 500 characters each.
 
 ## Follow subagents
 
@@ -192,13 +208,15 @@ In a [test](workspace.md#let-the-agent-test-the-work) the agent has fewer rights
 
 ## Draft a ticket
 
-**New ticket** begins with a message box. Write a few words about what has to change, paste a screenshot, drop files or attach them, and press Enter. The menu in the box selects another connected app. The app writes the title, the description and the acceptance criteria. They open in the form, where you can change everything, and the app can ask one question that you may skip. **Undo** brings your own words back. Only **Create** or **Create and start** creates a ticket. When you open the window from a message, the app begins with its words at once, unless the message has files.
+**New ticket** begins with a message box. Write a few words about what has to change, paste a screenshot, drop files or attach them. Choose a connected app and a small model, then press Enter. You can change both beside **Write with AI** in the form. The app writes the title, the description and the acceptance criteria. They open in the form, where you can change everything, and the app can ask one question that you may skip. **Undo** brings your own words back. Only **Create** or **Create and start** creates a ticket. When you open the window from a message, the app begins with its words at once, unless the message has files or the drafting app differs from the chat app.
 
 **Create manually** opens the form without a draft. **Write with AI** above the description lets the app write from there as well. The form never waits for it: if you go on writing meanwhile, your text stays and the draft waits behind **Use draft**.
 
-A small model of the app writes the draft with little thinking, so it takes a few seconds: Haiku in Claude Desktop, Luna in Codex, Cursor and GitHub Copilot, and Helium in Antigravity. GateRook chooses the latest release that the account offers, and another small model where that one is missing. If the app has none, the account cannot use it or its text is not a ticket, the default model of the app writes the draft instead and takes longer. Your chats keep the model and the effort that you chose for them.
+The model menu shows the newest release of each small model the account offers, including GPT-6 Luna, Gemini Helium and Claude Haiku. GateRook remembers your drafting app and model for the next ticket. If the app is unavailable, GateRook uses the usual connected app. If the model is no longer listed, GateRook selects the first small model in the menu. Your chats keep their own model and effort settings.
 
-The app starts while you still write, because some need several seconds for that. It learns nothing about the ticket before you press Enter or choose **Write with AI**. If you do not use it, it ends when you close the window, or after 5 minutes.
+If the list is still loading when you send, GateRook checks the saved choice with the app. If there’s no small model, the selected model fails or its answer contains no ticket, GateRook tries the app’s default model. That can take longer.
+
+While you type, GateRook starts the app without sending the request. This saves a few seconds when you press Enter or choose **Write with AI**. If you do not use it, it ends when you close the window, or after 5 minutes.
 
 The app receives the words of your request, your answer and the files that you added there: PNG, JPEG, GIF and WebP pictures and UTF-8 text, within the limits of a message. A picture or a text needs no words. The app learns only the names of other files, such as an archive or a PDF, and the window says that it cannot read them. It gets no project folders, tools, GRAI services or tracker access, and its desktop application does not open. GateRook reduces the reply to plain text of a limited size. One draft runs at a time. A newer request, **Stop** or disconnecting the app ends it. Codex and Claude Code record nothing of a draft. What another app records in the private profile that GateRook gives it, GateRook deletes as soon as the draft is there. A part of that can [wait](workspace.md#delete-a-chat-or-a-run) while the app works on a conversation.
 

@@ -344,10 +344,8 @@ func TestARunInAPlainFolder(t *testing.T) {
 		t.Fatal(shown)
 	}
 	digest := shown["diff"].(git.Diff).Digest
-	for _, method := range []string{"review.commit", "review.execute"} {
-		if _, err := s.review(ctx, method, encodeRun(t, map[string]any{"id": r.ID, "folder": plain.ID, "digest": digest, "title": "Work", "target": "main"})); !errors.Is(err, stale) {
-			t.Fatal(method, err)
-		}
+	if _, err := s.review(ctx, "review.commit", encodeRun(t, map[string]any{"id": r.ID, "folder": plain.ID, "digest": digest, "title": "Work"})); !errors.Is(err, stale) {
+		t.Fatal(err)
 	}
 	if _, err := s.pull(ctx, "pull.preview", encodeRun(t, map[string]any{"id": r.ID, "folder": plain.ID, "digest": digest, "title": "Work", "body": "", "draft": false})); !errors.Is(err, stale) {
 		t.Fatal(err)
@@ -403,7 +401,7 @@ func TestARunInAPlainFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	folderAt(t, path)
-	if err := resume(); !errors.Is(err, stale) {
+	if err := resume(); !errors.Is(err, strayed) {
 		t.Fatal(err)
 	}
 	if _, err := s.review(ctx, "review.diff", encodeRun(t, map[string]any{"id": r.ID, "folder": plain.ID})); !errors.Is(err, stale) {

@@ -139,7 +139,7 @@ func TestCodexGoesOnWithoutAnAnswer(t *testing.T) {
 	w.hearsNoMore()
 }
 
-func TestCodexHearsMessagesWhileItSleeps(t *testing.T) {
+func TestCodexHearsMessagesThroughoutTheTurn(t *testing.T) {
 	queue, waits, left := make(chan string), make(chan bool, 9), make(chan bool, 9)
 	var log report
 	w, turn := codexAsking(t, &log, Request{Next: func(ctx context.Context) (string, error) {
@@ -152,22 +152,55 @@ func TestCodexHearsMessagesWhileItSleeps(t *testing.T) {
 			return "", ctx.Err()
 		}
 	}})
-	w.says(fmt.Sprintf(codexSleep, "started"))
-	<-waits
-	queue <- "Take the second one"
-	w.says(fmt.Sprintf(`{"id":%q,"result":{"turnId":"m"}}`, w.steers("m", "Take the second one")), fmt.Sprintf(codexSleep, "completed"))
-	// The sleep can end by itself, and the turn during a sleep.
-	w.says(strings.Replace(fmt.Sprintf(codexSleep, "started"), "nap", "again", 1))
-	<-waits
-	w.says(strings.Replace(fmt.Sprintf(codexSleep, "completed"), "nap", "again", 1))
-	<-left
-	w.says(strings.Replace(fmt.Sprintf(codexSleep, "started"), "nap", "last", 1))
-	<-waits
+	wait := func() {
+		t.Helper()
+		select {
+		case <-waits:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Codex did not listen for the next message")
+		}
+	}
+	for _, text := range []string{"First", "Second", "While asleep", "Awake again"} {
+		wait()
+		if text == "While asleep" {
+			w.says(fmt.Sprintf(codexSleep, "started"))
+		}
+		queue <- text
+		w.says(fmt.Sprintf(`{"id":%q,"result":{"turnId":"m"}}`, w.steers("m", text)))
+		if text == "While asleep" {
+			w.says(fmt.Sprintf(codexSleep, "completed"))
+		}
+	}
+	wait()
 	w.says(fmt.Sprintf(codexDone, "m"))
 	if err := ends(t, turn); err != nil || len(log.main) != 0 {
 		t.Fatal(err, log.main)
 	}
 	<-left
+	w.hearsNoMore()
+}
+
+func TestCodexCarriesRejectedMessageIntoNextTurn(t *testing.T) {
+	queue := make(chan string, 2)
+	queue <- "First"
+	queue <- "Second"
+	var log report
+	w, turn := codexAsking(t, &log, Request{Next: func(ctx context.Context) (string, error) {
+		select {
+		case text := <-queue:
+			return text, nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}})
+	id := w.steers("m", "First")
+	w.says(fmt.Sprintf(codexDone, "m"), fmt.Sprintf(`{"id":%q,"error":{"code":-32600,"message":"no active turn to steer"}}`, id))
+	w.hears(`"method":"turn/start"`, `"text":"First"`)
+	w.says(`{"id":1,"result":{"turn":{"id":"m2"}}}`)
+	w.says(fmt.Sprintf(`{"id":%q,"result":{"turnId":"m2"}}`, w.steers("m2", "Second")), fmt.Sprintf(codexDone, "m2"))
+	if err := ends(t, turn); err != nil {
+		t.Fatal(err)
+	}
 	w.hearsNoMore()
 }
 

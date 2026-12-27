@@ -74,10 +74,16 @@ describe('Workspace', () => {
     expect(sidebar.querySelector('a[aria-label="GateRook home"]')?.getAttribute('href')).toBe('#home');
     expect(bar.querySelector('.gw-logo, .gw-sidebar__toggle')).toBeNull();
     expect(bar.querySelector(':scope > .gw-titlebar__title')?.textContent).toBe('Home');
+    // The menu starts as a rail, and its button keeps it open.
     const toggle = sidebar.querySelector<HTMLButtonElement>('[aria-controls="gw-sidebar"]')!;
+    const menu = () => [
+      host.querySelector('.gw-shell')!.hasAttribute('data-collapsed'),
+      toggle.getAttribute('aria-label'),
+      toggle.getAttribute('aria-expanded'),
+    ];
+    expect(menu()).toEqual([true, 'Expand sidebar', 'false']);
     toggle.click();
-    expect(host.querySelector('.gw-shell')?.hasAttribute('data-collapsed')).toBe(true);
-    expect(toggle.getAttribute('aria-label')).toBe('Expand sidebar');
+    expect(menu()).toEqual([false, 'Collapse sidebar', 'true']);
     bar.querySelector<HTMLButtonElement>('#workspace-search')!.click();
     expect(root.dialog).toBe('Search workspace');
     root.go('chats');
@@ -102,7 +108,7 @@ describe('Workspace', () => {
     expect(host.classList.contains('workspace-desktop')).toBe(false);
     expect(host.querySelector('.gw-titlebar__title')).toBeNull();
     expect(host.querySelector('.gw-titlebar__drag .studio-path + .gw-truncate')?.textContent).toBe('Chats');
-    expect(host.querySelectorAll('[aria-controls="gw-sidebar"]')).toHaveLength(1);
+    expect(host.querySelectorAll('button[aria-controls="gw-sidebar"]')).toHaveLength(1);
     expect(host.querySelector('.gw-sidebar__header .gw-sidebar__toggle')).not.toBeNull();
   });
   it('shows the workspace application version separately from the GRAI CLI version', async () => {
@@ -1858,6 +1864,30 @@ describe('Workspace', () => {
         fixture.detectChanges();
         expect(answers()).toEqual([]);
       });
+    });
+    it('loads small models for the remembered drafting app without switching the chat', async () => {
+      snapshot.connected['cursor'] = true;
+      snapshot.drafts['launch'] = { ...blank(), agent: 'codex', text: 'Keep the chat' };
+      const codex = { ...claude, id: 'codex', name: 'Codex', desktop: false };
+      const model = { id: 'claude-haiku-5-5', label: 'Haiku 5.5' };
+      const read = vi.fn(async () => ({
+        value: { ...pickerCursor, models: ['claude-haiku-5-5[]'], draftModels: [model] },
+      }));
+      window.workspace!['agent.models'] = read;
+      window.workspace!['preferences.get'] = async (input) => ({
+        value: (input as { id: string }).id === 'ticketDrafter' ? { agent: 'cursor', model: model.id } : null,
+      });
+      const { root, fixture, host } = await composerWith([codex, pickerCursor]);
+      await vi.waitFor(() => expect(root.tickets.bindings()).toHaveLength(1));
+      fixture.detectChanges();
+      host.querySelector<HTMLButtonElement>('#quick-task')!.click();
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(host.querySelector('[aria-controls="draft-model"]')?.textContent).toContain('Haiku 5.5');
+      });
+      expect(read).toHaveBeenCalledExactlyOnceWith({ id: 'cursor' });
+      expect(root.draft).toMatchObject({ agent: 'codex', text: 'Keep the chat' });
+      expect(root.creating?.worker?.agent).toBe('codex');
     });
     it('shows unsent words only to the window that opens next to them', async () => {
       const root = await ready('Private words');

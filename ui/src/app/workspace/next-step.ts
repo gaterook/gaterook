@@ -1,6 +1,6 @@
 import type { Run } from './model';
 import { brought, type Pull, type RunReviews } from './run-reviews';
-import { apart, finished, plural, type RepoChanges } from './run-view';
+import { finished, mergeable, plural, type RepoChanges } from './run-view';
 
 /** Where finished work stands. The main button of its conversation takes it to the next stage. */
 export type Stage =
@@ -20,7 +20,7 @@ export type Stage =
   | 'view'
   /** Several repositories, each with its own state. */
   | 'several'
-  /** Without an account for GitHub the work ends in a branch on this computer. */
+  /** The agent merges the work into a branch on this computer. */
   | 'local'
   | 'merged';
 
@@ -43,8 +43,10 @@ export interface NextStep {
   readonly note: string;
   /** The repositories that have to come back to the run first, by name. */
   readonly back: readonly string[];
-  /** A branch on this computer can take the work, as another way to go on. */
-  readonly mergeable: boolean;
+  /** The repositories whose work a branch on this computer can take, as another way to go on. */
+  readonly merges: readonly RepoChanges[];
+  /** The branches that have taken the work of a repository. */
+  readonly into: readonly string[];
 }
 type Reviews = Pick<RunReviews, 'repos' | 'unread' | 'pull' | 'pullNumber' | 'failure'>;
 
@@ -146,6 +148,8 @@ function stageOf(run: Run, state: State, failed: (repo: RepoChanges) => boolean)
   const { works, left, counted, opened, gone, unread, direct } = state;
   if (!left.length) {
     if (unread.length) return 'away';
+    // Nothing is left to show once the branch of the run has moved on with the merge.
+    if (!works.length && !direct && run.status === 'Merged') return 'merged';
     return works.length && !direct ? 'merged' : 'none';
   }
   const possible = left.some(({ number, repo }) => number || repo.github);
@@ -159,9 +163,8 @@ function stageOf(run: Run, state: State, failed: (repo: RepoChanges) => boolean)
     if (late) return late.next ? 'update' : 'view';
     return pull.draft || pull.waits?.length ? 'view' : 'merge';
   }
-  const ready = left.filter(({ repo }) => !repo.truncated);
-  if (!ready.length) return 'none';
-  return ready.some(({ repo }) => repo.github) ? 'create' : 'local';
+  if (left.some(({ repo }) => !repo.truncated && repo.github)) return 'create';
+  return left.some(({ repo }) => mergeable(repo)) ? 'local' : 'none';
 }
 
 function noteOf(run: Run, stage: Stage, state: State) {
@@ -230,8 +233,10 @@ export function nextStep(run: Run, reviews: Reviews): NextStep {
     work: single.includes(stage) ? opened[0] : undefined,
     note: noteOf(run, stage, state),
     back: [...gone, ...unread],
-    mergeable: works.some(
-      ({ repo, landed }) => !landed && !repo.removed && !repo.truncated && apart(repo),
-    ),
+    merges: works.filter(({ repo, landed }) => !landed && mergeable(repo)).map(({ repo }) => repo),
+    into: works.flatMap(({ repo, pull, landed, done }) => {
+      if (landed) return pull?.base ?? repo.base;
+      return done || repo.merged ? (repo.into ?? repo.base) : [];
+    }),
   };
 }

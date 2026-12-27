@@ -238,6 +238,9 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 	if len(files) != 0 {
 		instructions += PictureGuide
 	}
+	if req.guided() {
+		instructions += PlanGuide + NextGuide + req.threadGuide()
+	}
 	// Resumed threads retain their original dynamic tool schemas.
 	if req.Sites != nil {
 		instructions += SiteGuide + " If workspace_browser is missing in this thread, ask the developer to start a new run."
@@ -273,8 +276,16 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 		params["dynamicTools"] = req.offered(len(files))
 	}
 	model := req.Model
-	if app := (App{ID: "codex"}); req.Quick && s.models(&app) == nil {
-		model = app.small()
+	if req.Quick {
+		app := App{ID: "codex"}
+		if err := s.models(&app); err != nil && model != "" {
+			return ErrNoSmallModel
+		}
+		var err error
+		model, err = app.quickModel(app.ID, model)
+		if err != nil {
+			return err
+		}
 		req.Effort = light(app.ModelEfforts[cmp.Or(model, app.DefaultModel)])
 	}
 	if model == "" && req.Session != "" {
@@ -435,7 +446,7 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 			}
 		})
 	}
-	said := newReplies(own, s, id, turn)
+	said := newReplies(own, s, id, turn, req)
 	defer func() { said.close() }()
 	branches, names, working, done := map[string]*branch{}, map[string]string{}, 0, false
 	var spent, helped Tokens
@@ -456,7 +467,7 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 			if turn, err = s.begin(req, id, []fields{{"type": "text", "text": late}}); err != nil {
 				return err
 			}
-			said, done = newReplies(own, s, id, turn), false
+			said, done = newReplies(own, s, id, turn, req), false
 		}
 		var f frame
 		if len(s.pending) > 0 {
@@ -473,8 +484,10 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 			}
 		}
 		if f.Method == "" {
-			// The answer to an interrupted subagent says nothing. Its turn reports the end.
-			said.confirmed(f)
+			// Interrupts and thread notes have no follow-up.
+			if said.confirmed(f) && !done {
+				said.listen(req)
+			}
 			continue
 		}
 		if f.Method == "account/updated" {
@@ -584,14 +597,7 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 			if time.Now().After(next) {
 				flush()
 			}
-		case "item/started":
-			if n.Item.Type == "sleep" {
-				said.wait(n.Item.ID, req)
-			}
 		case "item/completed":
-			if n.Item.Type == "sleep" {
-				said.wake(n.Item.ID)
-			}
 			if n.Item.Type != "agentMessage" || seen[n.Item.ID] {
 				continue
 			}
@@ -681,7 +687,7 @@ func (s *session) answer(ctx context.Context, req Request, files roots, f frame,
 }
 
 // offer names the tools beside those of GRAI and of the folders that a turn has.
-type offer struct{ personal, sites, computer, commands, trusted, reports bool }
+type offer struct{ personal, sites, computer, commands, trusted, reports, plan, next, threads bool }
 
 func tools(count int, has offer) []fields {
 	var result []fields
@@ -717,6 +723,15 @@ func tools(count int, has offer) []fields {
 	}
 	if has.reports {
 		reportTool(add)
+	}
+	if has.plan {
+		planTool(add)
+	}
+	if has.next {
+		nextTool(add)
+	}
+	if has.threads {
+		threadsTool(add)
 	}
 	if has.personal {
 		add("workspace_user_tab", "Use only a personal tab the developer shared with this run. For open_link supply a ref from links.", fields{"action": fields{"type": "string", "enum": tabActions}, "ref": text}, "action")
@@ -774,6 +789,12 @@ func invokeTool(ctx context.Context, req Request, files roots, tool string, args
 		err = readsOnly
 	} else if tool == ReportTool {
 		text, err = passFinding(req, args)
+	} else if tool == PlanTool {
+		text, err = keepPlan(req, args)
+	} else if tool == NextTool {
+		text, err = offerNext(req, args)
+	} else if tool == ThreadsTool {
+		text, err = contactThread(ctx, req, args)
 	} else if tool == AskTool {
 		text, err = askDeveloper(ctx, req, args)
 	} else if tool == SiteTool {

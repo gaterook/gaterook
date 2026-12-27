@@ -3,6 +3,7 @@ import { GwIcon } from '../../kit/icons';
 import type { Run } from '../model';
 import { DeleteRunButton } from '../run-delete';
 import { active, runPath } from '../run-view';
+import { RowAction } from './row-action';
 import { found, placeOfRun, wordsOf } from './work';
 import { WorkRow } from './work-row';
 import { WorkSearch } from './work-search';
@@ -10,7 +11,7 @@ import { WorkSearch } from './work-search';
 /** Every conversation that does not belong to a ticket. */
 @Component({
   selector: 'div[gwChats]',
-  imports: [DeleteRunButton, GwIcon, WorkRow, WorkSearch],
+  imports: [DeleteRunButton, GwIcon, RowAction, WorkRow, WorkSearch],
   templateUrl: './chats.html',
   host: { class: 'gw-page gw-page--narrow studio-catalog' },
 })

@@ -1,6 +1,7 @@
 <a class="gw-skip-link" href="#main" (click)="$event.preventDefault(); main.focus()">Skip to content</a>
 @let welcome = page === 'welcome' || !state;
-<div class="gw-shell gw-studio" [attr.data-welcome]="welcome ? '' : null">
+<!-- The menu starts as a rail, so that the room belongs to the work. Its button changes that for this window. -->
+<div class="gw-shell gw-studio" data-collapsed [attr.data-welcome]="welcome ? '' : null">
   <header class="gw-titlebar">
     @let pageTitle = page === 'chat' && run ? run.repository || 'Quick chat' : title();
     <div class="gw-titlebar__drag">
@@ -95,8 +96,8 @@
       <button
         class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon gw-sidebar__toggle"
         gwSidebarToggle
-        aria-label="Collapse sidebar"
-        aria-expanded="true"
+        aria-label="Expand sidebar"
+        aria-expanded="false"
         aria-controls="gw-sidebar"
         ><svg lucideIcon="panel-left" class="gw-icon"></svg
       ></button>
@@ -176,26 +177,6 @@
           }
         </ul></div
       >
-      @if (recent.length) {
-        <div class="gw-nav__group"
-          ><p class="gw-nav__group-label">Recent</p
-          ><ul id="recent" class="gw-nav__list">
-            @for (r of recent; track r.id) {
-              <li
-                ><a
-                  class="gw-nav__item"
-                  [title]="r.title"
-                  [attr.aria-label]="r.title"
-                  [attr.aria-current]="run?.id === r.id || (page === 'task' && r.ticket === id) ? 'page' : null"
-                  [href]="r.href"
-                  ><svg [lucideIcon]="r.ticket ? 'square-check' : 'message-square'" class="gw-icon gw-nav__icon"></svg
-                  ><span class="gw-nav__label gw-truncate">{{ r.title }}</span></a
-                ></li
-              >
-            }
-          </ul></div
-        >
-      }
       <div class="gw-nav__group gw-nav__group--end"
         ><ul class="gw-nav__list">
           <li>
@@ -259,6 +240,22 @@
         ><svg lucideIcon="chevrons-up-down" class="gw-icon gw-icon--sm gw-sidebar__account-chevron"></svg></button
     ></div>
   </div>
+  <div class="studio-desk">
+  @if (state; as s) {
+    <!-- The other pages have lists of their own. This one keeps its search and its filter meanwhile. -->
+    @let beside = page === 'task' || page === 'chat';
+    <nav
+      gwStageList
+      [hidden]="!beside"
+      [runs]="s.runs"
+      [opened]="lastRun"
+      [projects]="s.projects"
+      [assignments]="s.assignments"
+      [current]="beside ? id : ''"
+      (finish)="finishing.finish($event)"
+    ></nav>
+    <div gwPaneEdge="list" id="list-edge" [hidden]="!beside"></div>
+  }
   <main class="gw-shell__main" #main id="main" tabindex="-1">
     @if (error && !dialog && !composing) {
       <ng-container *ngTemplateOutlet="failure; context: { $implicit: 'banner' }" />
@@ -279,6 +276,8 @@
       @if (creating; as origin) {
         <gw-new-ticket
           [origin]="origin"
+          [catalogs]="apps"
+          (needsModels)="refreshModels($event)"
           [projects]="state?.projects ?? []"
           [folders]="state?.folders ?? {}"
           [usual]="usualProject"
@@ -444,7 +443,15 @@
                       >Waiting for you <span class="gw-counter gw-counter--attention">{{ waiting.length }}</span></h2
                     ></header
                   >
-                  <div class="gw-card__body"><ul gwWaitingRows [runs]="waiting" (answer)="answerTo($event)"></ul></div>
+                  <div class="gw-card__body"
+                    ><ul gwWaitingRows #rows [runs]="waiting" [most]="5"></ul
+                    >@if (rows.left(); as left) {<button
+                      type="button"
+                      class="gw-btn gw-btn--ghost gw-btn--sm"
+                      (click)="rows.showAll()"
+                      >Show {{ left }} more</button
+                    >}</div
+                  >
                 </section>
               }
               <section
@@ -885,11 +892,16 @@
                       <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="go('new')"
                         ><svg lucideIcon="square-pen" class="gw-icon gw-icon--sm"></svg>New chat</button
                       >
-                      @if (active(r)) {
-                        <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="stop()"
-                          ><svg lucideIcon="square" class="gw-icon gw-icon--sm"></svg>Stop</button
-                        >
-                      } @else {
+                      @if (r.status === 'Needs you') {
+                        <button
+                          type="button"
+                          class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
+                          title="Stop"
+                          aria-label="Stop"
+                          (click)="stop()"
+                          ><svg lucideIcon="square" class="gw-icon gw-icon--sm"></svg
+                        ></button>
+                      } @else if (!active(r)) {
                         <button [gwDeleteRun]="r"></button>
                       }
                     </div>
@@ -925,12 +937,14 @@
         [run]="r"
         [body]="pullBody"
         (changed)="poll()"
+        (merge)="mergeInto($event)"
         (quote)="append($event)"
         (failed)="error = $event"
       />
     }
     <gw-folder-trust />
     @if (state; as s) {
+      <gw-finish-window />
       <gw-run-delete [runs]="s.runs" (deleted)="runDeleted($event)" (stale)="poll()" />
     }
     <dialog
@@ -1121,7 +1135,7 @@
               }
               @case ('Waiting for you') {
                 @if (waiting.length) {
-                  <ul gwWaitingRows [runs]="waiting" (leave)="close()" (answer)="answerTo($event)"></ul>
+                  <ul gwWaitingRows [runs]="waiting" (leave)="close()"></ul>
                 } @else {
                   Nothing is waiting for you.
                 }
@@ -1193,6 +1207,7 @@
       }
     </dialog>
   </main>
+  </div>
 </div>
 <section gwToasts></section>
 <ng-template #picker>
@@ -1225,21 +1240,7 @@
         <gw-web-peek [runId]="r.id" [revision]="r.revision" (ready)="follow()" (show)="showBrowser(true)" />
       }
       <gw-app-window [runId]="r.id" (beside)="showApp(true)" (ready)="follow()" />
-      @let working = r.status === 'Running' && r.test?.state !== 'running';
-      @if (working || hiddenSubagents) {
-        <div class="gw-toolbar">
-          @if (working) {
-            <p class="studio-meta gw-text-small gw-fg-secondary" id="agent-working" role="status"
-              ><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>{{ agentName(r.agent) }} is working…</p
-            >
-          }
-          @if (hiddenSubagents; as n) {
-            <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" id="subagents-working" (click)="showDetails(true)"
-              >@if (!working) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}{{ plural(n, 'subagent') }} working</button
-            >
-          }
-        </div>
-      }
+      <div gwAtWork [run]="r" [helpers]="hiddenSubagents" [stoppable]="overtaken" (stop)="stop()" (details)="showDetails(true)"></div>
       @if (questions[0]?.apps) {
         <gw-app-request
           [question]="questions[0]"
@@ -1261,33 +1262,15 @@
           <gw-approval-request [request]="q" [agent]="agentName(r.agent)" (ready)="follow(); goOn()" />
         }
       } @else if (reviewable || testing) {
-        <gw-review-actions
-          #steps
+        <gw-run-test
           [run]="r"
           [thread]="t"
-          [closing]="closing"
-          (show)="show($event)"
-          (ask)="askReview()"
-          (pulls)="showChanges()"
-          (manage)="manageRepos($event)"
-          (changed)="poll()"
+          [criteria]="criteria"
+          [allowed]="canWork"
+          [refresh]="refresh"
           (failed)="error = $event"
-        >
-          @defer (on immediate) {
-            @if (steps.test(); as test) {
-              <gw-run-check
-                [run]="r"
-                [test]="test"
-                [criteria]="criteria"
-                [allowed]="canWork"
-                [refresh]="refresh"
-                (startOver)="startOver($event)"
-                (failed)="error = $event"
-                (ready)="follow()"
-              />
-            }
-          }
-        </gw-review-actions>
+          (ready)="follow()"
+        />
       } @else if (changed) {
         <div class="gw-toolbar">
           <button type="button" class="gw-btn gw-btn--sm" (click)="show({ kind: 'changes' })"
@@ -1382,7 +1365,13 @@
           }
         }
       }
-      <p class="gw-text-caption gw-fg-muted">Starting the agent keeps the ticket status unchanged.</p>
+      @if (issue; as ticket) {
+        <p class="gw-text-caption gw-fg-muted">{{
+          ticket.source === 'jira'
+            ? 'Jira follows the run: In progress when it starts, In review when it is done.'
+            : 'The issue stays open on GitHub until you close it.'
+        }}</p>
+      }
     </div>
   </div>
 </ng-template>
@@ -1406,6 +1395,7 @@
       ><gw-app-pane [runId]="run.id" [agent]="agentName(run.agent)" (dismiss)="showApp(false)"
     /></aside>
   } @else if (panel) {
+    <div gwPaneEdge="details"></div>
     <aside
       gwRunDetails
       [run]="run"
@@ -1469,6 +1459,40 @@
 </ng-template>
 <ng-template #composer>
   @let provider = pickerApp;
+  @if (run && thread && !questions.length && !approval) {
+    <div id="next-step">
+      @if (reviewable) {
+        <gw-review-actions
+          [run]="run"
+          [thread]="thread"
+          [closing]="closing"
+          [allowed]="canWork"
+          [refresh]="refresh"
+          [following]="following"
+          (offered)="goOnWith($event)"
+          (startOver)="startOver($event)"
+          (push)="askPush($event)"
+          (show)="show($event)"
+          (inspect)="askReview()"
+          (pulls)="showChanges()"
+          (manage)="manageRepos($event)"
+          (changed)="poll()"
+          (failed)="error = $event"
+        />
+      } @else {
+        <gw-run-bar
+          [run]="run"
+          [thread]="thread"
+          [account]="accountOf(run)"
+          [other]="substitute"
+          (goOn)="goOnWith()"
+          (startOver)="openTab('new')"
+          (switch)="useInstead($event)"
+          (offered)="goOnWith($event)"
+        />
+      }
+    </div>
+  }
   @if (run; as conversation) {
     @for (item of conversation.queued; track item.id) {
       <div class="gw-toolbar"

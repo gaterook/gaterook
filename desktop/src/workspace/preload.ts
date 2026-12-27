@@ -47,13 +47,6 @@ contextBridge.exposeInMainWorld(
       },
     ],
     [
-      'review.allow',
-      (input: object) =>
-        clicks.take('review.allow', input)
-          ? ipcRenderer.invoke('workspace:review-allow', input)
-          : Promise.resolve({ error: 'DENIED' }),
-    ],
-    [
       'link.open',
       (input: object) =>
         clicks.take('link.open', input)
@@ -141,6 +134,22 @@ contextBridge.exposeInMainWorld('onWorkspaceComputer', (listener: (news: unknown
   ipcRenderer.on('workspace:computer:news', receive);
   return () => {
     ipcRenderer.off('workspace:computer:news', receive);
+  };
+});
+
+const notices = new Map([
+  ['show', 'workspace:notice'],
+  ['count', 'workspace:waiting'],
+]);
+contextBridge.exposeInMainWorld('workspaceNotices', (action: string, payload: unknown) => {
+  const channel = notices.get(action);
+  if (channel) ipcRenderer.send(channel, payload);
+});
+contextBridge.exposeInMainWorld('onWorkspaceNotices', (listener: (news: unknown) => void) => {
+  const receive = (_: Electron.IpcRendererEvent, news: unknown) => listener(news);
+  ipcRenderer.on('workspace:notices', receive);
+  return () => {
+    ipcRenderer.off('workspace:notices', receive);
   };
 });
 

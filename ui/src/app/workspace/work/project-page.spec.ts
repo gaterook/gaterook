@@ -102,7 +102,7 @@ describe('Project page', () => {
     return Object.fromEntries(
       Array.from(host.querySelectorAll('.studio-project-group'), (group) => [
         group.getAttribute('aria-label'),
-        Array.from(group.querySelectorAll('.gw-text-h3'), (title) => title.textContent.trim()),
+        Array.from(group.querySelectorAll('.studio-row .gw-text-h3'), (title) => title.textContent.trim()),
       ]),
     );
   };
@@ -186,8 +186,7 @@ describe('Project page', () => {
       'Suggested tasks': ['Export the ledger', 'Wrong time zone'],
       Chats: ['Newer chat', 'Older chat'],
     });
-    const own = Array.from(host.querySelectorAll('a'), (row) => row.textContent);
-    expect(own.find((row) => row.includes('Rotate the logs'))).toContain('Needs you');
+    expect(text('[aria-label="Project tasks"] .studio-sprint-heading button')).toEqual(['Needs you1', 'To do1']);
     // A project that no longer exists keeps no ticket away from the others.
     fixture.componentRef.setInput('assignments', { 'j.PAY-3': 'gone' });
     expect(groups()['Suggested tasks']).toContain('Round the totals');

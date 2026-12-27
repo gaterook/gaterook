@@ -9,10 +9,10 @@ export const runStates: Readonly<Record<string, readonly [icon: string, tone: st
   'In review': ['git-pull-request', 'brand'],
   Done: ['circle-check', 'success'],
   'To do': ['circle-dashed', 'muted'],
-  Stopped: ['circle-stop', 'muted'],
+  Stopped: ['circle-pause', 'warning'],
   Failed: ['circle-alert', 'danger'],
   Interrupted: ['circle-pause', 'warning'],
-  Merged: ['circle-check', 'success'],
+  Merged: ['git-merge', 'success'],
 };
 
 const agents = new Map([
@@ -83,7 +83,11 @@ export class SourceMark {
 @Component({
   selector: 'gw-run-state',
   imports: [GwIcon],
-  template: `<svg class="gw-icon gw-icon--sm" [lucideIcon]="look()[0]"></svg>{{ status() }}`,
+  template: `@if (status() === 'Running') {
+      <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
+    } @else {
+      <svg class="gw-icon gw-icon--sm" [lucideIcon]="look()[0]"></svg>
+    }{{ status() }}`,
   host: { '[class]': "'studio-meta gw-text-small gw-fg-' + look()[1]" },
 })
 export class RunState {

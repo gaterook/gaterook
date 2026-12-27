@@ -76,6 +76,36 @@ func TestAnAgentGoesOnWithAQuestionOpen(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 
+	// An open question blocks delivery until it closes, even if the listener
+	// already consumed the notification for the queued message.
+	done = working(t, run{}, func(ctx context.Context, s *Service, req agents.Request, _ func(agents.Event)) {
+		asking, end := context.WithCancel(ctx)
+		got := open(asking, s, req)
+		if _, err := s.queue(ctx, command{ID: "run", Revision: storedRun(t, s).Revision, Queue: true, Text: "Also test it"}); err != nil {
+			t.Fatal(err)
+		}
+		waiting, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+		defer cancel()
+		if text, err := req.Next(waiting); text != "" || !errors.Is(err, context.DeadlineExceeded) {
+			t.Error(text, err)
+		}
+		end()
+		<-got
+		select {
+		case <-s.turns["run"].wake:
+		case <-time.After(time.Second):
+			t.Error("closing the question did not wake the listener")
+		}
+		waiting, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		if text, err := req.Next(waiting); text != "Also test it" || err != nil {
+			t.Error(text, err)
+		}
+	})
+	if len(done.Queued) != 0 || done.Messages[len(done.Messages)-1].Text != "Also test it" {
+		t.Fatal(done.Queued, words(done))
+	}
+
 	// What the agent did before it asked leads to the question, and the rest to its next words.
 	for _, more := range []bool{true, false} {
 		done = working(t, run{}, func(ctx context.Context, s *Service, req agents.Request, emit func(agents.Event)) {

@@ -132,6 +132,39 @@ export interface Run extends Choice, Share {
   test?: LastTest;
   /** How many messages the person and the agent wrote. */
   messages?: number;
+  /** How the finished work stands, as Git said it last. */
+  standing?: Standing;
+  /** How far the plan of unfinished work is, while a step is left. */
+  steps?: Progress;
+}
+/** What Git says about finished work, without the changes themselves. */
+export interface Standing {
+  readonly files: number;
+  readonly added: number;
+  readonly removed: number;
+  /** The change is larger than what was counted. */
+  readonly partial?: boolean;
+  /** Everything is committed, and no merge has it. */
+  readonly committed?: boolean;
+  /** Merged on this computer, and GitHub does not have it. */
+  readonly unpushed?: boolean;
+  /** The branches that have the work. */
+  readonly into?: readonly string[];
+  /** The changes cannot be read. */
+  readonly unread?: boolean;
+  /** The last test on Dev was about exactly this work, and it failed. */
+  readonly failed?: boolean;
+}
+export interface Progress {
+  readonly done: number;
+  readonly total: number;
+  /** The step that the agent works on. */
+  readonly now: string;
+}
+/** What an agent offers at the end of its turn. A press sends the label to it. */
+export interface NextOffer {
+  readonly label: string;
+  readonly detail?: string;
 }
 /** The conversation has the question in full. */
 export interface Waits {
@@ -235,9 +268,19 @@ export interface Snapshot {
   accounts?: Account[];
   migration: Migration;
 }
+export const MODEL_TTL_MS = 60 * 60_000;
+
+export function modelAge(app: ModelCatalog) {
+  const now = Date.now();
+  const age = now - (app.modelsCheckedAt ?? now);
+  return age >= 0 ? age : Infinity;
+}
+
 /** The models that an account offers. */
 export interface ModelCatalog {
   models?: string[];
+  /** Latest small models, in the order used for automatic ticket drafting. */
+  draftModels?: readonly { readonly id: string; readonly label: string }[];
   modelsCheckedAt?: number;
   modelLabels?: Record<string, string>;
   efforts?: string[];
@@ -360,6 +403,8 @@ export interface Thread {
   /** The last test of the finished work in each environment. */
   tests?: Readonly<Partial<Record<Environment, Tested>>>;
   plan?: PlanStep[] | null;
+  /** What the agent offers next. The core sends it while the agent rests and nothing was said since. */
+  next?: readonly NextOffer[] | null;
   subagents?: Subagent[];
   /** The app can stop one of them now and go on without it. */
   stoppable?: boolean;
@@ -385,6 +430,8 @@ export interface Review {
     github?: boolean;
     /** Merges have all of this work. */
     done?: boolean;
+    /** A branch on this computer has the work, and GitHub does not. */
+    unpushed?: boolean;
   })[];
   diff: { digest: string; patch: string; truncated: boolean };
   /** The other changed repositories that fit into the same answer, by folder. */

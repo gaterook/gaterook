@@ -39,6 +39,10 @@ func TestPreferencesAreSeparateAndChecked(t *testing.T) {
 		`{"id":"recent","value":["r1","r1"]}`, `{"id":"recent","value":[{"id":"r1","title":"Pay"}]}`,
 		`{"id":"recent","value":["1","2","3","4","5","6","7","8","9","10","11","12","13"]}`,
 		`{"id":"recent","value":["` + strings.Repeat("a", 181) + `"]}`,
+		`{"id":"ticketDrafter","value":{"agent":"other","model":"haiku"}}`,
+		`{"id":"ticketDrafter","value":{"agent":"codex","model":"gpt-6.3-astra"}}`,
+		`{"id":"ticketDrafter","value":{"agent":"cursor","model":"gpt-6-luna[fast=true]"}}`,
+		`{"id":"ticketDrafter","value":{"agent":"codex","text":"private"}}`,
 		`{"id":"newTicket"}`, `{"id":"newTicket","value":null}`, `{"id":"newTicket","value":["j","PAY"]}`,
 		`{"id":"newTicket","value":{"account":"j","scope":"PAY","title":"Refund"}}`, `{"id":"newTicket","value":{"account":1}}`,
 		`{"id":"newTicket","value":{"account":"j","scope":"` + strings.Repeat("a", 201) + `"}}`,
@@ -54,6 +58,8 @@ func TestPreferencesAreSeparateAndChecked(t *testing.T) {
 		`{"id":"filters","value":[{"name":"Team"}]}`, `{"id":"tasksMine","value":true}`, `{"id":"tasksMine","value":false}`,
 		`{"id":"recent","value":["1","2","3","4","5","6","7","8","9","10","11","12"]}`,
 		`{"id":"recent","value":[]}`, `{"id":"recent","value":["task/b.1","r1"]}`,
+		`{"id":"ticketDrafter","value":{"agent":"codex","model":""}}`,
+		`{"id":"ticketDrafter","value":{"agent":"codex","model":"gpt-6-luna"}}`,
 		`{"id":"newTicket","value":{"account":"j","scope":""}}`, `{"id":"newTicket","value":{"account":"j","scope":"PAY"}}`,
 	} {
 		if _, err := s.Handle(t.Context(), "preferences.save", []byte(body)); err != nil {
@@ -62,7 +68,8 @@ func TestPreferencesAreSeparateAndChecked(t *testing.T) {
 	}
 	for id, want := range map[string]string{
 		"tasksMine": "false", "filters": `[{"name":"Team"}]`, "recent": `["task/b.1","r1"]`,
-		"newTicket": `{"account":"j","scope":"PAY"}`,
+		"newTicket":     `{"account":"j","scope":"PAY"}`,
+		"ticketDrafter": `{"agent":"codex","model":"gpt-6-luna"}`,
 	} {
 		got, err := s.Handle(t.Context(), "preferences.get", encodeRun(t, map[string]string{"id": id}))
 		if err != nil || string(encodeRun(t, got)) != want {

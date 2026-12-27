@@ -98,7 +98,7 @@
                 </button>
               }
             </div>
-            @if (allGroups().length > 1 || filter().sprint) {
+            @if (plans().length > 1 || filter().sprint) {
               <select
                 class="gw-select"
                 id="task-sprint"
@@ -202,7 +202,7 @@
     <gw-source-notes />
     <section #work aria-label="Work" tabindex="-1">
       <div class="studio-filters studio-task-status">
-        <div class="studio-tabs gw-tabs__list" role="tablist" aria-label="Agent status">
+        <div class="studio-tabs gw-tabs__list" role="tablist" aria-label="Stage">
           @for (tab of tabs; track tab; let i = $index) {
             <button
               type="button"
@@ -215,8 +215,10 @@
               (click)="view.update({ tab })"
             >
               {{ tab }}
-              @if (tab === 'Needs you' && results().needs) {
-                <span class="gw-counter">{{ results().needs }}</span>
+              @if (results().counts[tab]; as count) {
+                <span class="gw-tabs__count"
+                  >{{ count }}<span class="gw-sr-only"> {{ count === 1 ? 'task' : 'tasks' }}</span></span
+                >
               }
             </button>
           }
@@ -243,7 +245,8 @@
       <ng-container *ngTemplateOutlet="pager; context: { $implicit: false }" />
       <div id="work-list" role="tabpanel" aria-label="Work items" [attr.aria-busy]="store.busy()">
         @for (g of groups(); track g.id; let n = $index) {
-          <section class="studio-sprint">
+          <section class="studio-sprint" [attr.aria-label]="g.title ? null : g.stage">
+            @if (g.title) {
             <h2 class="studio-sprint-heading">
               <button
                 class="gw-btn gw-btn--ghost gw-btn--block"
@@ -254,7 +257,9 @@
               >
                 <svg lucideIcon="chevron-right" class="gw-icon gw-icon--sm"></svg>
                 <span class="gw-text-h3">{{ g.title }}</span
-                ><span class="gw-counter">{{ g.total }}</span>
+                ><span class="gw-counter" [class.gw-counter--attention]="g.stage === 'Needs you'">{{
+                  g.total
+                }}</span>
                 @if (g.sprint; as sprint) {
                   <span
                     class="gw-badge gw-badge--sm"
@@ -267,35 +272,38 @@
                     >{{ dateRange(sprint.startDate, sprint.endDate) }}</span
                   >
                 }
-                <span class="studio-sprint-summary gw-text-caption gw-tabular gw-fg-muted">
-                  {{ summary(g.active, g.done, g.total) }}
-                  <span
-                    class="gw-progress gw-progress--sm"
-                    [class.gw-progress--success]="g.done === g.total"
-                    aria-hidden="true"
-                    [title]="progress(g.active, g.done, g.total)"
-                    [style.--gw-progress]="(g.active + g.done) / g.total"
-                    ><span class="gw-progress__bar"></span
-                  ></span>
-                </span>
               </button>
+              @if (g.stage === 'Merged') {
+                <button
+                  type="button"
+                  class="gw-btn gw-btn--ghost gw-btn--sm"
+                  data-stage-done
+                  [gwBusy]="store.finishing()"
+                  aria-haspopup="dialog"
+                  (click)="finishing.finish(merged())"
+                >
+                  Move all to Done
+                </button>
+              }
             </h2>
+            }
             <div [id]="'group-' + n" [hidden]="collapsed().has(g.id)">
               @for (row of g.rows; track row.issue.id) {
-                <a
-                  gwWorkRow
-                  detailed
-                  [attr.href]="'#task/' + row.issue.id"
-                  [issue]="row.issue"
-                  [run]="row.run"
-                  [status]="row.status"
-                  [usage]="row.usage"
-                  [place]="locations().get(row.issue.id)!"
-                  (click)="
-                    $event.preventDefault();
-                    row.run ? openRun.emit(row.run.id) : openTicket.emit(row.issue.id)
-                  "
-                ></a>
+                <div class="studio-entry">
+                  <a
+                    gwWorkRow
+                    [href]="'#' + (row.run?.ticket ? runPath(row.run!) : 'task/' + row.issue.id)"
+                    [issue]="row.issue"
+                    [run]="row.run"
+                    [usage]="row.usage"
+                    [place]="locations().get(row.issue.id)!"
+                    (click)="
+                      $event.preventDefault();
+                      row.run ? openRun.emit(row.run.id) : openTicket.emit(row.issue.id)
+                    "
+                  ></a>
+                  <span gwRowAction [issue]="row.issue" [run]="row.run"></span>
+                </div>
               }
             </div>
           </section>
@@ -309,7 +317,9 @@
                     ? 'Loading tasks…'
                     : store.warnings().length && !store.issues().length
                       ? 'Tasks unavailable'
-                      : onlyMine()
+                      : nothing[filter().tab] && !filter().query.trim()
+                        ? nothing[filter().tab]
+                        : onlyMine()
                         ? more().length
                           ? 'No tasks assigned to you in the loaded results'
                           : 'No tasks assigned to you'

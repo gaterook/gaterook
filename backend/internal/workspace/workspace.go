@@ -41,6 +41,8 @@ type Service struct {
 	models       modelCache
 	usageRead    map[string]time.Time
 	publishing   map[string]bool
+	surveyed     time.Time
+	released     chan struct{}
 	trackersMu   sync.Mutex
 	pending      publication
 	drafts       drafting
@@ -227,11 +229,13 @@ type runView struct {
 	Waits           *wait     `json:"waits,omitempty"`
 	Test            *testLine `json:"test,omitempty"`
 	AccountMismatch bool      `json:"accountMismatch,omitempty"`
+	// How far the plan of unfinished work is.
+	Steps *progress `json:"steps,omitempty"`
 }
 
 func (st *state) view(r *run, accounts map[string]string) runView {
 	answers, binding := r.next()
-	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(), Waits: r.waits(), Test: r.lastTest(),
+	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(), Waits: r.waits(), Test: r.lastTest(), Steps: r.progress(),
 		AccountMismatch: st.Connected[answers.Agent] && binding != "" && binding != st.Bindings[answers.Agent],
 		Unmeasured:      r.Next != nil || r.Previous != nil || len(r.Parts) > 0 && r.Tokens == 0 && r.Cost == nil && r.Usage == nil}
 	for _, away := range r.Removed {
@@ -505,7 +509,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		default:
 			return s.hub.read(ctx, m == "services.refresh")
 		}
-	case "run.start", "run.send", "run.stop", "run.answer", "check.start", "check.fix":
+	case "run.start", "run.send", "run.stop", "run.answer", "run.merge", "run.next", "check.start", "check.fix":
 		return s.control(ctx, m, b)
 	case "check.stop":
 		return s.stopTest(b)
@@ -521,8 +525,10 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.stopSubagent(b)
 	case "private.run.request":
 		return s.requestHandle(b)
-	case "review.commit", "review.diff", "review.execute":
+	case "review.commit", "review.diff":
 		return s.review(ctx, m, b)
+	case "runs.survey":
+		return s.survey(ctx, b)
 	case "context.pick":
 		return s.pick(b)
 	case "context.picture":
@@ -692,7 +698,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if r == nil {
 			return nil, denied
 		}
-		view := map[string]any{"run": r.summary, "messages": r.Messages, "questions": r.open(time.Now()), "plan": r.Plan}
+		view := map[string]any{"run": r.summary, "messages": r.Messages, "questions": r.open(time.Now()), "plan": r.Plan, "next": r.offers()}
 		if len(r.Requests) > 0 {
 			view["request"], view["decisions"] = r.request(), r.decisions()
 		}

@@ -214,7 +214,9 @@ describe('Task page', () => {
   /** The buttons that lead on. A page has one at most, so that the next step is plain. */
   const mains = (host: HTMLElement) =>
     Array.from(
-      host.querySelectorAll('#thread .gw-btn--primary, #composer [type="submit"].gw-btn--primary'),
+      host.querySelectorAll(
+        '#thread .gw-btn--primary, #next-step .gw-btn--primary, #composer [type="submit"].gw-btn--primary',
+      ),
       (button) => button.textContent!.trim() || button.getAttribute('aria-label'),
     );
   const pull = {
@@ -229,6 +231,53 @@ describe('Task page', () => {
     checkouts: [{ ...changes.checkouts[0], dirty: false, ...over }],
   });
   const usageWindow = 'dialog[open][aria-label="Run usage"]';
+
+  it('leaves reviewed and completed tickets alone and never guesses a Jira transition', async () => {
+    const transition = vi.fn();
+    window.workspace!['issue.transition'] = transition;
+    const { root } = await open('#task/b.10001/issue');
+    for (const state of [
+      { status: 'In review', phase: 'active' },
+      { status: 'Done', phase: 'done' },
+      { transitions: [{ id: '12', name: 'In review', phase: 'active' }] },
+    ]) {
+      issue.mockResolvedValue({ value: { ...full, ...state } });
+      await root.tickets.follow(row.id, 'In Progress');
+    }
+    expect(transition).not.toHaveBeenCalled();
+    expect(root.tickets.change(row.id).busy).toBe(false);
+  });
+
+  it('moves a Jira ticket to its review once the agent has finished, and never further', async () => {
+    const transition = vi.fn(async () => ({ value: { ...full, status: 'Code Review', phase: 'active' } }));
+    window.workspace!['issue.transition'] = transition;
+    const { root } = await open('#task/b.10001/issue');
+    const steps = [
+      { id: '21', name: 'Code Review', phase: 'active' },
+      { id: '31', name: 'Done', phase: 'done' },
+    ];
+    const follow = async (over: object) => {
+      issue.mockResolvedValue({ value: { ...full, status: 'In progress', phase: 'active', transitions: steps, ...over } });
+      await root.tickets.follow(row.id, 'In Review');
+    };
+    // The team has moved the ticket already, or has no status for a review.
+    await follow({ status: 'Ready for QA' });
+    await follow({ status: 'Done', phase: 'done' });
+    await follow({ transitions: steps.slice(1) });
+    expect(transition).not.toHaveBeenCalled();
+    await follow({});
+    expect(transition).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: row.id, status: '21' }));
+  });
+
+  it('does not repeat a Jira transition with an unknown outcome', async () => {
+    const transition = vi.fn(async () => ({ error: 'OUTCOME_UNKNOWN' }));
+    window.workspace!['issue.transition'] = transition;
+    const { root } = await open('#task/b.10001/issue');
+    await root.tickets.follow(row.id, 'In Progress');
+    await root.tickets.follow(row.id, 'In Progress');
+    expect(transition).toHaveBeenCalledTimes(1);
+    expect(root.tickets.change(row.id)).toMatchObject({ busy: false, unknown: true });
+  });
 
   it('opens from the list row at once and fills in the rest without moving the person', async () => {
     let answer!: (reply: Reply) => void;
@@ -272,7 +321,7 @@ describe('Task page', () => {
     const { root, get, settled } = await open('#task/b.10001/issue', 0);
     // The run on this computer names the ticket, here and in the list of recent work.
     expect(get('h1').textContent?.trim()).toBe(row.title);
-    expect(root.recent[0].title).toBe(row.title);
+    expect(get('#stages a').textContent).toContain(row.title);
     const picker = () => get('[aria-label^="Work project"]');
     const pick = (name: string) => {
       picker().click();
@@ -515,6 +564,12 @@ describe('Task page', () => {
       snapshot.runs = [...snapshot.runs, started('r2', { status: 'Running' })];
       return { value: snapshot.runs[1] };
     });
+    const active = { ...full, status: 'In Progress', phase: 'active' as const, revision: '2' };
+    const transition = vi.fn(async () => {
+      issue.mockResolvedValue({ value: active });
+      return { value: active };
+    });
+    window.workspace!['issue.transition'] = transition;
     window.workspace!['run.start'] = start;
     vi.stubGlobal('matchMedia', () => ({ matches: true }));
     const { root, host, get, settled } = await open('#task/b.10001');
@@ -554,8 +609,11 @@ describe('Task page', () => {
     expect(get('#send').textContent?.trim()).toBe('Start agent');
     expect(get('#composer > [role="status"]').textContent).toBe('Starting the agent');
     get('#send').click();
+    expect(transition).not.toHaveBeenCalled();
     prepared();
     await settled(() => expect(root.busy).toBe(false));
+    expect(transition).toHaveBeenCalledExactlyOnceWith({ id: row.id, revision: '1', status: '11' });
+    expect(root.tickets.detail(row.id)?.status).toBe('In Progress');
     expect(start).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         draftID: 'task/b.10001',
@@ -570,6 +628,10 @@ describe('Task page', () => {
     for (const [input] of saved.mock.calls) expect(input).toMatchObject({ id: 'task/b.10001' });
     await settled(() => expect(get(selected).id).toBe('run-tab-1'));
     expect(location.hash).toBe('#task/b.10001/r2');
+    // The heading says how far the task is, and the end of the conversation what its agent does.
+    expect(get('.gw-stepper [aria-current="step"]').textContent).toContain('In progress');
+    expect(get('#thread #agent-working').textContent!.trim()).toBe('Codex is working');
+    expect(host.querySelector('#next-step .gw-card')).toBeNull();
     expect(host.querySelector('#run-tab-new')).toBeNull();
     expect(root.panel).toBe(true);
     await vi.waitFor(() => expect(document.activeElement?.id).toBe('prompt'));
@@ -787,20 +849,136 @@ describe('Task page', () => {
       title: 'PAY-318 · Its name at the start',
       status,
     });
-    snapshot.runs = [run('r1', 'In review'), run('r2', 'Stopped')];
+    snapshot.runs = [run('r1', 'In review'), run('r2', 'In review')];
     const { root, get, go, settled } = await open('#task/b.10001/r1');
     TestBed.inject(TaskView).current.set(empty());
     get('#run-usage').click();
     const subtitle = () => get('dialog[open] .gw-dialog__description').textContent;
     await settled(() => expect(subtitle()).toBe('PAY-318 · Run 1 · Show the refund reason'));
     await go('tasks');
-    await settled(() => expect(get('.studio-row')?.textContent).toContain('In review'));
+    const leads = () => get<HTMLAnchorElement>('.studio-row')?.hash;
+    await settled(() => expect(leads()).toBe('#task/b.10001/r1'));
     get<HTMLAnchorElement>('.studio-row').click();
     await settled(() => expect(root.run?.id).toBe('r1'));
     await go('task/b.10001/r2');
     await go('tasks');
-    await settled(() => expect(get('.studio-row')?.textContent).toContain('Stopped'));
+    await settled(() => expect(leads()).toBe('#task/b.10001/r2'));
   });
+  it('leads from a list to the changes that wait for a review', async () => {
+    window.workspace!['review.diff'] = async () => ({ value: committed() });
+    const standing = { files: 1, added: 1, removed: 1 };
+    snapshot.runs = [started('r1', { checkouts, standing })];
+    const { root, get, go, settled } = await open('#task/b.10001/issue');
+    TestBed.inject(TaskView).current.set(empty());
+    await go('tasks');
+    const review = '#work-list [aria-label="Review: Show the refund reason"]';
+    await settled(() => expect(get(review)).not.toBeNull());
+    get(review).click();
+    await settled(() => expect(root.run?.id).toBe('r1'));
+    await settled(() => expect(get('dialog[open] .gw-dialog__title')?.textContent).toContain('Review changes'));
+    get('dialog[open] [aria-label^="Close"]').click();
+    // The button did its work once. The page opens without the window from now on.
+    await go('tasks');
+    await go('task/b.10001/r1');
+    await settled(() => expect(get('#review-actions .gw-btn--primary')).not.toBeNull());
+    expect(get('dialog[open]')).toBeNull();
+  });
+
+  it('sends what the agent has offered, and leaves the message box alone', async () => {
+    const next = [{ label: 'Add a test for the timeout', detail: 'Only the retry has one.' }];
+    const send = vi.fn(async (_input: object): Promise<Reply> => {
+      snapshot.runs = [started('r1', { status: 'Running', revision: 2 })];
+      return { value: snapshot.runs[0] };
+    });
+    const items = window.workspace!['run.items'];
+    Object.assign(window.workspace!, {
+      'run.next': send,
+      'run.items': async (input: object) => {
+        const { value } = (await items(input)) as { value: object };
+        return { value: { ...value, next: snapshot.runs[0].status === 'Running' ? null : next } };
+      },
+      'workspace.snapshot': async () => ({ value: structuredClone(snapshot) }),
+    });
+    snapshot.runs = [started('r1')];
+    const { root, host, get, settled } = await open('#task/b.10001/r1');
+    await settled(() => expect(get('.studio-offer')).not.toBeNull());
+    root.draft.text = 'My own words';
+    get('.studio-offer').click();
+    await settled(() => expect(root.run?.status).toBe('Running'));
+    expect(send).toHaveBeenCalledExactlyOnceWith({ id: 'r1', revision: 1, label: 'Add a test for the timeout' });
+    expect(root.draft.text).toBe('My own words');
+    await settled(() => expect(host.querySelector('.studio-offer')).toBeNull());
+  });
+
+  it('compares finished work with Git by itself, and lets Jira follow it to the review', async () => {
+    const standing = { files: 1, added: 3, removed: 0 };
+    let fresh = false;
+    const survey = vi.fn(async (_input: object) => {
+      const [run] = snapshot.runs;
+      if (fresh) snapshot.runs = [{ ...run, standing }];
+      return { value: fresh };
+    });
+    const move = vi.fn(async (_input: object) => ({ value: { ...full, status: 'In Review', phase: 'active', revision: '2' } }));
+    const transitions = [{ id: '21', name: 'In Review', phase: 'active' as const }];
+    issue.mockResolvedValue({ value: { ...full, status: 'In Progress', phase: 'active', transitions } });
+    Object.assign(window.workspace!, {
+      'runs.survey': survey,
+      'issue.transition': move,
+      'workspace.snapshot': async () => ({ value: structuredClone(snapshot) }),
+    });
+    snapshot.runs = [started('r1', { status: 'Running' })];
+    const { root, settled } = await open('#task/b.10001/issue');
+    // Somebody can have merged work while GateRook was closed.
+    expect(survey.mock.calls).toEqual([[{}]]);
+    fresh = true;
+    snapshot.runs = [started('r1', { status: 'In review', revision: 2 })];
+    await root.poll();
+    await settled(() => expect(root.state?.runs[0].standing).toEqual(standing));
+    expect(survey).toHaveBeenLastCalledWith({ id: 'r1' });
+    await settled(() => expect(move).toHaveBeenCalledExactlyOnceWith({ id: row.id, revision: '1', status: '21' }));
+    // An answer without changes asks nobody for a review, and work that was finished before stays where it is.
+    fresh = false;
+    await root.poll();
+    expect(survey).toHaveBeenCalledTimes(2);
+    root.resumeDiscovery();
+    expect(survey).toHaveBeenCalledTimes(3);
+    expect(move).toHaveBeenCalledOnce();
+  });
+
+  it('looks after its agents while nobody sees the page, and tells the desktop', async () => {
+    const tell = vi.fn();
+    let hear!: (news: object) => void;
+    vi.stubGlobal('workspaceNotices', tell);
+    vi.stubGlobal('onWorkspaceNotices', (listener: typeof hear) => ((hear = listener), () => undefined));
+    window.workspace!['workspace.snapshot'] = async () => ({ value: structuredClone(snapshot) });
+    snapshot.runs = [started('r1', { status: 'Running' })];
+    const { root, settled } = await open('#task/b.10001/issue');
+    expect(tell.mock.calls).toEqual([['count', 0]]);
+    tell.mockClear();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    snapshot.runs = [started('r1', { status: 'Needs you', revision: 2, waits: { since: '', question: 'How many?' } })];
+    hear({ look: true });
+    await settled(() => expect(root.state?.runs[0].status).toBe('Needs you'));
+    expect(tell.mock.calls).toEqual([
+      ['show', { run: 'r1', title: 'PAY-318 · Show the refund reason', body: 'Codex asks: How many?' }],
+      ['count', 1],
+    ]);
+    // A press on the notice leads to the run.
+    hear({ open: 'gone' });
+    hear({ open: 'r1' });
+    await settled(() => expect(location.hash).toBe('#task/b.10001/r1'));
+    tell.mockClear();
+    snapshot.runs = [started('r1', { revision: 3 })];
+    hear({ look: true });
+    await vi.waitFor(() => expect(tell).toHaveBeenCalledWith('show', expect.objectContaining({ body: 'Codex has finished' })));
+    expect(tell).toHaveBeenCalledWith('count', 0);
+    // Without an agent at work there is nothing to look after.
+    const reads = vi.spyOn(root, 'reload');
+    hear({ look: true });
+    expect(reads).not.toHaveBeenCalled();
+  });
+
   it('asks an account what is left when the person comes to its numbers', async () => {
     const refresh = vi.fn(async (_input: object): Promise<Reply> => ({ value: false }));
     window.workspace!['usage.refresh'] = refresh;
@@ -1007,28 +1185,42 @@ describe('Task page', () => {
     expect(resize(200)).toBe(100);
   });
 
-  it('ends the run with a merge on this computer when nobody can use GitHub', async () => {
+  it('lets the agent merge in the conversation while the person goes on, and ends the run', async () => {
     let merged = false;
     window.workspace!['review.diff'] = async () => ({ value: committed({ merged, done: merged }) });
-    window.workspace!['review.execute'] = async () => {
-      merged = true;
-      snapshot.runs = [started('r1', { status: 'Merged', revision: 2, checkouts })];
-      return { value: 'aaa' };
-    };
+    const merge = vi.fn(async (_input: object) => {
+      snapshot.runs = [started('r1', { status: 'Running', revision: 2, checkouts })];
+      return { value: snapshot.runs[0] };
+    });
+    window.workspace!['run.merge'] = merge;
+    // The page learns of the turn only when it reads the workspace again.
+    window.workspace!['workspace.snapshot'] = async () => ({ value: structuredClone(snapshot) });
     snapshot.runs = [started('r1', { checkouts })];
     const { root, host, get, settled } = await open('#task/b.10001/r1');
-    await settled(() => expect(mains(host)).toEqual(['Merge to…']));
-    step(host, 'Merge to…').focus();
-    step(host, 'Merge to…').click();
-    await settled(() => expect(get('dialog[open] .gw-btn--primary')).toBeTruthy());
-    get('dialog[open] .gw-btn--primary').click();
+    await settled(() => expect(mains(host)).toEqual(['Merge to main']));
+    step(host, 'Merge to main').focus();
+    step(host, 'Merge to main').click();
+    await settled(() => expect(root.run?.status).toBe('Running'));
+    expect(merge).toHaveBeenCalledExactlyOnceWith({
+      ...{ id: 'r1', revision: 1 },
+      targets: { api: 'main' },
+    });
+    // Nothing is in the way. The person can write to the agent, or go on elsewhere.
+    expect(get('dialog[open]')).toBeNull();
+    await settled(() => expect(get('#agent-working')).toBeTruthy());
+    await settled(() => expect(document.activeElement).toBe(get('#prompt')));
+    expect(root.busy).toBe(false);
+    merged = true;
+    snapshot.runs = [started('r1', { status: 'Merged', revision: 3, checkouts })];
+    await root.poll();
     await settled(() => expect(root.run?.status).toBe('Merged'));
-    await settled(() => expect(document.activeElement).toBe(step(host, 'Review changes')));
+    await settled(() => expect(step(host, 'Review changes')).toBeTruthy());
     // The branch that the run started from has the work, so no merge is left.
-    expect(step(host, 'Merge to…')).toBeUndefined();
+    expect(step(host, 'Merge to main')).toBeUndefined();
     expect(mains(host)).toEqual(['Continue']);
-    expect(get('#review-actions [role="status"]').textContent).toContain('Merged · API → main');
+    expect(get('#review-actions [role="status"]').textContent).toBe('Merged into main');
     expect(get('#check-title').textContent).toBe('Verify on Production');
+    expect(get('.gw-stepper [aria-current="step"]').textContent).toContain('Merged');
   });
 
   it('merges the pull request from the conversation, and then offers to finish the ticket', async () => {
@@ -1059,14 +1251,15 @@ describe('Task page', () => {
     step(host, 'Merge PR #7').click();
     // Nobody else tells the page about the end of the run.
     await settled(() => expect(root.run?.status).toBe('Merged'));
-    await settled(() => expect(mains(host)).toEqual(['Move ticket to Done']));
+    await settled(() => expect(mains(host)).toEqual(['Move PAY-318 to Done']));
     expect(merge).toHaveBeenCalledExactlyOnceWith({ id: 'r1', folder: 'api' });
-    expect(host.querySelector('#next-step-note')?.textContent).toBe('PR #7 is merged into main.');
-    expect(document.activeElement).toBe(step(host, 'Move ticket to Done'));
+    expect(host.querySelector('#next-step-note')?.textContent?.trim()).toBe('PR #7 · Jira still says To do');
+    expect(document.activeElement).toBe(step(host, 'Move PAY-318 to Done'));
     // The merge leaves the ticket alone.
     expect(move).not.toHaveBeenCalled();
-    step(host, 'Move ticket to Done').click();
-    await settled(() => expect(document.activeElement).toBe(step(host, 'Review changes')));
+    step(host, 'Move PAY-318 to Done').click();
+    // No step is left, so the keyboard goes on with the next message.
+    await settled(() => expect(document.activeElement).toBe(host.querySelector('#prompt')));
     expect(move).toHaveBeenCalledExactlyOnceWith({ id: row.id, revision: '1', status: '31' });
     expect(mains(host)).toEqual(['Continue']);
   });
@@ -1076,7 +1269,7 @@ describe('Task page', () => {
     [
       'can be finished in two ways',
       {
-        transitions: ['Done', "Won't do"].map((name) => ({
+        transitions: ['Released', "Won't do"].map((name) => ({
           id: name,
           name,
           phase: 'done' as const,
@@ -1112,7 +1305,7 @@ describe('Task page', () => {
     };
     const { host, settled } = await open('#task/b.10001/r1');
     await settled(() => expect(mains(host)).toEqual(['Manage repos']));
-    expect(host.querySelector('#next-step-note')?.textContent).toBe(
+    expect(host.querySelector('#next-step-note')?.textContent).toContain(
       'Add Web back to the run to finish its changes.',
     );
     step(host, 'Manage repos').click();
@@ -1162,7 +1355,7 @@ describe('Task page', () => {
     expect(get('dialog[open] .gw-kv').textContent).toContain('bbb');
     // GitHub needs a moment to tell whether it can merge the new commit.
     expect(mains(host)).toEqual(['View PR #7']);
-    expect(host.querySelector('#next-step-note')?.textContent).toBe(
+    expect(host.querySelector('#next-step-note')?.textContent).toContain(
       'PR #7 can’t be merged yet: GitHub is still checking it.',
     );
   });
@@ -1215,11 +1408,12 @@ describe('Task page', () => {
     const read = review.mock.calls.length;
     window.dispatchEvent(new Event('focus'));
     expect(review).toHaveBeenCalledTimes(read);
-    expect(action('Review changes').textContent).toContain('+1−1');
+    const size = () => get('#next-step-note').textContent;
+    expect(size()).toContain('+1−1');
     main().click();
     await refused('by-hand.ts');
     expect(commit).not.toHaveBeenCalled();
-    expect(action('Review changes').textContent).toContain('+2−2');
+    expect(size()).toContain('+2−2');
     const seen = digest();
     main().click();
     await settled(() => expect(main()?.textContent?.trim()).toBe('Create PR'));

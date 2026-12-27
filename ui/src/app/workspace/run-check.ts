@@ -21,12 +21,11 @@ import { RunReviews } from './run-reviews';
 import { workTitle } from './run-view';
 import { environments, type TestNow, type TestState } from './test-state';
 
-type Action = 'start' | 'stop' | 'fix' | 'anew';
+type Action = 'start' | 'stop';
 interface Button {
   readonly action: Action;
   readonly label: string;
   readonly icon: string;
-  readonly primary?: boolean;
 }
 interface View {
   readonly tone: string;
@@ -59,14 +58,6 @@ function moment(time: string) {
   return formatDate(time, today ? "'at' HH:mm" : "'on' MMM d 'at' HH:mm", 'en-US');
 }
 
-/** The request that repairs what a check of Production has found. */
-function repairOf(found: readonly Check[]) {
-  const lines = found.map(({ title, finding }) => `- ${title}: ${finding}`);
-  return lines.length > 1
-    ? ['Fix the problems from the Production check:', ...lines].join('\n')
-    : 'Fix the problem from the Production check: ' + found[0]?.finding;
-}
-
 /**
  * Lets the agent of a run test its finished work with one press, and shows what it reports. A report
  * is no proof, so the card always says whose word it is.
@@ -90,8 +81,6 @@ export class RunCheck {
   readonly allowed = input<() => boolean>(() => true);
   /** Reads the run again. */
   readonly refresh = input.required<() => Promise<void>>();
-  /** Merged work stays as it is, so its fix begins with this request in a run or a chat of its own. */
-  readonly startOver = output<string>();
   /** An action failed after the person had gone to another run. */
   readonly failed = output<string>();
   /** The card is on the page. */
@@ -163,16 +152,6 @@ export class RunCheck {
       label: environment === 'Dev' ? 'Test again' : 'Check again',
       icon: 'rotate-cw',
     };
-    // Merged work is finished. Its fix needs a branch and a pull request of its own.
-    const repair: Button =
-      environment === 'Dev'
-        ? { action: 'fix', label: `Ask ${this.agent()} to fix it`, icon: 'wrench', primary: true }
-        : {
-            action: 'anew',
-            label: 'Fix in a new ' + (this.run().ticket ? 'run' : 'chat'),
-            icon: 'git-branch-plus',
-            primary: true,
-          };
     const views: Readonly<Record<TestState, View>> = {
       idle: {
         tone,
@@ -203,7 +182,8 @@ export class RunCheck {
         icon: 'x',
         title: name + ' failed',
         text: told,
-        buttons: [repair, again],
+        // The bar above the message box has the way on from here.
+        buttons: [again],
         list: 'rows',
       },
       fixing: {
@@ -250,12 +230,8 @@ export class RunCheck {
 
   protected async press(action: Action) {
     const run = this.run();
-    const { environment, last } = this.test();
+    const { environment } = this.test();
     if (this.busy() || !this.meant()) return;
-    if (action === 'anew') {
-      const found = last?.checks.filter((c) => c.result === 'failed') ?? [];
-      return this.startOver.emit(repairOf(found));
-    }
     if (action !== 'stop' && !this.allowed()()) return;
     this.error.set('');
     this.busy.set(action);
@@ -264,7 +240,6 @@ export class RunCheck {
     let refused = '';
     try {
       if (action === 'start') await this.reviews.test(run, environment, this.plan().slice(1));
-      else if (action === 'fix') await this.reviews.repair(run);
       else stops = await this.reviews.stopTest(run);
     } catch (e) {
       refused = e instanceof Error ? e.message : 'Unavailable. Try again.';
@@ -281,9 +256,7 @@ export class RunCheck {
     }
     if (refused) this.error.set(refused);
     else if (action !== 'stop')
-      this.announcer.announce(
-        `${this.agent()} ${action === 'fix' ? 'is fixing the problem' : environments[environment].busy}.`,
-      );
+      this.announcer.announce(`${this.agent()} ${environments[environment].busy}.`);
     if (!stops) this.busy.set(undefined);
     this.settle();
   }

@@ -127,7 +127,10 @@ export class Core {
   }
   call(method: keyof typeof methods, input: object, signal?: AbortSignal) {
     if (signal?.aborted) throw new Error('CANCELLED');
-    if (this.closed || this.pending.size >= 32) throw new Error(this.closed ? 'UNAVAILABLE' : 'BUSY');
+    // Leave room for the review and the request for a merge even when background calls fill the queue.
+    const review = method === 'review.diff' || method === 'review.commit' || method === 'run.merge';
+    if (this.closed || this.pending.size >= (review ? 36 : 32))
+      throw new Error(this.closed ? 'UNAVAILABLE' : 'BUSY');
     const id = randomUUID();
     const ms =
       method === 'private.migration.transfer'

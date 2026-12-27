@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,20 +22,44 @@ var ErrNoSmallModel = errors.New("This AI app offers no small model.")
 // claudeSmall is Claude Code's own name for its latest small model.
 const claudeSmall = "haiku"
 
-// smallModels knows the small models of the providers by their names. The first family
-// that an app offers counts.
-var smallModels = []*regexp.Regexp{
+// The order also determines the default when the person has not chosen a model.
+var smallFamilies = []*regexp.Regexp{
 	regexp.MustCompile(`\bluna\b`),
 	regexp.MustCompile(`\bhaiku\b`),
 	regexp.MustCompile(`\bhelium\b`),
 	regexp.MustCompile(`\bhydrogen\b`),
 	regexp.MustCompile(`^gemini\b.*\bflash\b`),
-	regexp.MustCompile(`^gpt\b.*\b(?:mini|nano)\b`),
+	regexp.MustCompile(`^gpt\b.*\bmini\b`),
+	regexp.MustCompile(`^gpt\b.*\bnano\b`),
 }
 
-// small returns the latest small model of the catalog, or nothing if it has none.
-func (c modelCatalog) small() string {
-	for _, family := range smallModels {
+// ValidDraftModel checks the preference and request format. Before sending any
+// words, the runner also checks the choice against the current account's catalog.
+func ValidDraftModel(agent, model string) bool {
+	if !Supported(agent) {
+		return false
+	}
+	if model == "" {
+		return true
+	}
+	if !modelID.MatchString(model) {
+		return false
+	}
+	if agent == claudeID {
+		return model == claudeSmall || strings.HasPrefix(model, "claude-haiku-") && claudeRelease.MatchString(model)
+	}
+	return slices.ContainsFunc(smallFamilies, func(family *regexp.Regexp) bool { return family.MatchString(model) })
+}
+
+// latestSmall keeps one release per family. Cursor's settings are not part
+// of the release, and two speeds of one model count only once.
+func (c modelCatalog) latestSmall(agent string) []string {
+	// Claude's alias follows the current release even if older IDs have version numbers.
+	if agent == claudeID && slices.Contains(c.Models, claudeSmall) {
+		return []string{claudeSmall}
+	}
+	var choices []string
+	for _, family := range smallFamilies {
 		best, latest := "", []int(nil)
 		for _, id := range c.Models {
 			name, _, _ := strings.Cut(id, "[")
@@ -45,11 +70,55 @@ func (c modelCatalog) small() string {
 				best, latest = id, release
 			}
 		}
-		if best != "" {
-			return best
+		if best != "" && !slices.Contains(choices, best) {
+			choices = append(choices, best)
 		}
 	}
-	return ""
+	return choices
+}
+
+// Cursor lists variants during discovery but selects the family in a session.
+// A draft always chooses its own effort, independent of the chat settings.
+func draftID(agent, model string) string {
+	if agent == "cursor" {
+		model, _, _ = strings.Cut(model, "[")
+	}
+	return model
+}
+
+type draftModel struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+// Derive the menu for both live and cached catalogs. Never trust a saved list of
+// small models or require a second provider probe to show it.
+func (a App) MarshalJSON() ([]byte, error) {
+	type app App
+	var models []draftModel
+	for _, model := range a.latestSmall(a.ID) {
+		id := draftID(a.ID, model)
+		if ValidDraftModel(a.ID, id) {
+			models = append(models, draftModel{id, cmp.Or(a.ModelLabels[model], id)})
+		}
+	}
+	return json.Marshal(struct {
+		app
+		DraftModels []draftModel `json:"draftModels,omitempty"`
+	}{app(a), models})
+}
+
+// A missing explicit choice must not silently select a different small model.
+func (c modelCatalog) quickModel(agent, chosen string) (string, error) {
+	for _, model := range c.latestSmall(agent) {
+		if chosen == "" || draftID(agent, model) == chosen {
+			return model, nil
+		}
+	}
+	if chosen != "" {
+		return "", ErrNoSmallModel
+	}
+	return "", nil
 }
 
 // light returns the level with the least thinking that still reads a request well. It

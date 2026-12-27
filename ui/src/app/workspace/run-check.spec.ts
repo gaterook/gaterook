@@ -74,10 +74,9 @@ describe('Test of the finished work', () => {
   function show(test: TestNow, over: Partial<Run> = {}, criteria?: readonly string[]) {
     const fixture = TestBed.createComponent(RunCheck);
     const { componentRef, componentInstance: card } = fixture;
-    const [startOver, failed, ready, allowed] = Array.from({ length: 4 }, () => vi.fn());
+    const [failed, ready, allowed] = Array.from({ length: 3 }, () => vi.fn());
     const refresh = vi.fn(async (): Promise<void> => undefined);
     allowed.mockReturnValue(true);
-    card.startOver.subscribe(startOver);
     card.failed.subscribe(failed);
     card.ready.subscribe(ready);
     const host: HTMLElement = fixture.nativeElement;
@@ -99,7 +98,7 @@ describe('Test of the finished work', () => {
       fixture.detectChanges();
     };
     return {
-      ...{ fixture, host, set, buttons, settle, startOver, failed, ready, allowed, refresh },
+      ...{ fixture, host, set, buttons, settle, failed, ready, allowed, refresh },
       title: () => words(host.querySelector('.gw-card__title')),
       text: () => words(host.querySelector('.gw-card__description')),
       offered: () => buttons().map(words),
@@ -213,8 +212,9 @@ describe('Test of the finished work', () => {
     expect([card.title(), card.tile()]).toEqual(['Dev test failed', 'danger']);
     expect(card.text()).toBe('Claude Desktop reported 1 of 2 checks passed on Jan 2 at 14:31.');
     expect(card.rows()[1]).toBe('Failed: Old refunds stay as they are Refund 12 has no date.');
-    expect(card.offered()).toEqual(['Ask Codex to fix it', 'Test again']);
-    expect(card.main()).toBe('Ask Codex to fix it');
+    // The bar above the message box has the way on from a problem.
+    expect(card.offered()).toEqual(['Test again']);
+    expect(card.main()).toBeUndefined();
   });
 
   it('names what kept the agent from testing', () => {
@@ -264,43 +264,20 @@ describe('Test of the finished work', () => {
     expect(card.rows()).toEqual([]);
   });
 
-  it('asks the agent for a fix and leaves the focus close by', async () => {
-    const card = show(now('failed', { checks: [first, second, broken] }));
-    const announce = vi.spyOn(TestBed.inject(Announcer), 'announce');
-    const fixing = now('fixing', { checks: [first, second, broken] });
-    const prompt = document.body.appendChild(document.createElement('textarea'));
-    prompt.id = 'prompt';
-    card.refresh.mockImplementation(async () => card.set(fixing, { status: 'Running' }));
-    await card.press();
-    expect(reviews.repair).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'r1' }));
+  it('says what the agent repairs, and offers nothing meanwhile', () => {
+    const card = show(now('fixing', { checks: [first, second, broken] }), { status: 'Running' });
     expect(card.title()).toBe('Codex is fixing the problem');
     expect(card.text()).toBe('Refund 12 has no date.');
     expect(card.offered()).toEqual([]);
-    expect(announce).toHaveBeenLastCalledWith('Codex is fixing the problem.');
-    expect(document.activeElement).toBe(prompt);
     card.set(now('fixing', { checks: [first, broken, broken] }));
     expect(card.text()).toBe('2 of 3 checks failed.');
   });
 
-  it.each([
-    [[first, broken], 'Fix the problem from the Production check: Refund 12 has no date.'],
-    [
-      [first, broken, { ...second, result: 'failed' as const }],
-      'Fix the problems from the Production check:\n' +
-        '- Old refunds stay as they are: Refund 12 has no date.\n' +
-        '- Support sees the reason: Refund 71 shows it.',
-    ],
-  ])('leaves merged work alone and drafts its fix', async (checks, request) => {
-    const failed = now('failed', { environment: 'Production', checks });
-    const card = show(failed, { status: 'Merged' });
+  it('leaves merged work alone after a problem on Production', () => {
+    const card = show(now('failed', { environment: 'Production', checks: [first, broken] }), { status: 'Merged' });
     expect(card.title()).toBe('Production check failed');
-    expect(card.offered()).toEqual(['Fix in a new run', 'Check again']);
-    card.set(failed, { status: 'Merged', ticket: '' });
-    expect(card.main()).toBe('Fix in a new chat');
-    await card.press();
-    expect(card.startOver).toHaveBeenCalledExactlyOnceWith(request);
-    expect(reviews.repair).not.toHaveBeenCalled();
-    expect(card.refresh).not.toHaveBeenCalled();
+    expect(card.offered()).toEqual(['Check again']);
+    expect(card.main()).toBeUndefined();
   });
 
   it('ignores a press that was meant for the button before', async () => {
@@ -309,10 +286,10 @@ describe('Test of the finished work', () => {
     card.set(now('failed', { checks: [first, second, broken] }));
     clock -= 700;
     await card.press();
-    expect(reviews.repair).not.toHaveBeenCalled();
+    expect(reviews.test).not.toHaveBeenCalled();
     clock += 700;
     await card.press();
-    expect(reviews.repair).toHaveBeenCalledOnce();
+    expect(reviews.test).toHaveBeenCalledOnce();
   });
 
   it('takes nothing from the test on Dev into the check of Production', async () => {

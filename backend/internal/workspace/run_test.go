@@ -137,9 +137,15 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 	if _, _, err := s.reservePull(r.ID); !errors.Is(err, busy) {
 		t.Fatal("duplicate reservation", err)
 	}
-	for _, method := range []string{"review.commit", "review.execute", "run.send"} {
-		if _, err := s.Handle(ctx, method, encodeRun(t, map[string]any{"id": r.ID})); !errors.Is(err, busy) {
-			t.Fatal(method, "while publishing", err)
+	if _, err := s.Handle(ctx, "run.send", encodeRun(t, map[string]any{"id": r.ID})); !errors.Is(err, busy) {
+		t.Fatal("run.send while publishing", err)
+	}
+	for _, method := range []string{"review.diff", "review.commit"} {
+		waiting, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		_, err := s.Handle(waiting, method, encodeRun(t, map[string]any{"id": r.ID}))
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(method, "did not wait for publication", err)
 		}
 	}
 	s.release(r.ID)
@@ -222,10 +228,11 @@ func TestRunFolderGrantsAndReview(t *testing.T) {
 		if _, err := s.review(ctx, "review.diff", encodeRun(t, map[string]any{"id": r.ID, "folder": "two"})); (err == nil) != readable {
 			t.Fatal(status, err)
 		}
-		for _, method := range []string{"review.commit", "review.execute"} {
-			if _, err := s.review(ctx, method, encodeRun(t, map[string]any{"id": r.ID, "folder": "two", "digest": direct.Digest})); !errors.Is(err, busy) {
-				t.Fatal(method, status, err)
-			}
+		if _, err := s.review(ctx, "review.commit", encodeRun(t, map[string]any{"id": r.ID, "folder": "two", "digest": direct.Digest})); !errors.Is(err, busy) {
+			t.Fatal("review.commit", status, err)
+		}
+		if _, err := s.Handle(ctx, "run.merge", encodeRun(t, map[string]any{"id": r.ID, "revision": 1, "targets": map[string]string{"one": "main"}})); !errors.Is(err, busy) {
+			t.Fatal("run.merge", status, err)
 		}
 		if _, err := s.Handle(ctx, "check.start", encodeRun(t, map[string]any{"id": r.ID, "revision": 1, "environment": onDev, "folder": "two", "digest": direct.Digest, "checks": []string{"It works"}})); !errors.Is(err, busy) {
 			t.Fatal("check.start", status, err)
@@ -294,65 +301,6 @@ func stored(t *testing.T, s *Service, id string) *run {
 		t.Fatal(err)
 	}
 	return st.find(id)
-}
-
-func TestReviewedWorkGoesIntoTheChosenBranch(t *testing.T) {
-	gittest.Full(t)
-	s := runWorkspace(t)
-	ctx := t.Context()
-	r, root, head := changedRun(t, s)
-	act := func(method, target string) (any, error) {
-		t.Helper()
-		shown, err := s.review(ctx, "review.diff", encodeRun(t, map[string]any{"id": r.ID}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		digest := shown.(map[string]any)["diff"].(git.Diff).Digest
-		return s.review(ctx, method, encodeRun(t, map[string]any{"id": r.ID, "folder": "one", "digest": digest, "target": target, "title": "Work"}))
-	}
-	if _, err := act("review.execute", "develop"); !errors.Is(err, stale) {
-		t.Fatal("merged work that is not committed", err)
-	}
-	if _, err := act("review.commit", ""); err != nil {
-		t.Fatal(err)
-	}
-	for _, target := range []string{"", "missing", "refs/heads/main"} {
-		if _, err := act("review.execute", target); err == nil {
-			t.Fatalf("merged into %q", target)
-		}
-	}
-	// Another agent edits the original folder at this moment.
-	change(t, s, func(st *state) {
-		st.Runs = append(st.Runs, run{summary: summary{ID: "direct", Checkouts: []checkout{{ID: "one", Direct: true}}}, Grants: []grant{{Folder: "one", Directory: root, Root: root}}})
-	})
-	s.turns["direct"] = &turn{}
-	if _, err := act("review.execute", "develop"); !errors.Is(err, busy) {
-		t.Fatal("merged under another agent", err)
-	}
-	delete(s.turns, "direct")
-	merged, err := act("review.execute", "develop")
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := stored(t, s, r.ID)
-	if done.Status != "Merged" || !done.Checkouts[0].Merged || done.Checkouts[0].Into != "develop" || done.Checkouts[0].Base != "main" {
-		t.Fatal(done.summary)
-	}
-	if repo, err := git.Inspect(ctx, root); err != nil || repo.Heads["develop"] != merged || repo.Head != head {
-		t.Fatal(repo, err)
-	}
-	// The base branch does not have the work yet. Once it does, no merge is left.
-	if _, err := act("review.execute", "main"); err != nil {
-		t.Fatal(err)
-	}
-	if done := stored(t, s, r.ID); done.Status != "Merged" || done.Checkouts[0].Into != "main" {
-		t.Fatal(done.summary)
-	}
-	for _, target := range []string{"main", "develop"} {
-		if _, err := act("review.execute", target); !errors.Is(err, stale) {
-			t.Fatal("merged twice", target, err)
-		}
-	}
 }
 
 // The page names a run and a folder. Everything that selects a pull request
@@ -730,12 +678,89 @@ func TestRunRecordsPlanAndWords(t *testing.T) {
 	if len(r.Plan) != 1 || r.Plan[0].Text != "Test" {
 		t.Fatal(r.Plan)
 	}
+	// The lists show how far unfinished work is.
+	if r.progress() != nil {
+		t.Fatal("no step is left", r.progress())
+	}
+	r.Plan = []agents.PlanStep{{Text: "Read", State: "done"}, {Text: "Change", State: "pending"}, {Text: "Test", State: "current"}}
+	if p := r.progress(); p == nil || *p != (progress{Done: 1, Total: 3, Now: "Test"}) {
+		t.Fatal(p)
+	}
+	r.Status = "In review"
+	if r.progress() != nil {
+		t.Fatal("finished work has no step", r.progress())
+	}
+	r.Status = ""
 	for _, ev := range []agents.Event{{Kind: "status", Text: "Reading files"}, {Kind: "delta", Text: "I found "}, {Kind: "delta", Text: "it."}, {Kind: "message"}, {Kind: "message", Text: "Done."}} {
 		r.record(ev, at)
 	}
 	if len(r.Messages) != 3 || r.Messages[0].Role != "Status" || r.Messages[1].Text != "I found it." || r.Messages[2].Text != "Done." || !r.Messages[1].Time.Equal(at) {
 		t.Fatal(r.Messages)
 	}
+}
+
+func TestNextStepsFollowTheLastAnswer(t *testing.T) {
+	afterWork(t, "In review", func(d *desk) {
+		offered := func() []agents.NextStep {
+			d.Helper()
+			v, err := d.s.Handle(d.Context(), "run.items", []byte(`{"id":"run"}`))
+			if err != nil {
+				d.Fatal(err)
+			}
+			return v.(map[string]any)["next"].([]agents.NextStep)
+		}
+		steps := []agents.NextStep{{Label: "Run the window tests"}, {Label: "Look at the sidebar", Detail: "Opens the app"}}
+		if err := d.do("run.send", command{Text: "Shorten the list", DraftID: "run", DraftRevision: 3}); err != nil {
+			d.Fatal(err)
+		}
+		req := d.begun()
+		if req.Suggest == nil || req.Suggest(steps) != nil || offered() != nil {
+			d.Fatal("offered while the agent works", offered())
+		}
+		d.finish()
+		if d.expect("In review", ""); !slices.Equal(offered(), steps) {
+			d.Fatal(offered())
+		}
+		// A test asks for no work, so the steps still follow the last answer.
+		req, ids := d.check(onDev, "The list is short")
+		if req.Suggest != nil || offered() != nil {
+			d.Fatal("a test offers steps")
+		}
+		d.report(req, ids[0], true, "It is there.")
+		d.report(req, ids[1], true, "Five rows.")
+		d.finish()
+		if !slices.Equal(offered(), steps) {
+			d.Fatal("the test took the steps", offered())
+		}
+		// A press sends one of them and nothing else. What the developer writes stays there.
+		change(d.T, d.s, func(st *state) { st.Drafts["run"] = draft{Text: "a note", Revision: 5} })
+		for _, label := range []string{"", "Delete the tests", goOn} {
+			if err := d.give("run.next", map[string]any{"label": label}); err == nil {
+				d.Fatal("sent", label)
+			}
+		}
+		if err := d.give("run.next", map[string]any{"label": steps[0].Label}); err != nil {
+			d.Fatal(err)
+		}
+		if req := d.begun(); !strings.HasPrefix(req.Prompt, steps[0].Label+"\n") {
+			d.Fatal(req.Prompt)
+		}
+		if err := d.do("run.stop", command{}); err != nil {
+			d.Fatal(err)
+		}
+		if d.expect("Stopped", steps[0].Label); offered() != nil {
+			d.Fatal("the steps of an earlier turn", offered())
+		}
+		if err := d.give("run.next", map[string]any{"label": goOn}); err != nil {
+			d.Fatal(err)
+		}
+		d.begun()
+		d.finish()
+		d.expect("In review", goOn)
+		if st, _, err := d.s.read(); err != nil || st.Drafts["run"].Text != "a note" {
+			d.Fatal("lost what the developer was writing", err)
+		}
+	})
 }
 
 func TestRunKeepsWhatTheAgentDidAboveItsNextText(t *testing.T) {

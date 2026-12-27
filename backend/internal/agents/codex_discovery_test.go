@@ -103,6 +103,7 @@ func TestCodexNamesTheModelOfASavedThread(t *testing.T) {
 		catalog = `"result":{"data":[{"model":"one","supportedReasoningEfforts":[]},{"model":"two","isDefault":true}]}`
 		levels  = `"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]`
 		large   = `"result":{"data":[{"model":"two","isDefault":true,` + levels + `}]}`
+		both    = `"result":{"data":[{"model":"gpt-6-luna"},{"model":"gpt-6-mini",` + levels + `}]}`
 		small   = `"result":{"data":[{"model":"two","isDefault":true},{"model":"gpt-6-luna",` + levels + `}]}`
 	)
 	for name, tc := range map[string]struct {
@@ -110,16 +111,19 @@ func TestCodexNamesTheModelOfASavedThread(t *testing.T) {
 		answers []string
 		want    string
 	}{
-		"back to the default": {Request{Session: thread}, []string{catalog, opened, started}, "model/list thread/resume:two turn/start::default"},
-		"another model":       {Request{Session: thread, Model: "one", Effort: "high"}, []string{opened, started}, "thread/resume:one turn/start:high:default"},
-		"a new thread":        {Request{}, []string{opened, started}, "thread/start: turn/start::default"},
-		"fast":                {Request{Session: thread, Model: "one", Effort: "high", Fast: true}, []string{opened, started}, "thread/resume:one turn/start:high:priority"},
-		"ultra":               {Request{Model: "one", Effort: "high", Ultra: true}, []string{opened, started}, "thread/start:one turn/start:ultra:default"},
-		"no default":          {Request{Session: thread}, []string{`"result":{"data":[{"model":"one"}]}`, opened, started}, "model/list thread/resume: turn/start::default"},
-		"no catalog":          {Request{Session: thread}, []string{`"error":{"code":-32600}`}, "model/list"},
-		"quick":               {Request{Once: true, Quick: true}, []string{small, opened, started}, "model/list thread/start:gpt-6-luna turn/start:low:default"},
-		"quick, none small":   {Request{Once: true, Quick: true}, []string{large, opened, started}, "model/list thread/start: turn/start:low:default"},
-		"quick, no catalog":   {Request{Once: true, Quick: true}, []string{`"error":{"code":-32600}`, opened, started}, "model/list thread/start: turn/start::default"},
+		"back to the default":       {Request{Session: thread}, []string{catalog, opened, started}, "model/list thread/resume:two turn/start::default"},
+		"another model":             {Request{Session: thread, Model: "one", Effort: "high"}, []string{opened, started}, "thread/resume:one turn/start:high:default"},
+		"a new thread":              {Request{}, []string{opened, started}, "thread/start: turn/start::default"},
+		"fast":                      {Request{Session: thread, Model: "one", Effort: "high", Fast: true}, []string{opened, started}, "thread/resume:one turn/start:high:priority"},
+		"ultra":                     {Request{Model: "one", Effort: "high", Ultra: true}, []string{opened, started}, "thread/start:one turn/start:ultra:default"},
+		"no default":                {Request{Session: thread}, []string{`"result":{"data":[{"model":"one"}]}`, opened, started}, "model/list thread/resume: turn/start::default"},
+		"no catalog":                {Request{Session: thread}, []string{`"error":{"code":-32600}`}, "model/list"},
+		"quick":                     {Request{Once: true, Quick: true}, []string{small, opened, started}, "model/list thread/start:gpt-6-luna turn/start:low:default"},
+		"quick, chosen":             {Request{Once: true, Quick: true, Model: "gpt-6-mini"}, []string{both, opened, started}, "model/list thread/start:gpt-6-mini turn/start:low:default"},
+		"quick, choice unavailable": {Request{Once: true, Quick: true, Model: "gpt-6-mini"}, []string{small}, "model/list"},
+		"quick, choice unverified":  {Request{Once: true, Quick: true, Model: "gpt-6-luna"}, []string{`"error":{"code":-32600}`}, "model/list"},
+		"quick, none small":         {Request{Once: true, Quick: true}, []string{large, opened, started}, "model/list thread/start: turn/start:low:default"},
+		"quick, no catalog":         {Request{Once: true, Quick: true}, []string{`"error":{"code":-32600}`, opened, started}, "model/list thread/start: turn/start::default"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var frames strings.Builder

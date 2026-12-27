@@ -47,6 +47,8 @@ export interface RepoChanges {
   readonly github?: boolean;
   /** Merges have all of this work. */
   readonly done?: boolean;
+  /** A branch on this computer has the work, and GitHub does not. */
+  readonly unpushed?: boolean;
   readonly dirty: boolean;
   readonly digest: string;
   readonly truncated: boolean;
@@ -254,6 +256,7 @@ export function repoChanges(reviews: readonly Review[], folders: readonly string
       landed: row.landed,
       github: row.github,
       done: row.done,
+      unpushed: row.unpushed,
       dirty: row.dirty,
       digest: review.diff.digest,
       truncated: review.diff.truncated,
@@ -266,6 +269,14 @@ export function repoChanges(reviews: readonly Review[], folders: readonly string
 /** Whether a merge is left: the branch that the run started from does not have the work yet. */
 export function apart(repo: RepoChanges) {
   return !repo.merged || (repo.into ?? repo.base) !== repo.base;
+}
+/** Whether a branch on this computer can still take the work. The agent merges it there. */
+export function mergeable(repo: RepoChanges) {
+  return !repo.direct && !repo.removed && !repo.landed && apart(repo);
+}
+/** Names several branches in one phrase, each of them once. */
+export function joined(names: readonly string[]) {
+  return [...new Set(names)].join(' and ');
 }
 
 /** What a patch says about each file. A commit adds hashes to a new file, which stays the same. */

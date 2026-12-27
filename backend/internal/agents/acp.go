@@ -27,7 +27,7 @@ type acpHello struct {
 	AgentCapabilities struct {
 		LoadSession         bool
 		MCPCapabilities     struct{ HTTP bool }
-		SessionCapabilities struct{ Resume json.RawMessage }
+		SessionCapabilities struct{ Resume, Close json.RawMessage }
 	}
 }
 
@@ -296,6 +296,35 @@ func (s *acpSession) accountCall(ctx context.Context, method string, params fiel
 }
 
 func (s *acpSession) open(ctx context.Context, dir, endpoint, resume string) (acpSettings, error) {
+	state, err := s.openSession(ctx, dir, endpoint, resume)
+	if err != nil || s.spec.id != "antigravity" || len(state.ConfigOptions) == 0 ||
+		state.model().ID != "" || len(state.Models.AvailableModels) != 0 {
+		return state, err
+	}
+	// Antigravity can return only the mode when model discovery fails. Resuming
+	// a live worker reuses that empty catalog. Close it first so the same
+	// conversation gets a fresh lookup, once, before sending any prompt.
+	caps := s.hello.AgentCapabilities.SessionCapabilities
+	if len(caps.Close) == 0 || caps.Close[0] != '{' || len(caps.Resume) == 0 || caps.Resume[0] != '{' {
+		return state, nil
+	}
+	if s.req.current == nil || !s.req.current() {
+		return state, accountChanged
+	}
+	var closed struct{}
+	if err := s.call(ctx, "session/close", fields{"sessionId": s.id}, &closed); err != nil {
+		return state, err
+	}
+	if !s.req.current() {
+		return state, accountChanged
+	}
+	if s.bridge != nil {
+		s.bridge.resetWorker()
+	}
+	return s.openSession(ctx, dir, endpoint, s.id)
+}
+
+func (s *acpSession) openSession(ctx context.Context, dir, endpoint, resume string) (acpSettings, error) {
 	var state acpSettings
 	method := "session/new"
 	servers := []fields{}
@@ -475,15 +504,12 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 		return active.Load() && ctx.Err() == nil && same() && active.Load() && ctx.Err() == nil
 	}
 	endpoint, port := "", 0
-	ready := make(chan struct{})
 	var bridge *turnBridge
-	if req.Once {
-		close(ready)
-	} else {
+	if !req.Once {
 		if bridge, port, err = openBridge(ctx, req, dirs); err != nil {
 			return err
 		}
-		endpoint, ready = bridge.endpoint(), bridge.ready(p.id)
+		endpoint = bridge.endpoint()
 	}
 	scratch, remove, err := p.scratch(req.Profile)
 	if err != nil {
@@ -522,10 +548,12 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 	if err := s.configure(ctx, state); err != nil {
 		return err
 	}
-	select {
-	case <-ctx.Done():
-		return unavailable
-	case <-ready:
+	if bridge != nil {
+		select {
+		case <-ctx.Done():
+			return unavailable
+		case <-bridge.ready(p.id):
+		}
 	}
 	if req.Quick && runner.settings != "" {
 		runner.keepSmall(req.Profile)
@@ -558,6 +586,9 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 	}
 	if len(req.Directories) != 0 {
 		guide += PictureGuide
+	}
+	if req.guided() {
+		guide += PlanGuide + NextGuide + req.threadGuide()
 	}
 	if req.Sites != nil {
 		guide += SiteGuide

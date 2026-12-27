@@ -228,14 +228,16 @@ type Request struct {
 	Computer                                                  func(context.Context, ComputerAction) (BrowserResult, error)
 	current                                                   func() bool
 	did                                                       func(Step)
+	planned                                                   func([]PlanStep) error
 	team                                                      *team
 	opened                                                    *openedFolders
 	Agent, Model, Effort, Directory, Session, Prompt, Profile string
 	Directories                                               []string
 	Ask                                                       func(context.Context, []Question) (map[string]string, error)
-	// Next waits for a message that the developer sends during the turn. An agent calls it
-	// while it waits for the developer, so that the message does not wait for the agent.
-	Next func(context.Context) (string, error)
+	// Next waits for a message that the developer sends during the turn. Call it
+	// whenever the agent can accept more input, until the turn ends.
+	Next    func(context.Context) (string, error)
+	Threads *Threads
 	// Confirm admits every text edit before it is made, and every command of git or
 	// gh that does more than read. Without it there are none.
 	Confirm func(context.Context, Edit) bool
@@ -252,6 +254,8 @@ type Request struct {
 	// Found takes what the agent saw in one check, and answers it. It is nil unless a
 	// test of the developer is running.
 	Found func(Finding) (string, error)
+	// Suggest takes what the agent offers as the next steps of the developer.
+	Suggest func([]NextStep) error
 	// ReadOnly lets the turn only read, whatever the mode of its run is. It holds where
 	// a tool runs, so also for subagents and for a tool that the app still knows.
 	ReadOnly bool
@@ -260,8 +264,8 @@ type Request struct {
 	// Once asks for a single answer. The runner gets no tools, folders or
 	// services, and keeps no conversation where it can be told not to.
 	Once bool
-	// Quick gives that answer with a small model and little thinking. An app that has
-	// no small model uses its default, or returns ErrNoSmallModel.
+	// Quick uses the chosen small model (or the first available one) with little
+	// thinking. An app with none uses its default or returns ErrNoSmallModel.
 	Quick bool
 	// Words gives the text of a single answer in place of Prompt, and its pictures, once
 	// the runner is ready to take them. The person can still be writing until then.
@@ -274,7 +278,8 @@ func (r Request) offered(folders int) []fields {
 		return []fields{}
 	}
 	list := tools(folders, offer{personal: r.Browser != nil, sites: r.Sites != nil, computer: r.Computer != nil,
-		commands: r.commands(folders), trusted: r.Trusted != nil, reports: r.Found != nil || r.Agent == "codex"})
+		commands: r.commands(folders), trusted: r.Trusted != nil, reports: r.Found != nil || r.Agent == "codex",
+		plan: r.guided(), next: r.guided(), threads: r.hasThreads()})
 	if r.asks() {
 		list = append(list, askTool())
 	}
@@ -634,19 +639,20 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if req.Words == nil && !validPrompt(req.Prompt) || req.Words != nil && (!req.Once || req.Prompt != "" || len(req.Pictures) != 0) || emit == nil {
 		return invalid
 	}
-	if req.Quick && (!req.Once || req.Model != "" || req.Effort != "" || req.Fast || req.Ultra) {
+	if req.Quick && (!req.Once || !ValidDraftModel(req.Agent, req.Model) || req.Effort != "" || req.Fast || req.Ultra) {
 		return invalid
 	}
 	if req.Model != "" && !validModel(req.Agent, req.Model) {
 		return invalid
 	}
-	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil || req.Computer != nil || req.Trusted != nil || req.Found != nil) {
+	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil || req.Computer != nil || req.Trusted != nil || req.Found != nil || req.Threads != nil) {
 		return invalid
 	}
 	if req.Effort != "" && !validEffort(req.Effort) || (req.Fast || req.Ultra) && req.Agent != "codex" && req.Agent != claudeID {
 		return invalid
 	}
 	req.did = func(s Step) { emit(Event{Kind: "step", Step: &s}) }
+	emit, req.planned = onePlan(emit)
 	req.team = newTeam(emit)
 	req.opened = new(openedFolders)
 	defer req.opened.close()

@@ -1,0 +1,67 @@
+<div class="gw-toolbar">
+  <h2 class="gw-text-h3 studio-meta" id="plan-title"
+    ><svg class="gw-icon gw-fg-brand" lucideIcon="list-checks"></svg>AI plan</h2
+  >
+  @if (steps().length) {
+    <button
+      type="button"
+      class="gw-btn gw-btn--ghost gw-btn--sm gw-toolbar__end"
+      aria-controls="plan-steps"
+      [attr.aria-expanded]="open()"
+      (click)="toggle()"
+    >
+      <span class="gw-mono" aria-hidden="true"
+        >{{ at() < 0 ? done() : at() + 1 }} / {{ steps().length }}</span
+      >
+      <span class="gw-sr-only">{{
+        at() < 0 ? done() + ' of ' + steps().length + ' steps done' : 'Step ' + (at() + 1) + ' of ' + steps().length
+      }}</span
+      ><svg class="gw-icon gw-icon--sm gw-btn__chevron" lucideIcon="chevron-down"></svg>
+    </button>
+  }
+</div>
+@if (steps().length) {
+  <div
+    class="gw-progress gw-progress--sm"
+    [class.gw-progress--success]="done() === steps().length"
+    role="progressbar"
+    aria-labelledby="plan-title"
+    aria-valuemin="0"
+    [attr.aria-valuenow]="done()"
+    [attr.aria-valuemax]="steps().length"
+    [style.--gw-progress]="done() / steps().length"
+  >
+    <div class="gw-progress__bar"></div>
+  </div>
+  @if (!open() && steps()[at()]; as step) {
+    <p class="studio-plan-step" aria-current="step"
+      ><ng-container *ngTemplateOutlet="line; context: { $implicit: step }"
+    /></p>
+  }
+  <ol class="studio-plan-steps" id="plan-steps" [hidden]="!open()">
+    @for (step of steps(); track $index) {
+      <li class="studio-plan-step" [attr.data-state]="step.state" [attr.aria-current]="$index === at() ? 'step' : null"
+        ><ng-container *ngTemplateOutlet="line; context: { $implicit: step }"
+      /></li>
+    }
+  </ol>
+} @else {
+  <p class="gw-text-small gw-fg-muted">No plan yet</p>
+}
+<ng-template #line let-step>
+  @if (step.state === 'done') {
+    <svg class="gw-icon gw-icon--sm gw-fg-success" lucideIcon="circle-check"></svg>
+  } @else if (step.state !== 'current') {
+    <svg class="gw-icon gw-icon--sm gw-fg-muted" lucideIcon="circle-dashed"></svg>
+  } @else if (look().icon) {
+    <svg class="gw-icon gw-icon--sm" [class]="'gw-fg-' + look().tone" [lucideIcon]="look().icon"></svg>
+  } @else {
+    <span class="gw-spinner gw-spinner--sm gw-fg-info" aria-hidden="true"></span>
+  }
+  <span
+    >{{ step.text
+    }}<span class="gw-sr-only"
+      >, {{ step.state === 'done' ? 'done' : step.state === 'current' ? look().words : 'not done yet' }}</span
+    ></span
+  >
+</ng-template>

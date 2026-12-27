@@ -63,6 +63,10 @@ func (s *Service) release(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.publishing, id)
+	if s.released != nil {
+		close(s.released)
+		s.released = nil
+	}
 }
 func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, error) {
 	var p struct {
@@ -89,6 +93,7 @@ func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, err
 		return nil, err
 	}
 	defer s.release(p.ID)
+	r.back(ctx)
 	set, err := inspectSet(ctx, st, r, p.Folder)
 	if err != nil {
 		return nil, err
@@ -220,6 +225,7 @@ func (s *Service) openedPull(ctx context.Context, method string, raw []byte) (an
 	}
 	if !reading {
 		// The person acts on the reviewed commit, so the folder must hold exactly that.
+		r.back(ctx)
 		set, err := inspectSet(ctx, st, r, c.ID)
 		if err != nil {
 			return nil, err

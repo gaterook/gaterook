@@ -17,7 +17,7 @@ const run = (id: string, minute: number, over: Partial<Run> = {}): Run => ({
   model: '',
   effort: '',
   mode: 'manual',
-  status: 'Done',
+  status: 'In review',
   revision: 1,
   branch: '',
   base: '',
@@ -27,6 +27,9 @@ const run = (id: string, minute: number, over: Partial<Run> = {}): Run => ({
   messages: 1,
   ...over,
 });
+
+/** Finished work that nobody has merged. */
+const standing = { files: 1, added: 2, removed: 1 };
 
 describe('Lists of work', () => {
   const titles = (host: HTMLElement) =>
@@ -108,6 +111,7 @@ describe('Lists of work', () => {
       scope: 'PAY',
       key: 'PAY-1',
       title: 'Payment checks',
+      assignees: ['You'],
       type: 'Task',
       status: 'In progress',
       phase: 'active',
@@ -127,7 +131,7 @@ describe('Lists of work', () => {
     store.saved(issue);
     const fixture = TestBed.createComponent(RecentWork);
     const host: HTMLElement = fixture.nativeElement;
-    fixture.componentRef.setInput('runs', [run('r', 1, { ticket: issue.id, status: 'In review' })]);
+    fixture.componentRef.setInput('runs', [run('r', 1, { ticket: issue.id, standing })]);
     fixture.detectChanges();
     const subject = host.querySelector('.studio-subject')!;
     expect(subject.textContent).toContain('In progress');
@@ -136,7 +140,61 @@ describe('Lists of work', () => {
     fixture.detectChanges();
     expect(subject.textContent).toContain('Done');
     expect(subject.textContent).not.toContain('In progress');
-    expect(host.querySelector('gw-run-state')?.textContent).toContain('In review');
+    expect(host.querySelector('gw-stage-mark')?.textContent).toContain('In review');
+  });
+
+  it('lists unstarted, closed and merged tickets in their task tabs', () => {
+    const issue = (key: string, phase: Issue['phase'] = 'todo'): Issue => ({
+      id: 'b.' + key,
+      source: 'jira',
+      scope: 'PAY',
+      key,
+      title: key,
+      status: phase === 'done' ? 'Closed' : 'Open',
+      type: 'Task',
+      phase,
+      assignees: ['You'],
+      revision: '2026-01-01T00:00:00Z',
+    });
+    vi.spyOn(TestBed.inject(TicketsStore), 'issues').mockReturnValue([
+      issue('PAY-1'),
+      issue('PAY-2', 'done'),
+      issue('PAY-3'),
+      issue('PAY-4', 'done'),
+      { ...issue('PAY-5'), assignees: ['Sam'] },
+      { ...issue('PAY-6'), assignees: [] },
+      { ...issue('PAY-7'), assignees: ['Sam'] },
+      { ...issue('PAY-8'), assignees: ['Sam', 'You'] },
+    ]);
+    const fixture = TestBed.createComponent(RecentWork);
+    const host: HTMLElement = fixture.nativeElement;
+    fixture.componentRef.setInput('runs', [
+      run('merged', 1, { ticket: 'b.PAY-3', status: 'Merged' }),
+      run('busy', 2, { ticket: 'b.PAY-4', status: 'Running' }),
+      run('chat', 3),
+      run('patch', 4, { standing }),
+      run('other', 5, { ticket: 'b.PAY-7', status: 'Running' }),
+      run('unknown', 6, { ticket: 'b.PAY-9', status: 'Running' }),
+    ]);
+    fixture.detectChanges();
+    const select = (name: string) => {
+      Array.from(host.querySelectorAll<HTMLElement>('[role=tab]'))
+        .find((tab) => tab.textContent.trim().startsWith(name))!
+        .click();
+      fixture.detectChanges();
+      const rows = Array.from(host.querySelectorAll('.studio-row'), (row) => row.getAttribute('href'));
+      // The number of a tab is what stands behind it.
+      const count = host.querySelector('[aria-selected=true] .gw-tabs__count')?.textContent;
+      expect(count).toBe(rows.length + (rows.length === 1 ? ' task' : ' tasks'));
+      return rows;
+    };
+    expect(host.querySelectorAll('.studio-row')).toHaveLength(4);
+    expect(select('To do').sort()).toEqual(['#task/b.PAY-1', '#task/b.PAY-8']);
+    // The ticket of merged work is still open. A chat is done with its answer.
+    expect(select('Merged')).toEqual(['#task/b.PAY-3/merged']);
+    expect(select('Done')).toEqual(['#chat/chat', '#task/b.PAY-2']);
+    expect(select('In progress')).toEqual(['#task/b.PAY-4/busy']);
+    expect(select('In review')).toEqual(['#chat/patch']);
   });
 
   it('shows five entries of recent work and all of them with a status', () => {
@@ -157,7 +215,7 @@ describe('Lists of work', () => {
     const asked = (minute: number) => ({ asked: run('', minute).updated });
     const list = [
       ...Array.from({ length: 6 }, (_, n) =>
-        run('w' + n, 59, { ...asked(n), status: 'In review' }),
+        run('w' + n, 59, { ...asked(n), standing }),
       ),
       run('done', 1, asked(30)),
       run('asks', 1, { ...asked(40), status: 'Needs you' }),
@@ -176,10 +234,9 @@ describe('Lists of work', () => {
     fixture.detectChanges();
     expect(tab('In review').getAttribute('aria-selected')).toBe('true');
     expect(titles(host)).toHaveLength(6);
-    tab('Running');
-    expect(host.querySelector('.gw-empty')?.textContent).toContain('No matching work');
-    host.querySelector<HTMLButtonElement>('.gw-empty button')!.click();
-    fixture.detectChanges();
+    tab('Merged');
+    expect(host.querySelector('.gw-empty')?.textContent?.trim()).toBe('No merged work with an open ticket');
+    tab('Recent work');
     expect(titles(host)).toHaveLength(5);
   });
 });

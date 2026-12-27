@@ -37,11 +37,6 @@ async function exercise() {
     return { value: true };
   });
   const trackerCalls = [];
-  const mergeCalls = [];
-  ipcMain.handle('workspace:review-allow', (event, input) => {
-    mergeCalls.push(input);
-    return { value: true };
-  });
   const deletions = [];
   ipcMain.handle('workspace:run.delete', (event, input, pressed) => {
     deletions.push([input, pressed]);
@@ -84,9 +79,6 @@ async function exercise() {
     <dialog><ul id="signin-review"></ul><button data-import-profile="example">Import 2 sites</button></dialog>
     <dialog><button data-allow-site="https://shop.example" data-run-id="run">Allow for run</button></dialog>
     <dialog><p id="trust-place">~/work/orders</p><button data-trust-folder="orders">Trust folder</button></dialog>
-    <dialog><div id="merge-targets"><p data-merge-folder="orders" data-merge-target="main">main</p>
-      <p data-merge-folder="docs" data-merge-target="develop">develop</p></div>
-      <button data-merge-run="run">Merge</button></dialog>
     <dialog><button data-delete-run="run">Delete chat</button></dialog>
     <section id="app-access"><button data-app-answer="run" data-question-id="apps" data-run-id="run">Allow for run</button></section>
     <script nonce="fixture">
@@ -137,13 +129,6 @@ async function exercise() {
       let answer={id:'orders',trusted:true};
       trust.onclick=()=>{
         const submit=()=>window.workspace['repository.trust'](answer).then(r=>replies.push(r.error??r.value));
-        if(mode==='delayed')setTimeout(submit,0);
-        else { submit();submit(); }
-      };
-      const merge=document.querySelector('[data-merge-run]');
-      let merges={id:'run',targets:{orders:'main',docs:'develop'}};
-      merge.onclick=()=>{
-        const submit=()=>window.workspace['review.allow'](merges).then(r=>replies.push(r.error??r.value));
         if(mode==='delayed')setTimeout(submit,0);
         else { submit();submit(); }
       };
@@ -368,31 +353,8 @@ async function exercise() {
     trackerCalls,
     [given, given, taken, taken].map((input) => ['repository.trust', input]),
   );
-  // A merge counts for the branches that the window names beside the button.
-  await evaluate("trust.closest('dialog').close(); merge.closest('dialog').showModal(); merge.focus()");
-  await evaluate('replies=[]; merge.click()');
-  await waitFor('replies.length===2');
-  assert.deepEqual(await evaluate('replies'), ['DENIED', 'DENIED'], 'no real click');
-  for (const [setup, expected] of [
-    ["merges={id:'other',targets:{orders:'main'}}", ['DENIED', 'DENIED']],
-    ["merges={id:'run',targets:{orders:'develop'}}", ['DENIED', 'DENIED']],
-    ["merges={id:'run',targets:{orders:'main',other:'main'}}", ['DENIED', 'DENIED']],
-    ["merges={id:'run',targets:{}}", ['DENIED', 'DENIED']],
-    ["merges={id:'run',targets:{orders:'main',docs:'develop'}}; mode='delayed'", ['DENIED']],
-    ["mode='direct'", ['DENIED', true]],
-    ["merges={id:'run',targets:{docs:'develop'}}", ['DENIED', true]],
-  ]) {
-    await evaluate('replies=[];' + setup);
-    space();
-    await waitFor('replies.length===' + expected.length);
-    assert.deepEqual(await evaluate('replies.sort()'), expected, setup);
-  }
-  assert.deepEqual(mergeCalls, [
-    { id: 'run', targets: { orders: 'main', docs: 'develop' } },
-    { id: 'run', targets: { docs: 'develop' } },
-  ]);
   // A deletion always reaches the main process, which asks about one without a press.
-  await evaluate("merge.closest('dialog').close(); erase.closest('dialog').showModal(); erase.focus()");
+  await evaluate("trust.closest('dialog').close(); erase.closest('dialog').showModal(); erase.focus()");
   await evaluate('replies=[]; erase.click()');
   await waitFor('replies.length===2');
   assert.deepEqual(await evaluate('replies'), [false, false], 'no real click');

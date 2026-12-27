@@ -3,17 +3,22 @@ import { GwIcon } from '../../kit/icons';
 import type { Project, Run } from '../model';
 import { DeleteRunButton } from '../run-delete';
 import { active, runPath } from '../run-view';
-import { TicketsStore } from '../tickets/tickets-store';
-import { placeOfRun, workOf } from './work';
+import { empty, groupTasks } from '../tickets/task-view';
+import { type Issue, TicketsStore } from '../tickets/tickets-store';
+import { RowAction } from './row-action';
+import { groupOf, groups, nothing } from './stages';
+import { placeOf, placeOfRun, workOf } from './work';
 import { WorkRow } from './work-row';
 
 /** The tab for recent work shows this many rows. The others show everything that matches. */
 const RECENT = 5;
 
+const assignedToMe = (issue?: Issue) => issue?.assignees?.includes('You');
+
 /** The tickets and chats that the person worked on last, on the start page. */
 @Component({
   selector: 'section[gwRecentWork]',
-  imports: [DeleteRunButton, GwIcon, WorkRow],
+  imports: [DeleteRunButton, GwIcon, RowAction, WorkRow],
   templateUrl: './recent-work.html',
   host: { class: 'studio-work', 'aria-label': 'Recent work' },
 })
@@ -27,15 +32,52 @@ export class RecentWork {
   readonly assignments = input<Readonly<Record<string, string>>>({});
 
   private readonly store = inject(TicketsStore);
-  protected readonly tabs = ['All', 'Running', 'In review'];
+  /** What waits for the person stands above the list, so it has no tab here. */
+  protected readonly tabs = ['All', ...groups.slice(1)];
   protected readonly tab = signal('All');
-  protected readonly active = active;
-  protected readonly path = runPath;
+  protected readonly nothing = nothing;
+  private readonly work = computed(() =>
+    workOf(this.runs(), this.opened(), this.waiting()).flatMap((entry) => {
+      const issue = this.store.known(entry.run.ticket);
+      if (entry.run.ticket && !assignedToMe(issue)) return [];
+      return { ...entry, issue, group: groupOf(entry.run, issue) };
+    }),
+  );
+  /** The tickets that no run has touched. The work of the person has all others. */
+  private readonly idle = computed(() => {
+    const begun = new Set(this.runs().map(({ ticket }) => ticket));
+    return groupTasks(this.store.issues().filter(assignedToMe), [], empty()).groups.flatMap(({ stage, rows }) =>
+      rows.flatMap(({ issue }) => (begun.has(issue.id) ? [] : { issue, group: stage })),
+    );
+  });
+  protected readonly counts = computed(() => {
+    const counts: Record<string, number> = {};
+    for (const { group } of [...this.work(), ...this.idle()]) counts[group] = (counts[group] ?? 0) + 1;
+    return counts;
+  });
   protected readonly rows = computed(() => {
-    const work = workOf(this.runs(), this.opened(), this.tab(), this.waiting());
-    return (this.tab() === 'All' ? work.slice(0, RECENT) : work).map(({ id, run }) => {
-      const issue = this.store.known(run.ticket);
-      return { id, run, issue, place: placeOfRun(run, issue, this.projects(), this.assignments()) };
-    });
+    const tab = this.tab();
+    const [projects, assignments] = [this.projects(), this.assignments()];
+    const begun = tab === 'All' ? this.work().slice(0, RECENT) : this.work().filter(({ group }) => group === tab);
+    return [
+      ...begun.map(({ id, run, issue }) => ({
+        id,
+        run,
+        issue,
+        path: runPath(run),
+        place: placeOfRun(run, issue, projects, assignments),
+        deletable: !run.ticket && !active(run) ? run : undefined,
+      })),
+      ...this.idle()
+        .filter(({ group }) => group === tab)
+        .map(({ issue }) => ({
+          id: issue.id,
+          run: undefined,
+          issue,
+          path: 'task/' + encodeURIComponent(issue.id),
+          place: placeOf(issue, projects, assignments[issue.id]),
+          deletable: undefined,
+        })),
+    ];
   });
 }

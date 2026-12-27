@@ -67,12 +67,15 @@
                 >
                   <svg lucideIcon="paperclip" class="gw-icon"></svg>
                 </button>
-                @if (from.apps.length > 1) {
+                @if (from.apps.length > 1 || model()) {
                   <span class="gw-divider gw-divider--vertical"></span>
+                }
+                @if (from.apps.length > 1) {
                   <ng-container
                     *ngTemplateOutlet="appPicker; context: { $implicit: app(), named: true }"
                   />
                 }
+                <ng-container *ngTemplateOutlet="modelPicker" />
               </div>
               <div class="gw-toolbar__end">
                 @if (working()) {
@@ -374,6 +377,7 @@
       @if (origin().apps.length > 1) {
         <ng-container *ngTemplateOutlet="appPicker; context: { $implicit: writing }" />
       }
+      <ng-container *ngTemplateOutlet="modelPicker" />
     }
   </div>
 </ng-template>
@@ -422,6 +426,48 @@
       }
     </div>
   </div>
+</ng-template>
+<ng-template #modelPicker>
+  @if (model(); as selectedModel) {
+    <div class="gw-menu-host">
+      <button
+        type="button"
+        class="gw-btn gw-btn--sm gw-btn--ghost"
+        aria-haspopup="listbox"
+        [attr.aria-label]="'Drafting model: ' + selectedModel.label"
+        [title]="'Drafting model: ' + selectedModel.label"
+        [disabled]="!!saving() || working()"
+        [gwMenuTrigger]="choices"
+      >
+        <span class="gw-truncate">{{ selectedModel.label }}</span>
+        <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg>
+      </button>
+      <div
+        class="gw-menu gw-menu--wide"
+        id="draft-model"
+        role="listbox"
+        aria-label="Drafting model"
+        gwMenu
+        #choices="gwMenu"
+        hidden
+        (picked)="pickModel($event.value)"
+      >
+        @for (m of models(); track m.id) {
+          <button
+            type="button"
+            class="gw-menu__item"
+            tabindex="-1"
+            role="option"
+            [attr.data-value]="m.id"
+            [attr.aria-selected]="m.id === selectedModel.id"
+          >
+            <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg
+            ><span class="gw-menu__label" [title]="m.label">{{ m.label }}</span>
+          </button>
+        }
+      </div>
+    </div>
+  }
 </ng-template>
 <ng-template #progress>
   <span

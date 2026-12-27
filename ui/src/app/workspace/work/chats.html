@@ -19,9 +19,9 @@
           gwWorkRow
           [href]="'#' + path(run)"
           [run]="run"
-          [status]="run.status"
           [place]="place(run)"
         ></a>
+        <span gwRowAction [run]="run"></span>
         @if (!active(run)) {
           <button [gwDeleteRun]="run"></button>
         }

@@ -85,20 +85,6 @@ function listed(files: readonly ChangedFile[]) {
 /** Tells that an action wrote to a repository, and what is different there since. */
 type Wrote = (change: Partial<RepoChanges>) => void;
 
-/** Why a branch did not take the work. The backend changed nothing then. */
-const refusals: Readonly<Record<string, (branch: string) => string>> = {
-  CONFLICT: (branch) =>
-    `The changes conflict with ${branch}. Ask the agent to merge ${branch} into its branch, then review the result.`,
-  TARGET_BEHIND: (branch) =>
-    `${branch} does not have the commit that these changes start from. Update it first, or choose another branch.`,
-  TARGET_DIRTY: (branch) =>
-    `The project folder has ${branch} open with uncommitted changes. Commit them first, or choose another branch.`,
-  TARGET_OPEN: (branch) =>
-    `Another folder has ${branch} open. Switch it to another branch, or choose another one here.`,
-  STALE: (branch) =>
-    `${branch} changed at that moment, or it is not there anymore. Try again, or choose another branch.`,
-};
-
 /** Why GitHub, or the backend, did not change a pull request. */
 const pullRefusals: Readonly<Record<string, string>> = {
   REFUSED:
@@ -144,7 +130,7 @@ const moved = () =>
     'GateRook pushed nothing. The changes are different now, or the question was open for too long. Check them, then push again.',
     'STALE',
   );
-/** Why the agent did not begin with a test or a repair. */
+/** Why the agent did not begin with a test, a repair or a merge. */
 function notStarted({ ticket }: Run, e: unknown) {
   const code = codeOf(e);
   if (code === 'STALE' || code === 'CONFLICT')
@@ -389,38 +375,14 @@ export class RunReviews {
     });
   }
   /**
-   * Commits what is not committed yet and merges it into the chosen branch of each repository,
-   * which is the one it started from by default. Pushes nothing.
+   * Asks the agent to merge its work into a local branch of each repository. It does that in the
+   * conversation, by the same rules as after a message of the person, and it resolves conflicts too.
    */
-  async merge(
-    run: Run,
-    repos: readonly RepoChanges[],
-    title: string,
-    into: Readonly<Record<string, string>> = {},
-  ) {
-    const merged: string[] = [];
-    // The desktop hears of the press while it lasts. A merge that it did not see confirmed here asks in the system.
-    const targets = Object.fromEntries(repos.map((repo) => [repo.id, into[repo.id] ?? repo.base]));
-    const seen = request('review.allow', { id: run.id, targets }).catch(() => undefined);
+  async merge(run: Run, targets: Readonly<Record<string, string>>) {
     try {
-      await seen;
-      await this.act(run, repos, async (repo, wrote) => {
-        let { digest } = (await this.unchanged(run, repo)).diff;
-        if (repo.dirty) digest = await this.record(run, repo, digest, title, wrote);
-        const target = targets[repo.id];
-        try {
-          await request('review.execute', { id: run.id, folder: repo.id, digest, target });
-        } catch (e) {
-          const reason = refusals[codeOf(e)]?.(target);
-          throw reason ? refusal(reason, codeOf(e)) : e;
-        }
-        wrote({ merged: true, into: target });
-        merged.push(repo.name + ' → ' + target);
-      });
+      await request('run.merge', { id: run.id, revision: run.revision, targets });
     } catch (e) {
-      if (merged.length && e instanceof Error)
-        e.message = 'Merged ' + merged.join(', ') + '. The rest stopped: ' + e.message;
-      throw e;
+      throw notStarted(run, e);
     }
   }
   /**

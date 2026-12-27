@@ -368,27 +368,30 @@ func TestARemovedRepositoryStartsAgainOnceItsPlaceIsGone(t *testing.T) {
 	}
 }
 
-// act commits, merges or publishes the work in a folder as it is now.
+// act commits or publishes the work in a folder as it is now.
 func (w *sources) act(method, folder string) error {
 	w.Helper()
 	v, err := w.review(folder)
 	if err != nil {
 		w.Fatal(err)
 	}
-	request := map[string]any{"id": "RUN", "folder": folder, "digest": v["diff"].(git.Diff).Digest, "title": "Work"}
-	if method == "review.execute" {
-		request["target"] = "main"
-	}
-	_, err = w.s.Handle(w.Context(), method, encodeRun(w.T, request))
+	_, err = w.s.Handle(w.Context(), method, encodeRun(w.T, map[string]any{"id": "RUN", "folder": folder, "digest": v["diff"].(git.Diff).Digest, "title": "Work"}))
 	return err
 }
 
+// merge brings the work in a folder into main, as an agent does. The page then reads the run again.
 func (w *sources) merge(folder string) {
 	w.Helper()
-	for _, method := range []string{"review.commit", "review.execute"} {
-		if err := w.act(method, folder); err != nil {
-			w.Fatal(method, err)
+	if v, err := w.review(folder); err != nil {
+		w.Fatal(err)
+	} else if v["dirty"].(bool) {
+		if err := w.act("review.commit", folder); err != nil {
+			w.Fatal(err)
 		}
+	}
+	w.git(w.roots[folder], "merge", "-q", "--no-edit", "update/pay-318")
+	if _, err := w.review(""); err != nil {
+		w.Fatal(err)
 	}
 }
 
@@ -418,7 +421,7 @@ func TestTheWorkOfARemovedRepositoryStaysInTheReview(t *testing.T) {
 	refused("new work", "review.commit")
 	w.git(worktree, "add", "work")
 	w.git(worktree, "commit", "-q", "-m", "work")
-	refused("committed work", "review.execute", "pull.preview", "pull.create")
+	refused("committed work", "pull.preview", "pull.create")
 	change(t, w.s, func(st *state) { st.find("RUN").Removed[0].Checkout.Pull = 7 })
 	for _, method := range []string{"pull.merge", "pull.draft"} {
 		if _, err := w.s.openedPull(t.Context(), method, encodeRun(t, map[string]any{"id": "RUN", "folder": "two"})); !errors.Is(err, denied) {
@@ -440,7 +443,7 @@ func TestTheWorkOfARemovedRepositoryStaysInTheReview(t *testing.T) {
 			t.Fatal(v, err)
 		}
 	}
-	w.git(worktree, "switch", "-q", "--detach")
+	w.git(worktree, "switch", "-q", "--detach", "main")
 	unread("two")
 	unfinished("behind something else")
 	w.git(worktree, "switch", "-q", "update/pay-318")
@@ -454,9 +457,7 @@ func TestTheWorkOfARemovedRepositoryStaysInTheReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.must(w.rows("one", "two"))
-	if err := w.act("review.execute", "two"); err != nil {
-		t.Fatal(err)
-	}
+	w.merge("two")
 	if status := w.run().Status; status != "Merged" {
 		t.Fatal(status)
 	}

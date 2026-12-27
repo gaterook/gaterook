@@ -52,6 +52,15 @@ const views = {
     press: "New ticket",
     opens: "#ticket-request",
   },
+  "ticket-models-populated": {
+    route: "tasks",
+    query: "",
+    sample: true,
+    ready: "#work-list .studio-row",
+    press: "New ticket",
+    opens: "#ticket-request",
+    draftModels: true,
+  },
   "manual-ticket-populated": {
     route: "tasks",
     query: "",
@@ -362,7 +371,7 @@ const views = {
       {
         task: "PAY-311",
         query: "review=ready&pr=" + pull,
-        ready: "#next-step-note, #review-actions .gw-btn--primary",
+        ready: "#review-actions .gw-btn--primary",
         pull,
       },
     ]),
@@ -790,13 +799,20 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
           }
         : {}),
       plan: i.steps?.map(({ text, state }) => ({ text, state })) ?? null,
+      next: more ? null : (i.next ?? null),
       subagents: more ? undefined : i.subagents?.map(helper),
       stoppable: ["claude-desktop", "codex"].includes(agent),
     };
+    // The kit says "Done" of merged work and of a chat that has its answer. Its other states have the same names here.
+    const status = i.stateLabel !== "Done" ? i.stateLabel : ticket ? "Merged" : "In review";
+    const files = i.files ?? [];
+    const total = (field) => files.reduce((sum, file) => sum + file[field], 0);
+    const plan = i.steps ?? [];
+    const at = plan.findIndex(({ state }) => state !== "done");
     changes[id] = {};
-    for (const file of i.files ?? []) {
-      const at = folder(file.repo || i.repo);
-      changes[id][at] = (changes[id][at] ?? "") + patch(file);
+    for (const file of files) {
+      const place = folder(file.repo || i.repo);
+      changes[id][place] = (changes[id][place] ?? "") + patch(file);
     }
     return {
       id,
@@ -818,7 +834,19 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
         merged: false,
       })),
       model: i.model || picker.defaults(i.agent, i.account).model,
-      status: i.stateLabel,
+      status,
+      // What Git says about finished work, and how far the plan of other work is.
+      ...(["In review", "Merged"].includes(status)
+        ? {
+            standing: {
+              ...{ files: files.length, added: total("added"), removed: total("removed") },
+              ...(status === "Merged" ? { into: ["main"] } : {}),
+              failed: !!own && own.state === "failed" && own.environment === "Dev",
+            },
+          }
+        : at < 0
+          ? {}
+          : { steps: { done: at, total: plan.length, now: plan[at].text } }),
       mode: "manual",
       effort: i.effort?.toLowerCase() || "",
       revision: 1,
@@ -896,12 +924,13 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
     [variant.standard, variant.fast].map((id) => [id, variant]),
   );
   return {
+    draftModels: window.gwTaskWorkspaceDraftModels,
     models: {
       "claude-desktop": catalog("Claude Code · Personal"),
       codex: catalog("Codex · Work"),
-      antigravity: ["Gemini Pro", "Gemini Flash"],
+      antigravity: ["Gemini Pro", "Gemini Helium", "Gemini Flash"],
       cursor: catalog("Cursor · Work"),
-      copilot: ["Auto", "GPT-5", "Claude Sonnet"],
+      copilot: ["Auto", "GPT-5", "Claude Sonnet", "Claude Haiku 5.5"],
     },
     // An app names only some of its variants.
     labels: Object.fromEntries(
@@ -961,6 +990,7 @@ function install({
   picked,
   trusted,
   models,
+  draftModels,
   labels,
   fast,
   ultra,
@@ -1141,6 +1171,11 @@ function install({
     });
     return { value: true };
   };
+  // The kit's list starts with everyone's tasks, and its next ticket goes to Payments.
+  const preferences = new Map([
+    ["tasksMine", false],
+    ["newTicket", { account: "jira", scope: "PAY" }],
+  ]);
   window.workspace = {
     "check.start": (input) => {
       const build = input.environment === "Dev" ? "Dev runs the reviewed" : "The release contains the merged";
@@ -1154,11 +1189,19 @@ function install({
       return report({ ...input, environment }, { state: "stopped", ended });
     },
     "check.fix": (input) => report(input, { fixing: true }),
-    "review.execute": async (input) => {
-      Object.assign(part(input), { merged: true, into: input.target });
-      state.runs.find((r) => r.id === input.id).revision++;
-      return { value: head };
+    "run.merge": async ({ id }) => {
+      const run = state.runs.find((r) => r.id === id);
+      Object.assign(run, { status: "Running", revision: run.revision + 1 });
+      return { value: run };
     },
+    "run.next": async ({ id, label }) => {
+      const run = state.runs.find((r) => r.id === id);
+      Object.assign(run, { status: "Running", revision: run.revision + 1 });
+      threads[id].messages.push({ role: "You", text: label, time: new Date().toISOString() });
+      threads[id].next = null;
+      return { value: run };
+    },
+    "runs.survey": ok(false),
     "pull.preview": async (input) => {
       const { id, folder, title, body, draft, update } = input;
       const key = id + "/" + folder;
@@ -1217,7 +1260,8 @@ function install({
             ...c,
             head,
             changed: !!patches[c.id],
-            dirty: false,
+            // An agent commits its work with a merge or a pull request.
+            dirty: !!patches[c.id] && !pulled && run.status !== "Merged",
             github: true,
             landed: landed(run, c),
             done: landed(run, c),
@@ -1299,6 +1343,7 @@ function install({
               runner: "1.0.0",
               account: "Personal",
               models: models[ids[i]],
+              draftModels: draftModels[name],
               modelLabels: labels,
               defaultModel: models[ids[i]][0],
               fastModels: models[ids[i]].filter((m) => fast.includes(m)),
@@ -1310,15 +1355,11 @@ function install({
         ...(accounts ? row(ids[i], name) : {}),
       })),
     ),
-    // The kit's list starts with everyone's tasks, and its next ticket goes to Payments.
-    "preferences.get": async ({ id }) => ({
-      value:
-        id === "tasksMine"
-          ? false
-          : id === "newTicket"
-            ? { account: "jira", scope: "PAY" }
-            : null,
-    }),
+    "preferences.get": async ({ id }) => ({ value: preferences.get(id) ?? null }),
+    "preferences.save": async ({ id, value }) => {
+      preferences.set(id, value);
+      return { value: true };
+    },
     "integration.status": ok(bindings),
     "issue.list": async ({ id }) => ({
       value: { issues: rows.filter((i) => i.source === id), partial: false },
@@ -1692,6 +1733,19 @@ export async function openPopulated(
           .first()
           .click({ timeout: 5000 });
         await page.waitForSelector(view.opens, { timeout: 5000 });
+      }),
+    );
+  }
+  if (view.draftModels) {
+    await Promise.all(
+      [reference, app].map(async (page) => {
+        await page.locator('[aria-controls="draft-agent"]').click();
+        await page.getByRole("option", { name: /Cursor/ }).click();
+        const picker = page.locator('[aria-controls="draft-model"]');
+        await picker.click();
+        await page.getByRole("option", { name: "Haiku 5.5" }).click();
+        await picker.click();
+        await page.waitForSelector('#draft-model [aria-selected="true"][data-value="claude-haiku-5-5"]');
       }),
     );
   }

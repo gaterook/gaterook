@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"iter"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -79,6 +80,8 @@ type summary struct {
 	Used time.Time `json:"used,omitzero"`
 	// Another app that was picked during a turn. It gets the next message.
 	Next *choice `json:"next,omitempty"`
+	// How the finished work stands, as Git said it last.
+	Standing *standing `json:"standing,omitempty"`
 }
 
 // Context holds the task text sent with the developer's own words. Files holds
@@ -113,11 +116,15 @@ type run struct {
 	Session, Directory, Root, Folder, BaseSHA string
 	Messages                                  []message
 	Plan                                      []agents.PlanStep
-	Subagents                                 []agents.Subagent
+	// What the agent offered as next steps, and after which message of the developer.
+	Offered   offered `json:",omitzero"`
+	Subagents []agents.Subagent
 	// When the run began to need the developer.
 	Waiting time.Time `json:",omitzero"`
 	// Repositories that the developer took out of the run.
-	Removed   []removed `json:",omitempty"`
+	Removed []removed `json:",omitempty"`
+	// The ones whose folder lacks the work of its branch. Only the present turn needs them.
+	strays    []checkout
 	Questions []agents.Question
 	// What GRAI held for the developer, the oldest first.
 	Requests []request `json:",omitempty"`
@@ -142,6 +149,7 @@ type run struct {
 }
 type turn struct {
 	personal personalTurn
+	thread   *thread
 	// The agent has finished its part, or was told to stop. A stopped turn never goes on.
 	finishing, stopped bool
 	cancel             context.CancelFunc
@@ -205,7 +213,13 @@ type command struct {
 	Answers                                                                    map[string]string
 }
 
-const taskDraft = "task/"
+const (
+	// So many agents work side by side. Finished work can be merged beside them.
+	maxTurns  = 8
+	maxMerges = 4
+
+	taskDraft = "task/"
+)
 
 func validDraft(st *state, p command, start bool) bool {
 	id := p.ID
@@ -357,6 +371,10 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		p, own, err = s.startTest(ctx, raw)
 	case "check.fix":
 		p, own, err = s.fixTest(raw)
+	case "run.merge":
+		p, own, err = startMerge(ctx, raw)
+	case "run.next":
+		p, own, err = proceed(raw)
 	default:
 		if ipc.Decode(raw, &p) != nil || utf8.RuneCountInString(p.Text) > 10000 {
 			return nil, invalid
@@ -459,7 +477,11 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.turns) >= 8 {
+	limit := maxTurns
+	if m == "run.merge" {
+		limit += maxMerges
+	}
+	if len(s.turns) >= limit {
 		return nil, busy
 	}
 	st, n, e := s.read()
@@ -619,6 +641,50 @@ func (r *run) waits() *wait {
 	return w
 }
 
+// progress tells how far the plan of an agent is, for the lists. The conversation has all of it.
+type progress struct {
+	Done  int `json:"done"`
+	Total int `json:"total"`
+	// The step that the agent works on.
+	Now string `json:"now"`
+}
+
+// progress is nil for finished work, and without a step that is left.
+func (r *run) progress() *progress {
+	if r.finished() {
+		return nil
+	}
+	at := slices.IndexFunc(r.Plan, func(step agents.PlanStep) bool { return step.State == "current" })
+	if at < 0 {
+		at = slices.IndexFunc(r.Plan, func(step agents.PlanStep) bool { return step.State != "done" })
+	}
+	if at < 0 {
+		return nil
+	}
+	p := &progress{Total: len(r.Plan), Now: r.Plan[at].Text}
+	for _, step := range r.Plan {
+		if step.State == "done" {
+			p.Done++
+		}
+	}
+	return p
+}
+
+// offered has the next steps of one turn. Any later message of the developer makes them old.
+type offered struct {
+	Round int
+	Steps []agents.NextStep
+}
+
+// offers returns the next steps of the agent while they still follow its last answer. After
+// a merge the work is over.
+func (r *run) offers() []agents.NextStep {
+	if r.Status != "In review" || r.Offered.Round != r.rounds() || len(r.Queued) > 0 || r.testing() != nil {
+		return nil
+	}
+	return r.Offered.Steps
+}
+
 // record applies one event of the conversation to the stored run.
 func (r *run) record(ev agents.Event, at time.Time) {
 	switch ev.Kind {
@@ -636,6 +702,10 @@ func (r *run) record(ev agents.Event, at time.Time) {
 			role = "Status"
 		}
 		last := len(r.Messages) - 1
+		// A note from another run can arrive in the middle of a streamed reply.
+		for ev.Kind == "delta" && last >= 0 && r.Messages[last].Note {
+			last--
+		}
 		if last >= 0 && r.Messages[last].Role == role && (ev.Kind == "delta" || r.Messages[last].Text == "") {
 			r.Messages[last].Text += ev.Text
 		} else {
@@ -710,6 +780,8 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}) {
 			return nil, stale
 		}
+		// A queued message may have arrived while the question was open.
+		defer t.nudge()
 		var reply map[string]string
 		select {
 		case reply = <-answers:
@@ -747,9 +819,12 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 		return resolved, nil
 	}
-	// A message that is sent while the agent waits for the developer does not wait for the agent.
+	// An agent that accepts input during a turn can listen before the first message arrives.
 	nextMessage := func(call context.Context) (string, error) {
 		for {
+			if err := call.Err(); err != nil {
+				return "", err
+			}
 			if text := s.take(ctx, &r, t); text != "" {
 				return text, nil
 			}
@@ -806,6 +881,18 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			req.Computer = s.useComputer(ctx, r, t, ask)
 		}
 		req.Trusted = s.useTrusted(ctx, r, t)
+		var peer *thread
+		if test == nil {
+			if peer = newThread(ctx, &r); peer != nil {
+				req.Threads = &agents.Threads{Notes: peer.notes, Call: func(call context.Context, target, text string) (string, error) {
+					return s.contact(call, peer, target, text)
+				}}
+			}
+			req.Suggest = func(steps []agents.NextStep) error {
+				edit(func(entry *run) { entry.Offered = offered{Round: entry.rounds(), Steps: steps} })
+				return ctx.Err()
+			}
+		}
 		if test != nil {
 			own, id := r, test.ID
 			req.Found = func(f agents.Finding) (string, error) { return s.found(ctx, &own, t, id, f) }
@@ -830,6 +917,10 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 					switch ev.Kind {
 					case "session":
 						if !req.ReadOnly {
+							if peer != nil {
+								peer.session = ev.Session
+								t.thread = peer
+							}
 							t.personal.bind(ctx, ev.Recipient, ev.Current)
 						}
 						t.halt = ev.Stop
@@ -845,6 +936,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 		s.mu.Lock()
 		t.personal.bind(nil, "", nil)
+		t.thread = nil
 		t.finishing = true
 		s.computer.rest(r.ID)
 		s.mu.Unlock()
@@ -1163,16 +1255,78 @@ func (s *Service) resume(ctx context.Context, st *state, r *run) error {
 	if len(r.Checkouts) != len(r.Grants) {
 		return denied
 	}
+	r.strays = nil
 	for i, c := range r.Checkouts {
 		g := r.Grants[i]
 		if s.reserved(st, r.ID, g.Directory) {
 			return denied
 		}
-		if e := st.intact(ctx, c, g); e != nil {
+		complete, e := st.ready(ctx, c, g)
+		if e != nil {
 			return e
+		}
+		if !complete {
+			r.strays = append(r.strays, c)
 		}
 	}
 	return nil
+}
+
+// strayed says that a folder of a run is not there anymore, or not what the developer gave.
+var strayed = errors.New("FOLDER_CHANGED")
+
+// ready prepares a repository of a run for the next turn. It has to be the one that the
+// developer gave. What the agent has done in its own worktree, such as a merge on another
+// commit, keeps no message from it. complete tells whether the folder has the work so far.
+func (st *state) ready(ctx context.Context, c checkout, g grant) (complete bool, err error) {
+	if !st.gives(c, g) {
+		return false, denied
+	}
+	if c.plain() {
+		if !g.here(ctx) {
+			return false, strayed
+		}
+		return true, nil
+	}
+	repo, err := g.back(ctx, c)
+	// The developer allowed edits on one branch of an original folder. New commits there change
+	// nothing about that.
+	if err != nil || c.Direct && (repo.Branch != c.Branch || !git.Holds(ctx, g.Directory, repo.Head, g.BaseSHA)) {
+		return false, strayed
+	}
+	return c.on(ctx, repo), nil
+}
+
+// back brings the worktree of a run back to its branch, which the agent can have left to merge.
+// An original folder stays as the developer has it.
+func (g grant) back(ctx context.Context, c checkout) (git.Repository, error) {
+	repo, err := git.Inspect(ctx, g.Directory)
+	if err == nil && g.Identity != "" && repo.Identity() != g.Identity {
+		err = strayed
+	}
+	if err != nil || c.Direct {
+		return repo, err
+	}
+	return repo.Return(ctx, c.Branch)
+}
+
+// back does that before GateRook works with the branches itself.
+func (r *run) back(ctx context.Context) {
+	for c, g := range r.worktrees() {
+		_, _ = g.back(ctx, c)
+	}
+}
+
+// worktrees goes through the repositories in which the run has a branch of its own.
+func (r *run) worktrees() iter.Seq2[checkout, grant] {
+	r.normalize()
+	return func(yield func(checkout, grant) bool) {
+		for i, g := range r.Grants {
+			if i < len(r.Checkouts) && !r.Checkouts[i].Direct && !r.Checkouts[i].plain() && !yield(r.Checkouts[i], g) {
+				return
+			}
+		}
+	}
 }
 
 // reopen is for new work. Merges from before a run could go on after them left no
