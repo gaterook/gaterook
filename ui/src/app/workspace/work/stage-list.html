@@ -1,0 +1,107 @@
+<div class="gw-search gw-search--sm">
+  <svg class="gw-icon gw-search__icon" lucideIcon="search"></svg
+  ><input
+    #field
+    class="gw-search__input"
+    type="search"
+    id="find-task"
+    placeholder="Find task…"
+    aria-label="Find a task or chat"
+    aria-keyshortcuts="/"
+    autocomplete="off"
+    spellcheck="false"
+    [value]="query()"
+    (input)="query.set(field.value)"
+    (keydown)="key($event)"
+  /><button class="gw-search__clear" type="button" aria-label="Clear search" (click)="clear()">
+    <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg></button
+  ><kbd class="gw-search__kbd">/</kbd>
+</div>
+<div id="stages" #list (keydown)="move($event)">
+  @for (section of sections(); track section.group; let n = $index) {
+    <section class="studio-stage" [attr.aria-label]="section.group">
+      <div class="studio-stage-head">
+        @if (section.quiet) {
+          <p class="gw-nav__group-label">{{ section.group }}</p>
+        } @else {
+          <button
+            type="button"
+            class="gw-btn gw-btn--ghost gw-btn--sm"
+            [attr.data-stage]="section.group"
+            [attr.aria-expanded]="!section.shut"
+            [attr.aria-controls]="'stage-' + n"
+            (click)="fold(section.group)"
+          >
+            <svg class="gw-icon gw-icon--sm" lucideIcon="chevron-right"></svg
+            ><span class="gw-nav__group-label">{{ section.group }}</span
+            ><span class="gw-counter" [class.gw-counter--attention]="section.group === 'Needs you'">{{
+              section.total
+            }}</span>
+          </button>
+        }
+        @if (section.merged.length; as count) {
+          <button
+            type="button"
+            class="gw-btn gw-btn--ghost gw-btn--sm"
+            data-stage-done
+            [attr.aria-label]="
+              'Move ' + (count === 1 ? section.merged[0].key : count + ' merged tickets') + ' to Done'
+            "
+            (click)="finish.emit(section.merged)"
+          >
+            Move to Done
+          </button>
+        }
+      </div>
+      <ul class="gw-nav__list" [id]="'stage-' + n">
+        @for (row of section.rows; track row.id) {
+          <li>
+            <a
+              class="gw-nav__item studio-task"
+              [href]="row.path"
+              [title]="row.tip"
+              [attr.data-key]="row.key || row.id"
+              [attr.aria-current]="row.id === current() ? 'page' : null"
+            >
+              <gw-stage-mark [group]="row.group" [run]="row.run" />
+              <span class="gw-nav__label">
+                <span class="gw-truncate">{{ row.title }}</span>
+                @if (!dense()) {
+                  <span class="studio-task-why"
+                    ><span class="gw-mono">{{ row.key || (row.run?.ticket ? 'Task' : 'Chat') }}</span
+                    ><gw-stage-reason [reason]="row.reason"
+                  /></span>
+                } @else if (searching()) {
+                  <span class="studio-task-why"><span class="gw-text-code-sm">{{ row.key }}</span></span>
+                } @else {
+                  <span class="studio-task-why"><gw-stage-reason short [reason]="row.reason" /></span>
+                }
+              </span>
+            </a>
+          </li>
+        }
+      </ul>
+      @if (section.left || section.fewer) {
+        <button
+          type="button"
+          class="gw-btn gw-btn--ghost gw-btn--sm studio-stage-more"
+          (click)="unfold(section.group)"
+        >
+          {{ section.left ? 'Show ' + section.left + ' more' : 'Show fewer' }}
+        </button>
+      }
+    </section>
+  } @empty {
+    <p class="gw-text-caption gw-fg-muted studio-stage-empty" role="status">
+      {{
+        named.open().length
+          ? 'Looking for ' + named.open()[0].key + '…'
+          : named.failed().length
+            ? named.failed()[0].key + ': ' + named.failed()[0].error
+            : searching()
+              ? 'No matches'
+              : 'No work in progress'
+      }}
+    </p>
+  }
+</div>

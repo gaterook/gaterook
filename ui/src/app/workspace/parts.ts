@@ -9,10 +9,10 @@ export const runStates: Readonly<Record<string, readonly [icon: string, tone: st
   'In review': ['git-pull-request', 'brand'],
   Done: ['circle-check', 'success'],
   'To do': ['circle-dashed', 'muted'],
-  Stopped: ['circle-stop', 'muted'],
+  Stopped: ['circle-pause', 'warning'],
   Failed: ['circle-alert', 'danger'],
   Interrupted: ['circle-pause', 'warning'],
-  Merged: ['circle-check', 'success'],
+  Merged: ['git-merge', 'success'],
 };
 
 const agents = new Map([

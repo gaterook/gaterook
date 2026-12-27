@@ -2,7 +2,7 @@ import { formatted } from './ticket-editor';
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { workspaceIcons } from '../icons';
-import { TaskView, empty, groupTasks, taskPage, taskUsage, toggle } from './task-view';
+import { TaskView, empty, groupTasks, taskPage, taskUsage, toggle, type TaskRun } from './task-view';
 import { NewTicket, type TicketOrigin } from './new-ticket';
 import { Binding, Issue, Tasks, Ticket, TicketSettings, TicketsStore } from './tickets';
 import { accountName } from './tickets-store';
@@ -57,46 +57,43 @@ function newTicket() {
 }
 
 describe('Workspace task filters', () => {
-  it('separates token counts from reported context and provider costs', () => {
+  it('says how much context is left only when it is little', () => {
     const run = { id: 'one', ticket: issue.id, agent: 'agent', status: 'Running', tokens: 83500 };
-    expect(taskUsage(run)).toMatchObject({ text: '83.5K tokens', percent: null });
-    expect(
-      taskUsage({ ...run, usage: { contextLeft: 60, contextSize: 50 }, cost: { micros: -1 } }),
-    ).toMatchObject({ text: '83.5K tokens', percent: null });
-    expect(
-      taskUsage({
-        ...run,
-        usage: { contextLeft: 20000, contextSize: 200000 },
-        cost: { micros: 790_000, estimated: true, partial: true },
-      }),
-    ).toMatchObject({
-      ...{ text: '20K left · ≈$0.79', percent: 10, tone: 'danger' },
-      label: expect.stringMatching(
-        /^20,000 of 200,000 tokens left · .* tokens used · ≈\$0\.79 \(partial\)$/,
-      ),
+    const left = (contextLeft: number, contextSize = 200_000) => taskUsage({ ...run, usage: { contextLeft, contextSize } });
+    expect(left(20_000)).toEqual({
+      ...{ percent: 10, tone: 'danger', text: '20K left' },
+      label: '20,000 of 200,000 tokens left',
     });
-    expect(taskUsage({ ...run, tokens: 0 })).toBeNull();
+    expect(left(40_000)?.percent).toBe(20);
+    expect(left(60_000)).toBeNull();
+    // Only a reported value counts.
+    expect(left(60, 50)).toBeNull();
+    expect(taskUsage(run)).toBeNull();
+    expect(taskUsage()).toBeNull();
   });
   it('groups a ticket only once and separates unplanned projects from the backlog', () => {
     const page = groupTasks([issue, news, { ...news, id: 'j.1.2.2', sprints: [] }], [], empty());
     expect(page.total).toBe(3);
-    expect(page.groups.map((g) => g.title)).toEqual(['Current', 'Backlog', 'Without sprints']);
+    expect(page.groups.map((g) => g.title)).toEqual([
+      'To do · Current',
+      'To do · Backlog',
+      'To do · Without sprints',
+    ]);
+    // Under its own tab a sprint needs no name of the stage.
+    const alone = groupTasks([issue, news], [], { ...empty(), tab: 'To do' });
+    expect(alone.groups.map((g) => g.title)).toEqual(['Current', 'Without sprints']);
   });
   it('pages after grouping and keeps full sprint totals across page boundaries', () => {
-    const issues = Array.from({ length: 52 }, (_, index) => ({
-      ...news,
-      id: String(index),
-      phase: 'done' as const,
-    }));
+    const issues = Array.from({ length: 52 }, (_, index) => ({ ...news, id: String(index) }));
     const result = groupTasks([issue, ...issues], [], empty());
     const first = taskPage(result, 1, 50);
     const last = taskPage(result, 99, 50);
-    expect(first.groups[0]).toMatchObject({ total: 52, done: 52 });
+    expect(first.groups[0]).toMatchObject({ stage: 'To do', total: 52 });
     expect(first.groups[0].rows).toHaveLength(50);
     expect(last).toMatchObject({ page: 2, pages: 2, from: 51, to: 53 });
     expect(last.groups.map((g) => [g.title, g.rows.length, g.total])).toEqual([
-      ['Current', 2, 52],
-      ['Without sprints', 1, 1],
+      ['To do · Current', 2, 52],
+      ['To do · Without sprints', 1, 1],
     ]);
     expect(last.groups[0].rows[0].issue.id).toBe('50');
     expect(taskPage(groupTasks([], [], empty()), 2, 50)).toMatchObject({
@@ -117,46 +114,51 @@ describe('Workspace task filters', () => {
         .total,
     ).toBe(0);
   });
-  it('lists the run that the ticket opens, and an earlier one only under its own status', () => {
-    const run = (id: string, status: string) => ({ id, status, ticket: issue.id, agent: 'demo' });
-    const runs = [run('one', 'In review'), run('two', 'Needs you'), run('three', 'Running')];
-    const listed = (tab: string, opened?: string) => {
-      const page = groupTasks(
-        [issue],
-        runs,
-        { ...empty(), tab },
-        new Map(opened ? [[issue.id, opened]] : []),
-      );
-      // The ticket waits for the person whichever run its row shows, and counts once.
-      expect(page.needs).toBe(1);
-      return page.groups[0]?.rows.map((row) => row.run?.id).join();
-    };
-    expect(listed('All')).toBe('three');
-    expect(listed('All', 'one')).toBe('one');
-    expect(listed('All', 'deleted')).toBe('three');
-    expect(listed('Needs you', 'one')).toBe('two');
-    expect(listed('Running')).toBe('three');
-    expect(listed('Done')).toBeUndefined();
-    const chat = { ...run('chat', 'Stopped'), ticket: '', linked: issue.id };
-    const [row] = groupTasks([issue], [...runs, chat], empty()).groups[0].rows;
-    expect(row.run?.id).toBe('three');
-    expect(groupTasks([issue], [chat], empty()).groups[0].rows[0].run?.id).toBe('chat');
+  const work = (id: string, status: string, over: Partial<TaskRun> = {}): TaskRun => ({
+    ...{ id, status, ticket: issue.id, agent: 'demo' },
+    ...over,
   });
-  it('lists a ticket under Done once a run merged its work, or once it is closed and no run works on it', () => {
+  /** The group of the only ticket, and the run that its row shows. */
+  const placed = (ticket: Issue, runs: TaskRun[], opened?: string) => {
+    const page = groupTasks([ticket], runs, empty(), new Map(opened ? [[ticket.id, opened]] : []));
+    expect(page.counts).toEqual({ All: 1, [page.groups[0].stage]: 1 });
+    return [page.groups[0].stage, page.groups[0].rows[0].run?.id];
+  };
+  it('puts each ticket into one group, by the run that says how it stands', () => {
+    const [done, asks, busy] = [work('one', 'In review'), work('two', 'Needs you'), work('three', 'Running')];
+    expect(placed(issue, [done, asks, busy])).toEqual(['Needs you', 'two']);
+    expect(placed(issue, [done, busy])).toEqual(['In progress', 'three']);
+    expect(placed(issue, [done, busy], 'one')).toEqual(['In progress', 'three']);
+    const again = work('four', 'In review');
+    expect(placed(issue, [done, again])).toEqual(['In review', 'four']);
+    expect(placed(issue, [done, again], 'one')).toEqual(['In review', 'one']);
+    expect(placed(issue, [done, again], 'deleted')).toEqual(['In review', 'four']);
+    // An attempt that failed says nothing about a task that another run has finished.
+    expect(placed(issue, [done, work('late', 'Failed')])).toEqual(['In review', 'one']);
+    // A linked chat stands in while the ticket has no run of its own.
+    const chat = work('chat', 'Stopped', { ticket: '', linked: issue.id });
+    expect(placed(issue, [done, chat])).toEqual(['In review', 'one']);
+    expect(placed(issue, [chat])).toEqual(['In progress', 'chat']);
+  });
+  it('keeps merged work apart until its ticket is closed', () => {
     const closed: Issue = { ...issue, phase: 'done' };
-    const run = (id: string, status: string) => ({ id, status, ticket: issue.id, agent: 'demo' });
-    const listed = (ticket: Issue, ...runs: ReturnType<typeof run>[]) =>
-      groupTasks([ticket], runs, { ...empty(), tab: 'Done' })
-        .groups[0]?.rows.map((row) => row.run?.id ?? 'no run')
-        .join();
-    expect(listed(issue)).toBeUndefined();
-    expect(listed(closed)).toBe('no run');
-    expect(listed(closed, run('one', 'Stopped'))).toBe('one');
-    expect(listed(issue, run('one', 'Stopped'))).toBeUndefined();
-    // The run that merged the work stands for the ticket, not the one after it.
-    expect(listed(issue, run('one', 'Merged'), run('two', 'Running'))).toBe('one');
-    for (const status of ['Needs you', 'Running', 'In review'])
-      expect(listed(closed, run('one', 'Stopped'), run('two', status))).toBeUndefined();
+    expect(placed(issue, [])).toEqual(['To do', undefined]);
+    expect(placed(closed, [])).toEqual(['Done', undefined]);
+    expect(placed(issue, [work('one', 'Merged')])).toEqual(['Merged', 'one']);
+    expect(placed(closed, [work('one', 'Merged')])).toEqual(['Done', 'one']);
+    expect(placed(closed, [work('one', 'Stopped')])).toEqual(['Done', 'one']);
+    expect(placed(issue, [work('one', 'Stopped')])).toEqual(['In progress', 'one']);
+    // An agent at work, or its question, brings a closed ticket back.
+    for (const [status, stage] of [['Needs you', 'Needs you'], ['Running', 'In progress']])
+      expect(placed(closed, [work('one', 'Merged'), work('two', status)])).toEqual([stage, 'two']);
+  });
+  it('counts every group while one of them is on screen', () => {
+    const issues = [issue, { ...issue, id: 'g.2' }, { ...issue, id: 'g.3', phase: 'done' as const }];
+    const page = groupTasks(issues, [work('one', 'In review')], { ...empty(), tab: 'In review' });
+    expect(page.counts).toEqual({ All: 3, 'In review': 1, 'To do': 1, Done: 1 });
+    expect([page.total, page.groups.length]).toEqual([1, 1]);
+    // The tab has the name of the only group already.
+    expect(page.groups[0].title).toBe('');
   });
   it('honors a late startup preference without replacing a search or an explicit assignee', async () => {
     let finish!: (result: { value: boolean }) => void;

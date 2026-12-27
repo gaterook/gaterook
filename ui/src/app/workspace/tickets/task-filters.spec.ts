@@ -78,11 +78,11 @@ group('Task filter names', () => {
       query: ' refund ',
       source: 'jira' as const,
       sprint: 'sprint-7',
-      tab: 'Running',
+      tab: 'In progress',
       choices: { scope: ['ORD', 'PAY'], priority: ['High', 'Low'] },
     };
     expect(describe(filter, names)).toBe(
-      '“refund” / Jira / Agent · Running / Sprint 7 / Project · Orders, Payments / Priority · High, Low',
+      '“refund” / Jira / Stage · In progress / Sprint 7 / Project · Orders, Payments / Priority · High, Low',
     );
     expect(describe({ ...empty(), sprint: 'sprint-1' }, names)).toBe('Unavailable sprint');
   });

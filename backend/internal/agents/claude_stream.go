@@ -206,6 +206,9 @@ func claudeCommand(ctx context.Context, exe, dir, work, endpoint string, port in
 	if len(req.Directories) != 0 {
 		instructions += PictureGuide
 	}
+	if req.guided() {
+		instructions += PlanGuide + NextGuide
+	}
 	if req.Sites != nil {
 		instructions += SiteGuide
 	}

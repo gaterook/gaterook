@@ -43,7 +43,7 @@ func TestSignedAppServer(t *testing.T) {
 		t.Fatalf("isolated profile: %v", e)
 	}
 	var thread struct{ Thread struct{ ID string } }
-	if e := p.call("thread/start", fields{"cwd": p.cmd.Dir, "sandbox": "read-only", "approvalPolicy": "untrusted", "dynamicTools": tools(1, offer{true, true, true, true, true, true})}, &thread); e != nil || !uuid.MatchString(thread.Thread.ID) {
+	if e := p.call("thread/start", fields{"cwd": p.cmd.Dir, "sandbox": "read-only", "approvalPolicy": "untrusted", "dynamicTools": tools(1, offer{true, true, true, true, true, true, true, true})}, &thread); e != nil || !uuid.MatchString(thread.Thread.ID) {
 		t.Error("thread", e)
 	}
 	var once struct {

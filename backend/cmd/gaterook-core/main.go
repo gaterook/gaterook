@@ -111,7 +111,7 @@ func main() {
 		pool := slots
 		if !unlimited {
 			var overflow chan struct{}
-			if req.Method == "review.diff" || req.Method == "review.commit" || req.Method == "run.merge" {
+			if req.Method == "review.diff" || req.Method == "review.commit" || req.Method == "run.merge" || req.Method == "runs.survey" {
 				overflow = reviews
 			}
 			select {

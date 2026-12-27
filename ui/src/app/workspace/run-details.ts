@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   Component,
   computed,
@@ -18,7 +19,7 @@ import { RemedyButton, hasRemedy } from './remedy';
 import { RunChanges, type ReviewStep } from './run-review';
 import { RunReviews } from './run-reviews';
 import { RunSubagents } from './run-subagents';
-import { active, briefOf, runPath } from './run-view';
+import { active, briefOf, finished, runPath } from './run-view';
 import { TicketsStore, limitText } from './tickets/tickets-store';
 
 /** One folder of a run. A run that has not started has no branch of its own yet. */
@@ -33,7 +34,17 @@ export interface RunRepository {
 /** What a run works on, what it plans, who helps it, what it changed and where. */
 @Component({
   selector: 'aside[gwRunDetails]',
-  imports: [Formatted, GwIcon, Linked, Loading, RemedyButton, RunChanges, RunSubagents, SourceMark],
+  imports: [
+    Formatted,
+    GwIcon,
+    Linked,
+    Loading,
+    NgTemplateOutlet,
+    RemedyButton,
+    RunChanges,
+    RunSubagents,
+    SourceMark,
+  ],
   templateUrl: './run-details.html',
   host: { class: 'studio-details', id: 'details', 'aria-label': 'Run details' },
 })
@@ -108,6 +119,10 @@ export class RunDetails {
   protected readonly hasChanges = computed(() => {
     const run = this.run();
     return this.reviews.repos(run).length + this.reviews.unread(run).length > 0;
+  });
+  protected readonly reviewed = computed(() => {
+    const run = this.run();
+    return !!run && finished(run) && this.hasChanges();
   });
   /** The folders whose changes nobody can list. */
   protected readonly unlisted = computed(() => {

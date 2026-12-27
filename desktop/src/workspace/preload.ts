@@ -137,6 +137,22 @@ contextBridge.exposeInMainWorld('onWorkspaceComputer', (listener: (news: unknown
   };
 });
 
+const notices = new Map([
+  ['show', 'workspace:notice'],
+  ['count', 'workspace:waiting'],
+]);
+contextBridge.exposeInMainWorld('workspaceNotices', (action: string, payload: unknown) => {
+  const channel = notices.get(action);
+  if (channel) ipcRenderer.send(channel, payload);
+});
+contextBridge.exposeInMainWorld('onWorkspaceNotices', (listener: (news: unknown) => void) => {
+  const receive = (_: Electron.IpcRendererEvent, news: unknown) => listener(news);
+  ipcRenderer.on('workspace:notices', receive);
+  return () => {
+    ipcRenderer.off('workspace:notices', receive);
+  };
+});
+
 contextBridge.exposeInMainWorld('workspaceGrai', (action: string, bounds?: unknown, target?: unknown) =>
   ['show', 'reload', 'focus', 'hide', 'close'].includes(action)
     ? ipcRenderer.invoke('workspace:grai', action, bounds, target)

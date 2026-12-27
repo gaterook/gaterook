@@ -29,10 +29,12 @@ type reviewed struct {
 	// An account can open pull requests of this repository on GitHub.
 	GitHub bool `json:"github,omitempty"`
 	// Merges have all of this work, so nothing is left to do with it.
-	Done  bool `json:"done,omitempty"`
-	base  string
-	grant grant
-	diff  git.Diff
+	Done bool `json:"done,omitempty"`
+	// A branch on this computer has the work, and GitHub does not have it yet.
+	Unpushed bool `json:"unpushed,omitempty"`
+	base     string
+	grant    grant
+	diff     git.Diff
 }
 
 type reviewSet struct {
@@ -104,8 +106,8 @@ func (c checkout) on(ctx context.Context, repo git.Repository) bool {
 	return repo.Branch == c.Branch || !c.Direct && (tip == "" || git.Holds(ctx, repo.Root, repo.Head, tip))
 }
 
-// inspect also finds out whether GitHub takes part. Then a merge into a local
-// branch is not the end of the work: others get it with a push or a pull request.
+// inspect also finds out whether GitHub takes part. A merge into the branch that the run
+// started from ends the work. That GitHub does not have it yet is only said beside it.
 func (s *Service) inspect(ctx context.Context, st *state, r *run, folder string) (reviewSet, error) {
 	return s.inspectFor(ctx, st, r, folder, sync.OnceValue(func() bool { return github.HasAccount(ctx) }))
 }
@@ -127,7 +129,7 @@ func (s *Service) inspectFor(ctx context.Context, st *state, r *run, folder stri
 			jobs.Go(func() {
 				if scope, err := git.GitHubScope(ctx, row.grant.Root); err == nil {
 					row.GitHub = slices.ContainsFunc(bindings, func(b trackers.Binding) bool { return b.Publishes(scope) }) || signedIn()
-					row.Done = row.arrived(ctx)
+					row.Done, row.Unpushed = row.arrived(ctx)
 				}
 			})
 		}
@@ -136,14 +138,16 @@ func (s *Service) inspectFor(ctx context.Context, st *state, r *run, folder stri
 	return set, nil
 }
 
-// arrived tells whether merges have all the work of a repository. Without an
-// account for GitHub a merge on this computer is as far as it goes.
-func (v reviewed) arrived(ctx context.Context) bool {
+// arrived tells whether merges have all the work of a repository, and whether GitHub still
+// lacks it. In another branch than that of its start the work is on its way: it has arrived
+// there with a push. Without an account for GitHub nobody asks what GitHub has.
+func (v reviewed) arrived(ctx context.Context) (done, unpushed bool) {
 	if v.Landed || !v.Merged || !v.GitHub {
-		return v.Landed || v.Merged
+		return v.Landed || v.Merged, false
 	}
 	pushed := git.Fetched(ctx, v.grant.Root, cmp.Or(v.Into, v.Base))
-	return git.Holds(ctx, v.grant.Root, pushed, v.Head)
+	unpushed = !git.Holds(ctx, v.grant.Root, pushed, v.Head)
+	return v.held() || !unpushed, unpushed
 }
 
 // A displayed patch authorizes only the selected repository. A test is about the
@@ -319,14 +323,17 @@ func (r *run) merged() bool {
 // have made the last of them on GitHub or in a terminal. A read never takes the
 // end back: only new work of the agent or another repository does. The caller has
 // the lock and knows that the changes are current.
-func (s *Service) conclude(st *state, n int64, r *run, set reviewSet) {
+func (s *Service) conclude(st *state, n int64, r *run, set reviewSet) bool {
 	news := r.note(set)
+	now := set.standing()
+	now.Failed = slices.Contains(set.current(r), onDev) && r.Tests[onDev].State == failed
+	if r.finished() && !now.same(r.Standing) {
+		r.Standing, news = now, true
+	}
 	if r.Status == "In review" && set.status() == "Merged" {
 		r.Status, news = "Merged", true
 	}
-	if news {
-		_ = s.DB.Put("state", n, st)
-	}
+	return news && s.DB.Put("state", n, st) == nil
 }
 
 // note keeps the merges that a look at the work has found, because Git forgets in time how its

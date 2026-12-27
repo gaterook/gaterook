@@ -17,7 +17,7 @@ const run = (id: string, minute: number, over: Partial<Run> = {}): Run => ({
   model: '',
   effort: '',
   mode: 'manual',
-  status: 'Done',
+  status: 'In review',
   revision: 1,
   branch: '',
   base: '',
@@ -27,6 +27,9 @@ const run = (id: string, minute: number, over: Partial<Run> = {}): Run => ({
   messages: 1,
   ...over,
 });
+
+/** Finished work that nobody has merged. */
+const standing = { files: 1, added: 2, removed: 1 };
 
 describe('Lists of work', () => {
   const titles = (host: HTMLElement) =>
@@ -124,18 +127,26 @@ describe('Lists of work', () => {
       run('merged', 1, { ticket: 'b.PAY-3', status: 'Merged' }),
       run('busy', 2, { ticket: 'b.PAY-4', status: 'Running' }),
       run('chat', 3),
+      run('patch', 4, { standing }),
     ]);
     fixture.detectChanges();
     const select = (name: string) => {
       Array.from(host.querySelectorAll<HTMLElement>('[role=tab]'))
-        .find((tab) => tab.textContent.trim() === name)!
+        .find((tab) => tab.textContent.trim().startsWith(name))!
         .click();
       fixture.detectChanges();
-      return Array.from(host.querySelectorAll('.studio-row'), (row) => row.getAttribute('href'));
+      const rows = Array.from(host.querySelectorAll('.studio-row'), (row) => row.getAttribute('href'));
+      // The number of a tab is what stands behind it.
+      const count = host.querySelector('[aria-selected=true] .gw-tabs__count')?.textContent;
+      expect(count).toBe(rows.length + (rows.length === 1 ? ' task' : ' tasks'));
+      return rows;
     };
     expect(select('To do')).toEqual(['#task/b.PAY-1']);
-    expect(select('Done')).toEqual(['#task/b.PAY-2', '#task/b.PAY-3/merged']);
-    expect(select('Running')).toEqual(['#task/b.PAY-4/busy']);
+    // The ticket of merged work is still open. A chat is done with its answer.
+    expect(select('Merged')).toEqual(['#task/b.PAY-3/merged']);
+    expect(select('Done')).toEqual(['#chat/chat', '#task/b.PAY-2']);
+    expect(select('In progress')).toEqual(['#task/b.PAY-4/busy']);
+    expect(select('In review')).toEqual(['#chat/patch']);
   });
 
   it('shows five entries of recent work and all of them with a status', () => {
@@ -156,7 +167,7 @@ describe('Lists of work', () => {
     const asked = (minute: number) => ({ asked: run('', minute).updated });
     const list = [
       ...Array.from({ length: 6 }, (_, n) =>
-        run('w' + n, 59, { ...asked(n), status: 'In review' }),
+        run('w' + n, 59, { ...asked(n), standing }),
       ),
       run('done', 1, asked(30)),
       run('asks', 1, { ...asked(40), status: 'Needs you' }),
@@ -175,10 +186,9 @@ describe('Lists of work', () => {
     fixture.detectChanges();
     expect(tab('In review').getAttribute('aria-selected')).toBe('true');
     expect(titles(host)).toHaveLength(6);
-    tab('Running');
-    expect(host.querySelector('.gw-empty')?.textContent).toContain('No matching work');
-    host.querySelector<HTMLButtonElement>('.gw-empty button')!.click();
-    fixture.detectChanges();
+    tab('Merged');
+    expect(host.querySelector('.gw-empty')?.textContent?.trim()).toBe('No merged work with an open ticket');
+    tab('Recent work');
     expect(titles(host)).toHaveLength(5);
   });
 });

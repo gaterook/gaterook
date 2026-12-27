@@ -2,18 +2,16 @@ import { Injectable, computed, linkedSignal, signal } from '@angular/core';
 import { Binding, Issue, Provider, Sprint, failure, providers } from './tickets-store';
 import { request } from '../client';
 import type { Cost } from '../model';
-import { fullPrice, priceOf, toneOf } from '../usage/usage';
+import { toneOf } from '../usage/usage';
+import { groupOf, groups as stageGroups, present, type Group as Stage, type Worked } from '../work/stages';
 
-export interface TaskRun {
+export interface TaskRun extends Worked {
   id: string;
   title?: string;
-  ticket: string;
   linked?: string;
   tokens?: number;
   usage?: { contextLeft?: number; contextSize?: number };
   cost?: Cost;
-  agent: string;
-  status: string;
   updated?: string;
   messages?: number;
 }
@@ -23,30 +21,28 @@ function reported(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-/** Only use reported values. A token total alone does not establish remaining context or cost. */
+/** From this part of the context on a list says how much is left. */
+const LITTLE = 20;
+/**
+ * How much context a run has left, once that is little. The run itself and the page of usage have all numbers. Only a
+ * reported value counts.
+ */
 export function taskUsage(run?: TaskRun) {
   const { contextLeft: left, contextSize: size } = run?.usage ?? {};
-  const tokens = run?.tokens;
-  const context = reported(left) && reported(size) && size > 0 && left <= size;
-  if (!context && (!reported(tokens) || tokens === 0)) return null;
-  const percent = context ? Math.round((left * 100) / size) : null;
-  const cost = reported(run?.cost?.micros) ? run.cost : undefined;
-  const label =
-    (context ? count.format(left) + ' of ' + count.format(size) + ' tokens left · ' : '') +
-    (reported(tokens) ? count.format(tokens) : '—') +
-    ' tokens used' +
-    (cost ? ' · ' + fullPrice(cost) : '');
+  if (!reported(left) || !reported(size) || size <= 0 || left > size) return null;
+  const percent = Math.round((left * 100) / size);
+  if (percent > LITTLE) return null;
   return {
     percent,
-    tone: toneOf(percent ?? 100),
-    label,
-    text:
-      (context ? compact.format(left) + ' left' : compact.format(tokens!) + ' tokens') +
-      (cost ? ' · ' + priceOf(cost) : ''),
+    tone: toneOf(percent),
+    label: count.format(left) + ' of ' + count.format(size) + ' tokens left',
+    text: compact.format(left) + ' left',
   };
 }
 
-export const tabs = ['All', 'Needs you', 'Running', 'In review', 'To do', 'Done'];
+export const tabs: readonly string[] = ['All', ...stageGroups];
+/** What a tab was called before the lists had one scale of stages. Saved filters can still have it. */
+const formerly: Readonly<Record<string, string>> = { Running: 'In progress' };
 export const facets = [
   ['scope', 'Project'],
   ['assignees', 'Assignee'],
@@ -121,7 +117,7 @@ export function describe({ query, source, tab, sprint, choices }: Filter, names:
   return [
     text && '“' + text + '”',
     providers.find((p) => p.id === source)?.name,
-    tab !== 'All' && 'Agent · ' + tab,
+    tab !== 'All' && 'Stage · ' + tab,
     sprint && sprintName(names, sprint),
     ...facets.map(([key, label]) => {
       const chosen = choices[key]?.map((value) => nameOf(names, key, value));
@@ -155,6 +151,11 @@ export interface Saved {
   view: Filter;
 }
 
+/** A saved filter with the present name of its tab. */
+function renewed(item: Saved): Saved {
+  const tab = formerly[item?.view?.tab];
+  return tab ? { ...item, view: { ...item.view, tab } } : item;
+}
 function validSaved(item: Saved): boolean {
   const view = item?.view;
   return (
@@ -210,7 +211,7 @@ export class TaskView {
         request<unknown>('preferences.get', { id: 'filters' }),
         this.loadDefault(),
       ]);
-      const value = saved ?? [];
+      const value = Array.isArray(saved) ? saved.map(renewed) : (saved ?? []);
       if (!Array.isArray(value) || !value.every(validSaved))
         throw new Error('Saved filters could not be verified.');
       this.saved.set(value);
@@ -309,31 +310,18 @@ export function peopleOf(issue: Issue) {
   return { owners, others, reported, commented };
 }
 
-/**
- * The run that a row stands for: the one that the person opened last, or else the latest. A status
- * tab can bring up another one, such as an earlier unanswered question. A linked chat stands in
- * while the ticket has no run of its own.
- */
-export function listedRun<T extends TaskRun>(runs: readonly T[], opened = '', status = 'All') {
-  const fits = (r?: T) => !!r && (status === 'All' || r.status === status);
-  const last =
-    runs.find((r) => r.id === opened) ?? runs.filter((r) => r.ticket).at(-1) ?? runs.at(-1);
-  return fits(last) ? last : runs.find(fits);
-}
-
 interface Row {
   issue: Issue;
   run?: TaskRun;
-  status: string;
   usage: ReturnType<typeof taskUsage>;
 }
 interface Group {
   id: string;
+  stage: Stage;
+  /** Empty where the tab says it already. */
   title: string;
   sprint?: Sprint;
   rows: Row[];
-  active: number;
-  done: number;
 }
 
 /** Slice in display order, retaining the full filtered sprint totals for its header. */
@@ -372,27 +360,18 @@ function sprintOrder(a: Sprint, b: Sprint) {
   );
 }
 
-const unfinished = ['Needs you', 'Running', 'In review'];
-/**
- * A ticket is done when a run merged its work, or when the ticket system says so and no run still
- * works on it. No run has a status of this name.
- */
-function done(issue: Issue, runs: readonly TaskRun[]) {
-  if (runs.some((r) => r.status === 'Merged')) return true;
-  return issue.phase === 'done' && !runs.some((r) => unfinished.includes(r.status));
+/** Where a ticket stands in the plan of its project: a sprint, or what no sprint has. */
+export interface Plan {
+  readonly id: string;
+  readonly title: string;
+  readonly sprint?: Sprint;
 }
-
-/**
- * `opened` has the run that the person opened last for each ticket. The tickets in `named` are what the search stands
- * for, so no filter hides them.
- */
-export function groupTasks(
-  issues: readonly Issue[],
-  runs: readonly TaskRun[],
-  filter: Filter,
-  opened: ReadonlyMap<string, string> = new Map(),
-  named: readonly Issue[] = [],
-) {
+function planOrder(a: Plan, b: Plan) {
+  if (a.sprint && b.sprint) return sprintOrder(a.sprint, b.sprint);
+  return a.sprint ? -1 : b.sprint ? 1 : a.id.localeCompare(b.id);
+}
+/** The plan of each ticket. A project without a present sprint does not plan in sprints. */
+export function plansOf(issues: readonly Issue[]) {
   const planned = new Set<string>();
   const memberships = new Map<string, Sprint>();
   for (const issue of issues) {
@@ -405,6 +384,28 @@ export function groupTasks(
       memberships.set(issue.id, sprint);
     }
   }
+  const of = (issue: Issue): Plan => {
+    const sprint = memberships.get(issue.id);
+    if (sprint) return { id: 'sprint-' + sprint.id, title: sprint.name, sprint };
+    const id = planned.has(issue.scope) ? 'Backlog' : 'Without sprints';
+    return { id, title: id };
+  };
+  const all = new Map(issues.map(of).map((plan) => [plan.id, plan]));
+  return { of, all: [...all.values()].sort(planOrder) };
+}
+
+/**
+ * The tickets by stage. What nobody has begun keeps the order of the sprints. `opened` has the run that the person
+ * opened last for each ticket. The tickets in `named` are what the search stands for, so no filter hides them.
+ */
+export function groupTasks(
+  issues: readonly Issue[],
+  runs: readonly TaskRun[],
+  filter: Filter,
+  opened: ReadonlyMap<string, string> = new Map(),
+  named: readonly Issue[] = [],
+) {
+  const plans = plansOf(issues);
   const grouped = new Map<string, Group>();
   const query = filter.query.trim().toLowerCase();
   const byTicket = new Map<string, TaskRun[]>();
@@ -414,20 +415,15 @@ export function groupTasks(
     if (!byTicket.has(id)) byTicket.set(id, []);
     byTicket.get(id)!.push(run);
   }
-  let needs = 0;
+  const counts: Record<string, number> = { All: 0 };
   let total = 0;
   for (const issue of issues) {
     const exact = named.includes(issue);
-    const sprint = memberships.get(issue.id);
-    const id = sprint
-      ? 'sprint-' + sprint.id
-      : planned.has(issue.scope)
-        ? 'Backlog'
-        : 'Without sprints';
+    const plan = plans.of(issue);
     if (
       !exact &&
       ((filter.source && issue.source !== filter.source) ||
-        (filter.sprint && id !== filter.sprint))
+        (filter.sprint && plan.id !== filter.sprint))
     )
       continue;
     if (
@@ -451,8 +447,7 @@ export function groupTasks(
         issue.status,
         ...values(issue, 'assignees'),
         ...peopleOf(issue).others,
-        sprint?.name,
-        id,
+        plan.title,
         ...candidates.map((r) => r.agent),
       ]
         .join(' ')
@@ -460,36 +455,24 @@ export function groupTasks(
         .includes(query)
     )
       continue;
-    if (candidates.some((r) => r.status === 'Needs you')) needs++;
-    const fallback = issue.phase === 'done' ? 'Done' : 'To do';
-    const listed = (status?: string) => listedRun(candidates, opened.get(issue.id), status);
-    const finished = filter.tab === 'Done';
-    if (!exact && finished && !done(issue, candidates)) continue;
-    const run =
-      (finished ? listed('Merged') : listed(filter.tab)) ??
-      (finished || exact ? listed() : undefined);
-    if (
-      !exact &&
-      !run &&
-      (candidates.length || (filter.tab !== 'All' && filter.tab !== fallback))
-    )
-      continue;
-    if (!grouped.has(id))
-      grouped.set(id, { id, title: sprint?.name || id, sprint, rows: [], active: 0, done: 0 });
-    const group = grouped.get(id)!;
-    group.rows.push({ issue, run, status: run?.status ?? fallback, usage: taskUsage(run) });
-    if (issue.phase === 'done') group.done++;
-    if (issue.phase === 'active') group.active++;
+    const run = present(candidates, opened.get(issue.id));
+    const stage = groupOf(run, issue);
+    counts['All']++;
+    counts[stage] = (counts[stage] ?? 0) + 1;
+    if (!exact && filter.tab !== 'All' && filter.tab !== stage) continue;
+    const waiting = stage === 'To do';
+    const id = waiting ? plan.id : stage;
+    if (!grouped.has(id)) {
+      const title = !waiting ? stage : filter.tab === stage ? plan.title : `${stage} · ${plan.title}`;
+      grouped.set(id, { id, stage, title, sprint: waiting ? plan.sprint : undefined, rows: [] });
+    }
+    grouped.get(id)!.rows.push({ issue, run, usage: taskUsage(run) });
     total++;
   }
-  const groups = [...grouped.values()].sort((a, b) =>
-    a.sprint && b.sprint
-      ? sprintOrder(a.sprint, b.sprint)
-      : a.sprint
-        ? -1
-        : b.sprint
-          ? 1
-          : a.id.localeCompare(b.id),
+  const groups = [...grouped.values()].sort(
+    (a, b) => stageGroups.indexOf(a.stage) - stageGroups.indexOf(b.stage) || planOrder(a, b),
   );
-  return { groups, needs, total };
+  // One stage alone needs no heading, because its tab has the name.
+  if (groups.length === 1 && groups[0].stage === filter.tab && filter.tab !== 'To do') groups[0].title = '';
+  return { groups, counts, total };
 }

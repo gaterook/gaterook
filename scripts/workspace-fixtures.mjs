@@ -371,7 +371,7 @@ const views = {
       {
         task: "PAY-311",
         query: "review=ready&pr=" + pull,
-        ready: "#next-step-note, #review-actions .gw-btn--primary",
+        ready: "#review-actions .gw-btn--primary",
         pull,
       },
     ]),
@@ -799,13 +799,20 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
           }
         : {}),
       plan: i.steps?.map(({ text, state }) => ({ text, state })) ?? null,
+      next: more ? null : (i.next ?? null),
       subagents: more ? undefined : i.subagents?.map(helper),
       stoppable: ["claude-desktop", "codex"].includes(agent),
     };
+    // The kit says "Done" of merged work and of a chat that has its answer. Its other states have the same names here.
+    const status = i.stateLabel !== "Done" ? i.stateLabel : ticket ? "Merged" : "In review";
+    const files = i.files ?? [];
+    const total = (field) => files.reduce((sum, file) => sum + file[field], 0);
+    const plan = i.steps ?? [];
+    const at = plan.findIndex(({ state }) => state !== "done");
     changes[id] = {};
-    for (const file of i.files ?? []) {
-      const at = folder(file.repo || i.repo);
-      changes[id][at] = (changes[id][at] ?? "") + patch(file);
+    for (const file of files) {
+      const place = folder(file.repo || i.repo);
+      changes[id][place] = (changes[id][place] ?? "") + patch(file);
     }
     return {
       id,
@@ -827,7 +834,19 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
         merged: false,
       })),
       model: i.model || picker.defaults(i.agent, i.account).model,
-      status: i.stateLabel,
+      status,
+      // What Git says about finished work, and how far the plan of other work is.
+      ...(["In review", "Merged"].includes(status)
+        ? {
+            standing: {
+              ...{ files: files.length, added: total("added"), removed: total("removed") },
+              ...(status === "Merged" ? { into: ["main"] } : {}),
+              failed: !!own && own.state === "failed" && own.environment === "Dev",
+            },
+          }
+        : at < 0
+          ? {}
+          : { steps: { done: at, total: plan.length, now: plan[at].text } }),
       mode: "manual",
       effort: i.effort?.toLowerCase() || "",
       revision: 1,
@@ -1175,6 +1194,14 @@ function install({
       Object.assign(run, { status: "Running", revision: run.revision + 1 });
       return { value: run };
     },
+    "run.next": async ({ id, label }) => {
+      const run = state.runs.find((r) => r.id === id);
+      Object.assign(run, { status: "Running", revision: run.revision + 1 });
+      threads[id].messages.push({ role: "You", text: label, time: new Date().toISOString() });
+      threads[id].next = null;
+      return { value: run };
+    },
+    "runs.survey": ok(false),
     "pull.preview": async (input) => {
       const { id, folder, title, body, draft, update } = input;
       const key = id + "/" + folder;
@@ -1233,7 +1260,8 @@ function install({
             ...c,
             head,
             changed: !!patches[c.id],
-            dirty: false,
+            // An agent commits its work with a merge or a pull request.
+            dirty: !!patches[c.id] && !pulled && run.status !== "Merged",
             github: true,
             landed: landed(run, c),
             done: landed(run, c),

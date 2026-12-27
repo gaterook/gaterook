@@ -228,6 +228,7 @@ type Request struct {
 	Computer                                                  func(context.Context, ComputerAction) (BrowserResult, error)
 	current                                                   func() bool
 	did                                                       func(Step)
+	planned                                                   func([]PlanStep) error
 	team                                                      *team
 	opened                                                    *openedFolders
 	Agent, Model, Effort, Directory, Session, Prompt, Profile string
@@ -252,6 +253,8 @@ type Request struct {
 	// Found takes what the agent saw in one check, and answers it. It is nil unless a
 	// test of the developer is running.
 	Found func(Finding) (string, error)
+	// Suggest takes what the agent offers as the next steps of the developer.
+	Suggest func([]NextStep) error
 	// ReadOnly lets the turn only read, whatever the mode of its run is. It holds where
 	// a tool runs, so also for subagents and for a tool that the app still knows.
 	ReadOnly bool
@@ -274,7 +277,8 @@ func (r Request) offered(folders int) []fields {
 		return []fields{}
 	}
 	list := tools(folders, offer{personal: r.Browser != nil, sites: r.Sites != nil, computer: r.Computer != nil,
-		commands: r.commands(folders), trusted: r.Trusted != nil, reports: r.Found != nil || r.Agent == "codex"})
+		commands: r.commands(folders), trusted: r.Trusted != nil, reports: r.Found != nil || r.Agent == "codex",
+		plan: r.guided() && r.Agent != "codex" && r.Agent != "cursor", next: r.guided()})
 	if r.asks() {
 		list = append(list, askTool())
 	}
@@ -647,6 +651,10 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 		return invalid
 	}
 	req.did = func(s Step) { emit(Event{Kind: "step", Step: &s}) }
+	req.planned = func(steps []PlanStep) error {
+		emit(Event{Kind: "plan", Plan: steps})
+		return nil
+	}
 	req.team = newTeam(emit)
 	req.opened = new(openedFolders)
 	defer req.opened.close()

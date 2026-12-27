@@ -132,16 +132,49 @@
           <p class="gw-text-caption gw-fg-muted">{{ group.hint }}</p>
         }
       </div>
-      @for (row of group.rows; track row.id) {
+      @for (part of group.stages; track part.stage) {
+        <section class="studio-sprint">
+          <h3 class="studio-sprint-heading">
+            <button
+              type="button"
+              class="gw-btn gw-btn--ghost gw-btn--block"
+              [attr.aria-expanded]="!folded().has(part.stage)"
+              [attr.aria-controls]="'project-stage-' + $index"
+              (click)="fold(part.stage)"
+            >
+              <svg class="gw-icon gw-icon--sm" lucideIcon="chevron-right"></svg>
+              <span class="gw-text-h3">{{ part.stage }}</span
+              ><span class="gw-counter" [class.gw-counter--attention]="part.stage === 'Needs you'">{{
+                part.rows.length
+              }}</span>
+            </button>
+            @if (part.stage === 'Merged') {
+              <button
+                type="button"
+                class="gw-btn gw-btn--ghost gw-btn--sm"
+                data-stage-done
+                [gwBusy]="store.finishing()"
+                (click)="finish(part.rows)"
+              >
+                Move all to Done
+              </button>
+            }
+          </h3>
+          <div [id]="'project-stage-' + $index" [hidden]="folded().has(part.stage)">
+            @for (row of part.rows; track row.id) {
+              <ng-container *ngTemplateOutlet="entry; context: { $implicit: row }" />
+            }
+          </div>
+        </section>
+      }
+      @for (row of group.stages.length ? [] : group.rows; track row.id) {
         @if (group.hint) {
           <div class="studio-project-match">
             <a
               gwWorkRow
-              detailed
               [href]="'#' + row.path"
               [issue]="row.issue"
               [run]="row.run"
-              [status]="row.status"
               [place]="row.place"
             ></a
             ><button
@@ -155,22 +188,7 @@
             </button>
           </div>
         } @else {
-          <div class="studio-entry">
-            <a
-              gwWorkRow
-              detailed
-              [href]="'#' + row.path"
-              [issue]="row.issue"
-              [run]="row.run"
-              [status]="row.status"
-              [place]="row.place"
-            ></a>
-            @if (row.run; as run) {
-              @if (!run.ticket && !active(run)) {
-                <button [gwDeleteRun]="run"></button>
-              }
-            }
-          </div>
+          <ng-container *ngTemplateOutlet="entry; context: { $implicit: row }" />
         }
       }
     </section>
@@ -196,6 +214,23 @@
     </div>
   }
 </div>
+<ng-template #entry let-row>
+  <div class="studio-entry">
+    <a
+      gwWorkRow
+      [href]="'#' + row.path"
+      [issue]="row.issue"
+      [run]="row.run"
+      [place]="row.place"
+    ></a>
+    <span gwRowAction [issue]="row.issue" [run]="row.run"></span>
+    @if (row.run; as run) {
+      @if (!run.ticket && !active(run)) {
+        <button [gwDeleteRun]="run"></button>
+      }
+    }
+  </div>
+</ng-template>
 @if (store.more().length) {
   <div class="gw-toolbar">
     @for (binding of store.more(); track binding.id) {

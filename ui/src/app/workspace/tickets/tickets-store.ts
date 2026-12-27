@@ -4,6 +4,7 @@ import type { Token } from 'marked';
 import { Toasts } from '../../kit/toast';
 import { codeOf, request } from '../client';
 import type { Attachment } from '../model';
+import { inReview } from '../work/stages';
 import type { DraftChoice } from './ticket-draft';
 import type { Metadata, TicketEdit } from './ticket-edit';
 import { issueURL, ticketNames, type TicketName } from './ticket-name';
@@ -189,7 +190,16 @@ export function failure(e: unknown) {
 export const lostAccess = (e: unknown) => hasError(e, 'DENIED', 'AUTH_REQUIRED', 'INTEGRITY');
 
 /** Enough for a day's work without holding a whole tracker in memory. */
-const OPENED_TICKETS = 40;
+const OPENED_TICKETS = 60;
+/**
+ * The one change that closes a ticket. A choice between several final statuses stays with the person, unless one of them
+ * is called Done.
+ */
+export function ending({ phase, transitions = [] }: Issue) {
+  if (phase === 'done') return undefined;
+  const finals = transitions.filter((t) => t.phase === 'done');
+  return finals.length === 1 ? finals[0] : finals.find((t) => t.name.trim().toLowerCase() === 'done');
+}
 
 const MINUTE = 60_000;
 /** Why a ticket system did not take a file. */
@@ -748,18 +758,59 @@ export class TicketsStore {
     if (version !== this.versions.get(id)) return this.detail(id) ?? this.ask(id);
     return issue;
   }
-  /** A new run can start before the ticket page has loaded its Jira transitions. */
-  async startWork(id: string) {
+  /**
+   * Jira follows the work of a run up to its review. A run can start before the ticket page has loaded the transitions.
+   * Only a person closes a ticket.
+   */
+  async follow(id: string, stage: 'In Progress' | 'In Review') {
     const { busy, unknown } = this.change(id);
     if (busy || unknown || this.binding(id)?.provider !== 'jira') return;
+    try {
+      await this.advance(id, (issue) => {
+        const begins = stage === 'In Progress';
+        // A ticket that is further already, or in a state of its own, stays where the team has put it.
+        if (issue.phase === 'done' || (begins ? issue.phase !== 'todo' : inReview.test(issue.status))) return undefined;
+        const steps = (issue.transitions ?? []).filter((t) => !t.phase || t.phase === 'active');
+        const named = (name: string) => steps.find((t) => t.name.trim().toLowerCase() === name.toLowerCase());
+        return named(stage) ?? (begins ? undefined : steps.find((t) => /\breview\b/i.test(t.name)));
+      });
+    } catch (e) {
+      if (!this.binding(id)) return;
+      this.toasts.report(`Could not confirm ${stage} in Jira`, failure(e), 'warning');
+    }
+  }
+  /** The tickets that `finish` is closing. */
+  readonly finishing = signal(false);
+  /** Closes tickets whose work is merged, one after the other. A person asks for it with a press. */
+  async finish(issues: readonly Issue[]) {
+    if (this.finishing() || !issues.length) return;
+    this.finishing.set(true);
+    const [done, left]: [string[], string[]] = [[], []];
+    let reason = '';
+    for (const { id, key } of issues) {
+      if (this.change(id).busy) continue;
+      try {
+        const moved = await this.advance(id, ending);
+        (moved ? done : left).push(key);
+        if (!moved) reason ||= 'It has several final statuses. Choose one on its page.';
+      } catch (e) {
+        left.push(key);
+        reason = failure(e);
+        if (hasError(e, 'RATE_LIMITED', 'AUTH_REQUIRED')) break;
+      }
+    }
+    this.finishing.set(false);
+    const list = (keys: string[]) => new Intl.ListFormat('en').format(keys);
+    if (done.length) this.toasts.report(done.length > 3 ? `${done.length} tickets moved to Done` : `${list(done)} moved to Done`);
+    if (left.length) this.toasts.report(`${list(left)} did not move`, reason, 'warning');
+  }
+  /** Moves a ticket along one of its transitions, or leaves it when there is none to take. Closed ones are fine. */
+  private async advance(id: string, choose: (issue: Issue) => { id: string; name: string } | undefined) {
     this.mark(id, { busy: true, part: 'status', error: '' });
     try {
       const issue = await this.load(id);
-      if (issue.phase !== 'todo') return;
-      const target = issue.transitions?.find(
-        (t) => t.name.trim().toLowerCase() === 'in progress' && (!t.phase || t.phase === 'active'),
-      );
-      if (!target) return;
+      const target = choose(issue);
+      if (!target) return issue.phase === 'done';
       this.mark(id, { pending: target.name });
       const updated = await request<Issue>('issue.transition', {
         id,
@@ -767,12 +818,11 @@ export class TicketsStore {
         status: target.id,
       });
       if (this.visible(updated)) this.saved(updated);
+      return true;
     } catch (e) {
       if (hasError(e, 'RATE_LIMITED')) await this.check();
-      if (!this.binding(id)) return;
-      const error = failure(e);
-      this.mark(id, { error, unknown: hasError(e, 'OUTCOME_UNKNOWN') });
-      this.toasts.report('Could not confirm In Progress in Jira', error, 'warning');
+      if (this.binding(id)) this.mark(id, { error: failure(e), unknown: hasError(e, 'OUTCOME_UNKNOWN') });
+      throw e;
     } finally {
       this.mark(id, { busy: false, part: '', pending: '' });
     }
