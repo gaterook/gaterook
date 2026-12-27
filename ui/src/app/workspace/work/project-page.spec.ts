@@ -186,7 +186,7 @@ describe('Project page', () => {
       'Suggested tasks': ['Export the ledger', 'Wrong time zone'],
       Chats: ['Newer chat', 'Older chat'],
     });
-    expect(text('[aria-label="Project tasks"] .studio-sprint-heading button')).toEqual(['Needs you1', 'To do1']);
+    expect(text('[aria-label="Project tasks"] .studio-sprint-heading button')).toEqual(['In progress1', 'To do1']);
     // A project that no longer exists keeps no ticket away from the others.
     fixture.componentRef.setInput('assignments', { 'j.PAY-3': 'gone' });
     expect(groups()['Suggested tasks']).toContain('Round the totals');

@@ -257,7 +257,7 @@ describe('Work that waits for the person', () => {
     snapshot.runs = snapshot.runs.filter((r) => r.status !== 'Needs you');
     const { host, get, click } = await open();
     expect(
-      host.querySelector('#waiting, [data-stage="Needs you"], [href="#home"] .gw-counter, ' + bell + ' .gw-counter'),
+      host.querySelector('#waiting, #stages .gw-badge--warning, [href="#home"] .gw-counter, ' + bell + ' .gw-counter'),
     ).toBeNull();
     expect(get('.gw-nav a[href="#home"]').getAttribute('aria-label')).toBe('Home');
     expect(get(bell).getAttribute('aria-label')).toBe('Notifications');

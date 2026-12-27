@@ -7,7 +7,7 @@ import { initials, personTone } from '../tickets/ticket-icons';
 import { TicketsStore, type Issue } from '../tickets/tickets-store';
 import { actionOf } from './row-action';
 import { StageMark, StageReason } from './stage-parts';
-import { groupOf, reasonOf } from './stages';
+import { reasonOf } from './stages';
 import { age, sourceOf, type Place } from './work';
 
 /** A ticket or a chat in a list of work: its stage, where it comes from and why it stands there. */
@@ -40,7 +40,6 @@ export class WorkRow {
   protected readonly hidden = signal(false);
   /** The names go under the row where there is no room above it. */
   protected readonly below = signal(false);
-  protected readonly group = computed(() => groupOf(this.run(), this.issue()));
   protected readonly reason = computed(() => reasonOf(this.run(), this.issue()));
   /** Whose task it is, unless it is the person's own or the row has something to do. */
   protected readonly somebody = computed(() => {

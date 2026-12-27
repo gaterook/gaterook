@@ -29,6 +29,19 @@
       }
     </div>
     <div class="gw-titlebar__actions">
+      @if (tickets.bindings().length) {
+        <button
+          type="button"
+          class="gw-btn gw-btn--primary gw-btn--sm"
+          id="quick-task"
+          aria-haspopup="dialog"
+          aria-keyshortcuts="Meta+Alt+T Control+Alt+T"
+          aria-label="New ticket"
+          title="New ticket (⌥⌘T)"
+          (click)="quickTicket()"
+          ><svg lucideIcon="ticket-plus" class="gw-icon"></svg><span>New ticket</span></button
+        >
+      }
       <button
         class="gw-btn gw-btn--ghost gw-btn--sm"
         id="workspace-search"
@@ -105,22 +118,6 @@
     <nav class="gw-sidebar__body gw-nav" aria-label="Workspace">
       <div class="gw-nav__group"
         ><ul class="gw-nav__list">
-          @if (tickets.bindings().length) {
-            <li
-              ><button
-                type="button"
-                class="gw-nav__item gw-btn gw-btn--primary"
-                id="quick-task"
-                aria-haspopup="dialog"
-                aria-keyshortcuts="Meta+Alt+T Control+Alt+T"
-                aria-label="New ticket"
-                title="New ticket (⌥⌘T)"
-                (click)="quickTicket()"
-                ><svg lucideIcon="ticket-plus" class="gw-icon gw-nav__icon"></svg
-                ><span class="gw-nav__label">New ticket</span><kbd class="gw-btn__kbd">⌥⌘T</kbd></button
-              ></li
-            >
-          }
           @for (item of nav; track item[0]) {
             @let count = item[0] === 'home' ? waiting.length : 0;
             <li
@@ -487,7 +484,6 @@
             [runs]="s.runs"
             [opened]="lastRun"
             (settings)="go('settings')"
-            (newTicket)="newTicket()"
             (openTicket)="ticket($event)"
             (openRun)="go('chat/' + $event)"
           />

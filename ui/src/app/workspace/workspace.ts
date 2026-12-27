@@ -92,7 +92,7 @@ import { WaitingRows } from './work/waiting-rows';
 import { Arrival, type Part } from './work/arrival';
 import { Finishing, FinishWindow } from './work/finish-window';
 import { StageList } from './work/stage-list';
-import { groupOf, looks, stageOf, unmerged } from './work/stages';
+import { needsYou, signOf, stageOf, unmerged } from './work/stages';
 import { waitingOf, workOf } from './work/work';
 import {
   blank,
@@ -2046,11 +2046,11 @@ export class Workspace {
       // What is in work comes before the pages, with its stage. The lists below leave it out.
       const begun = workOf(state?.runs ?? []).flatMap(({ run }) => {
         const issue = this.known(run.ticket);
-        const group = groupOf(run, issue);
-        if (group === 'Done' || group === 'To do') return [];
+        if (['Done', 'To do'].includes(stageOf(run, issue))) return [];
+        const [icon, , sign] = signOf(run, issue);
         const { key, title } = run.ticket ? (issue ?? splitTitle(run.title)) : { key: '', title: run.title };
         const path = run.ticket ? TASK + encodeURIComponent(run.ticket) : runPath(run);
-        return [row(path, (key && key + '  ') + title, looks[group][0], group)];
+        return [row(path, (key && key + '  ') + title, icon, sign)];
       });
       const rest = [
         ...navigation.map(([path, name, icon]) => row(path, name, icon)),
@@ -2933,10 +2933,11 @@ export class Workspace {
     const runs = this.state?.runs;
     return this.followingOnce([runs, run?.id, this.tickets.issues()], () => {
       const task = run?.ticket || run?.id;
-      const next = workOf(runs ?? [], this.lastRun).find(
-        ({ id, run: other }) =>
-          id !== task && unmerged(other) && ['In progress', 'In review'].includes(groupOf(other, this.known(other.ticket))),
-      )?.run;
+      const next = workOf(runs ?? [], this.lastRun).find(({ id, run: other }) => {
+        const issue = this.known(other.ticket);
+        if (id === task || !unmerged(other) || needsYou(other, issue)) return false;
+        return ['In progress', 'In review'].includes(stageOf(other, issue));
+      })?.run;
       return next && { path: runPath(next), name: this.nameOf(next) };
     });
   }

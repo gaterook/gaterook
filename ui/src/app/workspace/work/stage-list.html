@@ -85,9 +85,7 @@
           <p class="studio-meta"
             ><span class="gw-nav__group-label">{{ section.group }}</span>
             @if (section.counted) {
-              <span class="gw-counter" [class.gw-counter--attention]="section.group === 'Needs you'">{{
-                section.total
-              }}</span>
+              <span class="gw-counter">{{ section.total }}</span>
             }</p
           >
         } @else {
@@ -102,10 +100,11 @@
           >
             <svg class="gw-icon gw-icon--sm" lucideIcon="chevron-right"></svg
             ><span class="gw-nav__group-label">{{ section.group }}</span
-            ><span class="gw-counter" [class.gw-counter--attention]="section.group === 'Needs you'">{{
-              section.total
-            }}</span>
+            ><span class="gw-counter">{{ section.total }}</span>
           </button>
+        }
+        @if (section.waiting; as count) {
+          <span class="gw-badge gw-badge--sm gw-badge--warning">{{ count }} need{{ count === 1 ? 's' : '' }} you</span>
         }
         @if (section.merged.length; as count) {
           <button
