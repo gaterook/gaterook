@@ -234,8 +234,8 @@ type Request struct {
 	Agent, Model, Effort, Directory, Session, Prompt, Profile string
 	Directories                                               []string
 	Ask                                                       func(context.Context, []Question) (map[string]string, error)
-	// Next waits for a message that the developer sends during the turn. An agent calls it
-	// while it waits for the developer, so that the message does not wait for the agent.
+	// Next waits for a message that the developer sends during the turn. Call it
+	// whenever the agent can accept more input, until the turn ends.
 	Next func(context.Context) (string, error)
 	// Confirm admits every text edit before it is made, and every command of git or
 	// gh that does more than read. Without it there are none.

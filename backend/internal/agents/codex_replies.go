@@ -10,7 +10,7 @@ import (
 )
 
 // replies takes what the developer says while a turn of Codex goes on: answers to the
-// questions that Codex asks without waiting, and messages for as long as it sleeps. Each
+// questions that Codex asks without waiting, and queued messages. Each
 // goes into the turn. The turn can end at that moment, so nothing counts as delivered
 // before Codex has confirmed it.
 type replies struct {
@@ -19,19 +19,18 @@ type replies struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	work         sync.WaitGroup
-	// What ends the wait for a message when Codex wakes up.
-	asleep map[string]context.CancelFunc
 
 	mu   sync.Mutex
 	over bool
 	// What Codex has not confirmed, by the ID of its request, and what the turn did not take.
-	sent map[string]string
-	late []string
+	queued string
+	sent   map[string]string
+	late   []string
 }
 
 func newReplies(ctx context.Context, s *session, thread, turn string) *replies {
 	ctx, cancel := context.WithCancel(ctx)
-	return &replies{s: s, thread: thread, turn: turn, ctx: ctx, cancel: cancel, asleep: map[string]context.CancelFunc{}, sent: map[string]string{}}
+	return &replies{s: s, thread: thread, turn: turn, ctx: ctx, cancel: cancel, sent: map[string]string{}}
 }
 
 // asked lists the questions that came with a message of Codex.
@@ -59,33 +58,25 @@ func (r *replies) ask(req Request, text string, list []Question) bool {
 		for i, q := range list {
 			said[i] = q.Title + "\n" + answers[q.ID]
 		}
-		r.deliver(strings.Join(said, "\n\n"))
+		r.deliver(strings.Join(said, "\n\n"), false)
 	})
 	return true
 }
 
-// wait passes on the next message of the developer. A sleep of Codex can last for hours,
-// and only new input ends it.
-func (r *replies) wait(sleep string, req Request) {
+// listen takes one message at a time. Only a successful acknowledgement starts
+// the next read, so a rejected message goes first into the following turn.
+func (r *replies) listen(req Request) {
 	if req.Next == nil {
 		return
 	}
-	ctx, cancel := context.WithCancel(r.ctx)
-	r.asleep[sleep] = cancel
 	r.work.Go(func() {
-		if text, err := req.Next(ctx); err == nil {
-			r.deliver(text)
+		if text, err := req.Next(r.ctx); err == nil && (req.current == nil || req.current()) {
+			r.deliver(text, true)
 		}
 	})
 }
 
-func (r *replies) wake(sleep string) {
-	if cancel := r.asleep[sleep]; cancel != nil {
-		cancel()
-	}
-}
-
-func (r *replies) deliver(text string) {
+func (r *replies) deliver(text string, queued bool) {
 	id := "steer-" + rand.Text()
 	r.mu.Lock()
 	over := r.over
@@ -93,6 +84,9 @@ func (r *replies) deliver(text string) {
 		r.late = append(r.late, text)
 	} else {
 		r.sent[id] = text
+		if queued {
+			r.queued = id
+		}
 	}
 	r.mu.Unlock()
 	if !over {
@@ -100,8 +94,8 @@ func (r *replies) deliver(text string) {
 	}
 }
 
-// confirmed reads what Codex says to a message for its turn.
-func (r *replies) confirmed(f frame) {
+// confirmed reports whether Codex accepted a queued message and can take another.
+func (r *replies) confirmed(f frame) bool {
 	var id string
 	json.Unmarshal(f.ID, &id)
 	r.mu.Lock()
@@ -110,6 +104,11 @@ func (r *replies) confirmed(f frame) {
 		r.late = append(r.late, text)
 	}
 	delete(r.sent, id)
+	if id == "" || id != r.queued {
+		return false
+	}
+	r.queued = ""
+	return f.Error == nil
 }
 
 // settle ends the deliveries into a turn that is over. It is false for as long as Codex
