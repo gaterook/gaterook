@@ -28,9 +28,30 @@ type replies struct {
 	late   []string
 }
 
-func newReplies(ctx context.Context, s *session, thread, turn string) *replies {
+func newReplies(ctx context.Context, s *session, thread, turn string, req Request) *replies {
 	ctx, cancel := context.WithCancel(ctx)
-	return &replies{s: s, thread: thread, turn: turn, ctx: ctx, cancel: cancel, sent: map[string]string{}}
+	r := &replies{s: s, thread: thread, turn: turn, ctx: ctx, cancel: cancel, sent: map[string]string{}}
+	r.listen(req)
+	if req.hasThreads() && req.current != nil {
+		r.work.Go(func() { r.listenNotes(req) })
+	}
+	return r
+}
+
+// Notes can wake the working agent, but can never start a turn. They have no
+// entry in sent, so a rejection by Codex never puts one among the late replies.
+func (r *replies) listenNotes(req Request) {
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case text, ok := <-req.Threads.Notes:
+			if !ok || r.ctx.Err() != nil || !req.current() {
+				return
+			}
+			r.steer("note-"+rand.Text(), text)
+		}
+	}
 }
 
 // asked lists the questions that came with a message of Codex.
@@ -90,8 +111,12 @@ func (r *replies) deliver(text string, queued bool) {
 	}
 	r.mu.Unlock()
 	if !over {
-		r.s.send(fields{"id": id, "method": "turn/steer", "params": fields{"threadId": r.thread, "expectedTurnId": r.turn, "input": []fields{{"type": "text", "text": text}}}})
+		r.steer(id, text)
 	}
+}
+
+func (r *replies) steer(id, text string) {
+	r.s.send(fields{"id": id, "method": "turn/steer", "params": fields{"threadId": r.thread, "expectedTurnId": r.turn, "input": []fields{{"type": "text", "text": text}}}})
 }
 
 // confirmed reports whether Codex accepted a queued message and can take another.

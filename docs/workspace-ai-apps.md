@@ -166,6 +166,14 @@ At the end of a turn an agent can offer up to three next steps, for example a ch
 
 When an account has used up its plan, the bar says when its limit renews. **Switch to Claude Desktop**, or to another connected app, chooses that app for your next message. It [reads the conversation first](#change-the-agent-of-a-conversation). **Try again** goes on with the same one.
 
+## Coordinate work across runs
+
+When two runs in the same project work on the same Git repository, their agents can exchange short notes. For example, one can say which files it is changing so the other can avoid overlapping edits. Both conversations show who sent the note and which branch the other agent is working on.
+
+The main agent can use `workspace_threads` to list other active runs and send a note to one of them. The list shows the app and branches for shared repositories. It gives no access to the other conversation or worktree. Only the current turn can receive notes. Tests, chats without repositories and finished runs stay out of the list. An older Codex session can receive notes even if it lacks the tool to send them.
+
+Codex receives notes as it works. Other apps receive them with the next GateRook tool result in that turn. If the agent finishes first, the note remains visible in both conversations. A note never starts another turn, answers a question or approves an action. Each turn can send and receive up to 12 notes in total, with up to 500 characters each.
+
 ## Follow subagents
 
 An agent can give parts of its work to subagents. They appear in **Details** beside the conversation, with those at work first. Open a subagent to read its latest steps and its answer. Details opens by itself in a wide window. In a narrow one, or after you close it, the conversation says how many subagents are at work. A subagent has the same folders, tools and approvals as its agent. A question or a file change that waits for you names the subagent behind it, unless the app doesn't say who asks. When several of them ask at once, you answer one after the other.

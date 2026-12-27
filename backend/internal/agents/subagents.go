@@ -369,9 +369,12 @@ func (r Request) by(actor string) Request {
 			main(s)
 		}
 	}
-	if members.title(actor) != "" && r.Suggest != nil {
-		r.planned = func([]PlanStep) error { return mainOnly }
-		r.Suggest = func([]NextStep) error { return mainOnly }
+	if members.title(actor) != "" {
+		r.Threads = nil
+		if r.Suggest != nil {
+			r.planned = func([]PlanStep) error { return mainOnly }
+			r.Suggest = func([]NextStep) error { return mainOnly }
+		}
 	}
 	if ask != nil {
 		r.Ask = func(ctx context.Context, questions []Question) (map[string]string, error) {

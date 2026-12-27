@@ -239,7 +239,7 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 		instructions += PictureGuide
 	}
 	if req.guided() {
-		instructions += PlanGuide + NextGuide
+		instructions += PlanGuide + NextGuide + req.threadGuide()
 	}
 	// Resumed threads retain their original dynamic tool schemas.
 	if req.Sites != nil {
@@ -446,9 +446,8 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 			}
 		})
 	}
-	said := newReplies(own, s, id, turn)
+	said := newReplies(own, s, id, turn, req)
 	defer func() { said.close() }()
-	said.listen(req)
 	branches, names, working, done := map[string]*branch{}, map[string]string{}, 0, false
 	var spent, helped Tokens
 	var held, window int64
@@ -468,8 +467,7 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 			if turn, err = s.begin(req, id, []fields{{"type": "text", "text": late}}); err != nil {
 				return err
 			}
-			said, done = newReplies(own, s, id, turn), false
-			said.listen(req)
+			said, done = newReplies(own, s, id, turn, req), false
 		}
 		var f frame
 		if len(s.pending) > 0 {
@@ -486,7 +484,7 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 			}
 		}
 		if f.Method == "" {
-			// The answer to an interrupted subagent says nothing. Its turn reports the end.
+			// Interrupts and thread notes have no follow-up.
 			if said.confirmed(f) && !done {
 				said.listen(req)
 			}
@@ -689,7 +687,7 @@ func (s *session) answer(ctx context.Context, req Request, files roots, f frame,
 }
 
 // offer names the tools beside those of GRAI and of the folders that a turn has.
-type offer struct{ personal, sites, computer, commands, trusted, reports, plan, next bool }
+type offer struct{ personal, sites, computer, commands, trusted, reports, plan, next, threads bool }
 
 func tools(count int, has offer) []fields {
 	var result []fields
@@ -731,6 +729,9 @@ func tools(count int, has offer) []fields {
 	}
 	if has.next {
 		nextTool(add)
+	}
+	if has.threads {
+		threadsTool(add)
 	}
 	if has.personal {
 		add("workspace_user_tab", "Use only a personal tab the developer shared with this run. For open_link supply a ref from links.", fields{"action": fields{"type": "string", "enum": tabActions}, "ref": text}, "action")
@@ -792,6 +793,8 @@ func invokeTool(ctx context.Context, req Request, files roots, tool string, args
 		text, err = keepPlan(req, args)
 	} else if tool == NextTool {
 		text, err = offerNext(req, args)
+	} else if tool == ThreadsTool {
+		text, err = contactThread(ctx, req, args)
 	} else if tool == AskTool {
 		text, err = askDeveloper(ctx, req, args)
 	} else if tool == SiteTool {

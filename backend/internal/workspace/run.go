@@ -149,6 +149,7 @@ type run struct {
 }
 type turn struct {
 	personal personalTurn
+	thread   *thread
 	// The agent has finished its part, or was told to stop. A stopped turn never goes on.
 	finishing, stopped bool
 	cancel             context.CancelFunc
@@ -701,6 +702,10 @@ func (r *run) record(ev agents.Event, at time.Time) {
 			role = "Status"
 		}
 		last := len(r.Messages) - 1
+		// A note from another run can arrive in the middle of a streamed reply.
+		for ev.Kind == "delta" && last >= 0 && r.Messages[last].Note {
+			last--
+		}
 		if last >= 0 && r.Messages[last].Role == role && (ev.Kind == "delta" || r.Messages[last].Text == "") {
 			r.Messages[last].Text += ev.Text
 		} else {
@@ -876,7 +881,13 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			req.Computer = s.useComputer(ctx, r, t, ask)
 		}
 		req.Trusted = s.useTrusted(ctx, r, t)
+		var peer *thread
 		if test == nil {
+			if peer = newThread(ctx, &r); peer != nil {
+				req.Threads = &agents.Threads{Notes: peer.notes, Call: func(call context.Context, target, text string) (string, error) {
+					return s.contact(call, peer, target, text)
+				}}
+			}
 			req.Suggest = func(steps []agents.NextStep) error {
 				edit(func(entry *run) { entry.Offered = offered{Round: entry.rounds(), Steps: steps} })
 				return ctx.Err()
@@ -906,6 +917,10 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 					switch ev.Kind {
 					case "session":
 						if !req.ReadOnly {
+							if peer != nil {
+								peer.session = ev.Session
+								t.thread = peer
+							}
 							t.personal.bind(ctx, ev.Recipient, ev.Current)
 						}
 						t.halt = ev.Stop
@@ -921,6 +936,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 		s.mu.Lock()
 		t.personal.bind(nil, "", nil)
+		t.thread = nil
 		t.finishing = true
 		s.computer.rest(r.ID)
 		s.mu.Unlock()

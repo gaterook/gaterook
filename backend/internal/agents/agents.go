@@ -236,7 +236,8 @@ type Request struct {
 	Ask                                                       func(context.Context, []Question) (map[string]string, error)
 	// Next waits for a message that the developer sends during the turn. Call it
 	// whenever the agent can accept more input, until the turn ends.
-	Next func(context.Context) (string, error)
+	Next    func(context.Context) (string, error)
+	Threads *Threads
 	// Confirm admits every text edit before it is made, and every command of git or
 	// gh that does more than read. Without it there are none.
 	Confirm func(context.Context, Edit) bool
@@ -278,7 +279,7 @@ func (r Request) offered(folders int) []fields {
 	}
 	list := tools(folders, offer{personal: r.Browser != nil, sites: r.Sites != nil, computer: r.Computer != nil,
 		commands: r.commands(folders), trusted: r.Trusted != nil, reports: r.Found != nil || r.Agent == "codex",
-		plan: r.guided() && r.Agent != "codex" && r.Agent != "cursor", next: r.guided()})
+		plan: r.guided() && r.Agent != "codex" && r.Agent != "cursor", next: r.guided(), threads: r.hasThreads()})
 	if r.asks() {
 		list = append(list, askTool())
 	}
@@ -644,7 +645,7 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	if req.Model != "" && !validModel(req.Agent, req.Model) {
 		return invalid
 	}
-	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil || req.Computer != nil || req.Trusted != nil || req.Found != nil) {
+	if req.Once && (req.Session != "" || req.Directory != "" || len(req.Directories) != 0 || req.Services != nil || req.Browser != nil || req.Sites != nil || req.Computer != nil || req.Trusted != nil || req.Found != nil || req.Threads != nil) {
 		return invalid
 	}
 	if req.Effort != "" && !validEffort(req.Effort) || (req.Fast || req.Ultra) && req.Agent != "codex" && req.Agent != claudeID {

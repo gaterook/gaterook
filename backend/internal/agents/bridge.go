@@ -174,6 +174,11 @@ func (b *turnBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if result.JPEG != "" {
 			content = append(content, fields{"type": "image", "data": result.JPEG, "mimeType": "image/jpeg"})
 		}
+		// MCP has no live input channel. Keep the tool's own result intact
+		// and pass pending notes as separate text blocks to the main agent.
+		if b.req.hasThreads() && b.req.team.title(actor) == "" {
+			content = b.req.Threads.withNotes(content)
+		}
 		response["result"] = fields{"isError": invokeErr != nil, "content": content}
 	default:
 		failed()
