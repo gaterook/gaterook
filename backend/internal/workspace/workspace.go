@@ -44,6 +44,7 @@ type Service struct {
 	surveyed     time.Time
 	released     chan struct{}
 	trackersMu   sync.Mutex
+	tickets      knownTickets
 	pending      publication
 	drafts       drafting
 	DB           *store.Store
@@ -146,6 +147,7 @@ func (s *Service) Recover() error {
 	}
 	s.sites.blocked = st.Blocked
 	s.restoreModels(st)
+	s.restoreTickets()
 	dirty, now := false, time.Now().UTC()
 	for i := range st.Runs {
 		r := &st.Runs[i]
@@ -614,7 +616,9 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return true, s.DB.Put("state", n, st)
 	}
 	if strings.HasPrefix(m, "integration.") || strings.HasPrefix(m, "issue.") || strings.HasPrefix(m, "comment.") {
-		return s.binding(ctx, m, b)
+		view, err := s.binding(ctx, m, b)
+		s.hear(m, b, view, err)
+		return view, err
 	}
 	switch m {
 	case "repository.branches":
@@ -681,7 +685,9 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 				snap["identity"] = person
 			}
 		}
+		// Only a window that has just opened asks for this.
 		if req.IncludeModels {
+			s.addKnownTickets(snap, st)
 			s.addModelPreviews(snap, st)
 		}
 		return snap, nil

@@ -1148,7 +1148,7 @@
                 @if (waiting.length) {
                   <ul gwWaitingRows [runs]="waiting" (leave)="close()"></ul>
                 } @else {
-                  Nothing is waiting for you.
+                  {{ unsure ? 'Loading tasks…' : 'Nothing is waiting for you.' }}
                 }
               }
               @case ('Account') {
@@ -1369,12 +1369,8 @@
           }
         }
       }
-      @if (issue; as ticket) {
-        <p class="gw-text-caption gw-fg-muted">{{
-          ticket.source === 'jira'
-            ? 'Jira follows the run: In Progress when it starts, In Review once you start its test or open a pull request.'
-            : 'The issue stays open on GitHub until you close it.'
-        }}</p>
+      @if (issue) {
+        <p class="gw-text-caption gw-fg-muted">{{ startNote }}</p>
       }
     </div>
   </div>

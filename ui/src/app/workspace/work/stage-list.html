@@ -28,7 +28,7 @@
         [attr.aria-pressed]="view() === name"
         (click)="show(view() === name ? '' : name)"
       >
-        {{ name }} <span class="gw-tabular">{{ counts()[name] }}</span>
+        {{ name }} <span class="gw-tabular">{{ store.reading() ? '' : counts()[name] }}</span>
       </button>
     }
     <div class="gw-menu-host">
@@ -70,7 +70,7 @@
           >
             <svg class="gw-icon gw-menu__check" lucideIcon="check"></svg
             ><span class="gw-menu__label">{{ name || 'All' }}</span>
-            <span class="gw-menu__hint gw-tabular">{{ counts()[name] }}</span>
+            <span class="gw-menu__hint gw-tabular">{{ store.reading() ? '' : counts()[name] }}</span>
           </button>
         }
       </div>

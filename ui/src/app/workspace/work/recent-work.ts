@@ -52,8 +52,16 @@ export class RecentWork {
       rows.flatMap(({ issue }) => (begun.has(issue.id) ? [] : { issue, group: stage })),
     );
   });
+  /** Nobody can say yet that there is nothing, or how much there is. */
+  protected readonly reading = this.store.reading;
+  protected readonly loading = computed(
+    () =>
+      this.reading() &&
+      (this.tab() !== 'All' || this.runs().some(({ ticket }) => ticket && !this.store.known(ticket))),
+  );
   protected readonly counts = computed(() => {
     const counts: Record<string, number> = {};
+    if (this.reading()) return counts;
     for (const { group } of [...this.work(), ...this.idle()]) counts[group] = (counts[group] ?? 0) + 1;
     return counts;
   });

@@ -791,6 +791,7 @@ describe('Task page', () => {
     await settled(() =>
       expect(card()).toContain('New branch · update/pay-318-show-the-refund-reason'),
     );
+    expect(card()).toContain('The start moves the ticket to In Progress. You make every later move.');
     get('.studio-run-picker').click();
     await settled(() => expect(get('[data-add-repo="tools"]')).toBeTruthy());
     get('[data-add-repo="tools"]').click();

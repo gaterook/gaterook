@@ -2,7 +2,7 @@ import { relevant, type Project, type Run } from '../model';
 import { agentName, type Source } from '../parts';
 import { peopleOf } from '../tickets/task-view';
 import type { Issue, TicketsStore } from '../tickets/tickets-store';
-import { atWork, needsYou, present } from './stages';
+import { atWork, needsYou, present, stuck, type Tracked } from './stages';
 
 /** Where a ticket belongs: its work project, or the projects whose sources it matches. */
 export interface Place {
@@ -88,7 +88,7 @@ function tasksOf(runs: readonly Run[]) {
  */
 export function waitingOf(
   runs: readonly Run[],
-  known: (ticket: string) => Issue | undefined = () => undefined,
+  known: (ticket: string) => Tracked | undefined = () => undefined,
 ) {
   const first = (a: Run, b: Run) => {
     const [one, other] = [waitsUntil(a), waitsUntil(b)];
@@ -100,6 +100,13 @@ export function waitingOf(
       return run && needsYou(run, known(run.ticket)) ? run : [];
     })
     .sort(first);
+}
+/** The tickets that decide whether old work still waits, as far as `known` has nothing about them. */
+export function undecided(runs: readonly Run[], known: (ticket: string) => unknown) {
+  const open = { source: 'jira', phase: 'active', status: 'In Progress' } as const;
+  return waitingOf(runs, () => open).flatMap(({ ticket, status }) =>
+    ticket && status !== 'Needs you' && !known(ticket) ? ticket : [],
+  );
 }
 
 /**
@@ -116,7 +123,7 @@ export function workOf(
   for (const [id, group] of tasksOf(runs)) {
     let run = present(group, opened.get(id));
     if (above.some((r) => (r.ticket || r.id) === id))
-      run = group.find((r) => !needsYou(r) && (atWork(r) || r.status === 'In review'));
+      run = group.find((r) => !stuck(r) && (atWork(r) || r.status === 'In review'));
     if (!run) continue;
     const updated = latest(group.map((r) => r.updated));
     list.push({ id, run, updated, asked: latest(group.map((r) => r.asked || r.updated)) });

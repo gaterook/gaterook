@@ -19,7 +19,7 @@ import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import type { Project, Run } from '../model';
 import { runPath, splitTitle } from '../run-view';
 import { NamedTickets } from '../tickets/named-tickets';
-import { TicketsStore, hasError, type Issue } from '../tickets/tickets-store';
+import { TicketsStore, type Issue } from '../tickets/tickets-store';
 import { busy, groups, inWork, needsFirst, needsYou, nothing, stageOf, unclosed, type Stage } from './stages';
 import { TaskCard } from './task-card';
 import { found, placeOf, placeOfRun, wordsOf, workOf } from './work';
@@ -73,7 +73,7 @@ export class StageList {
   /** These tickets are merged, and the person closes them. */
   readonly finish = output<readonly Issue[]>();
 
-  private readonly store = inject(TicketsStore);
+  protected readonly store = inject(TicketsStore);
   private readonly injector = inject(Injector);
   private readonly field = viewChild.required<ElementRef<HTMLInputElement>>('field');
   private readonly list = viewChild.required<ElementRef<HTMLElement>>('list');
@@ -107,8 +107,8 @@ export class StageList {
       const issue = run.ticket ? (listed.get(id) ?? this.store.known(id)) : undefined;
       begun.add(id);
       const group = stageOf(run, issue);
-      // Only the ticket tells whether merged work is over. It can still be on its way.
-      const sure = run.status !== 'Merged' || !run.ticket || !!issue;
+      // Only the ticket tells whether old work is over, and it can still be on its way.
+      const sure = !run.ticket || !!issue || busy(run) || (run.status !== 'Merged' && !this.store.reading());
       if (sure || this.current() === id) rows.push(this.row(id, group, asked, run, issue));
     }
     const latest = [...listed.values()]
@@ -200,6 +200,7 @@ export class StageList {
     if (name) return `Looking for ${name.key}…`;
     if (failed) return `${failed.key}: ${failed.error}`;
     if (this.searching()) return 'No matches' + (view && this.elsewhere() ? ` in “${view}”` : '');
+    if (this.store.reading()) return 'Loading tasks…';
     return nothing[view] || 'No work in progress';
   });
   /** A filter can hide what a search has found. */
@@ -212,9 +213,9 @@ export class StageList {
       // A chat names the ticket that it is linked to in its heading.
       const missing = this.work().flatMap(({ run: { ticket, linked } }) => {
         const id = ticket || linked;
-        return id && !asked.has(id) && !this.store.known(id) && this.store.binding(id) ? id : [];
+        return id && !asked.has(id) && !this.store.told(id) && this.store.binding(id) ? id : [];
       });
-      untracked(() => void this.read(missing.slice(0, EXTRA - asked.size), asked));
+      untracked(() => void this.store.complete(missing.slice(0, EXTRA - asked.size), asked));
     });
     const destroy = inject(DestroyRef);
     afterNextRender(() => {
@@ -235,18 +236,6 @@ export class StageList {
       if (place === shown) return;
       if (this.reveal()) shown = place;
     });
-  }
-  /** One after the other, because a ticket system limits how much it answers. */
-  private async read(ids: readonly string[], asked: Set<string>) {
-    for (const id of ids) asked.add(id);
-    for (const id of ids) {
-      try {
-        this.store.keep(await this.store.load(id));
-      } catch (e) {
-        // Its own page says what went wrong. After a limit the ticket comes with a later list.
-        if (hasError(e, 'RATE_LIMITED')) return ids.slice(ids.indexOf(id)).forEach((left) => asked.delete(left));
-      }
-    }
   }
   private get toggles() {
     return this.line().nativeElement.querySelectorAll(':scope > [data-view]');
