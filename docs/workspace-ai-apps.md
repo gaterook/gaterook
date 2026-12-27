@@ -211,13 +211,11 @@ In a [test](workspace.md#let-the-agent-test-the-work) the agent has fewer rights
 
 ## Draft a ticket
 
-**New ticket** begins with a message box. Write a few words about what has to change, paste a screenshot, drop files or attach them. Choose a connected app and a small model, then press Enter. You can change both beside **Write with AI** in the form. The app writes the title, the description and the acceptance criteria. They open in the form, where you can change everything, and the app can ask one question that you may skip. **Undo** brings your own words back. Only **Create** or **Create and start** creates a ticket. When you open the window from a message, the app begins with its words at once, unless the message has files or the drafting app differs from the chat app.
+**New ticket** begins with a message box. Write a few words about what has to change, paste a screenshot, drop files or attach them. Choose a connected app, then press Enter. You can change it beside **Write with AI** in the form. The app writes the title, the description and the acceptance criteria. They open in the form, where you can change everything, and the app can ask one question that you may skip. **Undo** brings your own words back. Only **Create** or **Create and start** creates a ticket. When you open the window from a message, the app begins with its words at once, unless the message has files or the drafting app differs from the chat app.
 
 **Create manually** opens the form without a draft. **Write with AI** above the description lets the app write from there as well. The form never waits for it: if you go on writing meanwhile, your text stays and the draft waits behind **Use draft**.
 
-The model menu shows the newest release of each small model the account offers, including GPT-6 Luna, Gemini Helium and Claude Haiku. GateRook remembers your drafting app and model for the next ticket. If the app is unavailable, GateRook uses the usual connected app. If the model is no longer listed, GateRook selects the first small model in the menu. Your chats keep their own model and effort settings.
-
-If the list is still loading when you send, GateRook checks the saved choice with the app. If there’s no small model, the selected model fails or its answer contains no ticket, GateRook tries the app’s default model. That can take longer.
+The app writes with the newest small model that your account offers, such as GPT-6 Luna, Claude Haiku or Gemini Helium. If there is none, or if it fails or its answer contains no ticket, GateRook tries the default model of the app. That can take longer. GateRook remembers the drafting app for the next ticket. If the app is unavailable, GateRook uses the usual connected app. Your chats keep their own model and effort settings.
 
 While you type, GateRook starts the app without sending the request. This saves a few seconds when you press Enter or choose **Write with AI**. If you do not use it, it ends when you close the window, or after 5 minutes.
 

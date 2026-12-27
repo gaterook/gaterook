@@ -143,8 +143,8 @@ const outcomes: Readonly<Record<string, string>> = {
 };
 
 function catalogOf(app: Agent): ModelCatalog {
-  const { models, draftModels, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels } = app;
-  return { models, draftModels, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels };
+  const { models, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels } = app;
+  return { models, modelLabels, modelEfforts, efforts, modelsCheckedAt, defaultModel, fastModels, ultraModels };
 }
 
 function withCatalogTime(app: Agent) {
@@ -739,7 +739,7 @@ export class Workspace {
   private invalidateModels(app: Agent) {
     if (this.app === app) this.error = 'Check the account and reconnect the app in Settings.';
     this.apps = this.apps.map(a => a === app
-      ? { ...a, reconnect: true, models: [], draftModels: [], modelLabels: {}, efforts: [], modelEfforts: {} }
+      ? { ...a, reconnect: true, models: [], modelLabels: {}, efforts: [], modelEfforts: {} }
       : a);
   }
   private async scanApps() {

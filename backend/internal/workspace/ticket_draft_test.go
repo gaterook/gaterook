@@ -73,7 +73,6 @@ func TestTicketDraftGivesTheConnectedAppOnlyTheRequest(t *testing.T) {
 	called = 0
 	for name, bad := range map[string]map[string]string{
 		"no request":                {"agent": "codex", "text": " \n"},
-		"large model":               {"agent": "codex", "model": "gpt-6-astra", "text": "Fix it"},
 		"unknown app":               {"agent": "other", "text": "Fix it"},
 		"long request":              {"agent": "codex", "text": strings.Repeat("a", 10001)},
 		"question without answer":   {"agent": "codex", "text": "Fix it", "question": "Which?"},
@@ -337,38 +336,6 @@ func TestTicketDraftFallsBackToTheDefaultModel(t *testing.T) {
 	}
 }
 
-func TestTicketDraftTriesTheSelectedModelFirst(t *testing.T) {
-	s := runWorkspace(t)
-	bindAccount(t, s, "codex", "private-binding-work")
-	const input = `{"agent":"codex","model":"gpt-6-luna","text":"Fix it","question":"Where?","answer":"Here"}`
-	for _, failure := range []runner{
-		replies("No ticket"),
-		func(context.Context, agents.Request, func(agents.Event)) error { return agents.ErrNoSmallModel },
-		func(context.Context, agents.Request, func(agents.Event)) error { return errors.New("model refused") },
-	} {
-		calls := 0
-		_, err := s.draftIssue(t.Context(), []byte(input), func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
-			calls++
-			if !req.Once || !strings.HasSuffix(req.Prompt, `{"request":"Fix it","question":"Where?","answer":"Here"}`) {
-				t.Fatal("the choice changed the request")
-			}
-			if calls == 1 {
-				if !req.Quick || req.Model != "gpt-6-luna" {
-					t.Fatal("lost the choice")
-				}
-				return failure(ctx, req, emit)
-			}
-			if req.Quick || req.Model != "" {
-				t.Fatal("did not clear the choice")
-			}
-			return replies(draftOfTheApp)(ctx, req, emit)
-		})
-		if err != nil || calls != 2 {
-			t.Fatal(err, calls)
-		}
-	}
-}
-
 // opened is a session that an app keeps open for the words of a person.
 type opened struct {
 	req      agents.Request
@@ -460,42 +427,6 @@ func TestTicketDraftUsesTheSessionThatWaits(t *testing.T) {
 	if len(session.pictures) != 1 {
 		t.Fatal("the session that waited got no picture")
 	}
-
-	// An early start belongs to the model as well as the account.
-	if _, err := s.prepareDraft([]byte(`{"agent":"codex","model":"gpt-6-astra"}`), run); err != invalid {
-		t.Fatal("prepared a large model", err)
-	}
-	luna := []byte(`{"agent":"codex","model":"gpt-6-luna"}`)
-	if _, err := s.prepareDraft(luna, run); err != nil {
-		t.Fatal(err)
-	}
-	session = next()
-	if !session.req.Quick || session.req.Model != "gpt-6-luna" {
-		t.Fatal("lost the model of the waiting session")
-	}
-	if _, err := s.prepareDraft([]byte(`{"agent":"codex","model":"gpt-6-mini"}`), run); err != nil {
-		t.Fatal(err)
-	}
-	over("a different model", session)
-	session = next()
-	chosen := []byte(`{"agent":"codex","model":"gpt-6-luna","text":"Fix it"}`)
-	if _, err := s.draftIssue(t.Context(), chosen, func(ctx context.Context, req agents.Request, emit func(agents.Event)) error {
-		if req.Model != "gpt-6-luna" {
-			t.Fatal(req.Model)
-		}
-		return replies(draftOfTheApp)(ctx, req, emit)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	over("the model that did not get the words", session)
-	if _, err := s.prepareDraft(luna, run); err != nil {
-		t.Fatal(err)
-	}
-	session = next()
-	if _, err := s.draftIssue(t.Context(), chosen, fresh); err != nil {
-		t.Fatal(err)
-	}
-	over("the selected model", session)
 
 	// Whatever takes the account away ends the session as well.
 	for name, end := range map[string]func() error{

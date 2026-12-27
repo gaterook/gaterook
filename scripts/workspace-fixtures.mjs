@@ -52,15 +52,6 @@ const views = {
     press: "New ticket",
     opens: "#ticket-request",
   },
-  "ticket-models-populated": {
-    route: "tasks",
-    query: "",
-    sample: true,
-    ready: "#work-list .studio-row",
-    press: "New ticket",
-    opens: "#ticket-request",
-    draftModels: true,
-  },
   "manual-ticket-populated": {
     route: "tasks",
     query: "",
@@ -924,7 +915,6 @@ function snapshot({ usage: reports, limits, answers, ask, recent }) {
     [variant.standard, variant.fast].map((id) => [id, variant]),
   );
   return {
-    draftModels: window.gwTaskWorkspaceDraftModels,
     models: {
       "claude-desktop": catalog("Claude Code · Personal"),
       codex: catalog("Codex · Work"),
@@ -990,7 +980,6 @@ function install({
   picked,
   trusted,
   models,
-  draftModels,
   labels,
   fast,
   ultra,
@@ -1344,7 +1333,6 @@ function install({
               runner: "1.0.0",
               account: "Personal",
               models: models[ids[i]],
-              draftModels: draftModels[name],
               modelLabels: labels,
               defaultModel: models[ids[i]][0],
               fastModels: models[ids[i]].filter((m) => fast.includes(m)),
@@ -1762,19 +1750,6 @@ export async function openPopulated(
           .first()
           .click({ timeout: 5000 });
         await page.waitForSelector(view.opens, { timeout: 5000 });
-      }),
-    );
-  }
-  if (view.draftModels) {
-    await Promise.all(
-      [reference, app].map(async (page) => {
-        await page.locator('[aria-controls="draft-agent"]').click();
-        await page.getByRole("option", { name: /Cursor/ }).click();
-        const picker = page.locator('[aria-controls="draft-model"]');
-        await picker.click();
-        await page.getByRole("option", { name: "Haiku 5.5" }).click();
-        await picker.click();
-        await page.waitForSelector('#draft-model [aria-selected="true"][data-value="claude-haiku-5-5"]');
       }),
     );
   }
