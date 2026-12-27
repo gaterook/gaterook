@@ -299,10 +299,14 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 	if model != "" {
 		params["model"] = model
 	}
-	var opened struct{ Thread struct{ ID string } }
+	var opened struct {
+		Thread struct{ ID string }
+		Model  string
+	}
 	if err := s.call(create, params, &opened); err != nil {
 		return err
 	}
+	req.Model = cmp.Or(opened.Model, model)
 	id := opened.Thread.ID
 	if !uuid.MatchString(id) || req.Session != "" && id != req.Session {
 		return protocolError
@@ -453,7 +457,7 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 	var held, window int64
 	usage := func() {
 		if spent.Total > 0 {
-			emit(spent.Plus(helped).event(Event{Helped: helped, ContextUsed: held, ContextWindow: window}))
+			emit(spent.Plus(helped).event(Event{UsageModel: req.Model, Helped: helped, ContextUsed: held, ContextWindow: window}))
 		}
 	}
 	for ctx.Err() == nil {

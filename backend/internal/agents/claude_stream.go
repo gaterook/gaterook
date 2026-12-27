@@ -391,14 +391,25 @@ func readTotals(cost, models json.RawMessage) (t claudeTotals) {
 	if json.Unmarshal(models, &t.models) != nil {
 		t.models = nil
 	}
+	// Some results give only the individual model prices. An incomplete
+	// breakdown cannot stand in for the total.
+	var subtotal float64
+	priced := len(t.models) > 0
 	for _, m := range t.models {
 		t.Input += m.InputTokens
 		t.Output += m.OutputTokens
 		t.CacheRead += m.CacheReadInputTokens
 		t.CacheCreated += m.CacheCreationInputTokens
 		if m.CostBasis == "unknown" {
-			t.cost = nil
+			t.cost, priced = nil, false
+		} else if m.CostUSD == nil || *m.CostUSD < 0 || *m.CostUSD > maxDollars {
+			priced = false
+		} else {
+			subtotal += *m.CostUSD
 		}
+	}
+	if t.cost == nil && priced {
+		t.cost = &subtotal
 	}
 	return t
 }
@@ -422,15 +433,13 @@ func restored(answer json.RawMessage) claudeTotals {
 func (t claudeTotals) plus(since json.RawMessage) claudeTotals {
 	more := readTotals(nil, since)
 	t.claudeUsage = t.claudeUsage.plus(more.claudeUsage)
-	if more.models == nil {
-		t.cost = nil
+	if more.models != nil && len(more.models) == 0 {
+		return t
 	}
-	for _, m := range more.models {
-		if t.cost == nil || m.CostUSD == nil || m.CostBasis == "unknown" {
-			t.cost = nil
-			break
-		}
-		amount := *t.cost + *m.CostUSD
+	if t.cost == nil || more.cost == nil {
+		t.cost = nil
+	} else {
+		amount := *t.cost + *more.cost
 		t.cost = &amount
 	}
 	return t

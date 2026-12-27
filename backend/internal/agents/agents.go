@@ -118,6 +118,8 @@ type Event struct {
 	// Turn is true when a usage report covers the present turn up to now. Any
 	// other report covers the whole conversation.
 	Turn bool
+	// UsageModel is the model the runner resolved, including a default choice.
+	UsageModel string
 	// Input includes everything read from and written to the cache.
 	InputTokens, OutputTokens, TotalTokens, CachedTokens int64
 	// Nil when the agent does not report what it wrote to the cache.

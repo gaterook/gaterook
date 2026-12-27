@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -137,7 +138,7 @@ func (s spent) minus(e spent, whole bool) spent {
 	if s.cost != nil && e.cost != nil {
 		more, partial := max(0, s.cost.Micros-e.cost.Micros), s.cost.Partial || e.cost.Partial
 		if more > 0 || !partial {
-			rest.cost = &cost{more, s.cost.Estimated, partial}
+			rest.cost = &cost{more, s.cost.Estimated || e.cost.Estimated, partial}
 		}
 	} else if e.tokens == 0 || !whole {
 		rest.cost = s.cost
@@ -235,6 +236,17 @@ func (r *run) use(ev agents.Event, before spent) {
 	}
 	if ev.Cost != nil {
 		report.cost = &cost{ev.Cost.Micros, ev.Cost.Estimated, ev.Cost.Partial}
+	} else if r.Agent == "codex" {
+		// A model change affects only the new tokens. Repeated reports of
+		// this turn all start from the same counts and price.
+		model := cmp.Or(ev.UsageModel, before.model)
+		if ev.Turn {
+			report.cost = report.estimate(model, ev.Helped)
+		} else if report.tokens > before.tokens {
+			turn := report.minus(before, false)
+			turn.cost = turn.estimate(model, ev.Helped)
+			report.cost = before.plus(turn).cost
+		}
 	}
 	if ev.Turn {
 		report = before.plus(report)
@@ -265,16 +277,23 @@ func (r *run) choose(model string) {
 	}
 }
 
-// correct takes back what earlier builds of version 3 stored: how full the
-// context was, for the apps that never say what they used.
+// correct repairs earlier usage records. Some apps only reported context
+// occupancy, while Codex reported counts that were never priced.
 func (r *run) correct() bool {
 	n := len(r.Parts)
 	r.Parts = slices.DeleteFunc(r.Parts, func(p part) bool { return !agents.ReportsUsage(p.Agent) && p.Tokens > 0 && p.Cost == nil })
 	wrong := len(r.Parts) < n
 	for i := range r.Parts {
-		if p := &r.Parts[i]; !agents.ReportsUsage(p.Agent) && p.Tokens > 0 {
+		p := &r.Parts[i]
+		if p.backfill(agents.Tokens{}) {
+			wrong = true
+		}
+		if !agents.ReportsUsage(p.Agent) && p.Tokens > 0 {
 			p.Tokens, p.Counts, wrong = 0, nil, true
 		}
+	}
+	if p := r.session(); p.backfill(r.Helped) {
+		r.Cost, wrong = p.Cost, true
 	}
 	if !agents.ReportsUsage(r.Agent) && r.Tokens > 0 {
 		r.Tokens, r.Counts, wrong = 0, nil, true
@@ -412,7 +431,9 @@ func (st *state) bills(binding string, turns map[string]*turn) []bill {
 // change, the latest first.
 func (st *state) unpriced(binding string, turns map[string]*turn, now time.Time) []bill {
 	list := slices.DeleteFunc(st.bills(binding, turns), func(b bill) bool {
-		given := *b.cost != nil && !(*b.cost).Partial && b.priced.IsZero()
+		// A local Codex estimate must still give way to the provider's price.
+		given := *b.cost != nil && !(*b.cost).Partial && b.priced.IsZero() &&
+			(!(*b.cost).Estimated || st.Bindings["codex"] != binding)
 		return b.session == "" || b.tokens == 0 || given || now.Sub(b.updated) >= shownAge || !b.priced.Before(b.updated.Add(settled))
 	})
 	slices.SortFunc(list, func(a, b bill) int { return b.updated.Compare(a.updated) })
@@ -446,9 +467,13 @@ func (s *Service) readUsage(ctx context.Context, app, binding string, sessions [
 			// Subagents have sessions of their own, which this price may leave out.
 			// It can also be from before the last turn, for as long as it settles.
 			last, early := *b.cost, began.Before(b.updated.Add(settled))
-			partial := price.Tokens < b.tokens && (b.helped > 0 || early && price.Tokens > 0) ||
+			partial := price.Partial || price.Tokens < b.tokens && (price.FromTokens || b.helped > 0 || early && price.Tokens > 0) ||
 				early && last != nil && last.Partial && last.Micros == price.Micros
-			*b.cost = &cost{price.Micros, price.Estimated, partial}
+			// The model groups lack cache writes. Prefer a complete local split
+			// unless the provider gave a dollar amount.
+			if !price.FromTokens || last == nil || last.Partial && !partial {
+				*b.cost = &cost{price.Micros, price.Estimated, partial}
+			}
 		}
 		dirty = true
 	}

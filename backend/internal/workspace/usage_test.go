@@ -90,6 +90,91 @@ func TestTurnsAddUpAndRepeatsDoNot(t *testing.T) {
 	}
 }
 
+func TestCodexPricesOnlyTheTokensOfEachTurn(t *testing.T) {
+	r := run{summary: summary{Agent: "codex", Model: "gpt-6.2-sol"}}
+	first := r.spent()
+	ev := report(false, 1_000_000, 10_000, -1)
+	ev.CachedTokens, ev.CacheWrites = 600_000, number(100_000)
+	r.use(ev, first)
+	r.use(ev, first)
+	if r.Cost == nil || *r.Cost != (cost{Micros: 1_010_000, Estimated: true}) {
+		t.Fatal("a repeated report", r.Cost)
+	}
+	r.choose("gpt-6-astra")
+	second := r.spent()
+	r.choose("unknown")
+	ev.InputTokens += 100
+	ev.CachedTokens += 60
+	ev.OutputTokens += 10
+	ev.TotalTokens += 110
+	r.use(ev, second)
+	if r.Cost == nil || *r.Cost != (cost{Micros: 1_010_960, Estimated: true}) {
+		t.Fatal("the rate of a later model changed an earlier price", r.Cost)
+	}
+	ev.InputTokens++
+	ev.TotalTokens++
+	r.use(ev, r.spent())
+	if r.Cost == nil || *r.Cost != (cost{Micros: 1_010_960, Estimated: true, Partial: true}) {
+		t.Fatal("a model without rates", r.Cost)
+	}
+	r = run{summary: summary{Agent: "codex", Model: "gpt-6.2-sol"}}
+	ev = agents.Event{InputTokens: 130, TotalTokens: 130, Helped: agents.Tokens{Input: 30, Total: 30}}
+	r.use(ev, r.spent())
+	if r.Cost == nil || *r.Cost != (cost{Micros: 200, Estimated: true, Partial: true}) {
+		t.Fatal("charged a subagent at the main model's rate", r.Cost)
+	}
+}
+
+func TestCodexBackfillsSavedSessionsAndDays(t *testing.T) {
+	now := time.Now().UTC()
+	used := func(n int64, at time.Time) amount {
+		return amount{Tokens: n, Counts: &counts{Input: n}, Updated: at}
+	}
+	r := run{summary: summary{Agent: "codex", Model: "gpt-6.2-sol", Tokens: 300, Counts: &counts{Input: 300}, Used: now},
+		Binding: "two", Past: []amount{used(100, now.AddDate(0, 0, -1))}, Priced: now,
+		Parts: []part{
+			{Agent: "codex", Binding: "one", Model: "gpt-6-astra", amount: used(50, now)},
+			{Agent: "codex", Binding: "one", Model: "unknown", amount: used(10, now)},
+		}}
+	r.choose("gpt-6-astra")
+	if !r.correct() || r.correct() {
+		t.Fatal("should repair saved usage once")
+	}
+	v := (&state{}).view(&r, map[string]string{"one": "work", "two": "home"})
+	if v.Cost == nil || *v.Cost != (cost{Micros: 1100, Estimated: true, Partial: true}) || len(v.Shares) != 2 {
+		t.Fatal("run total", v.Cost, v.Shares)
+	}
+	a, b := v.Shares[0], v.Shares[1]
+	if a.Account != "work" || a.Cost.Micros != 500 || !a.Cost.Partial || b.Account != "home" || b.Cost.Micros != 600 || b.Cost.Partial {
+		t.Fatal("account totals", a, b)
+	}
+	if len(b.Since) != 2 || b.Since[1].Cost == nil || b.Since[1].Cost.Micros != 400 {
+		t.Fatal("today alone", b.Since)
+	}
+}
+
+func TestProviderCanReplaceACodexEstimate(t *testing.T) {
+	s := runWorkspace(t)
+	connect(t, s, signedIn("codex", "private-work", "private-identity", "work@example.com"))
+	change(t, s, func(st *state) {
+		r := run{summary: summary{ID: "run", Agent: "codex", Model: "gpt-6.2-sol", Status: "In review"}, Binding: "private-work", Session: "private-session"}
+		r.use(report(false, 100, 10, -1), r.spent())
+		st.Runs = []run{r}
+	})
+	if c := usageOf(t, s).Runs[0].Cost; c == nil || !c.Estimated || c.Micros != 206 {
+		t.Fatal("missing estimate in snapshot", c)
+	}
+	_, err := s.refreshUsage(t.Context(), []byte(`{}`), func(_ context.Context, _, _, _ string, sessions []string) (agents.Report, error) {
+		if !slices.Equal(sessions, []string{"private-session"}) {
+			t.Error("did not ask the provider", sessions)
+		}
+		return agents.Report{Costs: map[string]*agents.Cost{"private-session": {Micros: 0}}}, nil
+	})
+	if c := usageOf(t, s).Runs[0].Cost; err != nil || c == nil || *c != (cost{}) {
+		t.Fatal("a reported zero replaces the estimate", c, err)
+	}
+}
+
 func TestReportsOfAWholeConversationReplaceEachOther(t *testing.T) {
 	r := &run{}
 	ev := report(false, 800, 100, -1)

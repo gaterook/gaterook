@@ -53,6 +53,8 @@ type Cost struct {
 	Micros int64
 	// Estimated is true for a price worked out from a price list. It is no bill.
 	Estimated bool
+	// FromTokens distinguishes our fallback from a provider's own estimate.
+	FromTokens bool
 	// Partial is true when some of the reported tokens are not part of it.
 	Partial bool
 	// The tokens behind a price that the provider gave afterwards. Zero when it
@@ -262,28 +264,13 @@ func (s *session) report(dir, binding string, sessions []string) (Report, error)
 		if !uuid.MatchString(thread) {
 			continue
 		}
-		var answer struct {
-			ThreadUsage *struct {
-				ThreadID                                      string
-				NativeUsageUsdMicros, EstimatedUsageUsdMicros *int64
-				Groups                                        []struct{ TotalTokens int64 }
-			}
-		}
+		var answer struct{ ThreadUsage *codexBill }
 		if s.call("account/usage/read", fields{"threadId": thread}, &answer) != nil {
 			continue
 		}
 		var price *Cost
 		if u := answer.ThreadUsage; u != nil && u.ThreadID == thread {
-			micros, estimated := u.NativeUsageUsdMicros, false
-			if micros == nil {
-				micros, estimated = u.EstimatedUsageUsdMicros, true
-			}
-			if micros != nil && *micros >= 0 && *micros <= maxDollars*1e6 {
-				price = &Cost{Micros: *micros, Estimated: estimated}
-				for _, group := range u.Groups {
-					price.Tokens += group.TotalTokens
-				}
-			}
+			price = u.price()
 		}
 		if same() != nil {
 			break

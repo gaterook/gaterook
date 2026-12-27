@@ -1063,33 +1063,36 @@ describe('Task page', () => {
     window.dispatchEvent(new Event('focus'));
     expect(asked()).toEqual([{}]);
   });
-  it('shows a price that comes after the turn, without closing the window or the draft', async () => {
-    let running = started('r1', { account: 'work', status: 'Running', tokens: 10 });
-    snapshot.runs = [running];
-    const refresh = vi.fn(async (): Promise<Reply> => {
-      snapshot = { ...snapshot, runs: [{ ...running, cost: { micros: 270_000 } }] };
-      return { value: true };
-    });
-    window.workspace!['usage.refresh'] = refresh;
-    const { root, get, settled } = await open('#task/b.10001/r1');
-    expect(refresh).not.toHaveBeenCalled();
-    const box = get<HTMLTextAreaElement>(prompt);
-    box.value = 'And the next step';
-    box.dispatchEvent(new Event('input'));
-    expect(get('#run-usage').textContent).not.toContain('$');
-    running = { ...running, status: 'In review', tokens: 40, revision: 2 };
-    snapshot = { ...snapshot, runs: [running] };
-    await root.poll();
-    await settled(() => expect(get('#run-usage').textContent).toContain('$0.27'));
-    expect(refresh).toHaveBeenCalledExactlyOnceWith({ id: 'codex' });
-    get('#run-usage').focus();
-    get('#run-usage').click();
-    await settled(() => expect(get(usageWindow)).toBeTruthy());
-    get(usageWindow + ' footer button').click();
-    await settled(() => expect(get(usageWindow)).toBeNull());
-    expect(document.activeElement?.id).toBe('run-usage');
-    expect(root.draft.text).toBe('And the next step');
-  });
+  it.each([undefined, { micros: 180_000, estimated: true }])(
+    'shows the provider price after a turn with cost %j, keeping the draft',
+    async (cost) => {
+      let running = started('r1', { account: 'work', status: 'Running', tokens: 10 });
+      snapshot.runs = [running];
+      const refresh = vi.fn(async (): Promise<Reply> => {
+        snapshot = { ...snapshot, runs: [{ ...running, cost: { micros: 270_000 } }] };
+        return { value: true };
+      });
+      window.workspace!['usage.refresh'] = refresh;
+      const { root, get, settled } = await open('#task/b.10001/r1');
+      expect(refresh).not.toHaveBeenCalled();
+      const box = get<HTMLTextAreaElement>(prompt);
+      box.value = 'And the next step';
+      box.dispatchEvent(new Event('input'));
+      expect(get('#run-usage').textContent).not.toContain('$');
+      running = { ...running, status: 'In review', tokens: 40, revision: 2, cost };
+      snapshot = { ...snapshot, runs: [running] };
+      await root.poll();
+      await settled(() => expect(get('#run-usage').textContent).toContain('$0.27'));
+      expect(refresh).toHaveBeenCalledExactlyOnceWith({ id: 'codex' });
+      get('#run-usage').focus();
+      get('#run-usage').click();
+      await settled(() => expect(get(usageWindow)).toBeTruthy());
+      get(usageWindow + ' footer button').click();
+      await settled(() => expect(get(usageWindow)).toBeNull());
+      expect(document.activeElement?.id).toBe('run-usage');
+      expect(root.draft.text).toBe('And the next step');
+    },
+  );
   it('says that task browsers are off only to a person who opens one', async () => {
     snapshot.runs = [started('r1')];
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({

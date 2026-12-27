@@ -1927,7 +1927,8 @@ export class Workspace {
       if (id && run?.id === id) {
         // Some providers price a conversation only after the turn.
         const used = sharesOf(run).filter((s) => s.agent === worker).at(-1);
-        if (before === 'Running' && run.status !== before && used?.tokens && (!used.cost || used.cost.partial))
+        if (before === 'Running' && run.status !== before && used?.tokens &&
+            (!used.cost || used.cost.partial || (worker === 'codex' && used.cost.estimated)))
           void this.refreshUsage(worker);
         if (this.thread?.run.revision !== run.revision) {
           const t = await request<Thread>('run.items', { id });
