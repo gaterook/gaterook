@@ -93,6 +93,88 @@ describe('Files of a ticket', () => {
     });
   });
 
+  describe('and its move to another status', () => {
+    const work = { id: '21', name: 'In Progress', phase: 'active' as const };
+    const review = { id: '31', name: 'In Review', phase: 'active' as const };
+    let store: TicketsStore;
+    let move: ReturnType<typeof vi.fn<(input: object) => Promise<Reply>>>;
+    let changes: number;
+    /** Something changes the ticket, and Jira notes when. */
+    const change = (over: Partial<Issue> = {}) => {
+      const revision = new Date(Date.UTC(2026, 11, 27, 10, 0, ++changes)).toISOString();
+      now = { ...now, ...over, revision };
+      return { value: now };
+    };
+    const statuses = () => move.mock.calls.map(([input]) => (input as { status: string }).status);
+    const toasts = () => TestBed.inject(Toasts).all();
+    beforeEach(async () => {
+      changes = 0;
+      now = { ...issue, transitions: [work, review] };
+      change();
+      // The core compares the versions before it sends anything.
+      move = vi.fn(async (input) => {
+        const { revision, status } = input as { revision: string; status: string };
+        if (revision !== now.revision) return { error: 'STALE' };
+        return change({ status: status === work.id ? work.name : review.name, phase: 'active' });
+      });
+      window.workspace!['issue.transition'] = move;
+      store = TestBed.inject(TicketsStore);
+      await store.refresh();
+    });
+
+    it('waits for the files that change the ticket at that moment, then tries again', async () => {
+      let arrived!: (reply: Reply) => void;
+      attach.mockReturnValue(new Promise((resolve) => (arrived = resolve)));
+      const adding = store.attach(issue, [shot, archive]);
+      move.mockImplementationOnce(async () => {
+        change();
+        return { error: 'STALE' };
+      });
+      const moving = store.follow(issue.id, 'In Progress');
+      await vi.waitFor(() => expect(move).toHaveBeenCalledOnce());
+      await new Promise((done) => setTimeout(done));
+      expect(move).toHaveBeenCalledOnce();
+      // The last file is there.
+      change();
+      arrived({ value: [] });
+      await Promise.all([adding, moving]);
+      expect(statuses()).toEqual(['21', '21']);
+      expect(store.known(issue.id)?.status).toBe('In Progress');
+      expect(store.change(issue.id)).toMatchObject({ busy: false, error: '' });
+      expect(toasts()).toEqual([]);
+    });
+
+    it('leaves a ticket where somebody else has put it in the meantime', async () => {
+      move.mockImplementationOnce(async () => {
+        change({ status: 'Ready for QA', phase: 'active' });
+        return { error: 'STALE' };
+      });
+      await store.follow(issue.id, 'In Progress');
+      expect(move).toHaveBeenCalledOnce();
+      expect(store.change(issue.id).error).toBe('');
+      expect(toasts()).toEqual([]);
+    });
+
+    it('gives up on a ticket that never rests, and says what to do', async () => {
+      move.mockImplementation(async () => {
+        change();
+        return { error: 'STALE' };
+      });
+      await store.follow(issue.id, 'In Progress');
+      expect(move).toHaveBeenCalledTimes(3);
+      const body = 'The ticket kept changing at that moment. Choose its status by hand.';
+      expect(toasts()).toMatchObject([{ title: 'Could not confirm In Progress in Jira', body }]);
+      expect(store.change(issue.id)).toMatchObject({ busy: false, unknown: false, error: body });
+    });
+
+    it('begins its review after the move that is still on its way', async () => {
+      const begun = [store.follow(issue.id, 'In Progress'), store.follow(issue.id, 'In Review')];
+      await Promise.all(begun);
+      expect(statuses()).toEqual(['21', '31']);
+      expect(store.known(issue.id)?.status).toBe('In Review');
+    });
+  });
+
   it('shows the files of a ticket, and adds more with an edit', async () => {
     const picture = vi.fn(async (_input: object) => ({
       value: { type: 'image/png', size: 3, data: 'AAAA' },
