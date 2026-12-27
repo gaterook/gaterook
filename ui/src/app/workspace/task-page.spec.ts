@@ -1523,6 +1523,10 @@ describe('Task page', () => {
     });
     await root.poll();
     get('#details-toggle').click();
+    const summary = '#studio-changes .studio-pr-head > button[aria-expanded]';
+    await settled(() => expect(get(summary)?.getAttribute('aria-expanded')).toBe('false'));
+    expect(get('#studio-changes').textContent).not.toContain('x.ts');
+    get(summary).click();
     await settled(() => expect(get('#studio-changes').textContent).toContain('x.ts'));
     // The question comes first: nothing acts on the changes yet.
     expect(host.querySelector('#questions')?.textContent).toContain('How many?');

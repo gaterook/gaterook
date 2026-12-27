@@ -30,6 +30,7 @@ import { AgentMark, BusyButton, agentName } from './parts';
 import { RemedyButton, hasRemedy } from './remedy';
 import { Changed, RunReviews, type Pull } from './run-reviews';
 import {
+  count,
   finished,
   joined,
   mergeable,
@@ -83,14 +84,22 @@ function pullTitle(run: Run) {
   selector: 'gw-diff-stats',
   template: `<span class="gw-fg-success">+{{ sum().added }}</span
     ><span class="gw-fg-danger">−{{ sum().removed }}</span>`,
-  host: { class: 'studio-meta gw-text-code-sm' },
+  host: {
+    class: 'studio-meta',
+    '[class.gw-text-small]': 'summary()',
+    '[class.gw-text-code-sm]': '!summary()',
+  },
 })
 export class DiffStats {
   readonly files = input.required<readonly { added: number; removed: number }[]>();
-  protected readonly sum = computed(() => totals(this.files()));
+  readonly summary = input(false);
+  protected readonly sum = computed(() => {
+    const { added, removed } = totals(this.files());
+    return this.summary() ? { added: count(added), removed: count(removed) } : { added, removed };
+  });
 }
 
-/** The Changes section of Details: every changed file, with a pull request for each repository. */
+/** The Changes section of Details: a summary and pull request for each repository. */
 @Component({
   selector: 'section[gwRunChanges]',
   imports: [BusyButton, DiffStats, GwCopy, GwIcon, GwMenu, GwMenuTrigger, RemedyButton],
@@ -111,6 +120,7 @@ export class RunChanges {
   protected readonly modes = pullModes;
   // Everything below is kept by run and repository, because this list stays while the person changes runs.
   protected readonly mode = signal<Readonly<Record<string, PullMode>>>({});
+  protected readonly expanded = signal<ReadonlySet<string>>(new Set());
   protected readonly hidden = signal<ReadonlySet<string>>(new Set());
   protected readonly busy = signal('');
   protected readonly errors = signal<Readonly<Record<string, Problem | undefined>>>({});
@@ -171,12 +181,11 @@ export class RunChanges {
     this.mode.update((all) => ({ ...all, [key]: mode }));
     this.focus(key, 'create');
   }
+  protected toggleFiles(key: string) {
+    this.expanded.update((all) => toggled(all, key));
+  }
   protected toggle(key: string) {
-    this.hidden.update((all) => {
-      const next = new Set(all);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
+    this.hidden.update((all) => toggled(all, key));
     this.focus(key, this.hidden().has(key) ? 'restore' : 'more');
   }
   /** Gives the focus to the control that takes the place of the one that was used. */
@@ -258,6 +267,12 @@ export class RunChanges {
   private explain(key: string, problem?: Problem) {
     this.errors.update((all) => ({ ...all, [key]: problem }));
   }
+}
+
+function toggled(all: ReadonlySet<string>, key: string) {
+  const next = new Set(all);
+  if (!next.delete(key)) next.add(key);
+  return next;
 }
 
 /** What a person hears whose new pull request appears in Details. */

@@ -221,7 +221,9 @@ The agent chooses these actions at the end of its turn, because it knows what yo
 
 #### Other ways to go on
 
-**Changes** in **Details** on the right has the files of the run. Besides the actions that the agent left out, **More** has these:
+In **Details**, **Changes** shows lines added and removed for each repository. Click the totals to show or hide its branch and files. Select a file to see its diff, or choose **Review changes** for the whole repository. When several repositories have changes, the totals beside **Changes** open all of them together.
+
+Besides the actions that the agent left out, **More** has these:
 
 - **Create PR** opens a pull request in place of a merge on this computer, or after one. **View PR** takes its place then, and the bar says what the pull request waits for. Both are missing for work that cannot go to GitHub, because its origin is somewhere else or nobody is signed in.
 - **Merge to…** opens a window in which you choose another local branch for each repository.
