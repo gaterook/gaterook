@@ -184,7 +184,7 @@
           [projects]="s.projects"
           [assignments]="s.assignments"
           [current]="page === 'task' || page === 'chat' ? id : ''"
-          (finish)="tickets.finish($event)"
+          (finish)="finishing.finish($event)"
         ></div>
       }
       <div class="gw-nav__group gw-nav__group--end"
@@ -249,6 +249,7 @@
           ><span class="gw-sidebar__account-detail">{{ person.workspace }}</span></span
         ><svg lucideIcon="chevrons-up-down" class="gw-icon gw-icon--sm gw-sidebar__account-chevron"></svg></button
     ></div>
+    <div gwSidebarResize></div>
   </div>
   <main class="gw-shell__main" #main id="main" tabindex="-1">
     @if (error && !dialog && !composing) {
@@ -938,6 +939,7 @@
     }
     <gw-folder-trust />
     @if (state; as s) {
+      <gw-finish-window />
       <gw-run-delete [runs]="s.runs" (deleted)="runDeleted($event)" (stale)="poll()" />
     }
     <dialog

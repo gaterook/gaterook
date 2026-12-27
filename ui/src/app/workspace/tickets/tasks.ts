@@ -17,6 +17,7 @@ import type { Project } from '../model';
 import { BusyButton } from '../parts';
 import { runPath } from '../run-view';
 import { placeOf } from '../work/work';
+import { Finishing } from '../work/finish-window';
 import { RowAction } from '../work/row-action';
 import { nothing } from '../work/stages';
 import { WorkRow } from '../work/work-row';
@@ -102,6 +103,7 @@ export class Tasks {
   readonly limitText = limitText;
   readonly tabs = tabs;
   readonly nothing = nothing;
+  protected readonly finishing = inject(Finishing);
   readonly runPath = runPath;
   readonly filter = this.view.current;
   /** The tickets that the search names. They are in the results, also when no list has them. */

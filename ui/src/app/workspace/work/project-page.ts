@@ -36,6 +36,7 @@ import { ProjectSources } from './project-sources';
 import { githubSummary, jiraSummary, repositoriesOf } from './sources';
 import { found, placeOfRun, wordsOf, workOf, type Place } from './work';
 import { RowAction } from './row-action';
+import { Finishing } from './finish-window';
 import { groupOf, groups, type Group } from './stages';
 import { WorkRow } from './work-row';
 import { WorkSearch } from './work-search';
@@ -99,6 +100,7 @@ export class ProjectPage {
   readonly create = output<void>();
 
   protected readonly store = inject(TicketsStore);
+  private readonly finishing = inject(Finishing);
   private readonly origins = inject(Origins);
   private readonly toasts = inject(Toasts);
   private readonly injector = inject(Injector);
@@ -243,7 +245,7 @@ export class ProjectPage {
     });
   }
   protected finish(rows: readonly Row[]) {
-    void this.store.finish(rows.flatMap(({ issue }) => issue ?? []));
+    this.finishing.finish(rows.flatMap(({ issue }) => issue ?? []));
   }
   /** The lists are still on their way, so an empty page would say too much. */
   protected readonly loading = computed(

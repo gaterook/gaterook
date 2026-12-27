@@ -279,7 +279,8 @@
                   class="gw-btn gw-btn--ghost gw-btn--sm"
                   data-stage-done
                   [gwBusy]="store.finishing()"
-                  (click)="store.finish(merged())"
+                  aria-haspopup="dialog"
+                  (click)="finishing.finish(merged())"
                 >
                   Move all to Done
                 </button>

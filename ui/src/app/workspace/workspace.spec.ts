@@ -102,7 +102,7 @@ describe('Workspace', () => {
     expect(host.classList.contains('workspace-desktop')).toBe(false);
     expect(host.querySelector('.gw-titlebar__title')).toBeNull();
     expect(host.querySelector('.gw-titlebar__drag .studio-path + .gw-truncate')?.textContent).toBe('Chats');
-    expect(host.querySelectorAll('[aria-controls="gw-sidebar"]')).toHaveLength(1);
+    expect(host.querySelectorAll('button[aria-controls="gw-sidebar"]')).toHaveLength(1);
     expect(host.querySelector('.gw-sidebar__header .gw-sidebar__toggle')).not.toBeNull();
   });
   it('shows the workspace application version separately from the GRAI CLI version', async () => {

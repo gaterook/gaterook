@@ -45,6 +45,7 @@
             type="button"
             class="gw-btn gw-btn--ghost gw-btn--sm"
             data-stage-done
+            [attr.aria-haspopup]="count > 1 ? 'dialog' : null"
             [attr.aria-label]="
               'Move ' + (count === 1 ? section.merged[0].key : count + ' merged tickets') + ' to Done'
             "
