@@ -4,7 +4,7 @@ import type { Project, Run } from '../model';
 import { DeleteRunButton } from '../run-delete';
 import { active, runPath } from '../run-view';
 import { empty, groupTasks } from '../tickets/task-view';
-import { TicketsStore } from '../tickets/tickets-store';
+import { type Issue, TicketsStore } from '../tickets/tickets-store';
 import { RowAction } from './row-action';
 import { groupOf, groups, nothing } from './stages';
 import { placeOf, placeOfRun, workOf } from './work';
@@ -12,6 +12,8 @@ import { WorkRow } from './work-row';
 
 /** The tab for recent work shows this many rows. The others show everything that matches. */
 const RECENT = 5;
+
+const assignedToMe = (issue?: Issue) => issue?.assignees?.includes('You');
 
 /** The tickets and chats that the person worked on last, on the start page. */
 @Component({
@@ -35,15 +37,16 @@ export class RecentWork {
   protected readonly tab = signal('All');
   protected readonly nothing = nothing;
   private readonly work = computed(() =>
-    workOf(this.runs(), this.opened(), this.waiting()).map((entry) => {
+    workOf(this.runs(), this.opened(), this.waiting()).flatMap((entry) => {
       const issue = this.store.known(entry.run.ticket);
+      if (entry.run.ticket && !assignedToMe(issue)) return [];
       return { ...entry, issue, group: groupOf(entry.run, issue) };
     }),
   );
   /** The tickets that no run has touched. The work of the person has all others. */
   private readonly idle = computed(() => {
     const begun = new Set(this.runs().map(({ ticket }) => ticket));
-    return groupTasks(this.store.issues(), [], empty()).groups.flatMap(({ stage, rows }) =>
+    return groupTasks(this.store.issues().filter(assignedToMe), [], empty()).groups.flatMap(({ stage, rows }) =>
       rows.flatMap(({ issue }) => (begun.has(issue.id) ? [] : { issue, group: stage })),
     );
   });

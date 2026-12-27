@@ -16,6 +16,7 @@ const issue = (key: string, title: string): Issue => ({
   status: 'In progress',
   type: 'Bug',
   phase: 'active',
+  assignees: ['You'],
   revision: at(0),
 });
 const run = (id: string, over: Partial<Run> = {}): Run => ({

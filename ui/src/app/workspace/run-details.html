@@ -9,42 +9,13 @@
     <svg class="gw-icon" lucideIcon="x"></svg>
   </button>
 </div>
-<!-- Finished work begins with what there is to review. Before that the ticket says what it is about. -->
-<ng-container *ngTemplateOutlet="reviewed() ? changes : ticket" />
-@if (steps().length) {
-  <section class="gw-section">
-    <div class="gw-toolbar">
-      <h2 class="gw-text-h3">Agent plan</h2>
-      <span class="gw-toolbar__end gw-text-caption gw-fg-muted"
-        >{{ done() }} of {{ steps().length }}</span
-      >
-    </div>
-    <div
-      class="gw-progress gw-progress--sm"
-      role="progressbar"
-      aria-label="Steps complete"
-      aria-valuemin="0"
-      [attr.aria-valuenow]="done()"
-      [attr.aria-valuemax]="steps().length"
-      [style.--gw-progress]="done() / steps().length"
-    >
-      <div class="gw-progress__bar"></div>
-    </div>
-    <ol class="gw-stack gw-stack--sm">
-      @for (step of steps(); track $index) {
-        <li class="studio-meta gw-text-small">
-          <svg
-            class="gw-icon gw-icon--sm"
-            [class]="'gw-fg-' + look[step.state][1]"
-            [lucideIcon]="look[step.state][0]"
-          ></svg
-          ><span class="gw-sr-only">{{ step.state }}</span
-          >{{ step.text }}
-        </li>
-      }
-    </ol>
-  </section>
+@if (run(); as r) {
+  @if (plan()?.length || awaitsPlan(r)) {
+    <section gwRunPlan [run]="r" [steps]="plan() ?? []"></section>
+  }
 }
+<!-- Below the plan, finished work begins with what there is to review. Before that the ticket says what it is about. -->
+<ng-container *ngTemplateOutlet="reviewed() ? changes : ticket" />
 @if (run(); as r) {
   @if (subagents().length) {
     <section
