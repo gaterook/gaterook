@@ -101,6 +101,7 @@ import {
   MODEL_TTL_MS,
   nextMatch,
   relevant,
+  runModels,
   settings,
   ticketCommand,
   type Agent,
@@ -704,6 +705,7 @@ export class Workspace {
   modelsLoading(app: Agent) {
     return this.checkingAccount(app) || this.refreshingModels.has(app);
   }
+  readonly ticketModelsLoading = (id: string) => this.apps.some(a => a.id === id && this.modelsLoading(a));
   private prefetchModels() {
     const app = this.app;
     if (!app?.connected || this.modelsLoading(app) || this.prefetchedModels.has(app)) return;
@@ -1183,9 +1185,8 @@ export class Workspace {
     if (modelAge(app) >= MODEL_TTL_MS) return NO_MODELS;
     let options = this.catalogs.get(app);
     if (!options) {
-      const labels = app.modelLabels;
-      options = [...new Set(app.models)].map(id => ({
-        id, label: labels && Object.hasOwn(labels, id) ? labels[id] : id,
+      options = runModels(app).map(({ id, label }) => ({
+        id, label,
         supportsFast: !!app.fastModels?.includes(id), supportsUltra: !!app.ultraModels?.includes(id),
       }));
       this.catalogs.set(app, options);
@@ -2522,7 +2523,7 @@ export class Workspace {
   }
   private createTicket(purpose: TicketOrigin['purpose'], text = '', project = '', setup?: TicketOrigin['setup']) {
     const list = purpose === 'list';
-    const { agent, mode = 'manual' } = list ? this.settingsOf(this.state?.runs.at(-1)) : this.draft;
+    const { agent, model = '', mode = 'manual' } = list ? this.settingsOf(this.state?.runs.at(-1)) : this.draft;
     const worker = this.available.find((a) => a.id === agent) ?? this.app ?? this.available.at(0);
     const recent = this.state?.runs.filter((r) => this.known(r.ticket)).at(-1);
     if (recent) this.tickets.suggest(recent.ticket);
@@ -2530,13 +2531,13 @@ export class Workspace {
       purpose,
       text,
       files: list ? [] : [...this.files],
-      apps: this.available.map((a) => ({ id: a.id, label: this.accountLabel(a) })),
+      apps: this.available.map((a) => ({ id: a.id, label: this.accountLabel(a), accountId: this.modelAccount(a) })),
       preferred: worker?.id ?? '',
       // The app of the message box gets the words that it would have got anyway.
       drafted: !list && !!this.app,
       sources: this.state?.projects.find((p) => p.id === (project || this.run?.project))?.sources ?? [],
       setup,
-      worker: worker && { agent: worker.id, mode: this.modeName(mode) },
+      worker: worker && { agent: worker.id, model: agent === worker.id ? model : '', mode: this.modeName(mode) },
     };
   }
   created({ issue, another, start, files }: CreatedTicket) {
@@ -2563,7 +2564,7 @@ export class Workspace {
    */
   private async startOn(
     ticket: string,
-    { project, rows, files }: NonNullable<CreatedTicket['start']> & Pick<CreatedTicket, 'files'>,
+    { project, rows, files, agent, model, accountId }: NonNullable<CreatedTicket['start']> & Pick<CreatedTicket, 'files'>,
     here: boolean,
   ) {
     if (here) this.take(ticket, project);
@@ -2573,7 +2574,14 @@ export class Workspace {
       this.route();
       this.draft.project = project;
     }
-    const { draftID: id, path: from } = this;
+    const { draftID: id, path: from, draft } = this;
+    // A pending sign-in must not switch the app after the person chose who gets the ticket.
+    this.selection++;
+    this.pickerTarget = '';
+    if (draft.agent !== agent || draft.model !== model) {
+      Object.assign(draft, { agent, model, effort: '', fast: false, ultra: false });
+      this.inherited.delete(id);
+    }
     // The agent sees what the ticket got.
     const known = this.files.map((f) => f.id);
     const all = forMessage([...this.files, ...files.filter((f) => !known.includes(f.id))]);
@@ -2586,7 +2594,12 @@ export class Workspace {
       // The branch gets its name from the ticket.
       await Promise.all([this.readTicket(ticket), this.loadBranches()]);
       this.busy = false;
-      if (this.draftID === id && this.draft.ticket === ticket && !this.error) await this.send(from);
+      if (this.draftID !== id || this.draft.ticket !== ticket || this.error) return;
+      if (!this.app || this.modelAccount(this.app) !== accountId) {
+        this.error = 'The selected account is no longer available. Choose an app to start this ticket.';
+        return;
+      }
+      await this.send(from);
     });
   }
   paste(e: ClipboardEvent) {
