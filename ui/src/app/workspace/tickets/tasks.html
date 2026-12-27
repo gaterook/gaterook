@@ -36,9 +36,6 @@
                 <span class="gw-counter">{{ view.saved().length }}</span>
               }
             </button>
-            <button class="gw-btn gw-btn--primary" type="button" (click)="newTicket.emit()">
-              <svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>New ticket
-            </button>
           </div>
         }
       </div>
@@ -257,9 +254,7 @@
               >
                 <svg lucideIcon="chevron-right" class="gw-icon gw-icon--sm"></svg>
                 <span class="gw-text-h3">{{ g.title }}</span
-                ><span class="gw-counter" [class.gw-counter--attention]="g.stage === 'Needs you'">{{
-                  g.total
-                }}</span>
+                ><span class="gw-counter">{{ g.total }}</span>
                 @if (g.sprint; as sprint) {
                   <span
                     class="gw-badge gw-badge--sm"

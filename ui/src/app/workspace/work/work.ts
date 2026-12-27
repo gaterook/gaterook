@@ -2,7 +2,7 @@ import { relevant, type Project, type Run } from '../model';
 import { agentName, type Source } from '../parts';
 import { peopleOf } from '../tickets/task-view';
 import type { Issue, TicketsStore } from '../tickets/tickets-store';
-import { atWork, groupOf, needsYou, present } from './stages';
+import { atWork, needsYou, present } from './stages';
 
 /** Where a ticket belongs: its work project, or the projects whose sources it matches. */
 export interface Place {
@@ -97,7 +97,7 @@ export function waitingOf(
   return [...tasksOf(runs).values()]
     .flatMap((task) => {
       const run = task.filter(({ status }) => status === 'Needs you').sort(first)[0] ?? present(task);
-      return run && groupOf(run, known(run.ticket)) === 'Needs you' ? run : [];
+      return run && needsYou(run, known(run.ticket)) ? run : [];
     })
     .sort(first);
 }

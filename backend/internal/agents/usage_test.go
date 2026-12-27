@@ -91,6 +91,8 @@ func TestClaudeReportsWhatTheTurnUsed(t *testing.T) {
 			[]report{{total: 16, used: 16}, {total: 34, used: 16}, {total: 54, used: 20}, {66, 20, 200, Cost{Micros: 18931, Estimated: true}}}, true},
 		{"a turn that failed was charged for", []string{result("error_during_execution", fmt.Sprintf(models, "list")+`,"total_cost_usd":0.5`)}, []report{{total: 66, cost: Cost{Micros: 500000, Estimated: true}}}, false},
 		{"a model without a price", []string{result("success", fmt.Sprintf(models, "unknown")+`,"total_cost_usd":0.5`)}, []report{{total: 66}}, true},
+		{"prices by model alone", []string{result("success", `,"modelUsage":{"opus":{"inputTokens":60,"costUSD":0.02},"haiku":{"inputTokens":3,"costUSD":0.001}}`)}, []report{{total: 63, cost: Cost{Micros: 21000, Estimated: true}}}, true},
+		{"missing model price", []string{result("success", `,"modelUsage":{"opus":{"inputTokens":60,"costUSD":0.02},"haiku":{"inputTokens":3}}`)}, []report{{total: 63}}, true},
 		{"no counts by model", []string{result("success", `,"total_cost_usd":0`)}, []report{{total: 55, cost: Cost{Estimated: true}}}, true},
 		{"what came since the last answer", []string{result("success", fmt.Sprintf(models, "list")+`,"total_cost_usd":0.5,"model_usage_since_last_result":{"opus":{"inputTokens":30,"outputTokens":5,"cacheReadInputTokens":20,"cacheCreationInputTokens":4,"costUSD":0.02,"costBasis":"list"},"haiku":{"inputTokens":3,"outputTokens":1,"costUSD":0.001}}`)},
 			[]report{{total: 63, cost: Cost{Micros: 21000, Estimated: true}}}, true},
@@ -356,6 +358,34 @@ func TestClaudeReportsLimitsDuringATurn(t *testing.T) {
 	}
 }
 
+func TestCodexTokenPrices(t *testing.T) {
+	writes := int64(100_000)
+	tokens := Tokens{Input: 1_000_000, Cached: 600_000, Output: 10_000, Total: 1_010_000}
+	if got := EstimateCodex("gpt-6.2-sol", tokens); got == nil || got.Micros != 960_000 || !got.Estimated {
+		t.Fatal(got)
+	}
+	tokens.CacheWrites = &writes
+	if got := EstimateCodex("gpt-6.2-sol", tokens); got == nil || got.Micros != 1_010_000 {
+		t.Fatal("cache writes were counted twice", got)
+	}
+	if got := EstimateCodex("gpt-6-luna", Tokens{Input: 5, Total: 5}); got == nil || got.Micros != 1 {
+		t.Fatal("round to a microdollar", got)
+	}
+	for _, model := range []string{"gpt-6.2-sol-preview", "gpt-5.4", ""} {
+		if got := EstimateCodex(model, tokens); got != nil {
+			t.Error("no rate for this model or its writes", model, got)
+		}
+	}
+	for _, bad := range []Tokens{
+		{}, {Total: 10}, {Total: 7, Input: 7, Cached: 8}, {Total: 7, Input: 7, CacheWrites: &writes},
+		{Total: 1, Input: 1, Cached: -1}, {Total: maxTokens, Output: maxTokens},
+	} {
+		if got := EstimateCodex("gpt-6.2-sol", bad); got != nil {
+			t.Error("invalid estimate", bad, got)
+		}
+	}
+}
+
 func TestCodexUsageBelongsToTheBoundAccount(t *testing.T) {
 	const thread = "d09948e4-4709-4f83-8810-77aedb25fa18"
 	account := func(n int, member string) string {
@@ -370,6 +400,10 @@ func TestCodexUsageBelongsToTheBoundAccount(t *testing.T) {
 	key := sessionKey(Request{Agent: "codex", Profile: dir, Directories: []string{"/one"}}, "member\x00dev@example.com\x00")
 	const other = "a09948e4-4709-4f83-8810-77aedb25fa18"
 	const native = `,"nativeUsageUsdMicros":120000`
+	grouped := func(price, more string) string {
+		groups := `"groups":[{"model":"gpt-6.2-sol","inputTokens":100,"cachedInputTokens":60,"outputTokens":10,"totalTokens":110}` + more + `]`
+		return strings.Replace(usage(4, thread, price), `"groups":[]`, groups, 1)
+	}
 	begin := func(member string) []string { return []string{account(1, "member"), limits, account(3, member)} }
 	for _, test := range []struct {
 		name   string
@@ -380,6 +414,9 @@ func TestCodexUsageBelongsToTheBoundAccount(t *testing.T) {
 		{"reported price", []string{usage(4, thread, native+`,"estimatedUsageUsdMicros":7`), account(5, "member")}, 81, map[string]*Cost{key + thread: {Micros: 120000}}},
 		{"estimated price", []string{usage(4, thread, `,"nativeUsageUsdMicros":null,"estimatedUsageUsdMicros":380000`), account(5, "member")}, 81, map[string]*Cost{key + thread: {Micros: 380000, Estimated: true}}},
 		{"tokens behind the price", []string{strings.Replace(usage(4, thread, native), `"groups":[]`, `"groups":[{"model":"gpt","totalTokens":700},{"totalTokens":null},{"totalTokens":50}]`, 1), account(5, "member")}, 81, map[string]*Cost{key + thread: {Micros: 120000, Tokens: 750}}},
+		{"model prices", []string{grouped("", `,{"model":"gpt-6-astra","netNewInputTokens":10,"cachedInputTokens":5,"outputTokens":2}`), account(5, "member")}, 81, map[string]*Cost{key + thread: {Micros: 391, Tokens: 127, Estimated: true, FromTokens: true}}},
+		{"incomplete breakdown", []string{grouped("", `,{"model":"unknown","totalTokens":10},{"model":"gpt-6-astra","inputTokens":10,"outputTokens":2}`), account(5, "member")}, 81, map[string]*Cost{key + thread: {Micros: 186, Tokens: 110, Estimated: true, FromTokens: true, Partial: true}}},
+		{"a provider zero wins", []string{grouped(`,"nativeUsageUsdMicros":0`, ""), account(5, "member")}, 81, map[string]*Cost{key + thread: {Tokens: 110}}},
 		{"unknown is not zero", []string{usage(4, thread, ""), account(5, "member")}, 81, map[string]*Cost{key + thread: nil}},
 		{"another conversation", []string{usage(4, other, native), account(5, "member")}, 81, map[string]*Cost{key + thread: nil}},
 		{"negative price", []string{usage(4, thread, `,"nativeUsageUsdMicros":-5`), account(5, "member")}, 81, map[string]*Cost{key + thread: nil}},

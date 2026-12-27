@@ -144,9 +144,7 @@
             >
               <svg class="gw-icon gw-icon--sm" lucideIcon="chevron-right"></svg>
               <span class="gw-text-h3">{{ part.stage }}</span
-              ><span class="gw-counter" [class.gw-counter--attention]="part.stage === 'Needs you'">{{
-                part.rows.length
-              }}</span>
+              ><span class="gw-counter">{{ part.rows.length }}</span>
             </button>
             @if (part.stage === 'Merged') {
               <button
