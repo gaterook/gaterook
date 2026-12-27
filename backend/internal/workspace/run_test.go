@@ -705,6 +705,65 @@ func TestRunRecordsPlanAndWords(t *testing.T) {
 	}
 }
 
+func TestFollowUpsToAReportedTestFailure(t *testing.T) {
+	for _, label := range []string{"Fix the issue", "Rerun the test"} {
+		t.Run(label, func(t *testing.T) {
+			afterWork(t, "Merged", func(d *desk) {
+				change(d.T, d.s, func(st *state) {
+					r := st.find("run")
+					r.Messages = append(r.Messages, message{Role: r.Agent, Text: "**Live test failed.** The reason is missing."})
+					r.Offered = offered{Round: r.rounds(), Steps: []agents.NextStep{{Label: "Publish it"}}}
+				})
+				r := storedRun(d.T, d.s)
+				if steps := r.offers(); len(steps) != 2 || steps[0].Label != "Fix the issue" || steps[1].Label != "Rerun the test" {
+					d.Fatal(steps)
+				}
+				if err := d.give("run.next", map[string]any{"label": "Publish it"}); !errors.Is(err, stale) {
+					d.Fatal("accepted another action after the merge", err)
+				}
+				if err := d.give("run.next", map[string]any{"label": label}); err != nil {
+					d.Fatal(err)
+				}
+				if req := d.begun(); !strings.Contains(req.Prompt, "\nThe developer's new message:\n"+label+"\n") {
+					d.Fatal(req.Prompt)
+				}
+				d.finish()
+				if err := d.give("run.next", map[string]any{"label": label}); !errors.Is(err, stale) {
+					d.Fatal("reused a previous failure", err)
+				}
+				if st, _, err := d.s.read(); err != nil || st.Drafts["run"].Text != "a note" {
+					d.Fatal("lost the draft", err)
+				}
+			})
+		})
+	}
+}
+
+func TestOnlyTheLatestVerdictOffersTestActions(t *testing.T) {
+	r := run{summary: summary{Agent: "codex", Status: "In review"}}
+	failure := message{Role: r.Agent, Text: "Tests failed: 2 errors."}
+	r.Messages = []message{failure, {Role: "Status", Note: true}, {Role: r.Agent, Steps: []agents.Step{{Kind: "used"}}}}
+	if len(r.offers()) != 2 {
+		t.Fatal("missing test actions")
+	}
+	for _, last := range []message{
+		{Role: "You", Text: failure.Text},
+		{Role: r.Agent, Text: "Tests failed earlier but passed on retry."},
+		{Role: r.Agent, Text: "Live test passed."},
+		{Role: "Status", Note: true, Test: &tested{State: failed}},
+	} {
+		r.Messages = []message{failure, last}
+		if steps := r.offers(); steps != nil {
+			t.Fatal(last, steps)
+		}
+	}
+	r.Messages = []message{failure}
+	r.Status = "Running"
+	if steps := r.offers(); steps != nil {
+		t.Fatal("the agent is still working", steps)
+	}
+}
+
 func TestNextStepsFollowTheLastAnswer(t *testing.T) {
 	afterWork(t, "In review", func(d *desk) {
 		offered := func() []agents.NextStep {

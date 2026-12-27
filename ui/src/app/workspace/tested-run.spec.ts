@@ -451,6 +451,20 @@ describe('A run under test', { timeout: 20_000 }, () => {
     return page;
   }
 
+  it('reruns a failed Dev test from the bar and keeps the draft and keyboard in place', async () => {
+    const page = await failing();
+    await vi.waitFor(() => expect(document.activeElement).toBe(page.named('Ask Codex to fix it')));
+    page.root.draft.text = 'Keep this draft';
+    expect(page.mains()).toEqual(['Ask Codex to fix it']);
+    page.press('Rerun test');
+    await page.settled(() => expect(page.title()).toBe('Codex is testing on Dev'));
+    expect(core.calls.map(([name]) => name)).toEqual(['check.start', 'check.start']);
+    expect(core.calls[1][1]).toMatchObject({ environment: 'Dev', checks: ['Show the reason', 'Keep old refunds'] });
+    expect(page.root.draft.text).toBe('Keep this draft');
+    expect(page.named('Rerun test')).toBeUndefined();
+    await vi.waitFor(() => expect(document.activeElement).toBe(page.named('Stop test')));
+  });
+
   it('lets the agent fix a problem on Dev, and the changed code has to pass again', async () => {
     const page = await failing();
     const announce = said();
@@ -562,9 +576,19 @@ describe('A run under test', { timeout: 20_000 }, () => {
   const request = 'Fix the problem from the Production check: The reason is empty.';
   const prompt = (host: HTMLElement) => host.querySelector<HTMLTextAreaElement>('#prompt')!;
 
+  it('reruns a failed Production check in the merged run without starting a fix', async () => {
+    const page = await broken({}, '#task/b.10001/r1');
+    const checks = core.tests.Production!.checks.slice(1).map((c) => c.title);
+    page.press('Rerun check');
+    await page.settled(() => expect(page.title()).toBe('Codex is checking Production'));
+    expect(core.calls.map(([name]) => name)).toEqual(['check.start', 'check.start']);
+    expect(core.calls[1][1]).toMatchObject({ environment: 'Production', checks });
+    expect(page.named('Fix in a new run')).toBeUndefined();
+  });
+
   it('continues after a failed check of Production in a new run', async () => {
     const page = await broken({}, '#task/b.10001/r1');
-    expect(page.offered()).toEqual(['Check again']);
+    expect(page.offered()).toEqual([]);
     expect(page.mains()).toEqual(['Fix in a new run']);
     const before = core.run;
     page.press('Fix in a new run');

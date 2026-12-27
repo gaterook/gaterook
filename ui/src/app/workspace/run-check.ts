@@ -182,8 +182,8 @@ export class RunCheck {
         icon: 'x',
         title: name + ' failed',
         text: told,
-        // The bar above the message box has the way on from here.
-        buttons: [again],
+        // The bar above the message box offers both a fix and a rerun.
+        buttons: [],
         list: 'rows',
       },
       fixing: {

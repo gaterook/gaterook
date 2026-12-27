@@ -246,10 +246,12 @@ The card shows each result as soon as the agent reports it. You can leave the pa
 | Result | What you can do |
 | --- | --- |
 | **Passed** | Go on with the next step |
-| **Failed** | The task needs you, and the bar above the message box has the way on. On Dev, choose **Ask Codex to fix it**. The fix is normal work of the run in its approval mode. Merged work stays as it is, so on Production **Fix in a new run** or **Fix in a new chat** prepares the request there. You read it and send it |
+| **Failed** | In the bar above the message box, **Rerun test** or **Rerun check** repeats the same checks in the same environment. On Dev, **Ask Codex to fix it** starts work in the run’s approval mode. On Production, **Fix in a new run** or **Fix in a new chat** prepares a request for you to review and send |
 | **Couldn’t test** | Read the reason in the card. The environment runs other work, an approval was missing, or the agent did not finish. Then choose **Try again** |
 | **Stopped** | Choose **Test again**, which starts from the beginning |
 | **Out of date** | The code changed after the test. GateRook also says so when it cannot read the changes. Test the work again before you merge |
+
+If you ask for a test in a message and the agent opens its reply with a verdict such as **Live test failed**, GateRook offers **Fix the issue** and **Rerun the test**. Each sends a message in the same conversation, even after a local merge. Your draft stays in the message box. These requests use the run’s normal permissions.
 
 A result is what the agent reported, not a proof. The conversation keeps it together with what the agent saw in each check. You can merge or open a pull request without a test. During a test the agent has [fewer rights](workspace-ai-apps.md#test-finished-work). It gets no tool that changes files, and on Production it only reads.
 

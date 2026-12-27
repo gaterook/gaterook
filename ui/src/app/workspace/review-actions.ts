@@ -25,7 +25,7 @@ import { RemedyButton } from './remedy';
 import { DiffStats, changedPull, problem, type Problem, type ReviewStep } from './run-review';
 import { RunReviews, type Pull } from './run-reviews';
 import { joined, plural, workTitle } from './run-view';
-import { environments, repairOf, testSignal } from './test-state';
+import { environments, repairOf, testOf, testSignal } from './test-state';
 
 /** The change that finishes the ticket of a run. The person makes it, and no merge does. */
 export interface Closing {
@@ -48,6 +48,7 @@ export interface Following {
   readonly path: string;
   readonly name: string;
 }
+type Action = 'main' | 'rerun';
 interface Main {
   readonly label: string;
   readonly icon: string;
@@ -75,8 +76,8 @@ const [SOON, LATER, TRIES] = [4_000, 30_000, 5];
 
 /**
  * The bar of a finished run: where its work stands, one main button that takes it to the next stage, the changes beside
- * it, and the rest in a menu. After a failed test the main button lets the agent repair what it found. While the agent
- * tests, its card has all there is to do.
+ * it, and the rest in a menu. After a failed test the person can ask for a fix or rerun the same checks.
+ * While the agent tests, its card has all there is to do.
  */
 @Component({
   selector: 'gw-review-actions',
@@ -132,7 +133,13 @@ export class ReviewActions {
     return stage === 'create' && merges.length ? 'local' : stage;
   });
   /** The run whose agent is asked to do something at this moment. */
-  private readonly asking = signal('');
+  private readonly asking = signal<{ id: string; action: Action } | undefined>(undefined);
+  /** The core offers only fixed test follow-ups once it confirms the merge. */
+  protected readonly offers = computed(() => {
+    const thread = this.thread();
+    if (this.broken() || thread?.run.id !== this.run().id || thread.run.revision !== this.run().revision) return null;
+    return this.lead() === 'merged' && thread.run.status !== 'Merged' ? null : thread.next;
+  });
   /** What the last test found, while it is about the present work. */
   protected readonly broken = computed(() => {
     const test = this.test();
@@ -245,11 +252,12 @@ export class ReviewActions {
     return state === 'passed' ? 'Dev test passed' : state === 'outdated' ? 'Dev test is out of date' : '';
   }
   private readonly meant = meantFor(computed(() => this.run().id + '/' + this.main()?.label));
-  protected readonly busy = computed(() => {
+  protected readonly busy = computed<Action | undefined>(() => {
+    const request = this.asking();
+    if (request?.id === this.run().id) return request.action;
     const { stage, work } = this.next();
-    if (this.asking() === this.run().id) return true;
-    if (stage === 'merged') return !!this.closing()?.busy;
-    return !!work && !!this.reviews.doing(this.run(), work.repo.id);
+    const pending = stage === 'merged' ? this.closing()?.busy : work && this.reviews.doing(this.run(), work.repo.id);
+    return pending ? 'main' : undefined;
   });
   /** What the main button could not do. Another stage says itself what is in the way. */
   protected readonly error = linkedSignal<string, Problem | undefined>({
@@ -358,18 +366,34 @@ export class ReviewActions {
   protected mergeHome() {
     void this.merge(Object.fromEntries(this.next().merges.map(({ id, base }) => [id, base])));
   }
+  protected async rerun() {
+    const run = this.run();
+    const test = testOf(run, this.thread(), this.reviews);
+    if (!this.meant() || test?.state !== 'failed' || !test.last) return;
+    // The core adds the build check. Repeat the other checks even if the ticket has changed.
+    const checks = test.last.checks.slice(1).map((check) => check.title);
+    await this.ask(
+      run,
+      async () => {
+        await this.reviews.test(run, test.environment, checks);
+        if (this.run().id === run.id && !this.destroyRef.destroyed)
+          this.announcer.announce(`${this.agent()} ${environments[test.environment].busy}.`);
+      },
+      'rerun',
+    );
+  }
   private async repair() {
     await this.ask(this.run(), (run) => this.reviews.repair(run));
     if (this.atWork()) this.announcer.announce(`${this.agent()} is fixing the problem.`);
   }
-  private async ask(run: Run, turn: (run: Run) => Promise<void>) {
+  private async ask(run: Run, turn: (run: Run) => Promise<void>, action: Action = 'main') {
     if (this.busy() || !this.allowed()()) return;
-    this.asking.set(run.id);
+    this.asking.set({ id: run.id, action });
     await this.act(run, async () => {
       await turn(run);
       await this.refresh()();
     });
-    this.asking.set('');
+    if (this.asking()?.id === run.id) this.asking.set(undefined);
   }
   private async act(run: Run, action: () => Promise<void> | undefined) {
     this.error.set(undefined);

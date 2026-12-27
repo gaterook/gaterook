@@ -6,7 +6,7 @@
     [tone]="shown.tone"
     [heading]="shown.heading"
     [agent]="agent()"
-    [offers]="broken() || lead() === 'merged' ? null : thread()?.next"
+    [offers]="offers()"
     (chosen)="offered.emit($event)"
   >
     <span id="next-step-note">
@@ -30,17 +30,32 @@
           Review changes
         </button>
       }
+      @if (broken(); as failure) {
+        <button
+          type="button"
+          class="gw-btn gw-btn--sm"
+          [gwBusy]="busy() === 'rerun'"
+          [attr.aria-disabled]="busy() ? 'true' : null"
+          aria-describedby="next-step-note"
+          (click)="rerun()"
+        >
+          @if (busy() !== 'rerun') {
+            <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>
+          }
+          {{ failure.environment === 'Dev' ? 'Rerun test' : 'Rerun check' }}
+        </button>
+      }
       @if (main(); as main) {
         <button
           type="button"
           class="gw-btn gw-btn--sm gw-btn--primary"
-          [gwBusy]="busy()"
-          [attr.aria-disabled]="lead() === 'reading' && !broken() ? 'true' : null"
+          [gwBusy]="busy() === 'main'"
+          [attr.aria-disabled]="busy() || (lead() === 'reading' && !broken()) ? 'true' : null"
           [attr.aria-haspopup]="main.opens ? 'dialog' : null"
           aria-describedby="next-step-note"
           (click)="press()"
         >
-          @if (!busy()) {
+          @if (busy() !== 'main') {
             <svg class="gw-icon gw-icon--sm" [lucideIcon]="main.icon"></svg>
           }
           <span class="gw-truncate">{{ main.label }}</span>
@@ -165,7 +180,7 @@
           <gw-remedy [code]="error.code" (done)="error.again()" />
         </div>
       }
-      @if (lead() === 'merged' && !broken() && following(); as next) {
+      @if (lead() === 'merged' && !broken() && !offers()?.length && following(); as next) {
         <div class="gw-toolbar studio-offers">
           <span class="gw-text-caption gw-fg-muted">Next up</span>
           <a class="gw-btn gw-btn--sm studio-offer" [href]="'#' + next.path"

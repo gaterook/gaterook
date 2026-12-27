@@ -3,6 +3,7 @@ import { GwIcon } from '../kit/icons';
 import type { Account, Run, Thread } from './model';
 import { NextBar } from './next-bar';
 import { agentName } from './parts';
+import { finished } from './run-view';
 
 /** When a plan window ends, in the words of a sentence. */
 function renewal(reset: string) {
@@ -126,7 +127,9 @@ export class RunBar {
     };
     if (ends[status]) return ends[status];
     // An answer without changes needs no bar, unless the agent offers something.
-    return this.thread()?.next?.length && status === 'In review'
+    const thread = this.thread();
+    const current = thread?.run.id === this.run().id && thread.run.revision === this.run().revision;
+    return current && finished(this.run()) && thread.next?.length
       ? { icon: 'circle-check', tone: 'success', heading: `${agent} has finished`, text: '' }
       : undefined;
   });

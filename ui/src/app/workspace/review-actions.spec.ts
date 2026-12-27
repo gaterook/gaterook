@@ -72,6 +72,7 @@ class Reviews {
   readonly covers = () => this.covered();
   readonly readPulls = vi.fn(async (..._args: unknown[]) => undefined);
   readonly merge = vi.fn(async (..._args: unknown[]) => undefined);
+  readonly test = vi.fn(async (_run: Run, _environment: string, _checks: string[]): Promise<void> => {});
   readonly repair = vi.fn(async (..._args: unknown[]) => undefined);
   readonly changePull = vi.fn(async (_run: Run, folder: string): Promise<Pull> => {
     this.pulls.update((all) => ({ ...all, [folder]: landed }));
@@ -417,6 +418,22 @@ describe('Next step in the conversation', () => {
     expect(offers()).toEqual([]);
   });
 
+  it('shows the test follow-ups of a merged run even when the work is only on this computer', () => {
+    reviews.rows.set([repo('api', { merged: true, done: true, unpushed: true })]);
+    const block = show();
+    const merged = { ...run, status: 'Merged' };
+    const next = [{ label: 'Fix the issue' }, { label: 'Rerun the test' }];
+    block.fixture.componentRef.setInput('run', merged);
+    block.fixture.componentRef.setInput('thread', { run: merged, next });
+    block.fixture.detectChanges();
+    const actions = Array.from(block.host.querySelectorAll<HTMLButtonElement>('button.studio-offer'));
+    expect(actions.map((b) => b.textContent?.trim())).toEqual(next.map((step) => step.label));
+    for (const action of actions) action.click();
+    expect(block.sent.mock.calls).toEqual([['Fix the issue'], ['Rerun the test']]);
+    expect(reviews.test).not.toHaveBeenCalled();
+    expect(reviews.repair).not.toHaveBeenCalled();
+  });
+
   it('offers a review of direct edits and of a run without changes, and nothing to publish', () => {
     reviews.rows.set([repo('api', { direct: true, github: false })]);
     const block = show();
@@ -670,7 +687,7 @@ describe('Next step in the conversation', () => {
       const refresh = vi.fn(async () => undefined);
       block.fixture.componentRef.setInput('refresh', refresh);
       block.fixture.detectChanges();
-      expect(block.offered()).toEqual(['Review changes', 'Ask Codex to fix it', 'More']);
+      expect(block.offered()).toEqual(['Review changes', 'Rerun test', 'Ask Codex to fix it', 'More']);
       expect(block.title()).toBe('Dev test failed');
       expect(block.note()).toBe('1 of 2 checks passed · Order 90212 stayed pending.');
       expect(block.more()).toEqual(['Merge to main', 'Create PR', 'Merge to…', 'Code review']);
@@ -682,6 +699,41 @@ describe('Next step in the conversation', () => {
       block.set({ Dev: tested('passed') });
       expect(block.label()).toBe('Merge to main');
       expect(block.note()).toContain('Committed, but not in main');
+    });
+
+    it('reruns the same checks once and blocks a competing fix until the request settles', async () => {
+      const checks = [
+        { title: 'Dev runs the reviewed commits', result: 'passed' as const },
+        { title: 'The next order syncs', result: 'failed' as const, finding: 'Order stayed pending.' },
+        { title: 'Old orders still work' },
+      ];
+      const block = showWith({ Dev: tested('failed', { checks }) });
+      const again = block.host.querySelector<HTMLButtonElement>('.studio-next-actions .gw-btn')!;
+      expect(again.textContent).toContain('Rerun test');
+      const allowed = vi.fn(() => false);
+      block.fixture.componentRef.setInput('allowed', allowed);
+      block.fixture.detectChanges();
+      again.click();
+      expect(reviews.test).not.toHaveBeenCalled();
+      allowed.mockReturnValue(true);
+      let refuse!: () => void;
+      reviews.test.mockReturnValueOnce(new Promise((_, reject) => {
+        refuse = () => reject(refusal('Review the changes again.', 'STALE'));
+      }));
+      again.click();
+      block.fixture.detectChanges();
+      expect(again.getAttribute('aria-busy')).toBe('true');
+      expect(block.main()!.getAttribute('aria-disabled')).toBe('true');
+      again.click();
+      block.main()!.click();
+      expect(reviews.repair).not.toHaveBeenCalled();
+      expect(reviews.test).toHaveBeenCalledExactlyOnceWith(run, 'Dev', ['The next order syncs', 'Old orders still work']);
+      refuse();
+      await settled(block, () => expect(block.alert()).toBe('Review the changes again.'));
+      expect(again.getAttribute('aria-busy')).toBeNull();
+      reviews.covered.set(false);
+      block.fixture.detectChanges();
+      expect(block.offered()).not.toContain('Rerun test');
     });
 
     it('begins the fix of merged work in a run of its own', () => {

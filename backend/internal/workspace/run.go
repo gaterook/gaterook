@@ -679,10 +679,34 @@ type offered struct {
 	Steps []agents.NextStep
 }
 
-// offers returns the next steps of the agent while they still follow its last answer. After
-// a merge the work is over.
+// A test requested in conversation has no check IDs or environment. Only an explicit
+// verdict at the start of the last reply offers follow-ups. It never counts as a test result.
+var testFailed = regexp.MustCompile(`(?i)^(?:#{1,6} +)?(?:\*\*|__)?(?:the )?(?:(?:live|dev|unit|integration|automated|smoke|e2e) )?tests? failed(?:\*\*|__)?(?:[.:!\r\n]|$)`)
+
+func (r *run) reportedFailure() bool {
+	for _, m := range slices.Backward(r.Messages) {
+		// A note from another run or a final tool call can follow the reply.
+		if m.Note && m.Test == nil || m.Role == r.Agent && m.Text == "" {
+			continue
+		}
+		return m.Role == r.Agent && testFailed.MatchString(strings.TrimSpace(m.Text))
+	}
+	return false
+}
+
+// offers returns the steps that run.next can send. After a merge only the two fixed
+// follow-ups to a failed test are available, never arbitrary text from the conversation.
 func (r *run) offers() []agents.NextStep {
-	if r.Status != "In review" || r.Offered.Round != r.rounds() || len(r.Queued) > 0 || r.testing() != nil {
+	if !r.finished() || len(r.Queued) > 0 || r.testing() != nil {
+		return nil
+	}
+	if r.reportedFailure() {
+		return []agents.NextStep{
+			{Label: "Fix the issue", Detail: "Ask the agent to fix the cause of the test failure"},
+			{Label: "Rerun the test", Detail: "Ask the agent to repeat the test it just reported"},
+		}
+	}
+	if r.Status != "In review" || r.Offered.Round != r.rounds() {
 		return nil
 	}
 	return r.Offered.Steps

@@ -103,6 +103,13 @@ describe('The bar of a run without finished work', () => {
     expect(bar.buttons()).toEqual(['Add a test for the timeout']);
     bar.press('Add a test for the timeout');
     expect(bar.calls).toEqual([['offered', 'Add a test for the timeout']]);
+    // The work of a merged chat can have left its folders, with only the test follow-ups left.
+    const merged = run('Merged', { ticket: '', revision: 2 });
+    bar.set(merged, { thread });
+    expect(bar.buttons()).toEqual([]);
+    const followUps = [{ label: 'Fix the issue' }, { label: 'Rerun the test' }];
+    bar.set(merged, { thread: { ...thread, run: merged, next: followUps } });
+    expect(bar.buttons()).toEqual(['Fix the issue', 'Rerun the test']);
     // An offer is out of date as soon as the agent works again.
     bar.set(run('Running'), { thread });
     expect(bar.buttons()).toEqual([]);

@@ -212,8 +212,8 @@ describe('Test of the finished work', () => {
     expect([card.title(), card.tile()]).toEqual(['Dev test failed', 'danger']);
     expect(card.text()).toBe('Claude Desktop reported 1 of 2 checks passed on Jan 2 at 14:31.');
     expect(card.rows()[1]).toBe('Failed: Old refunds stay as they are Refund 12 has no date.');
-    // The bar above the message box has the way on from a problem.
-    expect(card.offered()).toEqual(['Test again']);
+    // Both actions for a failure are together above the message box.
+    expect(card.offered()).toEqual([]);
     expect(card.main()).toBeUndefined();
   });
 
@@ -276,14 +276,14 @@ describe('Test of the finished work', () => {
   it('leaves merged work alone after a problem on Production', () => {
     const card = show(now('failed', { environment: 'Production', checks: [first, broken] }), { status: 'Merged' });
     expect(card.title()).toBe('Production check failed');
-    expect(card.offered()).toEqual(['Check again']);
+    expect(card.offered()).toEqual([]);
     expect(card.main()).toBeUndefined();
   });
 
   it('ignores a press that was meant for the button before', async () => {
     const card = show(now('running'), { status: 'Running' });
-    // The test fails under the hand of the person who wants to stop it.
-    card.set(now('failed', { checks: [first, second, broken] }));
+    // The test ends under the hand of the person who wants to stop it.
+    card.set(now('passed', { checks: [first, second] }));
     clock -= 700;
     await card.press();
     expect(reviews.test).not.toHaveBeenCalled();
