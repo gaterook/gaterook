@@ -1,9 +1,10 @@
-import { Component, computed, inject, input, output } from '@angular/core';
+import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { GwIcon } from '../kit/icons';
 import { folderIcon } from './folders';
 import { MemoryNotes } from './memory/memory-notes';
 import { memoryPath } from './memory/memory-store';
 import type { PlanStep, Run, Subagent } from './model';
+import { RepoInstructions, type InstructionTarget } from './repo-instructions';
 import { RemedyButton, hasRemedy } from './remedy';
 import { RunChanges, type ReviewStep } from './run-review';
 import { RunReviews } from './run-reviews';
@@ -13,6 +14,7 @@ import { active, runPath } from './run-view';
 
 /** One folder of a run. A run that has not started has no branch of its own yet. */
 export interface RunRepository {
+  readonly id: string;
   readonly name: string;
   /** Empty in a folder without branches. */
   readonly base: string;
@@ -23,7 +25,7 @@ export interface RunRepository {
 /** What a run plans, what it changed, who helps it and where it works. */
 @Component({
   selector: 'aside[gwRunDetails]',
-  imports: [GwIcon, MemoryNotes, RemedyButton, RunChanges, RunPlan, RunSubagents],
+  imports: [GwIcon, MemoryNotes, RemedyButton, RepoInstructions, RunChanges, RunPlan, RunSubagents],
   templateUrl: './run-details.html',
   host: { class: 'studio-details', id: 'details', 'aria-label': 'Run details' },
 })
@@ -50,8 +52,20 @@ export class RunDetails {
 
   readonly dismiss = output<void>();
   readonly manage = output<void>();
+  readonly folderEdited = output<void>();
+  readonly draftInstructions = output<number>();
   readonly show = output<ReviewStep>();
   readonly changed = output<void>();
+  protected readonly editing = signal<InstructionTarget | undefined>(undefined);
+
+  protected instructions(repo: RunRepository, opener: HTMLElement) {
+    this.editing.set({ ...repo, run: this.run()?.id ?? '', opener });
+  }
+  protected edited() {
+    const run = this.run();
+    if (!run) this.folderEdited.emit();
+    else if (!active(run)) this.reread();
+  }
 
   private readonly reviews = inject(RunReviews);
   protected readonly runPath = runPath;

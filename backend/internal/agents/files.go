@@ -306,13 +306,21 @@ func (p fileCall) apply(ctx context.Context, req Request, tool string, root *os.
 	if ctx.Err() != nil {
 		return "", refused
 	}
+	if err := replaceText(ctx, d, file, *p.Text, revision, perm, req.current); err != nil {
+		return "", err
+	}
+	return "Saved. Read the file again for its new revision.", nil
+}
+
+// Agent edits and saves from the instructions editor share the final revision check.
+func replaceText(ctx context.Context, d *os.Root, file, text, revision string, perm os.FileMode, current func() bool) error {
 	tmp := ".gaterook-" + rand.Text()
 	f, err := d.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return "", refused
+		return refused
 	}
 	defer d.Remove(tmp)
-	_, err = f.WriteString(*p.Text)
+	_, err = f.WriteString(text)
 	if err == nil {
 		err = f.Chmod(perm)
 	}
@@ -320,16 +328,16 @@ func (p fileCall) apply(ctx context.Context, req Request, tool string, root *os.
 		err = f.Sync()
 	}
 	if e := f.Close(); e != nil || err != nil {
-		return "", refused
+		return refused
 	}
-	if req.current != nil && !req.current() {
-		return "", refused
+	if current != nil && !current() {
+		return refused
 	}
 	replacing.Lock()
 	defer replacing.Unlock()
-	_, current, mode, err := readText(d, file)
-	if err != nil || mode != perm || current != revision || ctx.Err() != nil {
-		return "", refused
+	_, latest, mode, err := readText(d, file)
+	if err != nil || mode != perm || latest != revision || ctx.Err() != nil {
+		return refused
 	}
 	if revision == "new" {
 		err = d.Link(tmp, file)
@@ -337,7 +345,7 @@ func (p fileCall) apply(ctx context.Context, req Request, tool string, root *os.
 		err = d.Rename(tmp, file)
 	}
 	if err != nil {
-		return "", refused
+		return refused
 	}
-	return "Saved. Read the file again for its new revision.", nil
+	return nil
 }

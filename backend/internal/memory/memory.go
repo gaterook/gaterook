@@ -75,6 +75,9 @@ var sensitive = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----` +
 	// An address with a password in it.
 	`|\b[a-z][a-z\d+.-]*://[^\s/:@]+:[^\s/@]+@`)
 
+// HasSecret checks text before it goes into persistent agent context.
+func HasSecret(text string) bool { return sensitive.MatchString(text) }
+
 // tidy keeps the lines of a text and leaves out what could disguise it.
 func tidy(text string) string {
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
@@ -108,7 +111,7 @@ func Clean(title, text string, words []string) (Entry, error) {
 		}
 		e.Words = append(e.Words, word)
 	}
-	if sensitive.MatchString(e.Title + "\n" + e.Text + "\n" + strings.Join(e.Words, "\n")) {
+	if HasSecret(e.Title + "\n" + e.Text + "\n" + strings.Join(e.Words, "\n")) {
 		return Entry{}, Sensitive
 	}
 	return e, nil

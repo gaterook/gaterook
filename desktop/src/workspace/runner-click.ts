@@ -22,6 +22,8 @@ export class RunnerClick {
     run?: string;
     file?: string;
     name?: string;
+    /** The guide and draft visible at the moment of Save. */
+    instructions?: { scope: string; revision: string; text: string };
     /** A sign-in in the browser, and the account that gets a new credential. */
     signin?: boolean;
     account?: string;
@@ -58,6 +60,16 @@ export class RunnerClick {
     const { agentAction, agentId, trackerAction, trackerProvider, trackerId, excludeSite, unblockSite, runId } =
       button.dataset;
     const { web, importProfile, trustFolder, appAnswer, questionId, deleteRun, pageTab } = button.dataset;
+    const { instructions, scope, revision } = button.dataset;
+    if (instructions) {
+      const editor = button.closest('dialog[open]')?.querySelector<HTMLTextAreaElement>('#repo-instructions:enabled');
+      if (editor && runId !== undefined && scope && revision && event.detail < 2)
+        this.pending = {
+          event, method: 'instructions.save', id: instructions, run: runId,
+          instructions: { scope, revision, text: editor.value },
+        };
+      return;
+    }
     if (deleteRun) {
       // The second click of a double click still belongs to what opened the window.
       const question = button.closest('dialog[open]');
@@ -145,6 +157,9 @@ export class RunnerClick {
         (p.signin ? args['method'] === 'signin' : !Object.hasOwn(args, 'method'))
       );
     if (!Object.hasOwn(args, 'id') || args['id'] !== p.id) return false;
+    if (method === 'instructions.save')
+      return !!p.instructions && args['run'] === p.run && args['scope'] === p.instructions.scope &&
+        args['revision'] === p.instructions.revision && args['text'] === p.instructions.text;
     if (method === 'run.delete') return args['unsaved'] !== true || !!p.unsaved;
     if (method !== 'integration.result') return true;
     const scopes = args['scopes'];

@@ -171,6 +171,19 @@ An older Codex conversation keeps the tools that it began with, so it can lack t
 
 When an account has used up its plan, the bar says when its limit renews. **Switch to Claude Desktop**, or to another connected app, chooses that app for your next message. It [reads the conversation first](#change-the-agent-of-a-conversation). **Try again** goes on with the same one.
 
+## Repository instructions
+
+In the right sidebar, open **Details → Environment** and choose **Instructions** under a repository. Each folder has its own editor, even when a run uses several.
+
+- **Everyone on this project** opens `AGENTS.md` at the root of the checkout. If the repository has only `CLAUDE.md`, GateRook uses that file. Before a run starts, Save writes to the original folder. In a run, it writes to that run’s worktree or local folder. Commit the file on the relevant branch to share it with teammates and new worktrees. A plain folder keeps it locally.
+- **Only me** keeps your preferences encrypted in this GateRook workspace, outside Git. They follow the repository across worktrees and projects on this computer. Only you can change them. Clear the text and save to remove them.
+
+At the start of each turn, GateRook sends the current guidance for each checkout to the selected AI app and its provider. Keep secrets out of both tabs. The editor accepts up to 64 KiB of shared Markdown and 4,000 characters of personal instructions. For long guides the agent gets the file name and a reminder to read it.
+
+When the shared file is empty, **Ask agent to draft** adds a request to your message. Review it and send it to have the agent inspect the repository and write the guide.
+
+GateRook asks the agent to update the shared file when it verifies a lasting convention, such as a new test command. The usual file permissions apply. In Manual mode you review the edit first. Instructions grant no access. If the file changes while you edit it, copy your draft before reloading the latest version.
+
 ## Keep what is worth knowing
 
 An agent forgets a conversation once its session ends, and another agent never knew it. GateRook keeps two memories that all connected apps share, so Codex finds what Claude Desktop has written down:

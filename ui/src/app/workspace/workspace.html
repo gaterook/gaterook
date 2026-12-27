@@ -1415,6 +1415,8 @@
       [body]="pullBody"
       (dismiss)="showDetails(false)"
       (manage)="manageRepos()"
+      (folderEdited)="loadBranches()"
+      (draftInstructions)="suggestInstructions($event)"
       (show)="show($event)"
       (changed)="poll()"
     ></aside>

@@ -1,0 +1,159 @@
+@let repo = target();
+@let draft = current();
+@let guide = draft.guide();
+<dialog
+  class="gw-dialog gw-dialog--lg"
+  gwDialog
+  gwDialogStatic
+  gwDialogInShell
+  aria-labelledby="instructions-title"
+  (cancel)="cancel($event)"
+  (closed)="finish($event)"
+>
+  <header class="gw-dialog__header">
+    <h2 class="gw-dialog__title gw-wrap-anywhere" id="instructions-title">
+      Instructions for {{ repo.name }}
+    </h2>
+    <button
+      type="button"
+      class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close"
+      aria-label="Close"
+      [disabled]="saving()"
+      (click)="cancel()"
+    >
+      <svg class="gw-icon" lucideIcon="x"></svg>
+    </button>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      <div class="gw-toolbar">
+        <fieldset class="gw-segmented" [disabled]="saving()">
+          <legend class="gw-sr-only">Who uses these instructions?</legend>
+          @for (option of drafts; track option.scope) {
+            <label class="gw-segmented__option">
+              <input
+                type="radio"
+                class="gw-segmented__input"
+                name="instructions-scope"
+                [value]="option.scope"
+                [checked]="option === draft"
+                (change)="select(option)"
+              />
+              <span class="gw-segmented__label"
+                >{{ option.label }}
+                @if (option.dirty()) {
+                  <span aria-hidden="true"> •</span><span class="gw-sr-only"> (unsaved)</span>
+                }
+              </span>
+            </label>
+          }
+        </fieldset>
+      </div>
+      <p class="gw-text-small gw-fg-secondary" id="instructions-hint">
+        @if (draft === personal) {
+          Saved in GateRook on this computer. Agents working in this repository and its worktrees
+          read these preferences. Only you can edit them.
+        } @else if (guide?.branch) {
+          Agents can update this file as they work. Commit it to share with teammates and other
+          worktrees.
+        } @else {
+          Agents can read and update this file in the folder.
+        }
+      </p>
+      <div class="gw-field">
+        <textarea
+          #editor
+          id="repo-instructions"
+          class="gw-textarea gw-textarea--code gw-textarea--wrap"
+          rows="16"
+          autofocus
+          spellcheck="false"
+          aria-describedby="instructions-hint instructions-status"
+          [attr.aria-label]="draft.label + ' instructions'"
+          [placeholder]="
+            draft.loading()
+              ? 'Loading instructions…'
+              : !guide
+                ? ''
+                : draft === personal
+                  ? 'Add personal preferences for this repository…'
+                  : 'Describe how to build, test and work in this repository…'
+          "
+          [value]="draft.text()"
+          [readOnly]="!guide || draft.loading() || saving()"
+          (input)="draft.text.set(editor.value); discard.set(false)"
+        ></textarea>
+        <div class="gw-toolbar gw-text-caption gw-fg-muted" id="instructions-status" role="status">
+          @if (draft.loading()) {
+            Loading…
+          } @else if (guide) {
+            @if (draft === shared) {
+              <span class="gw-text-code-sm">{{ guide.file }}</span>
+              <span class="gw-wrap-anywhere"
+                >{{ repo.run && !repo.direct ? 'Run worktree' : 'Original folder'
+                }}{{ guide.branch ? ' · ' + guide.branch : '' }}</span
+              >
+            } @else {
+              <span>Private to this workspace</span>
+            }
+            <span class="gw-toolbar__end" [class.gw-fg-danger]="draft.size() > draft.limit">
+              {{ draft.size() }} / {{ draft.limit }}
+              {{ draft === personal ? 'characters' : 'bytes' }}
+            </span>
+          }
+        </div>
+      </div>
+      @if (draft === shared && guide && !guide.text && !dirty() && !draft.error() && !saving()) {
+        <div class="gw-toolbar">
+          <button
+            type="button"
+            class="gw-btn gw-btn--sm"
+            aria-describedby="draft-guide-hint"
+            (click)="dialog().close('draft')"
+          >
+            <svg class="gw-icon gw-icon--sm" lucideIcon="square-pen"></svg>Ask agent to draft
+          </button>
+          <span class="gw-text-caption gw-fg-muted" id="draft-guide-hint">
+            Review the request in chat before sending.
+          </span>
+        </div>
+      }
+      @if (draft.error()) {
+        <div class="gw-toolbar">
+          <p class="gw-field__error" role="alert">{{ draft.error() }}</p>
+          @if (draft.stale() || !guide) {
+            <button type="button" class="gw-btn gw-btn--sm" (click)="read(draft)">
+              {{ draft.dirty() ? 'Discard edits and reload' : 'Try again' }}
+            </button>
+          }
+        </div>
+      }
+    </div>
+  </div>
+  <footer class="gw-dialog__footer">
+    @if (discard()) {
+      <span role="alert">Discard unsaved instructions?</span>
+      <button type="button" class="gw-btn" (click)="discard.set(false)">Keep editing</button>
+      <button type="button" class="gw-btn gw-btn--danger" (click)="dialog().close()">
+        Discard
+      </button>
+    } @else {
+      <button type="button" class="gw-btn" [disabled]="saving()" (click)="cancel()">Cancel</button>
+      <button
+        type="button"
+        class="gw-btn gw-btn--primary"
+        [attr.data-instructions]="repo.id"
+        [attr.data-run-id]="repo.run"
+        [attr.data-scope]="draft.scope"
+        [attr.data-revision]="guide?.revision"
+        [disabled]="
+          !guide || !draft.dirty() || draft.loading() || draft.stale() || draft.size() > draft.limit
+        "
+        [gwBusy]="saving()"
+        (click)="save()"
+      >
+        Save
+      </button>
+    }
+  </footer>
+</dialog>
