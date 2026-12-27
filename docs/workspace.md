@@ -325,6 +325,8 @@ If something is missing, the window offers it where you need it:
 
 **Create PR** also pushes the branch when GitHub does not have the reviewed commit yet. The system confirmation then names the repository, the branch, the commit and the account. No commit leaves this computer before you agree.
 
+In **Create PR**, choose the target branch for each repository. You can also open the arrow beside **PR target** in **Changes** on the right. Both places share your choice for that run. The list starts with the branch the run came from and includes local branches and branches fetched from `origin`. If a branch is missing, fetch it and reopen the list. The choice leaves the project default and local merge destination unchanged.
+
 GateRook sends exactly this commit to the branch of the run. It never pushes the base branch, a tag or another branch, and it never forces a push. If the branch on GitHub has commits that the run does not have, GateRook stops and says so. If somebody has already opened a pull request for the branch, that one gets the new commits.
 
 A run can go on after its pull request was opened. When the agent has finished and the open pull request lacks its work, **Update PR** takes the place of **Merge PR**, both in the conversation and in **Changes**. It leads through two steps:

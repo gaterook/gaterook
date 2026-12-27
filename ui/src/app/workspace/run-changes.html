@@ -104,6 +104,19 @@
         }
       </div>
     </div>
+    @if (!published && !why) {
+      <div class="studio-merge-row gw-text-small gw-fg-muted">
+        <span>PR target</span>
+        <gw-branch-menu
+          [index]="'details-' + $index"
+          [repository]="repo.name"
+          [pull]="repo"
+          [value]="pullTargets.base(run(), repo)"
+          [disabled]="!!busy()"
+          (picked)="pullTargets.choose(run(), repo, $event)"
+        />
+      </div>
+    }
     @if (why) {
       <p
         class="gw-text-caption gw-fg-muted"
@@ -278,8 +291,10 @@
       <div class="studio-meta gw-text-code-sm gw-fg-muted">
         <svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
         ><span class="gw-truncate" [title]="repo.branch">{{ repo.branch }}</span>
-        @if (repo.branch !== repo.base) {
-          <svg class="gw-icon gw-icon--sm" lucideIcon="arrow-right"></svg>{{ repo.base }}
+        @let destination = published && pull ? pull.base : repo.base;
+        @if ((published || why) && repo.branch !== destination) {
+          <svg class="gw-icon gw-icon--sm" lucideIcon="arrow-right"></svg>
+          <span class="gw-truncate" [title]="destination">{{ destination }}</span>
         }
       </div>
       @if (repo.merged) {

@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"slices"
@@ -72,12 +73,14 @@ func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, err
 	var p struct {
 		ID, Folder, Digest, Title, Body, Preview string
 		Draft                                    bool
+		// Only a preview for a new pull request can choose its destination.
+		Base string
 		// Update is about the pull request that the run already has, and about no other.
 		Update bool
 		// Push repeats that the person agreed to send the commit.
 		Push bool
 	}
-	if ipc.Decode(raw, &p) != nil {
+	if ipc.Decode(raw, &p) != nil || p.Base != "" && (method != "pull.preview" || p.Update) {
 		return nil, invalid
 	}
 	s.trackersMu.Lock()
@@ -109,7 +112,9 @@ func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, err
 	}
 	from := source{g.Directory, scope, row.Branch, row.Head}
 	if method == "pull.preview" {
-		target := trackers.PullTarget{Scope: scope, Base: row.Base, Head: row.Branch, HeadSHA: row.Head, Title: p.Title, Body: p.Body, Draft: p.Draft, Before: []string{row.base}}
+		target := trackers.PullTarget{Scope: scope, Base: cmp.Or(p.Base, row.Base), Head: row.Branch, HeadSHA: row.Head, Title: p.Title, Body: p.Body, Draft: p.Draft, Before: []string{row.base}}
+		// Earlier commits still count from the reviewed work's starting point,
+		// even when GitHub will compare it with a different branch.
 		if commit := git.Fetched(ctx, g.Root, row.Base); commit != "" {
 			target.Before = append(target.Before, commit)
 		}
@@ -142,10 +147,8 @@ func (s *Service) pull(ctx context.Context, method string, raw []byte) (any, err
 	if method != "pull.create" || plan.ID == "" || plan.ID != p.Preview || plan.Run != r.ID || plan.Folder != row.ID || plan.Digest != p.Digest || plan.BindingRevision != rev || plan.RunRevision != r.Revision || plan.Target.Scope != scope || plan.Target.HeadSHA != row.Head || plan.Target.Head != row.Branch || time.Now().After(plan.Expiry) {
 		return nil, stale
 	}
-	// An open pull request has the base that GitHub names.
-	if plan.Target.Number == 0 && plan.Target.Base != row.Base {
-		return nil, stale
-	}
+	// The digest binds the checkout's original base. CreatePull checks the
+	// destination and its commit on GitHub against the confirmed preview.
 	fresh, _, err := s.read()
 	if err != nil || fresh.find(r.ID) == nil || fresh.find(r.ID).Revision != r.Revision {
 		return nil, stale

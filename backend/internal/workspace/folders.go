@@ -6,10 +6,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/gaterook/gaterook/backend/internal/git"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 	"github.com/gaterook/gaterook/backend/internal/programs"
+	"github.com/gaterook/gaterook/backend/internal/trackers"
 )
 
 // withoutGit is the reason of a repository that a person added while this
@@ -157,9 +159,12 @@ func explained(err error) error {
 	return denied
 }
 
-// folderBranches reads what a run can start from in a folder.
+// folderBranches reads the local branches, or the possible targets of a pull request.
 func (s *Service) folderBranches(ctx context.Context, raw []byte) (any, error) {
-	var p struct{ ID string }
+	var p struct {
+		ID   string
+		Pull bool
+	}
 	if ipc.Decode(raw, &p) != nil {
 		return nil, invalid
 	}
@@ -178,6 +183,18 @@ func (s *Service) folderBranches(ctx context.Context, raw []byte) (any, error) {
 	s.note(p.ID, f, found)
 	if found.Repository == nil {
 		return branches{git.Repository{Branches: []string{}, Heads: map[string]string{}}, found.Reason}, nil
+	}
+	if p.Pull {
+		// A pull request can target a fetched branch without a local checkout.
+		// GitHub verifies the actual branch and commit at preview and creation.
+		remote, err := found.Repository.OriginBranches(ctx)
+		if err != nil {
+			return nil, explained(err)
+		}
+		names := append(found.Repository.Branches, remote...)
+		names = slices.DeleteFunc(names, func(name string) bool { return !trackers.ValidPullBranch(name) })
+		slices.Sort(names)
+		return map[string][]string{"branches": slices.Compact(names)}, nil
 	}
 	return branches{*found.Repository, ""}, nil
 }

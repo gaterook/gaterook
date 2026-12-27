@@ -1,10 +1,13 @@
 <button
+  #trigger
   type="button"
   class="gw-btn"
-  [class.gw-btn--sm]="kind() === 'default'"
+  [class.gw-btn--sm]="kind() === 'default' || !!pull()"
   data-branch-control
   [attr.autofocus]="initial() ? '' : null"
   [gwMenuTrigger]="menu"
+  (keydown.arrowdown)="$event.preventDefault(); trigger.click()"
+  (keydown.arrowup)="$event.preventDefault(); trigger.click()"
   aria-haspopup="dialog"
   [attr.aria-label]="label() + ': ' + selection()"
   [title]="selection()"
@@ -68,5 +71,5 @@
       </button>
     }
   </div>
-  <p class="gw-menu__note" role="status" [hidden]="visible().length > 0">No matching branches</p>
+  <p class="gw-menu__note" role="status" [hidden]="!notice()">{{ notice() }}</p>
 </div>

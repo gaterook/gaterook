@@ -103,39 +103,7 @@
           }
         }
         @case ('pull') {
-          <fieldset class="gw-field">
-            <legend class="gw-field__label">
-              {{ targets().length > 1 ? 'Repositories' : 'Repository' }}
-            </legend>
-            <div class="gw-stack gw-stack--sm">
-              @for (repo of targets(); track repo.id) {
-                @let id = 'pull-' + $index;
-                @if (targets().length > 1) {
-                  <div class="gw-checkbox">
-                    <input
-                      class="gw-checkbox__input"
-                      type="checkbox"
-                      [id]="id"
-                      [attr.aria-describedby]="id + '-detail'"
-                      [checked]="!excluded().has(repo.id)"
-                      (change)="include(repo.id, $any($event.target).checked)"
-                    /><span class="gw-checkbox__control" aria-hidden="true"></span
-                    ><label class="gw-checkbox__label" [for]="id">{{ repo.name }}</label>
-                    <p class="gw-checkbox__hint" [id]="id + '-detail'">
-                      <ng-container *ngTemplateOutlet="revision; context: { $implicit: repo }" />
-                    </p>
-                  </div>
-                } @else {
-                  <div class="gw-stack gw-stack--xs">
-                    <strong>{{ repo.name }}</strong>
-                    <p class="gw-text-small">
-                      <ng-container *ngTemplateOutlet="revision; context: { $implicit: repo }" />
-                    </p>
-                  </div>
-                }
-              }
-            </div>
-          </fieldset>
+          <ng-container *ngTemplateOutlet="pullRepos" />
           <ng-container *ngTemplateOutlet="commit" />
           @if (uncommitted().length) {
             <p class="gw-text-caption gw-fg-muted">
@@ -166,12 +134,7 @@
           }
         }
         @case ('manual') {
-          @for (repo of targets(); track repo.id) {
-            <p class="gw-text-small">
-              <strong>{{ repo.name }}</strong
-              ><br /><ng-container *ngTemplateOutlet="revision; context: { $implicit: repo }" />
-            </p>
-          }
+          <ng-container *ngTemplateOutlet="pullRepos" />
           <label
             >Title<input
               class="gw-input"
@@ -305,10 +268,48 @@
 <ng-template #plain let-text>
   <p class="gw-text-body-read" [style.white-space]="'pre-wrap'">{{ text }}</p>
 </ng-template>
-<ng-template #revision let-repo>
-  <span class="gw-mono gw-wrap-anywhere"
-    >{{ repo.branch }} → {{ repo.base }} · {{ repo.head.slice(0, 12) }}</span
-  >
+<ng-template #pullRepos>
+  <fieldset class="gw-field">
+    <legend class="gw-field__label">
+      {{ targets().length > 1 ? 'Repositories and PR targets' : 'Repository and PR target' }}
+    </legend>
+    <div class="gw-stack">
+      @for (repo of targets(); track repo.id) {
+        @let id = 'pull-' + $index;
+        <div class="gw-stack gw-stack--xs">
+          <div class="studio-merge-row">
+            @if (targets().length > 1) {
+              <div class="gw-checkbox">
+                <input
+                  class="gw-checkbox__input"
+                  type="checkbox"
+                  [id]="id"
+                  [attr.aria-describedby]="id + '-detail'"
+                  [checked]="!excluded().has(repo.id)"
+                  [disabled]="busy()"
+                  (change)="include(repo.id, $any($event.target).checked)"
+                /><span class="gw-checkbox__control" aria-hidden="true"></span
+                ><label class="gw-checkbox__label gw-wrap-anywhere" [for]="id">{{ repo.name }}</label>
+              </div>
+            } @else {
+              <strong class="gw-wrap-anywhere">{{ repo.name }}</strong>
+            }
+            <gw-branch-menu
+              [index]="'dialog-' + $index"
+              [repository]="repo.name"
+              [pull]="repo"
+              [value]="pullTargets.base(run(), repo)"
+              [disabled]="busy() || excluded().has(repo.id)"
+              (picked)="pullTargets.choose(run(), repo, $event)"
+            />
+          </div>
+          <p class="gw-text-code-sm gw-fg-muted gw-wrap-anywhere" [id]="id + '-detail'">
+            {{ repo.branch }} → {{ pullTargets.base(run(), repo) }} · {{ repo.head.slice(0, 12) }}
+          </p>
+        </div>
+      }
+    </div>
+  </fieldset>
 </ng-template>
 <ng-template #sending>
   <p class="gw-text-caption gw-fg-muted">
