@@ -1,35 +1,51 @@
+@let multiple = repos().length > 1;
 <div class="gw-toolbar">
-  <h2 class="gw-text-h3">
-    Changes <span class="gw-counter">{{ files().length }}</span>
-  </h2>
-  <span class="gw-toolbar__end"><gw-diff-stats [files]="files()" /></span>
+  <h2 class="gw-text-h3">Changes</h2>
+  @if (multiple) {
+    <button
+      type="button"
+      class="gw-btn gw-btn--sm gw-btn--ghost gw-toolbar__end"
+      title="Review all changes"
+      (click)="show.emit({ kind: 'changes' })"
+    >
+      <svg class="gw-icon gw-icon--sm" lucideIcon="git-compare"></svg>
+      <span class="gw-sr-only">Review all changes</span>
+      <gw-diff-stats [files]="files()" [summary]="true" />
+    </button>
+  }
 </div>
 @for (repo of repos(); track repo.id) {
   @let id = 'studio-pr-' + $index;
   @let key = this.key(repo);
+  @let open = expanded().has(key);
+  @let action = open ? 'Hide changed files in ' : 'Show changed files in ';
   @let pull = reviews.pull(run(), repo.id);
   @let number = reviews.pullNumber(run(), repo.id);
   @let published = reviews.published(run(), repo);
   @let why = pull && published ? held(repo, pull) : published ? '' : reason(repo);
   <div class="studio-repo-changes gw-stack gw-stack--sm">
+    @if (multiple) {
+      <h3 class="gw-text-small gw-truncate" [title]="repo.name">{{ repo.name }}</h3>
+    }
     <div class="gw-toolbar studio-pr-head">
       <button
         type="button"
         class="gw-btn gw-btn--sm gw-btn--ghost"
-        [title]="'Review changes in ' + repo.name"
-        (click)="show.emit({ kind: 'changes', folder: repo.id })"
+        [title]="action + repo.name"
+        [attr.aria-expanded]="open"
+        [attr.aria-controls]="open ? id + '-files' : null"
+        (click)="toggleFiles(key)"
       >
-        <svg class="gw-icon gw-icon--sm" lucideIcon="folder-git-2"></svg
-        ><span class="gw-truncate">{{ repo.name }}</span>
+        <svg class="gw-icon gw-fg-secondary" lucideIcon="file-diff"></svg>
+        <span class="gw-sr-only">{{ action + repo.name }}</span>
+        <gw-diff-stats [files]="repo.files" [summary]="true" />
       </button>
       <div class="gw-toolbar__end">
         @if (number && hidden().has(key)) {
           <button type="button" class="gw-btn gw-btn--sm" data-pr="restore" (click)="toggle(key)">
             Show PR
           </button>
-        } @else if (published) {
-          <gw-diff-stats [files]="repo.files" />
-        } @else {
+        } @else if (!published) {
           <div class="gw-menu-host">
             <div
               class="gw-btn-group"
@@ -42,6 +58,7 @@
                 data-pr="create"
                 [gwBusy]="busy() === key"
                 [attr.aria-disabled]="why || (busy() && busy() !== key) ? 'true' : null"
+                [title]="why"
                 [attr.aria-describedby]="why ? id + '-reason' : null"
                 (click)="create(repo)"
               >
@@ -87,18 +104,13 @@
         }
       </div>
     </div>
-    <div class="studio-meta gw-text-code-sm gw-fg-muted">
-      <svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
-      ><span class="gw-truncate" [title]="repo.branch">{{ repo.branch }}</span>
-      @if (repo.branch !== repo.base) {
-        <svg class="gw-icon gw-icon--sm" lucideIcon="arrow-right"></svg>{{ repo.base }}
-      }
-    </div>
-    @if (repo.merged) {
-      <p class="gw-text-caption gw-fg-muted">Merged into {{ repo.into ?? repo.base }}.</p>
-    }
     @if (why) {
-      <p class="gw-text-caption gw-fg-muted" [id]="id + '-reason'">{{ why }}</p>
+      <p
+        class="gw-text-caption gw-fg-muted"
+        [id]="id + '-reason'"
+        [hidden]="!open && !published"
+        [textContent]="why"
+      ></p>
     }
     @if (errors()[key]; as error) {
       <p class="gw-field__error gw-wrap-anywhere" role="alert">{{ error.text }}</p>
@@ -262,29 +274,45 @@
         }
       </div>
     }
-    <div>
-      @for (file of repo.files; track file.path) {
-        <button
-          type="button"
-          class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--block studio-file"
-          [title]="file.path"
-          (click)="show.emit({ kind: 'changes', folder: repo.id, path: file.path })"
-        >
-          <svg class="gw-icon gw-icon--sm" lucideIcon="file-code"></svg
-          ><span class="gw-truncate">{{ base(file.path) }}</span
-          ><gw-diff-stats [files]="[file]" />
-        </button>
+    @if (open) {
+      <div class="studio-meta gw-text-code-sm gw-fg-muted">
+        <svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
+        ><span class="gw-truncate" [title]="repo.branch">{{ repo.branch }}</span>
+        @if (repo.branch !== repo.base) {
+          <svg class="gw-icon gw-icon--sm" lucideIcon="arrow-right"></svg>{{ repo.base }}
+        }
+      </div>
+      @if (repo.merged) {
+        <p class="gw-text-caption gw-fg-muted">Merged into {{ repo.into ?? repo.base }}.</p>
       }
-    </div>
+      <div [id]="id + '-files'">
+        @for (file of repo.files; track file.path) {
+          <button
+            type="button"
+            class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--block studio-file"
+            [title]="file.path"
+            (click)="show.emit({ kind: 'changes', folder: repo.id, path: file.path })"
+          >
+            <svg class="gw-icon gw-icon--sm" lucideIcon="file-code"></svg
+            ><span class="gw-truncate">{{ base(file.path) }}</span
+            ><gw-diff-stats [files]="[file]" />
+          </button>
+        }
+      </div>
+      <button
+        type="button"
+        class="gw-btn gw-btn--sm"
+        [title]="'Review changes in ' + repo.name"
+        (click)="show.emit({ kind: 'changes', folder: repo.id })"
+      >
+        <svg class="gw-icon gw-icon--sm" lucideIcon="git-compare"></svg>Review changes
+        <span class="gw-counter">{{ repo.files.length }}</span>
+      </button>
+    }
   </div>
 }
 @for (name of unread(); track $index) {
   <p class="gw-text-small gw-fg-muted">
     Changes in {{ name }} are not shown. Its worktree is on another branch or cannot be read.
   </p>
-}
-@if (repos().length) {
-  <button type="button" class="gw-btn gw-btn--sm" (click)="show.emit({ kind: 'changes' })">
-    <svg class="gw-icon gw-icon--sm" lucideIcon="git-compare"></svg>Review changes
-  </button>
 }
