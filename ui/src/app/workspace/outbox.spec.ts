@@ -27,7 +27,11 @@ const run = (over: Partial<Run> = {}): Run => ({
   updated: '2026-01-01T00:00:00Z',
   ...over,
 });
-const thread = (over: Partial<Run> = {}): Thread => ({ run: run(over), messages: [], questions: null });
+const thread = (over: Partial<Run> = {}): Thread => ({
+  run: run(over),
+  messages: [],
+  questions: null,
+});
 
 describe('Words on their way', () => {
   it('put their agent to work until the page knows them', () => {
@@ -60,7 +64,9 @@ describe('Words on their way', () => {
 
   it('leave the page again when nobody takes them', async () => {
     const outbox = TestBed.inject(Outbox);
-    const refused = outbox.during('r1', 'Merge these changes into main.', () => Promise.reject(new Error('No')));
+    const refused = outbox.during('r1', 'Merge these changes into main.', () =>
+      Promise.reject(new Error('No')),
+    );
     expect(outbox.of('r1')).toHaveLength(1);
     await expect(refused).rejects.toThrow('No');
     expect(outbox.of('r1')).toEqual([]);
@@ -70,7 +76,9 @@ describe('Words on their way', () => {
     const order = new InOrder();
     const steps: string[] = [];
     let end!: () => void;
-    const first = order.run('r1', () => new Promise<void>((resolve) => (end = resolve)).then(() => steps.push('first')));
+    const first = order.run('r1', () =>
+      new Promise<void>((resolve) => (end = resolve)).then(() => steps.push('first')),
+    );
     const second = order.run('r1', async () => steps.push('second'));
     await order.run('r2', async () => steps.push('other'));
     expect(steps).toEqual(['other']);
@@ -94,13 +102,18 @@ describe('A message that is sent', () => {
 
   const find = (id: unknown) => snapshot.runs.find((r) => r.id === id)!;
   const put = (id: string, over: Partial<Run>) => {
-    const runs = snapshot.runs.map((r) => (r.id === id ? { ...r, revision: r.revision + 1, ...over } : r));
+    const runs = snapshot.runs.map((r) =>
+      r.id === id ? { ...r, revision: r.revision + 1, ...over } : r,
+    );
     snapshot = { ...snapshot, runs };
     return { value: find(id) };
   };
   const later = (method: string) => {
     let answer!: (refusal?: string) => void;
-    holds.push({ method, until: new Promise((resolve) => (answer = (refusal = '') => resolve(refusal))) });
+    holds.push({
+      method,
+      until: new Promise((resolve) => (answer = (refusal = '') => resolve(refusal))),
+    });
     return answer;
   };
   type Input = Record<string, unknown> & { id: string; text: string; revision: number };
@@ -109,7 +122,10 @@ describe('A message that is sent', () => {
       const { id } = input;
       const draft = input['draft'] as Draft;
       if (draft.revision !== (snapshot.drafts[id]?.revision ?? 0)) return { error: 'STALE' };
-      snapshot = { ...snapshot, drafts: { ...snapshot.drafts, [id]: { ...draft, revision: draft.revision + 1 } } };
+      snapshot = {
+        ...snapshot,
+        drafts: { ...snapshot.drafts, [id]: { ...draft, revision: draft.revision + 1 } },
+      };
       return { value: draft.revision + 1 };
     },
     'run.send': (input) => {
@@ -123,7 +139,8 @@ describe('A message that is sent', () => {
       } else if (now.revision !== revision) return { error: 'STALE' };
       const { [id]: _sent, ...drafts } = snapshot.drafts;
       snapshot = { ...snapshot, drafts };
-      if (now.status === 'Running') return put(id, { queued: [...(now.queued ?? []), { id: text, text }] });
+      if (now.status === 'Running')
+        return put(id, { queued: [...(now.queued ?? []), { id: text, text }] });
       messages[id].push({ role: 'You', text });
       return put(id, { status: 'Running' });
     },
@@ -131,7 +148,13 @@ describe('A message that is sent', () => {
       const { text } = input;
       const { launch: _sent, ...drafts } = snapshot.drafts;
       messages['r9'] = [{ role: 'You', text }];
-      const started = run({ id: 'r9', title: text, status: 'Running', revision: 1, agent: String(input['agent']) });
+      const started = run({
+        id: 'r9',
+        title: text,
+        status: 'Running',
+        revision: 1,
+        agent: String(input['agent']),
+      });
       snapshot = { ...snapshot, drafts, runs: [...snapshot.runs, started] };
       return { value: started };
     },
@@ -143,14 +166,39 @@ describe('A message that is sent', () => {
   beforeEach(() => {
     calls = [];
     holds = [];
-    messages = { r1: [{ role: 'You', text: 'Explain the parser' }, { role: 'codex', text: 'It reads tokens.' }], r2: [] };
+    messages = {
+      r1: [
+        { role: 'You', text: 'Explain the parser' },
+        { role: 'codex', text: 'It reads tokens.' },
+      ],
+      r2: [],
+    };
     const codex: Agent = {
-      ...{ id: 'codex', name: 'Codex', installed: true, ready: true, canSignIn: false, connected: true },
-      ...{ models: ['gpt-6-sol'], defaultModel: 'gpt-6-sol', modelsCheckedAt: Date.now(), account: 'work@example.com' },
+      ...{
+        id: 'codex',
+        name: 'Codex',
+        installed: true,
+        ready: true,
+        canSignIn: false,
+        connected: true,
+      },
+      ...{
+        models: ['gpt-6-sol'],
+        defaultModel: 'gpt-6-sol',
+        modelsCheckedAt: Date.now(),
+        account: 'work@example.com',
+      },
     };
     const nothing = { present: false, code: 'NONE', schema: 0, services: 0, disabled: 0 };
     snapshot = {
-      ...{ started: true, connected: { codex: true }, folders: {}, projects: [], assignments: {}, drafts: {} },
+      ...{
+        started: true,
+        connected: { codex: true },
+        folders: {},
+        projects: [],
+        assignments: {},
+        drafts: {},
+      },
       runs: [run(), run({ id: 'r2', title: 'Another chat' })],
       migration: { ...nothing, trackers: 0, accounts: 0, runs: 0 },
     };
@@ -170,10 +218,19 @@ describe('A message that is sent', () => {
     ]);
     window.workspace = {
       'workspace.snapshot': async () => ({ value: structuredClone(snapshot) }),
-      'agent.list': async (input) => ({ value: !('id' in input) || input.id === 'codex' ? [codex] : [] }),
+      'agent.list': async (input) => ({
+        value: !('id' in input) || input.id === 'codex' ? [codex] : [],
+      }),
       'run.items': async (input) => {
         const { id } = input as { id: string };
-        return { value: structuredClone({ run: find(id), messages: messages[id], questions: null, plan: null }) };
+        return {
+          value: structuredClone({
+            run: find(id),
+            messages: messages[id],
+            questions: null,
+            plan: null,
+          }),
+        };
       },
       'preferences.get': ok(null),
       'services.status': ok({ state: 'offline', count: 0, message: 'Offline' }),
@@ -204,9 +261,14 @@ describe('A message that is sent', () => {
       box().value = words;
       box().dispatchEvent(new Event('input'));
     };
-    const enter = () => box().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    const said = () => Array.from(host.querySelectorAll('#thread .studio-user'), (li) => li.textContent!.trim());
-    const text = (selector: string) => host.querySelector(selector)?.textContent?.replace(/\s+/g, ' ').trim();
+    const enter = () =>
+      box().dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+    const said = () =>
+      Array.from(host.querySelectorAll('#thread .studio-user'), (li) => li.textContent!.trim());
+    const text = (selector: string) =>
+      host.querySelector(selector)?.textContent?.replace(/\s+/g, ' ').trim();
     const go = async (path: string) => {
       root.go(path);
       await vi.waitFor(() => expect(root.path).toBe(path));
@@ -215,7 +277,8 @@ describe('A message that is sent', () => {
     if (hash === '#chat/r1') await settled(() => expect(said()).toEqual(['Explain the parser']));
     return { ...{ fixture, root, host, settled, box, write, enter, said, text, go } };
   }
-  const sent = (method = 'run.send') => calls.flatMap(([name, input]) => (name === method ? [input] : []));
+  const sent = (method = 'run.send') =>
+    calls.flatMap(([name, input]) => (name === method ? [input] : []));
 
   it('stands in the conversation at once, and is there once', async () => {
     const answer = later('run.send');
@@ -246,8 +309,13 @@ describe('A message that is sent', () => {
     expect(sent()).toHaveLength(1);
     answer();
     await settled(() => expect(sent()).toHaveLength(2));
-    await settled(() => expect(snapshot.runs[0].queued).toEqual([{ id: 'Second', text: 'Second' }]));
-    expect(sent().map(({ text, queue }) => [text, queue])).toEqual([['First', false], ['Second', true]]);
+    await settled(() =>
+      expect(snapshot.runs[0].queued).toEqual([{ id: 'Second', text: 'Second' }]),
+    );
+    expect(sent().map(({ text, queue }) => [text, queue])).toEqual([
+      ['First', false],
+      ['Second', true],
+    ]);
     await settled(() => expect(said().at(-1)).toBe('First'));
     expect([box().value, snapshot.drafts]).toEqual(['', {}]);
   });
@@ -273,7 +341,9 @@ describe('A message that is sent', () => {
     // The core has all of it as a draft, and the next press sends it.
     await settled(() => expect(snapshot.drafts['r1'].text).toBe('First\nSecond\nThird'));
     enter();
-    await settled(() => expect(sent().at(-1)).toMatchObject({ text: 'First\nSecond\nThird', files: ['f1'] }));
+    await settled(() =>
+      expect(sent().at(-1)).toMatchObject({ text: 'First\nSecond\nThird', files: ['f1'] }),
+    );
     await settled(() => expect(messages['r1'].at(-1)?.text).toBe('First\nSecond\nThird'));
   });
 
@@ -286,11 +356,15 @@ describe('A message that is sent', () => {
     write('For the second chat');
     answer('DENIED');
     const toasts = () => TestBed.inject(Toasts).all();
-    await settled(() => expect(toasts()).toMatchObject([{ title: 'Not sent', link: { href: '#chat/r1' } }]));
+    await settled(() =>
+      expect(toasts()).toMatchObject([{ title: 'Not sent', link: { href: '#chat/r1' } }]),
+    );
     expect([box().value, said()]).toEqual(['For the second chat', []]);
     // It can still go out from there, and the other one waits in its own box.
     enter();
-    await settled(() => expect(messages['r2']).toEqual([{ role: 'You', text: 'For the second chat' }]));
+    await settled(() =>
+      expect(messages['r2']).toEqual([{ role: 'You', text: 'For the second chat' }]),
+    );
     await go('chat/r1');
     await settled(() => expect(box().value).toBe('For the first chat'));
   });
@@ -304,7 +378,9 @@ describe('A message that is sent', () => {
     await settled(() => expect(said().at(-1)).toBe('Go on'));
     expect(sent()).toEqual([]);
     answer();
-    await settled(() => expect(snapshot.runs[0]).toMatchObject({ mode: 'auto', status: 'Running' }));
+    await settled(() =>
+      expect(snapshot.runs[0]).toMatchObject({ mode: 'auto', status: 'Running' }),
+    );
     expect(sent()).toMatchObject([{ revision: 8 }]);
   });
 
@@ -313,7 +389,9 @@ describe('A message that is sent', () => {
     const { settled, write, enter, host, text } = await open();
     write('Go on');
     enter();
-    await settled(() => expect(host.querySelector('#send')?.getAttribute('aria-label')).toBe('Stop'));
+    await settled(() =>
+      expect(host.querySelector('#send')?.getAttribute('aria-label')).toBe('Stop'),
+    );
     host.querySelector<HTMLButtonElement>('#send')!.click();
     expect(sent('run.stop')).toEqual([]);
     answer();
@@ -340,7 +418,10 @@ describe('A message that is sent', () => {
       write('Compare the parsers');
       enter();
       await settled(() => expect(said()).toEqual(['Compare the parsers']));
-      expect([text('h1'), text('#agent-working')]).toEqual(['Compare the parsers', 'Starting Codex…']);
+      expect([text('h1'), text('#agent-working')]).toEqual([
+        'Compare the parsers',
+        'Starting Codex…',
+      ]);
       await settled(() => expect(box().value).toBe(''));
       write('Which one is faster?');
       enter();
@@ -352,7 +433,9 @@ describe('A message that is sent', () => {
       await settled(() => expect(root.path).toBe('chat/r9'));
       // The same box goes on, with the words and the caret in it.
       expect([box() === field, box().value]).toEqual([true, 'And the memory']);
-      await settled(() => expect(snapshot.runs.at(-1)?.queued).toMatchObject([{ text: 'Which one is faster?' }]));
+      await settled(() =>
+        expect(snapshot.runs.at(-1)?.queued).toMatchObject([{ text: 'Which one is faster?' }]),
+      );
       await settled(() => expect(said()).toEqual(['Compare the parsers']));
       expect(sent('run.start')).toHaveLength(1);
       await settled(() => expect(snapshot.drafts['r9'].text).toBe('And the memory'));
@@ -380,7 +463,9 @@ describe('A message that is sent', () => {
       const { settled, write, enter, host, text } = await open('#new');
       write('Compare the parsers');
       enter();
-      await settled(() => expect(host.querySelector('#send')?.getAttribute('aria-label')).toBe('Stop'));
+      await settled(() =>
+        expect(host.querySelector('#send')?.getAttribute('aria-label')).toBe('Stop'),
+      );
       host.querySelector<HTMLButtonElement>('#send')!.click();
       await settled(() => expect(text('#agent-working')).toBe('Stopping…'));
       answer();

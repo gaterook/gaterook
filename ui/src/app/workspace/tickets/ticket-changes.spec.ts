@@ -152,7 +152,9 @@ describe('Changes of a ticket', () => {
     type('Second');
     press('Add comment');
     const comments = () =>
-      Array.from(host.querySelectorAll('.studio-comment'), (c) => c.textContent!.replace(/\s+/g, ' ').trim());
+      Array.from(host.querySelectorAll('.studio-comment'), (c) =>
+        c.textContent!.replace(/\s+/g, ' ').trim(),
+      );
     await settled(() => expect(comments().at(-1)).toMatch(/You Sending….*Second$/));
     expect(box().value).toBe('');
     await go('j.2');
