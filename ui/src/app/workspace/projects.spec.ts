@@ -288,6 +288,8 @@ describe('Projects of the workspace', () => {
     await show();
     for (const [hash, page, title] of [
       ['#project/web', 'project', 'WEB'],
+      ['#project/web/memory', 'project', 'Memory'],
+      ['#project/none/memory', 'home', 'Home'],
       ['#project/none', 'home', 'Home'],
       ['#chat/none', 'home', 'Home'],
       ['#nowhere', 'home', 'Home'],

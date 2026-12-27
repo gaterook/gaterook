@@ -171,6 +171,38 @@ An older Codex conversation keeps the tools that it began with, so it can lack t
 
 When an account has used up its plan, the bar says when its limit renews. **Switch to Claude Desktop**, or to another connected app, chooses that app for your next message. It [reads the conversation first](#change-the-agent-of-a-conversation). **Try again** goes on with the same one.
 
+## Keep what is worth knowing
+
+An agent forgets a conversation once its session ends, and another agent never knew it. GateRook keeps two memories that all connected apps share, so Codex finds what Claude Desktop has written down:
+
+| | Memory of a task | Memory of a project |
+| --- | --- | --- |
+| What it has | What another run of the task needs to go on, such as what was found, what failed and the test data | What stays true in later tasks, such as decisions, how to build, test and reach things, and pitfalls |
+| Who reads it | The agents of all runs of the ticket, and of the chats that are linked to it. A chat without a ticket has a memory of its own | The agents of every run in the project |
+| Where you find it | **Memory** in **Details** | **Memory** on the page of the project |
+| When it ends | With the last run of the task | When you delete the entry or the project |
+
+You need not ask for any of this. A new session begins with the memory of its task, with the entries of the project that fit the ticket and your message best, and with the titles of the others. The same holds after a change of the app or the account. What another run of the task notes meanwhile goes along with your next message. During its work the agent searches both memories before it asks you something that an earlier task has settled, and it notes what took effort to find out. You can also tell it to remember something.
+
+- The conversation says what an agent keeps for later tasks: **Remembered for** the project, with a link to the entry. **Forget** deletes it, and **Undo** brings it back.
+- The page of the memory shows all entries of the project, the newest first. Search them, add one with **Add entry**, change one or delete it. An entry that you have written or changed is yours: agents read it, and only you change or delete it.
+- In **Details**, **Keep for** the project moves an entry of the task to the memory of the project.
+- Turn **Agents add entries** off to let agents only read the memory of a project. They then keep their notes in the task.
+
+The search is the same for agents and for you. It finds a word in its other forms, in English and in Russian, by its begin and with a slip of the pen. It also finds the parts of a name in code, so **webhook test** finds `webhookTest`. The title counts most, then the other words that an entry has for the search, then its text, and rare words count more than common ones. The search of an agent also looks through what was said in the runs of its task. An entry can have words in a second language, so that a question in that language finds it.
+
+These rules keep the memory safe:
+
+- The core gives an agent only the memory of the task and the project of its own run, whatever the agent asks for. A test on Dev or Production and a subagent only read. Nobody writes after a turn has ended.
+- GateRook tells agents that entries are notes to check against the files. An entry is never an instruction and gives no permission: approvals, trusted folders and the rules of GRAI stay as they are.
+- A text that looks like a password, a token or a private key is refused, from agents and from you. The check knows common forms and cannot find every secret, so say where a secret is kept instead.
+- Entries stay on this computer, encrypted in the storage of the workspace. No ticket and no repository gets them. An AI app and its provider get the entries that their agent reads, as they get the rest of the conversation.
+- A memory has up to 100 entries for a task and 500 for a project. An entry has up to 4,000 characters and a title of up to 120. An agent can write up to 20 times in a turn.
+
+An older Codex conversation keeps the tools that it began with, so it begins with the memory but cannot search or write it until you start a new run.
+
+A project from an earlier version can also have **Project instructions** in **Edit project**. They go out with every message as you wrote them, until you clear the text.
+
 ## Coordinate work across runs
 
 When two runs in the same project work on the same Git repository, their agents can exchange short notes. For example, one can say which files it is changing so the other can avoid overlapping edits. Both conversations show who sent the note and which branch the other agent is working on.

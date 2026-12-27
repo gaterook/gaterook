@@ -119,6 +119,24 @@ describe('The question before a run is deleted', () => {
     expect(preview.mock.calls).toEqual(/worktree/.test(words) ? [[{ id: 'r1' }]] : []);
   });
 
+  it('names the memory of a task when its last run goes', async () => {
+    const list = vi.fn(async () => ({ value: { entries: [], total: 2, found: 2, closed: false } }));
+    window.workspace!['memory.list'] = list;
+    const ready = () => until(() => expect(button().disabled).toBe(false));
+    await ask({ ticket: 'b.7' });
+    await ready();
+    expect(text('#run-delete-memory')).toBe('The memory of its task goes too, with 2 entries.');
+    get('#run-delete footer button').click();
+    await until(() => expect(dialog().open).toBe(false));
+    // Another run of the task still begins with it.
+    list.mockClear();
+    fixture.componentRef.setInput('runs', [run({ id: 'other', ticket: 'b.7' }), run({ ticket: 'b.7' })]);
+    TestBed.inject(RunRemoval).run.set('r1');
+    await until(() => expect(dialog().open).toBe(true));
+    await ready();
+    expect([get('#run-delete-memory'), list.mock.calls.length]).toEqual([null, 0]);
+  });
+
   it('deletes at one press, after it has looked for work that is lost', async () => {
     let found!: (reply: Reply) => void;
     preview.mockReturnValue(new Promise((resolve) => (found = resolve)));
@@ -169,6 +187,7 @@ describe('The question before a run is deleted', () => {
 
   it('stays open after a refusal, and says nothing about a no to the question of the system', async () => {
     await ask({ checkouts: [] });
+    await until(() => expect(button().disabled).toBe(false));
     for (const [error, words] of [
       ['CANCELLED', undefined],
       ['BUSY', 'GateRook is still at work here. Try again in a moment.'],

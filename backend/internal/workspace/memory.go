@@ -835,6 +835,16 @@ func (s *Service) listed(names []string, query string, from int) (any, error) {
 	return map[string]any{"entries": entries, "total": total, "found": len(list), "closed": closed}, nil
 }
 
+// noted goes up with each change in the memory of a task, so the window knows when to read it.
+func (s *Service) noted(r *run) (n int64) {
+	for _, name := range r.notes() {
+		if b, err := s.book(name); err == nil {
+			n += b.revision
+		}
+	}
+	return n
+}
+
 // known counts the entries of each project, for the pages that lead to them.
 func (s *Service) known(st *state) map[string]int {
 	counts := map[string]int{}
