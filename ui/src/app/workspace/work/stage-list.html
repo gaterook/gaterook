@@ -25,12 +25,13 @@
           <p class="gw-nav__group-label">{{ section.group }}</p>
         } @else {
           <button
+            #name
             type="button"
             class="gw-btn gw-btn--ghost gw-btn--sm"
             [attr.data-stage]="section.group"
             [attr.aria-expanded]="!section.shut"
             [attr.aria-controls]="'stage-' + n"
-            (click)="fold(section.group)"
+            (click)="press(section.group, name)"
           >
             <svg class="gw-icon gw-icon--sm" lucideIcon="chevron-right"></svg
             ><span class="gw-nav__group-label">{{ section.group }}</span
