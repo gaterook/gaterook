@@ -226,12 +226,14 @@ export class StageList {
       for (const part of [line, ...this.toggles]) observer.observe(part);
       destroy.onDestroy(() => observer.disconnect());
     });
-    let place = '';
+    let shown = '';
     afterRenderEffect(() => {
       const current = this.current();
-      this.sections();
-      if (current === place) return;
-      if (this.reveal()) place = current;
+      const section = this.sections().find(({ rows }) => rows.some(({ id }) => id === current));
+      // Somebody who moves the open task to another stage sees where it went.
+      const place = `${current}/${section?.group}`;
+      if (place === shown) return;
+      if (this.reveal()) shown = place;
     });
   }
   /** One after the other, because a ticket system limits how much it answers. */

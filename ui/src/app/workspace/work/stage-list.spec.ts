@@ -220,6 +220,26 @@ describe('The list of tasks beside a conversation', () => {
     vi.restoreAllMocks();
   });
 
+  it('brings the open task into sight again once it has moved to another stage', async () => {
+    issues = [1, 2].map((n) => issue(n, { status: 'In Progress', phase: 'active' }));
+    await show({ runs: [run(1, 'In review'), run(2, 'In review')], current: 'j.1' });
+    const list = host.querySelector<HTMLElement>('#stages')!;
+    const rect = (top: number, height: number) => ({ top, height, bottom: top + height }) as DOMRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === list) return rect(0, 200);
+      if (this.matches('.studio-stage-head')) return rect(0, 28);
+      return rect((this.dataset['key'] === 'PAY-1' ? 400 : 60) - list.scrollTop, 60);
+    });
+    // Its row was in sight before, and an agent at work moves nothing.
+    set({ runs: [run(1, 'Running'), run(2, 'In review')] });
+    expect(list.scrollTop).toBe(0);
+    TestBed.inject(TicketsStore).saved({ ...issues[0], status: 'In Review', revision: '2026-01-01T02:00:00Z' });
+    fixture.detectChanges();
+    expect(groups()).toEqual([['In progress', ['PAY-2']], ['In review', ['PAY-1']]]);
+    expect(list.scrollTop).toBe(400 + 60 - 200);
+    vi.restoreAllMocks();
+  });
+
   it('shows the open task also when its stage has no place here', async () => {
     issues = [issue(1), issue(2, { status: 'Done', phase: 'done' })];
     await show({ current: 'j.1' });

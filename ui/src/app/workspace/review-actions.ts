@@ -224,8 +224,11 @@ export class ReviewActions {
       // The title says already that the work is merged and where.
       const pulls = note.replace(/ (is|are) merged.*$/, '');
       const open = this.opened().map(({ pull }) => stateOfPull(pull));
-      const lacking = this.unpushed().length && (!open.length || this.pullable());
-      facts.push(...open, lacking ? 'GitHub does not have it yet' : open.length ? '' : pulls, this.closing()?.still ?? '');
+      facts.push(
+        ...open,
+        this.pushable() ? 'GitHub does not have it yet' : open.length ? '' : pulls,
+        this.closing()?.still ?? '',
+      );
       return say('git-merge', 'success', branches ? 'Merged into ' + branches : 'Merged');
     }
     if (stage === 'none') {
@@ -288,8 +291,10 @@ export class ReviewActions {
   );
   /** The agent can review the code while no branch has it. */
   protected readonly inspectable = computed(() => this.files().length > 0 && this.lead() !== 'merged');
-  /** GitHub does not have what a merge on this computer brought here. */
-  protected readonly pushable = computed(() => this.lead() === 'merged' && this.unpushed().length > 0);
+  /** GitHub does not have what a merge on this computer brought here. An open pull request takes it there in its own way. */
+  protected readonly pushable = computed(
+    () => this.lead() === 'merged' && this.unpushed().length > 0 && (!this.opened().length || this.pullable()),
+  );
   /** A test failed, so its fix comes before everything else. Merged work has offers only then. */
   protected readonly failing = computed(() => !!this.broken() || (this.lead() === 'merged' && !!this.offers()?.length));
   /** The menu has something to offer. */

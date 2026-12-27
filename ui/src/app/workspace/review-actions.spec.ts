@@ -412,7 +412,7 @@ describe('Next step in the conversation', () => {
     expect(block.title()).toBe('Merged into main');
     expect(block.note()).toBe('PR #7 is open on GitHub · Jira still says In Review');
     expect(block.label()).toBe('Move PAY-318 to Done');
-    expect([block.more(), block.quick()]).toEqual([['View PR #7', 'Review changes'], ['Push main']]);
+    expect([block.more(), block.quick()]).toEqual([['View PR #7', 'Review changes'], []]);
     block.pick('View PR #7');
     expect(block.steps).toEqual([{ kind: 'view', folder: 'api' }]);
     reviews.pulls.set({ api: { ...pull, waits: ['review'] } });
