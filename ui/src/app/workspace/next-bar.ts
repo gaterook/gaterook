@@ -10,11 +10,7 @@ import type { NextOffer } from './model';
   selector: 'section[gwNextBar]',
   imports: [GwIcon],
   template: `<div class="studio-next-row">
-      @if (icon()) {
-        <svg class="gw-icon" [class]="'gw-fg-' + tone()" [lucideIcon]="icon()"></svg>
-      } @else {
-        <span class="gw-spinner gw-spinner--sm gw-fg-info" aria-hidden="true"></span>
-      }
+      <svg class="gw-icon" [class]="'gw-fg-' + tone()" [lucideIcon]="icon()"></svg>
       <div class="studio-next-text">
         <p class="gw-text-h3" role="status">{{ heading() }}</p>
         <div class="gw-text-small gw-fg-secondary"><ng-content /></div>
@@ -40,8 +36,7 @@ import type { NextOffer } from './model';
   host: { class: 'gw-card studio-next', role: 'group', 'aria-label': 'Next step' },
 })
 export class NextBar {
-  /** Without an icon a spinner shows that something is at work. */
-  readonly icon = input('');
+  readonly icon = input.required<string>();
   readonly tone = input('muted');
   readonly heading = input.required<string>();
   readonly agent = input('');

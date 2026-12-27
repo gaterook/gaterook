@@ -97,8 +97,8 @@ describe('The stage of a task', () => {
     expect(asks({ since: '' })?.text).toBe('Waiting for your answer');
     expect(reasonOf(run('Failed'), active)).toEqual({ text: 'Failed', warns: true });
     const steps = { done: 2, total: 4, now: 'Run the tests' };
-    expect(reasonOf(run('Running', { steps }), active)).toEqual({ text: 'Step 3 of 4', short: '3/4' });
-    expect(reasonOf(run('Running', { steps: { ...steps, done: 4 } }), active)?.short).toBe('4/4');
+    expect(reasonOf(run('Running', { steps }), active)).toEqual({ text: 'Step 3 of 4' });
+    expect(reasonOf(run('Running', { steps: { ...steps, done: 4 } }), active)?.text).toBe('Step 4 of 4');
     expect(reasonOf(run('Running'), active)).toEqual({ text: 'Codex' });
     expect(reasonOf(run('Stopped'), active)).toEqual({ text: 'Stopped', warns: true });
     const review = (standing: Worked['standing'], over: Partial<Worked> = {}) =>
@@ -108,7 +108,7 @@ describe('The stage of a task', () => {
     expect(review({ ...work, committed: true })).toEqual({ text: 'Not merged yet', warns: true });
     expect(review({ files: 0, added: 0, removed: 0, unread: true })?.warns).toBe(true);
     const checkouts = [{ id: 'api', name: 'API', base: 'main', branch: 'update/r', direct: false, merged: false, pull: 7 }];
-    expect(review(work, { checkouts })).toEqual({ text: 'PR #7', short: '#7' });
+    expect(review(work, { checkouts })).toEqual({ text: 'PR #7' });
     const landed = { files: 0, added: 0, removed: 0, into: ['main', 'develop'] };
     expect(reasonOf(run('Merged', { standing: landed }), active)?.text).toBe('in main and develop');
     // The word of the ticket system says more only when it is another one.

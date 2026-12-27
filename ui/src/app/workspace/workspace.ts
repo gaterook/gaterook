@@ -36,7 +36,9 @@ import { AccessBanner, WebPeek, WorkspaceBrowser, BrowserSettings } from './brow
 import { AppRequest } from './computer/app-request';
 import { AppPane, AppWindow } from './computer/app-window';
 import { Computer } from './computer/computer';
+import { AtWork } from './at-work';
 import { FolderSettings, FolderTrustDialog } from './folder-trust';
+import { PaneEdge } from './pane-edge';
 import { DeleteRunButton, RunDelete } from './run-delete';
 import { AddContext } from './add-context';
 import { MOST_FILES, TOO_MANY, forMessage, takeFiles } from './attachments';
@@ -89,7 +91,6 @@ import { RecentWork } from './work/recent-work';
 import { WaitingRows } from './work/waiting-rows';
 import { Arrival, type Part } from './work/arrival';
 import { Finishing, FinishWindow } from './work/finish-window';
-import { SidebarResize } from './work/sidebar-resize';
 import { StageList } from './work/stage-list';
 import { groupOf, looks } from './work/stages';
 import { waitingOf, workOf } from './work/work';
@@ -222,6 +223,8 @@ interface Setup {
     Questions,
     RemedyButton,
     ReviewActions,
+    AtWork,
+    PaneEdge,
     RunBar,
     RunDetails,
     RunDialogs,
@@ -229,7 +232,6 @@ interface Setup {
     RunState,
     RunTest,
     RunUsage,
-    SidebarResize,
     StageList,
     SourceMark,
     TaskPicker,
@@ -1646,14 +1648,21 @@ export class Workspace {
     if (!thread || !this.run) return;
     const title = document.querySelector('#agent-question, #agent-request');
     const card = title?.closest<HTMLElement>('.gw-card');
-    const stayed = Math.abs(thread.scrollTop - this.end) < 1;
+    // Messages that load above a card move the scroll position, and the card stays where the person sees it.
+    const place = () => (card?.offsetTop ?? 0) - thread.scrollTop;
+    const stayed = Math.abs(thread.scrollTop - this.end) < 1 || Math.abs(place() - this.place) < 1;
     const fresh = card !== this.introduced || stayed || title === document.activeElement;
     this.introduced = card;
     thread.scrollTop = thread.scrollHeight;
     // A question or a request that is longer than the window shows from its start, until the person goes on to its end.
-    if (card && fresh && card.offsetHeight > thread.clientHeight) card.scrollIntoView({ block: 'start' });
+    // The space below the card would push the title out of sight as well.
+    const room = thread.clientHeight - (parseFloat(getComputedStyle(thread).paddingBottom) || 0);
+    if (card && fresh && card.offsetHeight > room) card.scrollIntoView({ block: 'start' });
     this.end = thread.scrollTop;
+    this.place = place();
   }
+  /** Where the last question or request stood in the window then. */
+  private place = 0;
   /** The last question or request that the person has seen from its start. */
   private introduced?: HTMLElement | null;
   /** Whether the person reads the latest messages, also when more has appeared below them since. */
@@ -1860,7 +1869,7 @@ export class Workspace {
   private stepsHeld = false;
   /** While the agent tests, it can need the person. What it asks then takes the place of the card and of its focus. */
   private holdSteps() {
-    if (!document.activeElement?.closest('#review-check, #review-actions')) return;
+    if (!document.activeElement?.closest('#review-check, #next-step')) return;
     this.stepsHeld = true;
     afterNextRender(() => this.goOn(), { injector: this.injector });
   }
@@ -2185,9 +2194,10 @@ export class Workspace {
     }
     if (this.choosing) this.choiceKey(e);
     if (e.key === '/' && !(e.target as Element)?.closest('input,textarea,select,[contenteditable]')) {
-      // The search of the page comes before the one of the list in the sidebar.
+      // The search of the page comes before the one above the list of tasks, which the other pages hide.
       const search =
-        document.querySelector<HTMLInputElement>('main input[type=search]') ?? document.getElementById('find-task');
+        document.querySelector<HTMLInputElement>('main input[type=search]') ??
+        document.querySelector<HTMLInputElement>('#task-list:not([hidden]) #find-task');
       if (search) {
         e.preventDefault();
         search.focus();
@@ -2987,6 +2997,10 @@ export class Workspace {
   /** The agent works and there is no text to send, so the button of the message box stops the agent. */
   get stops() {
     return this.run?.status === 'Running' && !this.draft.text.trim() && this.outgoing !== this.draftID;
+  }
+  /** Words to send have taken the place of Stop in the message box, so it stands beside the working agent. */
+  get overtaken() {
+    return !!this.draft.text.trim() && this.outgoing !== this.draftID;
   }
   /** The conversation has a main button of its own, so Send is not another one. */
   get leads() {

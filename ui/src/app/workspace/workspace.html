@@ -1,6 +1,7 @@
 <a class="gw-skip-link" href="#main" (click)="$event.preventDefault(); main.focus()">Skip to content</a>
 @let welcome = page === 'welcome' || !state;
-<div class="gw-shell gw-studio" [attr.data-welcome]="welcome ? '' : null">
+<!-- The menu starts as a rail, so that the room belongs to the work. Its button changes that for this window. -->
+<div class="gw-shell gw-studio" data-collapsed [attr.data-welcome]="welcome ? '' : null">
   <header class="gw-titlebar">
     @let pageTitle = page === 'chat' && run ? run.repository || 'Quick chat' : title();
     <div class="gw-titlebar__drag">
@@ -95,8 +96,8 @@
       <button
         class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon gw-sidebar__toggle"
         gwSidebarToggle
-        aria-label="Collapse sidebar"
-        aria-expanded="true"
+        aria-label="Expand sidebar"
+        aria-expanded="false"
         aria-controls="gw-sidebar"
         ><svg lucideIcon="panel-left" class="gw-icon"></svg
       ></button>
@@ -176,17 +177,6 @@
           }
         </ul></div
       >
-      @if (state; as s) {
-        <div
-          gwStageList
-          [runs]="s.runs"
-          [opened]="lastRun"
-          [projects]="s.projects"
-          [assignments]="s.assignments"
-          [current]="page === 'task' || page === 'chat' ? id : ''"
-          (finish)="finishing.finish($event)"
-        ></div>
-      }
       <div class="gw-nav__group gw-nav__group--end"
         ><ul class="gw-nav__list">
           <li>
@@ -249,8 +239,23 @@
           ><span class="gw-sidebar__account-detail">{{ person.workspace }}</span></span
         ><svg lucideIcon="chevrons-up-down" class="gw-icon gw-icon--sm gw-sidebar__account-chevron"></svg></button
     ></div>
-    <div gwSidebarResize></div>
   </div>
+  <div class="studio-desk">
+  @if (state; as s) {
+    <!-- The other pages have lists of their own. This one keeps its search and its filter meanwhile. -->
+    @let beside = page === 'task' || page === 'chat';
+    <nav
+      gwStageList
+      [hidden]="!beside"
+      [runs]="s.runs"
+      [opened]="lastRun"
+      [projects]="s.projects"
+      [assignments]="s.assignments"
+      [current]="beside ? id : ''"
+      (finish)="finishing.finish($event)"
+    ></nav>
+    <div gwPaneEdge="list" id="list-edge" [hidden]="!beside"></div>
+  }
   <main class="gw-shell__main" #main id="main" tabindex="-1">
     @if (error && !dialog && !composing) {
       <ng-container *ngTemplateOutlet="failure; context: { $implicit: 'banner' }" />
@@ -1202,6 +1207,7 @@
       }
     </dialog>
   </main>
+  </div>
 </div>
 <section gwToasts></section>
 <ng-template #picker>
@@ -1234,13 +1240,7 @@
         <gw-web-peek [runId]="r.id" [revision]="r.revision" (ready)="follow()" (show)="showBrowser(true)" />
       }
       <gw-app-window [runId]="r.id" (beside)="showApp(true)" (ready)="follow()" />
-      @if (hiddenSubagents; as n) {
-        <div class="gw-toolbar">
-          <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" id="subagents-working" (click)="showDetails(true)"
-            >{{ plural(n, 'subagent') }} working</button
-          >
-        </div>
-      }
+      <div gwAtWork [run]="r" [helpers]="hiddenSubagents" [stoppable]="overtaken" (stop)="stop()" (details)="showDetails(true)"></div>
       @if (questions[0]?.apps) {
         <gw-app-request
           [question]="questions[0]"
@@ -1395,6 +1395,7 @@
       ><gw-app-pane [runId]="run.id" [agent]="agentName(run.agent)" (dismiss)="showApp(false)"
     /></aside>
   } @else if (panel) {
+    <div gwPaneEdge="details"></div>
     <aside
       gwRunDetails
       [run]="run"
@@ -1484,7 +1485,6 @@
           [thread]="thread"
           [account]="accountOf(run)"
           [other]="substitute"
-          (stop)="stop()"
           (goOn)="goOnWith()"
           (startOver)="openTab('new')"
           (switch)="useInstead($event)"
