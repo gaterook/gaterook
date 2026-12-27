@@ -276,7 +276,8 @@
       @if (creating; as origin) {
         <gw-new-ticket
           [origin]="origin"
-          [catalogs]="apps"
+          [catalogs]="available"
+          [modelsLoading]="ticketModelsLoading"
           (needsModels)="refreshModels($event)"
           [projects]="state?.projects ?? []"
           [folders]="state?.folders ?? {}"

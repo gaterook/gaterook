@@ -217,7 +217,38 @@
             [setup]="from.setup"
             [usual]="usual()"
             [disabled]="busy"
-          ></div>
+          >
+            @if (runApp(); as runner) {
+              <div class="gw-toolbar__end" role="group" aria-label="Create and start">
+                <span class="gw-text-small gw-fg-secondary">Run with</span>
+                <ng-container
+                  *ngTemplateOutlet="
+                    appPicker;
+                    context: { $implicit: runner, named: true, run: true }
+                  "
+                />
+                @let catalog = runCatalog();
+                @let options = runOptions();
+                <gw-model-picker
+                  controlId="ticket-run-model"
+                  [agent]="runner.id === 'claude-desktop' ? 'claude-code' : runner.id"
+                  [accountId]="runner.accountId"
+                  [options]="options"
+                  [strictCatalog]="true"
+                  [value]="runModel()"
+                  [defaultModel]="catalog?.defaultModel ?? ''"
+                  [effortLevels]="[]"
+                  [disabled]="busy || !catalog"
+                  [loading]="!options.length && modelsLoading()(runner.id)"
+                  [note]="
+                    options.length ? null : 'Models unavailable. Reopen the picker to refresh.'
+                  "
+                  (opened)="needsModels.emit(runner.id)"
+                  (modelPicked)="pickRunModel($event)"
+                />
+              </div>
+            }
+          </div>
         }
       } @else if (!store.ready()) {
         <p role="status">Loading destinations…</p>
@@ -267,7 +298,7 @@
         aria-keyshortcuts="Meta+Shift+Enter Control+Shift+Enter"
         [title]="starts()"
         [gwBusy]="saving() === 'start'"
-        [disabled]="!from.worker || saving() === 'create' || (!busy && !ready())"
+        [disabled]="!runCatalog() || saving() === 'create' || (!busy && !ready())"
         (click)="create('start')"
       >
         Create and start
@@ -381,33 +412,34 @@
     }
   </div>
 </ng-template>
-<ng-template #appPicker let-writing let-named="named">
+<ng-template #appPicker let-selectedApp let-named="named" let-run="run">
+  @let label = run ? 'Run agent' : 'Drafting agent';
   <div class="gw-menu-host">
     <button
       type="button"
       class="gw-btn gw-btn--sm gw-btn--ghost"
       [class.gw-btn--icon]="!named"
       aria-haspopup="listbox"
-      [attr.aria-label]="'Drafting agent: ' + writing.label"
-      [title]="'Drafting agent: ' + writing.label"
-      [disabled]="!!saving() || working()"
+      [attr.aria-label]="label + ': ' + selectedApp.label"
+      [title]="label + ': ' + selectedApp.label"
+      [disabled]="!!saving() || (!run && working())"
       [gwMenuTrigger]="agents"
     >
       @if (named) {
-        <gw-agent-mark [agent]="writing.id" />
-        {{ writer() }}
+        <gw-agent-mark [agent]="selectedApp.id" />
+        {{ agentName(selectedApp.id) }}
       }
       <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg>
     </button>
     <div
       class="gw-menu gw-menu--wide"
-      id="draft-agent"
+      [id]="run ? 'ticket-run-agent' : 'draft-agent'"
       role="listbox"
-      aria-label="Drafting agent"
+      [attr.aria-label]="label"
       gwMenu
       #agents="gwMenu"
       hidden
-      (picked)="pickApp($event.value)"
+      (picked)="run ? pickRunApp($event.value) : pickApp($event.value)"
     >
       @for (a of origin().apps; track a.id) {
         <button
@@ -416,7 +448,7 @@
           tabindex="-1"
           role="option"
           [attr.data-value]="a.id"
-          [attr.aria-selected]="a.id === writing.id"
+          [attr.aria-selected]="a.id === selectedApp.id"
         >
           <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg
           ><gw-agent-mark [agent]="a.id" /><span class="gw-menu__label" [title]="a.label">{{

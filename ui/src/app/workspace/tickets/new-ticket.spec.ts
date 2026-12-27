@@ -29,8 +29,12 @@ const github: Binding = {
   pending: false,
 };
 const apps = [
-  { id: 'claude-desktop', label: 'Claude Desktop · Work' },
-  { id: 'codex', label: 'Codex · Personal' },
+  {
+    id: 'claude-desktop',
+    label: 'Claude Desktop · Work',
+    accountId: 'claude-desktop/managed/Work',
+  },
+  { id: 'codex', label: 'Codex · Personal', accountId: 'codex/managed/Personal' },
 ];
 const origin: TicketOrigin = {
   purpose: 'list',
@@ -39,7 +43,7 @@ const origin: TicketOrigin = {
   apps,
   preferred: 'claude-desktop',
   sources: [],
-  worker: { agent: 'codex', mode: 'Bypass' },
+  worker: { agent: 'codex', model: '', mode: 'Bypass' },
 };
 /** What the window gets from a message box with a connected app. */
 const message: Partial<TicketOrigin> = {
@@ -138,7 +142,7 @@ describe('New ticket', () => {
     over: Partial<TicketOrigin> = {},
     projects: Project[] = [],
     usual = '',
-    catalogs: (ModelCatalog & { id: string })[] = [],
+    catalogs: (ModelCatalog & { id: string })[] = [...(over.apps ?? apps)],
   ) {
     const fixture = TestBed.createComponent(NewTicket);
     fixture.componentRef.setInput('origin', { ...origin, ...over });
@@ -872,6 +876,7 @@ describe('New ticket', () => {
     expect(t.find('.gw-tag__label').textContent).toBe('trace.txt');
     // The chat goes on, so there is nothing to start.
     expect(t.find('#ticket-start')).toBeNull();
+    expect(t.find('#ticket-run-model')).toBeNull();
     await t.key('#summary', { metaKey: true, shiftKey: true });
     expect(create).not.toHaveBeenCalled();
     await t.press('#ticket-create');
@@ -1205,7 +1210,13 @@ describe('New ticket', () => {
       expect(place(t)).toBe('No Project');
       expect(t.find('.studio-run-picker')).toBeNull();
       await t.press('#ticket-start');
-      expect(t.created[0].start).toEqual({ project: '', rows: [] });
+      expect(t.created[0].start).toEqual({
+        project: '',
+        rows: [],
+        agent: 'codex',
+        model: '',
+        accountId: apps[1].accountId,
+      });
     });
 
     it('says who starts to work and needs a connected app for it', async () => {
@@ -1217,6 +1228,65 @@ describe('New ticket', () => {
       expect(nobody.find<HTMLButtonElement>('#ticket-start').disabled).toBe(true);
       await nobody.key('#description', { ctrlKey: true, shiftKey: true });
       expect(create).toHaveBeenCalledOnce();
+    });
+
+    it('chooses the run app and its full model without changing who writes the ticket', async () => {
+      const catalogs: (ModelCatalog & { id: string })[] = [
+        { id: 'codex', models: ['coding'], modelLabels: { coding: 'Coding model' } },
+        {
+          id: 'claude-desktop',
+          models: ['haiku', 'opus'],
+          defaultModel: 'haiku',
+          modelLabels: { haiku: 'Haiku 7', opus: 'Opus 6' },
+          draftModels: [{ id: 'haiku', label: 'Haiku 7' }],
+        },
+      ];
+      const worker = { agent: 'codex', model: 'coding', mode: 'Bypass' };
+      const t = await byHand({ ...start, worker }, projects, '', catalogs);
+      const agent = '[aria-controls="ticket-run-agent"]';
+      expect(t.find(agent).textContent).toContain('Codex');
+      expect(t.find('#ticket-run-model').textContent).toContain('Coding model');
+      await t.press(agent);
+      await t.press('#ticket-run-agent [data-value="claude-desktop"]');
+      expect(t.find('#ticket-start').title).toContain('Starts Claude Desktop · Bypass');
+      expect(t.find('#ticket-run-model').textContent).toContain('Haiku 7');
+      await t.press('#ticket-run-model');
+      expect(t.find('#ticket-run-model-menu [data-value="coding"]')).toBeNull();
+      await t.press('#ticket-run-model-menu [data-value="opus"]');
+      expect(t.find('#ticket-run-model').textContent).toContain('Opus 6');
+      expect(t.find('[aria-controls="draft-model"]').textContent).toContain('Haiku 7');
+      expect(saved).not.toHaveBeenCalled();
+      await t.key('#description', { ctrlKey: true, shiftKey: true });
+      expect(t.created[0].start).toMatchObject({
+        agent: 'claude-desktop',
+        model: 'opus',
+        accountId: apps[0].accountId,
+        project: 'payments',
+      });
+      expect(create.mock.calls[0][0]).not.toHaveProperty('model');
+    });
+
+    it('uses late models only for the selected app and leaves Create independent', async () => {
+      const t = await byHand(start, projects);
+      const needs = vi.fn();
+      t.window.needsModels.subscribe(needs);
+      await t.press('#ticket-run-model');
+      expect(needs).toHaveBeenCalledWith('codex');
+      t.fixture.componentRef.setInput('catalogs', [
+        { id: 'codex', models: ['gpt-8-astra'] },
+        { id: 'claude-desktop', models: ['other'] },
+      ]);
+      await t.settle();
+      expect(t.find('#ticket-run-model-menu [data-value="other"]')).toBeNull();
+      await t.press('#ticket-run-model-menu [data-value="gpt-8-astra"]');
+      expect(t.find('#ticket-run-model').textContent).toContain('gpt-8-astra');
+      t.fixture.componentRef.setInput('catalogs', [apps[0]]);
+      await t.settle();
+      expect(t.find<HTMLButtonElement>('#ticket-start').disabled).toBe(true);
+      await t.key('#summary', { metaKey: true, shiftKey: true });
+      expect(create).not.toHaveBeenCalled();
+      await t.press('#ticket-create');
+      expect(t.created[0].start).toBeUndefined();
     });
 
     it('creates without a work project, and proposes the one of earlier work', async () => {

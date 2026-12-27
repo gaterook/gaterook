@@ -18,11 +18,13 @@ import { FormsModule } from '@angular/forms';
 import { GwDialog } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
+import { GwModelPicker } from '../../pages/task/model-picker';
 import { request } from '../client';
 import { MOST_FILES, forMessage } from '../attachments';
 import {
   MODEL_TTL_MS,
   modelAge,
+  runModels,
   type Attachment,
   type ModelCatalog,
   type Project,
@@ -64,7 +66,11 @@ export interface TicketOrigin {
   /** The files of that message. They go into a draft and to the ticket only with a press of the person. */
   readonly files: readonly Attachment[];
   /** The connected AI apps with their accounts. */
-  readonly apps: readonly { readonly id: string; readonly label: string }[];
+  readonly apps: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly accountId: string;
+  }[];
   /** The app that writes the ticket, unless the person picks another one. */
   readonly preferred: string;
   /** It begins at once with the words that are there already, unless files would go along. */
@@ -73,7 +79,7 @@ export interface TicketOrigin {
   readonly sources: readonly string[];
   readonly setup?: StartSetup;
   /** Who starts to work on the ticket, and how. Without a connected app nobody can. */
-  readonly worker?: { readonly agent: string; readonly mode: string };
+  readonly worker?: { readonly agent: string; readonly model: string; readonly mode: string };
 }
 export interface CreatedTicket {
   readonly issue: Issue;
@@ -82,7 +88,13 @@ export interface CreatedTicket {
   /** What the person added. Jira gets the files, and so does an agent that starts on the ticket. */
   readonly files: readonly Attachment[];
   /** Where the work starts. */
-  readonly start?: { readonly project: string; readonly rows: readonly Selection[] };
+  readonly start?: {
+    readonly project: string;
+    readonly rows: readonly Selection[];
+    readonly agent: string;
+    readonly model: string;
+    readonly accountId: string;
+  };
 }
 /** The part of the form that an AI app writes. */
 interface Words {
@@ -134,6 +146,7 @@ const readable = ({ text, files }: TicketRequest) =>
     GwIcon,
     GwMenu,
     GwMenuTrigger,
+    GwModelPicker,
     NgTemplateOutlet,
     TicketFields,
     TicketFiles,
@@ -151,6 +164,7 @@ export class NewTicket {
   readonly origin = input.required<TicketOrigin>();
   /** Model discovery can finish while the person is typing. Keep it separate from the initial text. */
   readonly catalogs = input<readonly (ModelCatalog & { id: string })[]>([]);
+  readonly modelsLoading = input<(id: string) => boolean>(() => false);
   readonly needsModels = output<string>();
   readonly projects = input<readonly Project[]>([]);
   readonly folders = input<Readonly<Record<string, string>>>({});
@@ -192,11 +206,28 @@ export class NewTicket {
   private readonly words = computed<Words>(() => ({ title: this.summary(), body: this.body() }));
 
   readonly draft = new TicketDraft();
+  /** The run has its own app and full model catalog, independent of the ticket writer. */
+  protected readonly runApp = linkedSignal(() => {
+    const { apps, worker } = this.origin();
+    return apps.find((app) => app.id === worker?.agent);
+  });
+  protected readonly runModel = linkedSignal(() => {
+    const { worker } = this.origin();
+    return worker && worker.agent === this.runApp()?.id ? worker.model : '';
+  });
+  protected readonly runCatalog = computed(() =>
+    this.catalogs().find((a) => a.id === this.runApp()?.id),
+  );
+  protected readonly runOptions = computed(() => {
+    const catalog = this.runCatalog();
+    return catalog && modelAge(catalog) < MODEL_TTL_MS ? runModels(catalog) : [];
+  });
+  protected readonly agentName = agentName;
   /** What Create and start does, for its tooltip. */
   protected readonly starts = computed(() => {
-    const { worker } = this.origin();
-    if (!worker) return 'Connect a coding app to start with it';
-    return `Starts ${agentName(worker.agent)} · ${worker.mode} (⇧⌘↵)`;
+    const app = this.runApp();
+    if (!app || !this.runCatalog()) return 'Connect a coding app to start with it';
+    return `Starts ${agentName(app.id)} · ${this.origin().worker?.mode} (⇧⌘↵)`;
   });
   readonly app = computed<TicketOrigin['apps'][number] | undefined>(() => {
     const { apps, preferred } = this.origin();
@@ -313,6 +344,10 @@ export class NewTicket {
     effect(() => {
       const app = this.app();
       if (app) this.needsModels.emit(app.id);
+    });
+    effect(() => {
+      const app = this.form() && this.origin().purpose !== 'link' && this.runApp();
+      if (app && app.id !== this.app()?.id) this.needsModels.emit(app.id);
     });
     // An app takes seconds to start. That happens while the person writes something that it could work with.
     effect(() => {
@@ -441,8 +476,7 @@ export class NewTicket {
       if (!e.shiftKey) this.key(e, () => void this.ask());
       return;
     }
-    const { purpose, worker } = this.origin();
-    if (e.shiftKey && (purpose === 'link' || !worker)) return;
+    if (e.shiftKey && (!this.start() || !this.runCatalog())) return;
     this.key(e, () => void this.create(e.shiftKey ? 'start' : 'create'));
   }
   /** Files that came with the message. */
@@ -458,6 +492,17 @@ export class NewTicket {
     const { title } = wordsOf(text);
     if (!this.summary().trim()) this.summary.set(title);
     this.body.update((before) => [before.trim(), text].filter(Boolean).join('\n\n'));
+  }
+
+  protected pickRunApp(agent: string) {
+    const app = this.origin().apps.find((a) => a.id === agent);
+    if (app && !this.saving()) this.runApp.set(app);
+  }
+  protected pickRunModel(model: string) {
+    const catalog = this.runCatalog();
+    if (this.saving() || !catalog) return;
+    if (model && (modelAge(catalog) >= MODEL_TTL_MS || !catalog.models?.includes(model))) return;
+    this.runModel.set(model);
   }
 
   protected pickApp(agent: string) {
@@ -644,6 +689,9 @@ export class NewTicket {
     const editor = this.editor();
     if (!editor || !this.ready() || this.saving() || !this.titled()) return;
     const start = how === 'start' ? this.start() : undefined;
+    const app = this.runApp();
+    const choice = app && { agent: app.id, accountId: app.accountId, model: this.runModel() };
+    if (how === 'start' && (!start || !choice || !this.runCatalog())) return;
     if (!editor.validate() || (start && !start.validate())) return;
     // The ticket gets the words that are in the form now.
     this.draft.cancel();
@@ -671,7 +719,9 @@ export class NewTicket {
         issue,
         another,
         files,
-        ...(start ? { start: { project: start.project(), rows: start.rows() } } : {}),
+        ...(start && choice
+          ? { start: { project: start.project(), rows: start.rows(), ...choice } }
+          : {}),
       });
     } catch (e) {
       this.error.set(failure(e));

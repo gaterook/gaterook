@@ -2039,6 +2039,7 @@ describe('Workspace', () => {
       expect(root.draft).toMatchObject({ ticket: issue.id, text: '', project: 'api' });
       expect(send).not.toHaveBeenCalled();
     });
+    const codexStart = { agent: 'codex', model: '', accountId: 'codex/managed/' };
     it('starts the work with the ticket alone, in the chosen project', async () => {
       const root = await ready('Retry the webhooks');
       root.newTicket();
@@ -2047,12 +2048,71 @@ describe('Workspace', () => {
       root.created({
         issue: reply as Issue, files: [],
         another: false,
-        start: { project: 'web', rows: [{ ...rows[0], direct: true }] },
+        start: { ...codexStart, project: 'web', rows: [{ ...rows[0], direct: true }] },
       });
       await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
       expect(send.mock.calls[0][0]).toMatchObject({
         ticket: issue.id, text: '', project: 'web', branch: '', checkouts: [{ id: 'web', base: 'main', direct: true }],
       });
+    });
+    it('applies the run choice to the message without carrying modes over from another app', async () => {
+      const root = await ready('Retry the webhooks');
+      snapshot.connected[claude.id] = true;
+      root.apps = [...root.apps, claude];
+      const { rows } = await repositoriesOf(snapshot.projects[0], snapshot.folders, []);
+      const start = {
+        agent: claude.id, model: 'model-two', accountId: root.modelAccount(claude), project: 'api', rows,
+      };
+      Object.assign(root.draft, { agent: 'codex', model: 'coding', effort: 'high', fast: true, ultra: true });
+      root.newTicket();
+      expect(root.creating?.worker).toMatchObject({ agent: 'codex', model: 'coding' });
+      root.created({ issue: reply as Issue, files: [], another: false, start });
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      expect(send.mock.calls[0][0]).toMatchObject({
+        draftID: 'launch', agent: claude.id, model: 'model-two', effort: '', fast: false, ultra: false,
+      });
+    });
+    it('starts a ticket from the list with the app and model picked in the form', async () => {
+      snapshot.connected[claude.id] = true;
+      snapshot.drafts['launch'] = { ...blank(), agent: 'codex', text: 'Private words' };
+      snapshot.runs = [run('r1', { mode: 'auto', model: 'gpt-8-astra' })];
+      window.workspace!['issue.fields'] = async () => ({ value: { types: [{ id: '1', name: 'Task' }] } });
+      window.workspace!['issue.create'] = async () => ({ value: reply });
+      const codex = { ...claude, id: 'codex', name: 'Codex', models: ['gpt-8-astra'] };
+      const { root, host, fixture } = await composerWith([codex, { ...claude, models: ['claude-opus-9'] }]);
+      await vi.waitFor(() => expect(root.tickets.bindings()).toHaveLength(1));
+      visit(root, 'tasks');
+      root.quickTicket(issue.title);
+      const click = async (selector: string) => {
+        await vi.waitFor(() => {
+          fixture.detectChanges();
+          expect(host.querySelector(selector)).not.toBeNull();
+        });
+        host.querySelector<HTMLButtonElement>(selector)!.click();
+        fixture.detectChanges();
+      };
+      await click('#ticket-manual');
+      await click('[aria-controls="ticket-run-agent"]');
+      expect(host.querySelector('#ticket-run-model')?.textContent).toContain('gpt-8-astra');
+      await click('#ticket-run-agent [data-value="claude-desktop"]');
+      await click('#ticket-run-model');
+      await click('#ticket-run-model-menu [data-value="claude-opus-9"]');
+      expect(root.draft).toMatchObject({ agent: 'codex', text: 'Private words' });
+      await click('#ticket-start');
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      expect(send.mock.calls[0][0]).toMatchObject({
+        draftID: 'task/' + issue.id, agent: claude.id, model: 'claude-opus-9', mode: 'auto',
+      });
+    });
+    it('keeps the new ticket unsent if the selected account changed during creation', async () => {
+      const root = await ready();
+      root.newTicket();
+      const { rows } = await repositoriesOf(snapshot.projects[0], snapshot.folders, []);
+      root.apps = [{ ...root.app!, account: 'different' }];
+      root.created({ issue: reply as Issue, files: [], another: false, start: { ...codexStart, project: 'api', rows } });
+      await vi.waitFor(() => expect(root.error).toContain('selected account'));
+      expect(send).not.toHaveBeenCalled();
+      expect(root.draft.ticket).toBe(issue.id);
     });
     it('gives the files of a new ticket to its agent as well, as far as that can read them', async () => {
       const attach = vi.fn(async (_input: object) => ({ value: [] }));
@@ -2067,7 +2127,7 @@ describe('Workspace', () => {
         { id: 'l1', name: 'long.log', size: 97 << 10 },
         { id: 'n1', name: 'notes.md', size: 5 },
       ];
-      root.created({ issue: reply as Issue, files, another: false, start: { project: 'api', rows } });
+      root.created({ issue: reply as Issue, files, another: false, start: { ...codexStart, project: 'api', rows } });
       await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
       expect(attach.mock.calls).toEqual([[{ id: issue.id, files: ['p1', 'a1', 'l1', 'n1'] }]]);
       expect(send.mock.calls[0][0]).toMatchObject({ ticket: issue.id, files: ['p1', 'n1'] });
@@ -2076,7 +2136,7 @@ describe('Workspace', () => {
       send.mockClear();
       root.quickTicket();
       const github = { ...reply, id: 'g.1', source: 'github', key: 'api#1' } as Issue;
-      root.created({ issue: github, files, another: false, start: { project: 'api', rows } });
+      root.created({ issue: github, files, another: false, start: { ...codexStart, project: 'api', rows } });
       await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
       expect(attach).toHaveBeenCalledOnce();
       expect(send.mock.calls[0][0]).toMatchObject({ ticket: 'g.1', files: ['p1', 'n1'] });
@@ -2090,7 +2150,7 @@ describe('Workspace', () => {
       await root.send();
       expect(root.creating).toMatchObject({ purpose: 'attach', text: 'retry the webhooks' });
       const { rows } = await repositoriesOf(snapshot.projects[0], snapshot.folders, []);
-      root.created({ issue: reply as Issue, files: [], another: false, start: { project: 'api', rows } });
+      root.created({ issue: reply as Issue, files: [], another: false, start: { ...codexStart, project: 'api', rows } });
       const started = { ticket: issue.id, text: '', project: 'api', branch: 'update/pay-400-retry-failed-webhooks' };
       await vi.waitFor(() => expect(root.error).not.toBe(''));
       expect(call.mock.calls.map(([input]) => input)).toMatchObject([started]);
@@ -2140,7 +2200,7 @@ describe('Workspace', () => {
       expect(key.defaultPrevented).toBe(true);
       expect(root.creating).toMatchObject({ purpose: 'list', text: '', worker: { agent: 'codex', mode: 'Bypass' } });
       const { rows } = await repositoriesOf(snapshot.projects[0], snapshot.folders, []);
-      root.created({ issue: reply as Issue, files: [], another: false, start: { project: 'api', rows } });
+      root.created({ issue: reply as Issue, files: [], another: false, start: { ...codexStart, model: 'gone', project: 'api', rows } });
       expect(root.creating).toBeUndefined();
       expect([root.page, root.id, root.tab]).toEqual(['task', issue.id, 'new']);
       await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
@@ -2190,7 +2250,7 @@ describe('Workspace', () => {
       const start = async (mode: string) => {
         visit(root, 'task/' + issue.id + '/new');
         root.chooseMode(mode);
-        root.created({ issue: reply as Issue, files: [], another: false, start: { project: 'api', rows } });
+        root.created({ issue: reply as Issue, files: [], another: false, start: { ...codexStart, project: 'api', rows } });
         await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
         await vi.waitFor(() => expect(root.busy).toBe(false));
         send.mockClear();

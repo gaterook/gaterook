@@ -292,6 +292,14 @@ export interface ModelCatalog {
   fastModels?: string[];
   ultraModels?: string[];
 }
+/** The full run catalog, in provider order, with a label for each distinct model. */
+export function runModels({ models, modelLabels }: ModelCatalog) {
+  return [...new Set(models)].map((id) => ({
+    id,
+    label: modelLabels && Object.hasOwn(modelLabels, id) ? modelLabels[id] : id,
+  }));
+}
+
 export interface Agent extends ModelCatalog {
   id: string;
   name: string;
