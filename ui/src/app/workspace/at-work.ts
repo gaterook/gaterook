@@ -14,8 +14,8 @@ import { plural } from './run-view';
   template: `@if (working()) {
       <span class="gw-spinner gw-spinner--sm gw-fg-info" aria-hidden="true"></span>
       <p id="agent-working" role="status"
-        ><strong>{{ agent() }} is working</strong>
-        @if (run().steps; as steps) {
+        ><strong>{{ phase() || agent() + ' is working' }}</strong>
+        @if (!phase() && run().steps; as steps) {
           @if (steps.now) {
             <span class="gw-fg-muted">· step {{ steps.done + 1 }} of {{ steps.total }}</span>
             <span class="studio-working-step">{{ steps.now }}</span>
@@ -37,6 +37,8 @@ import { plural } from './run-view';
 })
 export class AtWork {
   readonly run = input.required<Run>();
+  /** What the person waits for before the agent can begin. */
+  readonly phase = input('');
   /** How many subagents work out of sight. */
   readonly helpers = input(0);
   /** The message box has Stop only while it is empty. */

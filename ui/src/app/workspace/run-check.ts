@@ -239,8 +239,12 @@ export class RunCheck {
     let stops = false;
     let refused = '';
     try {
-      if (action === 'start') await this.reviews.test(run, environment, this.plan().slice(1));
-      else stops = await this.reviews.stopTest(run);
+      if (action === 'start') {
+        const [first, ...checks] = this.plan();
+        await this.reviews.test(run, environment, checks, first);
+        if (this.run().id === run.id && !this.destroyRef.destroyed)
+          this.announcer.announce(`${this.agent()} ${environments[environment].busy}.`);
+      } else stops = await this.reviews.stopTest(run);
     } catch (e) {
       refused = e instanceof Error ? e.message : 'Unavailable. Try again.';
     }
@@ -255,8 +259,6 @@ export class RunCheck {
       return;
     }
     if (refused) this.error.set(refused);
-    else if (action !== 'stop')
-      this.announcer.announce(`${this.agent()} ${environments[environment].busy}.`);
     if (!stops) this.busy.set(undefined);
     this.settle();
   }

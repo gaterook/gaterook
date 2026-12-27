@@ -3,6 +3,7 @@ package trackers
 import (
 	"context"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +14,34 @@ import (
 // it. A rotation with a lost or unverified result retires the old tokens.
 func Refresh(ctx context.Context, bindings []Binding, id string) (bool, error) {
 	return refresh(ctx, bindings, id, direct, &shared)
+}
+
+// behind finds the connected account of an identifier: its own one, or that of a ticket.
+func behind(bindings []Binding, id string) (Binding, bool) {
+	account, _, _ := strings.Cut(id, ".")
+	i := slices.IndexFunc(bindings, func(b Binding) bool { return b.ID == account && !b.Pending })
+	if i < 0 {
+		return Binding{}, false
+	}
+	return bindings[i], true
+}
+
+// Fresh reports whether a request can go out without a renewal of the sign-in before it. The request itself still
+// checks the account and its access.
+func Fresh(bindings []Binding, id string) bool {
+	b, ok := behind(bindings, id)
+	return ok && (b.Method != "signin" || b.Provider != "jira" || time.Until(b.ExpiresAt) > time.Minute)
+}
+
+// Same reports whether an account is still connected as it was before a request, with the same person, site and
+// projects. A sign-in that was renewed in the meantime changes nothing about that.
+func Same(before, now []Binding, id string) bool {
+	a, had := behind(before, id)
+	b, has := behind(now, id)
+	for _, v := range []*Binding{&a, &b} {
+		v.Token, v.RefreshToken, v.ExpiresAt, v.Checked, v.ScopeNames = "", "", time.Time{}, time.Time{}, nil
+	}
+	return had && has && reflect.DeepEqual(a, b)
 }
 
 func refresh(ctx context.Context, bindings []Binding, id string, transport http.RoundTripper, session *memory) (bool, error) {

@@ -407,6 +407,12 @@ func InspectApp(ctx context.Context, id string, selected ...string) App {
 	return inspectWithModels(ctx, id, CachedModels{}, selected...).withOffer(ctx)
 }
 
+// InspectAccount verifies the account of an app like InspectApp. What the models of that account can do comes from
+// cache while it is fresh, so nobody waits for the provider to send the same list again.
+func InspectAccount(ctx context.Context, id string, cache CachedModels, selected ...string) App {
+	return inspectWithModels(ctx, id, cache, selected...)
+}
+
 func inspectWithModels(ctx context.Context, id string, cache CachedModels, selected ...string) App {
 	app := inspectApp(ctx, id, cache, selected...)
 	if app.Ready && len(app.Models) > 0 && app.ModelsCheckedAt == 0 {

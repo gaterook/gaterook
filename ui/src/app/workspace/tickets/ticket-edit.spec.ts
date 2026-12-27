@@ -377,6 +377,7 @@ describe('Editing a ticket', () => {
     save.mockResolvedValueOnce({ error: 'STALE' });
     press('Save changes');
     await settled(() => expect(host.querySelector('#summary')).toBeNull());
+    await settled(() => expect(save).toHaveBeenCalledTimes(2));
     expect(save.mock.calls.map(([input]) => input)).toEqual([
       { id: issue.id, revision: 'r1', title: 'Retry webhooks' },
       { id: issue.id, revision: 'r2', title: 'Retry webhooks' },

@@ -254,7 +254,14 @@
               aria-controls="thread"
               (click)="open.emit('new')"
             >
-              <svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg><span>New run</span>
+              @if (departing(); as agent) {
+                <gw-agent-mark [agent]="agent" /><span
+                  ><span class="studio-run-name">{{ agentName(agent) }} · </span
+                  >{{ runs().length + 1 }}</span
+                >
+              } @else {
+                <svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg><span>New run</span>
+              }
             </button>
           }
         </div>
@@ -421,14 +428,21 @@
                           <div class="gw-stack gw-stack--sm">
                             <div class="gw-toolbar">
                               <span class="gw-text-h3">{{ c.own ? 'You' : c.author }}</span>
-                              <span class="gw-text-caption gw-fg-muted"
-                                >{{
-                                  today(c.revision)
-                                    ? 'Today, ' + (c.revision | date: 'HH:mm')
-                                    : (c.revision | date: 'medium')
-                                }}{{ c.edited ? ' · Edited' : '' }}</span
-                              >
-                              @if (c.own && !draft.editing) {
+                              @if (c.sending) {
+                                <span class="studio-meta gw-text-caption gw-fg-muted" role="status"
+                                  ><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span
+                                  >Sending…</span
+                                >
+                              } @else {
+                                <span class="gw-text-caption gw-fg-muted"
+                                  >{{
+                                    today(c.revision)
+                                      ? 'Today, ' + (c.revision | date: 'HH:mm')
+                                      : (c.revision | date: 'medium')
+                                  }}{{ c.edited ? ' · Edited' : '' }}</span
+                                >
+                              }
+                              @if (c.own && !draft.editing && !c.sending) {
                                 <span class="gw-toolbar__end"
                                   ><button
                                     [attr.aria-label]="'Edit comment ' + ($index + 1)"
@@ -511,7 +525,7 @@
         [attr.aria-labelledby]="active ? 'run-tab-' + runs().indexOf(active) : 'run-tab-new'"
         tabindex="0"
       >
-        @if (view() === 'new') {
+        @if (view() === 'new' && !departing()) {
           @if (gone()) {
             <ng-container *ngTemplateOutlet="lost" />
           } @else {
@@ -764,7 +778,6 @@
         [attachable]="false"
         [attachments]="full.files ?? []"
         [source]="full.source"
-        [disabled]="state.busy"
         [(text)]="draft.comment"
         (editorKeydown)="keydown($event, full)"
       ></div>
@@ -790,10 +803,7 @@
           title="Submit (⌘/Ctrl+Enter)"
           class="gw-btn gw-btn--sm gw-btn--primary"
           aria-keyshortcuts="Control+Enter Meta+Enter"
-          [gwBusy]="state.part === 'comment'"
-          [disabled]="
-            state.part !== 'comment' && (disabled || !(draft.editing?.text ?? draft.comment).trim())
-          "
+          [disabled]="disabled || !(draft.editing?.text ?? draft.comment).trim()"
         >
           {{ draft.editing ? 'Save comment' : 'Add comment' }}
         </button>

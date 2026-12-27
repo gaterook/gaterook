@@ -50,6 +50,7 @@ import {
   hasError,
   limitText,
   lostAccess,
+  moved,
   refusedText,
   sharesLimit,
 } from './tickets-store';
@@ -96,6 +97,7 @@ export class Ticket {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   private readonly injector = inject(Injector);
   private readonly toasts = inject(Toasts);
+  private readonly owner = inject(DestroyRef);
 
   readonly ticketId = input.required<string>();
   /** The open tab: the issue, the run being prepared, or the id of a started run. */
@@ -114,6 +116,8 @@ export class Ticket {
   /** Where the run will work. The context says that the ticket which decides it is still unknown. */
   readonly setup = input<TemplateRef<unknown>>();
   readonly thread = input<TemplateRef<unknown>>();
+  /** The agent of the run being prepared, once that has been sent off. Its conversation shows already. */
+  readonly departing = input('');
   readonly reply = input<TemplateRef<unknown>>();
   readonly side = input<TemplateRef<unknown>>();
   /** Loads with the first edit, so this file names no class of it. */
@@ -490,14 +494,27 @@ export class Ticket {
     const draft = this.store.draft(id);
     const { visit } = this;
     const edit = draft.issue;
-    if (!edit || !this.form()?.validate()) return;
-    if (edit.changes()) {
-      if (!(await this.write(id, 'fields', () => this.saveEdit(edit)))) return;
+    if (!edit || this.change().busy || !this.form()?.validate()) return;
+    // The page shows the ticket with the edit. The form comes back when the ticket system does not take it.
+    const change = edit.changes();
+    delete draft.issue;
+    this.focus(change ? '#issue-panel' : '#edit-issue', visit);
+    if (change) {
+      if (!(await this.write(id, 'fields', () => this.saveEdit(edit), { shows: edit.preview() }))) {
+        draft.issue ??= edit;
+        this.focus('#summary', visit);
+        return;
+      }
       this.toasts.report('Updated ' + edit.original().key);
+      // The button waits for the ticket system, so the focus comes to it last, unless the person has gone on.
+      if (
+        [document.body, this.host.querySelector('#issue-panel')].includes(
+          document.activeElement as HTMLElement,
+        )
+      )
+        this.focus('#edit-issue', visit);
     }
     if (edit.files().length) void this.store.attach(edit.original(), edit.files());
-    if (draft.issue === edit) delete draft.issue;
-    this.focus('#edit-issue', visit);
   }
   private async saveEdit(edit: TicketEdit) {
     const save = () => {
@@ -529,34 +546,56 @@ export class Ticket {
   async comment(i: Issue) {
     const draft = this.store.draft(i.id);
     const { visit } = this;
-    const comment = draft.editing?.comment;
-    const body = draft.editing?.text ?? draft.comment;
-    if (!body.trim()) return;
-    if (!comment) {
+    const { editing } = draft;
+    const body = editing?.text ?? draft.comment;
+    const { busy, unknown } = this.store.change(i.id);
+    if (!body.trim() || busy || unknown) return;
+    const comments = i.comments ?? [];
+    // The comment stands among the others while it is on its way, and the box is free for the next one.
+    if (!editing) {
+      const own = {
+        id: '',
+        revision: '',
+        author: 'You',
+        body,
+        own: true,
+        edited: false,
+        sending: true,
+      };
       const add = () => this.send(i, 'comment.create', { body });
-      if (!(await this.write(i.id, 'comment', add))) return;
-      this.toasts.report('Comment added');
-      if (draft.comment === body) draft.comment = '';
+      draft.comment = '';
       this.focus('#comment', visit);
+      if (await this.write(i.id, 'comment', add, { shows: { comments: [...comments, own] } }))
+        this.toasts.report('Comment added');
+      else draft.comment = [body, draft.comment].filter((part) => part.trim()).join('\n\n');
       return;
     }
+    const { comment } = editing;
     const { id, revision } = comment;
+    this.closeComment(i, visit);
+    if (body === (comment.editable ?? comment.body)) return;
     const input = { comment: id, commentRevision: revision, body };
     const same = (now: Issue) => now.comments?.find((c) => c.id === id)?.revision === revision;
     const change = () => this.send(i, 'comment.edit', input, same);
-    if (body !== (comment.editable ?? comment.body)) {
-      if (!(await this.write(i.id, 'comment', change))) return;
-      this.toasts.report('Comment saved');
+    const now = { ...comment, body, editable: body, rich: undefined, sending: true };
+    const shows = { comments: comments.map((c) => (c.id === id ? now : c)) };
+    if (await this.write(i.id, 'comment', change, { shows })) this.toasts.report('Comment saved');
+    else if (!draft.editing) {
+      draft.editing = editing;
+      this.focus('#comment', visit);
     }
-    this.closeComment(i, visit);
   }
   async transition(i: Issue, status: string) {
-    const name = i.transitions?.find((t) => t.id === status)?.name;
-    if (!name) return;
+    const to = i.transitions?.find((t) => t.id === status);
+    if (!to) return;
     const same = (now: Issue) =>
       now.status === i.status && !!now.transitions?.some((t) => t.id === status);
     const move = () => this.send(i, 'issue.transition', { status }, same);
-    await this.write(i.id, 'status', move, name);
+    if (await this.write(i.id, 'status', move, { pending: to.name, shows: moved(i, to) })) return;
+    // The page of the ticket has the reason. Somebody who has gone on hears it here.
+    const { error } = this.store.change(i.id);
+    if (error && (this.owner.destroyed || this.ticketId() !== i.id))
+      this.toasts.report(`${i.key} stays ${i.status}`, error, 'warning');
   }
   /**
    * Sends a change of the version that the person saw. If somebody else has changed the ticket since then, the
@@ -578,11 +617,11 @@ export class Ticket {
     id: string,
     part: 'fields' | 'comment' | 'status',
     act: () => Promise<Issue | undefined>,
-    pending = '',
+    { pending = '', shows }: { readonly pending?: string; readonly shows?: Partial<Issue> } = {},
   ) {
     const { busy, unknown } = this.store.change(id);
     if (busy || unknown) return false;
-    this.store.mark(id, { busy: true, part, error: '', pending });
+    this.store.mark(id, { busy: true, part, error: '', pending, shows });
     try {
       const result = await act();
       if (!result || !this.store.visible(result)) return false;
@@ -602,7 +641,7 @@ export class Ticket {
       if (lostAccess(e)) await this.check(id);
       return false;
     } finally {
-      this.store.mark(id, { busy: false, part: '', pending: '' });
+      this.store.mark(id, { busy: false, part: '', pending: '', shows: undefined });
     }
   }
   private async check(id: string) {

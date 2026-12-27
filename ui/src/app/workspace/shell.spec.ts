@@ -599,11 +599,13 @@ describe('The window around the pages', () => {
       return { ...page, answer: () => answer({ value: { id: 'r9' } }) };
     }
 
-    it('and opens it where the person waited', async () => {
-      const { root, answer, settled, to } = await sending();
+    it('and shows its conversation at once, on the page where the person waits', async () => {
+      const { root, answer, settled, to, get, text } = await sending();
+      await settled(() => expect(text('#thread .studio-user')).toBe('Compare the two parsers'));
+      expect([text('h1'), text('#agent-working')]).toEqual(['Compare the two parsers', 'Starting Codex…']);
+      expect([root.path, get<HTMLTextAreaElement>('#prompt').value]).toEqual(['new', '']);
       answer();
       await settled(() => expect(root.path).toBe('chat/r9'));
-      await settled(() => expect(root.busy).toBe(false));
       await to('new');
       expect(root.draft).toMatchObject({ text: '', project: 'web', agent: 'codex', mode: 'plan' });
     });
@@ -612,9 +614,8 @@ describe('The window around the pages', () => {
       const { root, answer, settled, to } = await sending();
       await to('chats');
       answer();
-      await settled(() => expect(root.busy).toBe(false));
+      await settled(() => expect(root.list[0].id).toBe('r9'));
       expect(root.path).toBe('chats');
-      expect(root.list[0].id).toBe('r9');
       await to('new');
       expect(root.draft).toMatchObject({ text: '', project: 'web', agent: 'codex', mode: 'plan' });
     });
@@ -623,7 +624,7 @@ describe('The window around the pages', () => {
       const { root, answer, settled, sheet } = await sending();
       root.open('Search workspace');
       answer();
-      await settled(() => expect(root.busy).toBe(false));
+      await settled(() => expect(root.departure).toBeUndefined());
       expect([root.path, sheet.open, root.draft.text]).toEqual(['new', true, '']);
     });
   });

@@ -275,7 +275,44 @@ func (st *state) snapshot(legacy string, accounts map[string]string) map[string]
 	}
 	return map[string]any{"appVersion": appversion.Version, "started": st.Started, "projects": st.Projects, "folders": folders, "plain": plain, "drafts": st.Drafts, "assignments": st.Assignments, "connected": st.Connected, "runs": list, "migration": migration.Detect(legacy)}
 }
+
+// ask reads something from a ticket system. Neither another question nor a change waits for the answer.
+func (s *Service) ask(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	var about struct{ ID, URL string }
+	if json.Unmarshal(raw, &about) != nil {
+		return nil, invalid
+	}
+	var list []trackers.Binding
+	if method == "issue.resolve" {
+		if _, err := s.DB.Get("bindings", &list); err != nil {
+			return nil, err
+		}
+		about.ID = trackers.AccountAt(about.URL, list)
+	} else if about.ID == "" {
+		return nil, invalid
+	}
+	if about.ID != "" {
+		var err error
+		if list, err = s.trackerAccounts(ctx, about.ID); err != nil {
+			return nil, err
+		}
+	}
+	res, err := trackers.Execute(ctx, method, raw, list)
+	if err != nil {
+		return nil, err
+	}
+	if about.ID != "" {
+		if err := s.sameAccount(list, about.ID); err != nil {
+			return nil, err
+		}
+	}
+	return res.View, nil
+}
 func (s *Service) binding(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	switch method {
+	case "issue.list", "issue.fields", "issue.get", "issue.resolve":
+		return s.ask(ctx, method, raw)
+	}
 	s.trackersMu.Lock()
 	defer s.trackersMu.Unlock()
 	var list []trackers.Binding
@@ -284,23 +321,13 @@ func (s *Service) binding(ctx context.Context, method string, raw json.RawMessag
 		return nil, e
 	}
 	switch method {
-	case "integration.result", "issue.list", "issue.fields", "issue.create", "issue.get", "issue.edit", "issue.transition", "comment.create", "comment.edit":
+	case "integration.result", "issue.create", "issue.edit", "issue.transition", "comment.create", "comment.edit":
 		var key struct{ ID string }
 		if json.Unmarshal(raw, &key) != nil || key.ID == "" {
 			return nil, invalid
 		}
 		if n, e = s.refreshTracker(ctx, list, n, key.ID); e != nil {
 			return nil, e
-		}
-	case "issue.resolve":
-		var address struct{ URL string }
-		if json.Unmarshal(raw, &address) != nil {
-			return nil, invalid
-		}
-		if id := trackers.AccountAt(address.URL, list); id != "" {
-			if n, e = s.refreshTracker(ctx, list, n, id); e != nil {
-				return nil, e
-			}
 		}
 	}
 	res, e := trackers.Execute(ctx, method, raw, list)
@@ -319,23 +346,19 @@ func (s *Service) binding(ctx context.Context, method string, raw json.RawMessag
 	}
 	return res.View, nil
 }
+
+// issue reads a ticket, which also proves that its account can still see it.
 func (s *Service) issue(ctx context.Context, id string) (trackers.Issue, error) {
-	s.trackersMu.Lock()
-	defer s.trackersMu.Unlock()
-	var list []trackers.Binding
-	n, e := s.DB.Get("bindings", &list)
-	if e != nil {
-		return trackers.Issue{}, e
+	list, err := s.trackerAccounts(ctx, id)
+	if err != nil {
+		return trackers.Issue{}, err
 	}
-	if n, e = s.refreshTracker(ctx, list, n, id); e != nil {
-		return trackers.Issue{}, e
+	issue, err := trackers.Read(ctx, list, id)
+	if err != nil {
+		return issue, err
 	}
-	issue, e := trackers.Read(ctx, list, id)
-	if e != nil {
-		return issue, e
-	}
-	if rev, e := s.DB.Get("bindings", &list); e != nil || rev != n {
-		return trackers.Issue{}, stale
+	if err := s.sameAccount(list, id); err != nil {
+		return trackers.Issue{}, err
 	}
 	return issue, nil
 }
@@ -517,7 +540,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 	case "check.stop":
 		return s.stopTest(b)
 	case "run.configure":
-		return s.configure(ctx, b, agents.InspectApp)
+		return s.configure(ctx, b, s.inspectAccount)
 	case "run.checkouts.set":
 		return s.setCheckouts(ctx, b)
 	case "run.delete.preview":
