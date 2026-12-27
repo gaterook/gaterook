@@ -5,6 +5,9 @@
     {{ from() }} ·
     @if (name().key; as key) {
       <span class="gw-mono">{{ key }}</span> ·
+      @if (showTrackerStatus() && issue()?.status) {
+        {{ issue()!.status }} ·
+      }
     }
     <span class="gw-truncate" [title]="place().title">{{ place().text }}</span>
     @if (low(); as usage) {

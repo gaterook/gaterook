@@ -103,6 +103,46 @@ describe('Lists of work', () => {
       expect(removal.run()).toBe('a');
     }
   });
+  it('updates the tracker status in recent work while the run stays in review', () => {
+    const store = TestBed.inject(TicketsStore);
+    const issue: Issue = {
+      id: 'b.1.1.1',
+      source: 'jira',
+      scope: 'PAY',
+      key: 'PAY-1',
+      title: 'Payment checks',
+      assignees: ['You'],
+      type: 'Task',
+      status: 'In progress',
+      phase: 'active',
+      revision: '2026-01-01T00:00:00Z',
+    };
+    store.bindings.set([
+      {
+        id: 'b',
+        provider: 'jira',
+        host: 'example.atlassian.net',
+        account: 'demo',
+        scopes: [issue.scope],
+        checked: issue.revision,
+        pending: false,
+      },
+    ]);
+    store.saved(issue);
+    const fixture = TestBed.createComponent(RecentWork);
+    const host: HTMLElement = fixture.nativeElement;
+    fixture.componentRef.setInput('runs', [run('r', 1, { ticket: issue.id, standing })]);
+    fixture.detectChanges();
+    const subject = host.querySelector('.studio-subject')!;
+    expect(subject.textContent).toContain('In progress');
+
+    store.saved({ ...issue, status: 'Done', phase: 'done', revision: '2026-01-01T00:02:00Z' });
+    fixture.detectChanges();
+    expect(subject.textContent).toContain('Done');
+    expect(subject.textContent).not.toContain('In progress');
+    expect(host.querySelector('gw-stage-mark')?.textContent).toContain('In review');
+  });
+
   it('lists unstarted, closed and merged tickets in their task tabs', () => {
     const issue = (key: string, phase: Issue['phase'] = 'todo'): Issue => ({
       id: 'b.' + key,

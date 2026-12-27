@@ -29,6 +29,7 @@ import { age, sourceOf, type Place } from './work';
 export class WorkRow {
   /** The ticket of the row. A chat has none, nor has work whose ticket this account cannot see. */
   readonly issue = input<Issue>();
+  readonly showTrackerStatus = input(false);
   readonly run = input<TaskRun>();
   readonly place = input.required<Place>();
   readonly usage = input<ReturnType<typeof taskUsage>>(null);
