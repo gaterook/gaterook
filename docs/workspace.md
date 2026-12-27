@@ -82,11 +82,11 @@ One scale says where a task stands. The sidebar, **Home**, **Tasks**, the page o
 | **In progress** | An agent works on it or has stopped before the end. A task without a run is here when its ticket system says so |
 | **In review** | The agent has finished, and no merge has the work. A status of your ticket system for a review or a test counts as well, for example *Ready for QA* |
 | **Merged** | The branch that the run started from has the work, and the ticket is still open |
-| **Done** | The ticket is closed. A chat is done with its answer |
+| **Done** | The ticket is closed. A chat is done with its answer, and a day after it ended without one |
 
 **Needs you** stands above every stage. The agent asks something, a request waits in GRAI, a run failed or was cut off, or the last test on Dev failed. The number beside it is the one of **Home** and of the bell. On macOS and Linux the icon of GateRook has it too.
 
-- The sidebar lists your work by stage, without the backlog and without closed tasks. Each row says why the task stands there: the question of the agent, the step of its plan, the size of the change, or the branch that has it. **Needs you** is always complete. The other groups show their five newest tasks and a button for the rest. The name of a group folds it. **Merged** starts folded and has **Move to Done** for all of its tickets. The open task is always in the list.
+- The sidebar lists your work by stage, without the backlog and without closed tasks. Each row says why the task stands there: the question of the agent, the step of its plan, the size of the change, or the branch that has it. The names of all stages stay in sight with their numbers, and only the tasks scroll between them. A name whose tasks are out of sight leads to them, and one beside its tasks folds them. **Needs you** is always complete. The other groups show their five newest tasks and a button for the rest. **Merged** starts folded and has **Move to Done** for all of its tickets. The open task is always in the list.
 - **Find task…** above the list looks through every task and chat by title, key, repository and project. ↓ leads into the results, Enter opens the first one, and Escape brings your work back. The / key leads there from a page without a search of its own.
 - A task with several runs shows the one that waits for you, then the one at work, then the one that you opened last. An attempt that failed does not hide the finished work of another run.
 - GateRook compares finished work with Git at the start, after each turn and when you come back to the window. A merge that you made in a terminal then shows in the lists by itself.

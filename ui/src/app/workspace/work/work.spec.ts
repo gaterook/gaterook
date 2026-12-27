@@ -231,6 +231,8 @@ describe('A list of work', () => {
   it('has work that ended without a result and work whose test failed among what waits', () => {
     const failed = { files: 1, added: 1, removed: 0, failed: true };
     const ids = (list: readonly Run[]) => list.map((r) => r.id);
+    // A chat that ended without an answer waits only for a day.
+    const at = (minute: number) => new Date(Date.now() - (60 - minute) * 60_000).toISOString();
     const runs = [
       run('broken', { ticket: 'b.PAY-1', status: 'Failed', updated: at(1) }),
       run('cut', { status: 'Interrupted', updated: at(2) }),

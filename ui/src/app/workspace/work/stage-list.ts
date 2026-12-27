@@ -1,6 +1,8 @@
 import {
   Component,
   ElementRef,
+  Injector,
+  afterNextRender,
   afterRenderEffect,
   computed,
   effect,
@@ -60,6 +62,7 @@ export class StageList {
   readonly finish = output<readonly Issue[]>();
 
   private readonly store = inject(TicketsStore);
+  private readonly injector = inject(Injector);
   private readonly field = viewChild.required<ElementRef<HTMLInputElement>>('field');
   private readonly list = viewChild.required<ElementRef<HTMLElement>>('list');
   protected readonly query = signal('');
@@ -179,15 +182,40 @@ export class StageList {
     const box = this.list().nativeElement;
     const row = box.querySelector('[aria-current]');
     if (!row) return false;
-    const [list, line, group] = [box, row, row.closest('.studio-stage')!].map((e) => e.getBoundingClientRect());
-    if (line.top < list.top) box.scrollTop -= list.top - group.top;
-    else if (line.bottom > list.bottom)
-      box.scrollTop += Math.min(line.bottom - list.bottom, group.top - list.top);
+    const { top, bottom } = this.room(row.closest('.studio-stage')!);
+    const line = row.getBoundingClientRect();
+    if (line.top < top) box.scrollTop -= top - line.top;
+    else if (line.bottom > bottom) box.scrollTop += line.bottom - bottom;
+    return true;
+  }
+  /**
+   * Where the rows of a stage can be seen: below the names above them, and above the names that follow. All names stay
+   * in sight at the edges of the list.
+   */
+  private room(stage: Element) {
+    const box = this.list().nativeElement;
+    const names = [...box.querySelectorAll('.studio-stage-head')];
+    const at = names.indexOf(stage.querySelector('.studio-stage-head')!);
+    const size = names[at].getBoundingClientRect().height;
+    const { top, bottom } = box.getBoundingClientRect();
+    return { top: top + (at + 1) * size, bottom: bottom - (names.length - 1 - at) * size };
+  }
+  /** Brings the rows of a stage into sight, and tells whether they were out of it. */
+  private lead(stage: Element) {
+    const rows = stage.querySelector('ul')!.getBoundingClientRect();
+    const { top, bottom } = this.room(stage);
+    if (!rows.height || (rows.top < bottom && rows.bottom > top)) return false;
+    this.list().nativeElement.scrollTop += rows.top - top;
     return true;
   }
 
-  protected fold(group: Group) {
+  /** A name at the edge of the list leads to its rows. One beside its rows folds them. */
+  protected press(group: Group, name: HTMLElement) {
+    const stage = name.closest('.studio-stage')!;
+    const shut = this.folded().has(group);
+    if (!shut && this.lead(stage)) return;
     this.folded.update((set) => without(set, group));
+    if (shut) afterNextRender(() => void this.lead(stage), { injector: this.injector });
   }
   protected unfold(group: Group) {
     this.unfolded.update((set) => without(set, group));

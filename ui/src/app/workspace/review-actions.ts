@@ -130,9 +130,13 @@ export class ReviewActions {
   /** The branches that a merge on this computer goes to. */
   protected readonly targets = computed(() => joined(this.next().merges.map((repo) => repo.base)));
   /** The branches here that have the work, and GitHub does not. */
-  protected readonly unpushed = computed(() => [
-    ...new Set(this.repos().flatMap((r) => (r.unpushed ? (r.into ?? r.base) : []))),
-  ]);
+  protected readonly unpushed = computed(() => {
+    const repos = this.repos();
+    const { unpushed, into = [] } = this.run().standing ?? {};
+    // No changes are left once the branch of the run has moved on with the merge.
+    if (!repos.length) return unpushed ? into : [];
+    return [...new Set(repos.flatMap((r) => (r.unpushed ? (r.into ?? r.base) : [])))];
+  });
   /** A new pull request is one more way on, before a merge on this computer and after it. */
   protected readonly pullable = computed(
     () =>

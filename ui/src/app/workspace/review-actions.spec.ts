@@ -332,6 +332,16 @@ describe('Next step in the conversation', () => {
     expect(block.more()).toEqual(['Create PR', 'Push main', 'Code review']);
     block.pick('Push main');
     expect(block.push).toHaveBeenCalledExactlyOnceWith(['main']);
+    // The branch of the run has moved on with the merge, so no changes are left to show.
+    reviews.rows.set([]);
+    const standing = { files: 0, added: 0, removed: 0, into: ['main'], unpushed: true };
+    block.fixture.componentRef.setInput('run', { ...run, status: 'Merged', standing });
+    block.fixture.detectChanges();
+    expect(block.title()).toBe('Merged into main');
+    expect(block.note()).toBe('GitHub does not have it yet · Jira still says In Review');
+    expect(block.offered()).toEqual(['Move PAY-318 to Done', 'More']);
+    expect(block.more()).toEqual(['Push main', 'Code review']);
+    block.fixture.componentRef.setInput('run', run);
     // Another branch than the one that the run started from has the work.
     reviews.rows.set([repo('local', { github: false, merged: true, into: 'develop', done: true })]);
     block.fixture.detectChanges();

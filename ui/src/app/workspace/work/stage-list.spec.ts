@@ -150,6 +150,37 @@ describe('The list of work in the sidebar', () => {
     expect(review()).toEqual(['PAY-0']);
   });
 
+  it('leads to the rows of a name at the edge of the list, and folds the one beside its rows', async () => {
+    issues = Array.from({ length: 6 }, (_, n) => issue(n, { phase: 'active', status: 'In Progress' }));
+    await show({ runs: [run(1, 'Needs you'), run(2, 'Running'), run(3, 'In review'), run(4, 'Merged')] });
+    // Each group of rows is 300 pixels high in a list of 250, with four names of 28.
+    const list = host.querySelector<HTMLElement>('#stages')!;
+    const rect = (top: number, height: number) => ({ top, height, bottom: top + height }) as DOMRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === list) return rect(0, 250);
+      if (this.matches('.studio-stage-head')) return rect(0, 28);
+      const at = Array.from(host.querySelectorAll('ul')).indexOf(this as HTMLUListElement);
+      return rect(28 + 328 * at - list.scrollTop, this.childElementCount ? 300 : 0);
+    });
+    const open = () => host.querySelector('[data-stage="In review"]')!.getAttribute('aria-expanded');
+    press('In review');
+    // Its first row stands right below the third name now.
+    expect([list.scrollTop, open()]).toEqual([28 + 2 * 328 - 3 * 28, 'true']);
+    press('In review');
+    expect(open()).toBe('false');
+    press('In review');
+    expect(open()).toBe('true');
+    // Merged work starts folded, below everything else.
+    list.scrollTop = 0;
+    press('Merged');
+    fixture.detectChanges();
+    expect(list.scrollTop).toBe(28 + 3 * 328 - 4 * 28);
+    // The open task comes into sight between the names.
+    set({ current: 'j.1' });
+    expect(list.scrollTop).toBeLessThan(28);
+    vi.restoreAllMocks();
+  });
+
   it('shows the open task also when its stage has no place here', async () => {
     issues = [issue(1), issue(2, { status: 'Done', phase: 'done' })];
     await show({ current: 'j.1' });

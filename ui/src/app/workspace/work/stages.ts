@@ -34,7 +34,7 @@ export const inReview = /review|\bqa\b/i;
 
 /** What the stage of a run depends on. */
 export type Worked = Pick<Run, 'status' | 'agent' | 'ticket'> &
-  Partial<Pick<Run, 'id' | 'test' | 'waits' | 'standing' | 'steps' | 'checkouts'>>;
+  Partial<Pick<Run, 'id' | 'test' | 'waits' | 'standing' | 'steps' | 'checkouts' | 'updated'>>;
 type Tracked = Pick<Issue, 'phase' | 'status'>;
 
 export const atWork = (run?: Pick<Worked, 'status'>) => run?.status === 'Running';
@@ -43,6 +43,12 @@ const testing = ({ status, test }: Worked) =>
 /** Finished work that no branch has yet. */
 const leaves = ({ standing }: Worked) =>
   !!standing && (standing.files > 0 || !!standing.committed || !!standing.unread);
+
+const DAY = 86_400_000;
+const ended = ['Failed', 'Interrupted', 'Stopped'];
+/** Nobody closes a chat, so one that ended without an answer is over after a day. */
+const forgotten = ({ ticket, status, updated }: Worked) =>
+  !ticket && ended.includes(status) && Date.now() - Date.parse(updated ?? '') > DAY;
 
 /** The run cannot go on without the person: it asks, it has ended without a result, or its test failed. */
 export const needsYou = (run?: Worked) =>
@@ -72,7 +78,7 @@ export function stageOf(run?: Worked, issue?: Tracked): Stage {
     if (chat) return issue ? stageOf(undefined, issue) : 'Done';
     return closed ? 'Done' : 'In review';
   }
-  return closed && ['Failed', 'Interrupted', 'Stopped'].includes(status) ? 'Done' : 'In progress';
+  return (closed && ended.includes(status)) || forgotten(run) ? 'Done' : 'In progress';
 }
 export function groupOf(run?: Worked, issue?: Tracked): Group {
   const stage = stageOf(run, issue);

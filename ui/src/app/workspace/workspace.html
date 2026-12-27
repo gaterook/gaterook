@@ -437,7 +437,15 @@
                       >Waiting for you <span class="gw-counter gw-counter--attention">{{ waiting.length }}</span></h2
                     ></header
                   >
-                  <div class="gw-card__body"><ul gwWaitingRows [runs]="waiting"></ul></div>
+                  <div class="gw-card__body"
+                    ><ul gwWaitingRows #rows [runs]="waiting" [most]="5"></ul
+                    >@if (rows.left(); as left) {<button
+                      type="button"
+                      class="gw-btn gw-btn--ghost gw-btn--sm"
+                      (click)="rows.showAll()"
+                      >Show {{ left }} more</button
+                    >}</div
+                  >
                 </section>
               }
               <section

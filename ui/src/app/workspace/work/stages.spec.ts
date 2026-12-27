@@ -45,6 +45,18 @@ describe('The stage of a task', () => {
     expect(groupOf(run, issue)).toBe(group);
   });
 
+  it('lets go of a chat that ended without an answer a day ago', () => {
+    const chat = (status: string, hours: number) =>
+      groupOf(run(status, { ticket: '', updated: new Date(Date.now() - hours * 3_600_000).toISOString() }));
+    expect(chat('Failed', 23)).toBe('Needs you');
+    expect(chat('Failed', 25)).toBe('Done');
+    expect(chat('Interrupted', 25)).toBe('Done');
+    expect([chat('Stopped', 1), chat('Stopped', 25)]).toEqual(['In progress', 'Done']);
+    // A question and an agent at work do not get old, and neither does a task with an open ticket.
+    expect([chat('Needs you', 99), chat('Running', 99)]).toEqual(['Needs you', 'In progress']);
+    expect(groupOf(run('Failed', { updated: '2026-01-01T00:00:00Z' }), active)).toBe('Needs you');
+  });
+
   it('names the stage under what waits for the person', () => {
     expect(stageOf(run('Needs you'), active)).toBe('In progress');
     expect(stageOf(run('In review', { standing: { ...work, failed: true } }), active)).toBe('In review');
