@@ -51,7 +51,9 @@ export function fitting(
   const over = stage === 'merged';
   const about = settled.includes(stage);
   const changed = repos.some(({ files }) => files.length > 0);
-  const due = ['idle', 'outdated'].includes(test?.state ?? '') ? test?.environment : undefined;
+  // A test on its branch does not take the place of one on Dev.
+  const branch = test?.environment === 'Branch' && !['running', 'fixing'].includes(test.state);
+  const due = branch ? 'Dev' : ['idle', 'outdated'].includes(test?.state ?? '') ? test?.environment : undefined;
   const missing = over && repos.some((repo) => reviews.lacks(run, repo));
   // An open pull request takes merged work to GitHub in its own way.
   const opened = repos.some(({ id }) => reviews.pull(run, id)?.state === 'open');

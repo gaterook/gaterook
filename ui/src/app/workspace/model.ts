@@ -144,6 +144,20 @@ export interface Run extends Choice, Share {
    * something left to do, and it is missing when the agent has not said anything about the work as it is.
    */
   fits?: readonly Fitting[];
+  /** How Assist goes on with it. Only a run in this mode has it. */
+  assist?: Assisted;
+}
+/** What Assist does with a run between two turns. */
+export interface Assisted {
+  /** It decides what comes next, or goes on later. */
+  readonly going?: boolean;
+  /** When it goes on, and what it waits for until then. */
+  readonly after?: string;
+  readonly waits?: string;
+  /** Why the person has to go on. */
+  readonly held?: string;
+  /** The work is ready, and only its merge is left to them. */
+  readonly yours?: boolean;
 }
 /** What GateRook can do with finished work, by the names that an agent uses. A name grants nothing. */
 export type Fitting = 'test_on_dev' | 'merge' | 'pull_request' | 'code_review' | 'push' | 'check_production';
@@ -222,8 +236,11 @@ export interface Kept {
   /** Somebody has deleted the entry since. */
   readonly gone?: boolean;
 }
-/** Where the agent tests finished work: on Dev before the merge, on Production after it. */
-export type Environment = 'Dev' | 'Production';
+/**
+ * Where an agent tests finished work: on Dev before the merge, on Production after it. Assist has it tested where it is, on
+ * its branch.
+ */
+export type Environment = 'Branch' | 'Dev' | 'Production';
 /** One thing that a test looks at. */
 export interface Check {
   readonly title: string;
@@ -438,6 +455,8 @@ export interface Message {
   kept?: Kept;
   /** The test that ended with this line. */
   test?: Tested;
+  /** Assist wrote it in the place of the person. */
+  assist?: boolean;
 }
 /** A helper that an agent sent off, as its app reported it last. */
 export interface Subagent {

@@ -54,7 +54,7 @@ import { GraiConsole } from './grai-console';
 import { ApprovalRequestCard } from './approval-request';
 import { Linked } from './address-link';
 import { Formatted } from './formatted';
-import { AgentMark, Loading, RunState, SourceMark, agentName } from './parts';
+import { AgentMark, Loading, RunState, SourceMark, agentName, modeIcon } from './parts';
 import { ProjectPicker, UNDECIDED } from './project-picker';
 import { RunDetails, type RunRepository } from './run-details';
 import { RunRepos, placement, repositoriesOf, type SaveRepos } from './run-repos';
@@ -222,6 +222,7 @@ const permissions = [
   ['manual', 'Manual', 'You approve every edit and each change with git or gh.'],
   ['auto', 'Auto', 'Edits apply at once. You approve each change with git or gh.'],
   ['bypass', 'Bypass', 'Edits and shell commands run without asking.'],
+  ['assist', 'Assist', 'Tests, has problems fixed and merges. Asks before risky changes.'],
 ] as const;
 /** The menu moves its check on its own. New rows put it back where the setting is. */
 const modeRows = () => permissions.map(([id, label, hint]) => ({ id, label, hint, key: Symbol(id) }));
@@ -317,6 +318,7 @@ export class Workspace {
   readonly nav = navigation.filter(([page]) => page !== 'new');
   readonly settings = settings;
   permissions = modeRows();
+  readonly modeIcon = modeIcon;
   readonly undecided = UNDECIDED;
   readonly ticketOfWords = TICKET_OF_WORDS;
   readonly agentName = agentName;

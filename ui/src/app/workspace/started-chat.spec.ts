@@ -925,6 +925,7 @@ describe('A started chat', () => {
       ['Manual', 'You approve every edit and each change with git or gh.'],
       ['Auto', 'Edits apply at once. You approve each change with git or gh.'],
       ['Bypass', 'Edits and shell commands run without asking.'],
+      ['Assist', 'Tests, has problems fixed and merges. Asks before risky changes.'],
     ]);
   });
 

@@ -328,6 +328,11 @@ const AT_ONCE = 30;
       @for (m of entries(); track m.at) {
         @if (m.by === 'you') {
           <li class="studio-user">
+            @if (m.assist) {
+              <p class="gw-text-caption gw-fg-muted">
+                <span class="studio-meta"><svg class="gw-icon gw-icon--sm" lucideIcon="radar"></svg>Assist</span>
+              </p>
+            }
             <ng-container>{{ m.text }}</ng-container>
             @if (m.pictures?.length) {
               <ul class="gw-picture-list" aria-label="Pictures">

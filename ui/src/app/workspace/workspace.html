@@ -1802,7 +1802,7 @@
               [gwMenuTrigger]="modes"
               [disabled]="busy || !!departure || (!!run && !app)"
               ><svg
-                [lucideIcon]="draft.mode === 'bypass' ? 'shield-off' : 'shield-check'"
+                [lucideIcon]="modeIcon(modeLabel)"
                 class="gw-icon gw-icon--sm"
               ></svg
               ><span class="gw-truncate">{{ modeLabel }}</span

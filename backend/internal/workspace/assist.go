@@ -12,6 +12,7 @@ import (
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/assist"
+	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
 // assistMode is a mode of a run. The agent has the rights of Bypass, and after each of its
@@ -36,8 +37,9 @@ type driven struct {
 	// After is when it goes on, and Waits what it waits for until then.
 	After time.Time `json:",omitzero"`
 	Waits string    `json:",omitempty"`
-	// Why the developer has to go on.
-	Held string `json:",omitempty"`
+	// Why the developer has to go on, and whether only the merge is left to them.
+	Held  string `json:",omitempty"`
+	Yours bool   `json:",omitempty"`
 }
 
 // assistLine is what the window sees of it.
@@ -46,13 +48,72 @@ type assistLine struct {
 	After time.Time `json:"after,omitzero"`
 	Waits string    `json:"waits,omitempty"`
 	Held  string    `json:"held,omitempty"`
+	Yours bool      `json:"yours,omitempty"`
 }
 
 func (r *run) assisted() *assistLine {
 	if r.Mode != assistMode {
 		return nil
 	}
-	return &assistLine{Going: r.Driven.Going, After: r.Driven.After, Waits: r.Driven.Waits, Held: r.Driven.Held}
+	return &assistLine{Going: r.Driven.Going, After: r.Driven.After, Waits: r.Driven.Waits, Held: r.Driven.Held, Yours: r.Driven.Yours}
+}
+
+// shown is what the window sees of a run. It is at work while Assist decides what comes next,
+// and it belongs to its own agent while another one sits in.
+func (r *run) shown() summary {
+	v := r.summary
+	if r.Driven.Going && r.Driven.After.IsZero() {
+		v.Status = "Running"
+	}
+	if own := r.Lent; own != nil {
+		c := own.Choice
+		v.Agent, v.Model, v.Effort, v.Fast, v.Ultra = c.Agent, c.Model, c.Effort, c.Fast, c.Ultra
+		v.Usage, v.Previous = own.Usage, own.Previous
+	}
+	return v
+}
+
+// owner is the account of the agent that the run belongs to.
+func (r *run) owner() string {
+	if r.Lent != nil {
+		return r.Lent.Binding
+	}
+	return r.Binding
+}
+
+// letAssist goes on with a run that Assist has left to the developer, or that they stopped.
+func (s *Service) letAssist(raw []byte) (any, error) {
+	var p struct {
+		ID       string
+		Revision int64
+	}
+	if ipc.Decode(raw, &p) != nil || p.ID == "" {
+		return nil, invalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, n, err := s.read()
+	if err != nil {
+		return nil, err
+	}
+	r := st.find(p.ID)
+	if r == nil || r.Revision != p.Revision || s.turns[p.ID] != nil {
+		return nil, stale
+	}
+	r.Driven = driven{}
+	if t := r.Tests[onBranch]; t != nil && t.State == blocked {
+		// The reason can be gone.
+		t.State = stopped
+	}
+	if r.goesOn(false, false, time.Now()); !r.Driven.Going {
+		return nil, denied
+	}
+	r.Revision++
+	if err := s.DB.Put("state", n, st); err != nil {
+		return nil, err
+	}
+	s.wakeAssist()
+	return true, nil
 }
 
 // driver wakes the core for the runs that go on by themselves. Only its own loop uses the maps.
@@ -89,7 +150,7 @@ func (s *Service) wakeAssist() {
 // goesOn leaves a run to Assist when a turn is over. After a stop, only the developer goes on.
 func (r *run) goesOn(stopped, broken bool, now time.Time) {
 	d := &r.Driven
-	d.Going, d.Broken, d.After, d.Waits, d.Held = false, false, time.Time{}, "", ""
+	d.Going, d.Broken, d.After, d.Waits, d.Held, d.Yours = false, false, time.Time{}, "", "", false
 	if r.Mode != assistMode || stopped || len(r.Checkouts) == 0 || r.Status == "Needs you" || r.Status == "Merged" {
 		return
 	}
@@ -166,7 +227,7 @@ func (s *Service) further(ctx context.Context, id string, inspect inspectApp, be
 	}
 	next := assist.Next(facts)
 	if next.Step == assist.Rest {
-		s.settle(r, next.Why)
+		s.settle(r, next)
 		return time.Time{}
 	}
 	err = s.begin(ctx, st, r, set, facts, next.Step, inspect, begin)
@@ -192,7 +253,7 @@ func (s *Service) further(ctx context.Context, id string, inspect inspectApp, be
 func (s *Service) lookAgain(r *run, why string) time.Time {
 	n := s.driver.failed[r.ID]
 	if n++; n >= maxLooks {
-		s.settle(r, why)
+		s.settle(r, assist.Decision{Why: why})
 		return time.Time{}
 	}
 	at := time.Now().Add(assistPause << (n - 1))
@@ -227,8 +288,10 @@ func (s *Service) amend(r *run, change func(*driven)) {
 }
 
 // settle leaves a run to the developer and says why. Without a reason there is nothing left to do.
-func (s *Service) settle(r *run, why string) {
-	s.amend(r, func(d *driven) { d.Going, d.After, d.Waits, d.Held = false, time.Time{}, "", why })
+func (s *Service) settle(r *run, end assist.Decision) {
+	s.amend(r, func(d *driven) {
+		d.Going, d.After, d.Waits, d.Held, d.Yours = false, time.Time{}, "", end.Why, end.Yours
+	})
 }
 
 func (s *Service) postpone(r *run, p pause) {

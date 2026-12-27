@@ -16,6 +16,9 @@ export const runStates: Readonly<Record<string, readonly [icon: string, tone: st
   Merged: ['git-merge', 'success'],
 };
 
+/** The icon of a permission mode, by its name. */
+export const modeIcon = (mode: string) => ({ Bypass: 'shield-off', Assist: 'radar' })[mode] ?? 'shield-check';
+
 const agents = new Map([
   ['claude-desktop', 'Claude Desktop'],
   ['codex', 'Codex'],

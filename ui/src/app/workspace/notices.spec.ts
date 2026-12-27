@@ -32,11 +32,15 @@ describe('Notices of the system', () => {
     const test = (state: string) => ({ test: { environment: 'Dev', state, done: 1, total: 3 } }) as Partial<Run>;
     expect(newsOf(run('Running', test('running')), run('In review', test('failed')))).toBe('Dev test failed');
     expect(newsOf(run('In review', test('failed')), run('In review', test('failed')))).toBe('');
+    // Assist takes care of what its test has found.
+    expect(newsOf(run('Running', test('running')), run('Running', { ...test('failed'), assist: { going: true } }))).toBe('');
   });
 
   it('say what an agent leaves behind', () => {
     const standing = { files: 0, added: 0, removed: 0 };
     expect(resultOf(run('In review'))).toBe('Codex has finished');
+    const held = 'The test passed. This changes payments, so you merge it.';
+    expect(resultOf(run('In review', { assist: { held } }))).toBe(held);
     expect(resultOf(run('In review', { standing: { ...standing, files: 1 } }))).toBe('Codex has finished. 1 file changed');
     expect(resultOf(run('In review', { standing: { ...standing, files: 3 } }))).toBe('Codex has finished. 3 files changed');
     expect(resultOf(run('Merged', { standing: { ...standing, into: ['main', 'develop'] } }))).toBe(

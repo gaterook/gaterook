@@ -46,7 +46,8 @@ export class AtWork {
   readonly stop = output<void>();
   readonly details = output<void>();
   protected readonly plural = plural;
-  protected readonly agent = computed(() => agentName(this.run().agent));
+  /** Between two turns Assist decides what comes next. */
+  protected readonly agent = computed(() => (this.run().assist?.going ? 'Assist' : agentName(this.run().agent)));
   /** A test shows its own progress in its card. */
   protected readonly working = computed(() => {
     const { status, test } = this.run();

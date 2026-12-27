@@ -436,6 +436,13 @@ func (s *Service) reply(m string, p command) (again bool, err error) {
 		return false, err
 	}
 	r, now := st.find(p.ID), time.Now().UTC()
+	if r != nil && r.heard(p.Revision) && m == "run.stop" && r.Driven.Going {
+		// Assist was about to go on.
+		r.Driven = driven{}
+		r.Revision++
+		r.Since = r.Revision
+		return false, s.DB.Put("state", n, st)
+	}
 	if r == nil || !r.heard(p.Revision) || s.publishing[p.ID] {
 		return false, stale
 	}

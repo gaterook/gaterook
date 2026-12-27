@@ -180,12 +180,21 @@ test('a mode needs consent once, and an original folder each time', async () => 
     ['bypass', [], 'Allow commands without approval?'],
     ['bypass', ['manual', 'auto'], 'Allow commands without approval?'],
     ['bypass', ['bypass', 'manual'], undefined],
+    // Assist runs commands and merges as well, so nothing less stands for it.
+    ['bypass', ['assist'], undefined],
+    ['auto', ['assist'], undefined],
+    ['assist', ['bypass', 'auto'], 'Let Assist finish the work?'],
+    ['assist', ['assist'], undefined],
   ] as const) {
     const dialogs = await start(mode, [...earlier]);
     assert.deepEqual(dialogs.map((d) => d.message), question ? [question] : [], mode + ' after ' + earlier);
     if (question) assert.match(dialogs[0]!.detail!, /\nGateRook asks this once\. Later runs in this mode start/);
   }
   await assert.rejects(start('bypass', [], false, 0), /CANCELLED/);
+  await assert.rejects(start('assist', ['bypass'], false, 0), /CANCELLED/);
+  const [finish] = await start('assist');
+  assert.match(finish!.detail!, /tested work is merged[^]*wait for you\. Nothing is pushed or released\.[^]*run shell commands without asking/);
+  assert.deepEqual(finish!.buttons, ['Cancel', 'Let it finish']);
 
   const [first] = await start('bypass', [], true);
   assert.equal(first!.message, 'Allow commands without approval?');
@@ -209,6 +218,8 @@ test('a mode needs consent once, and an original folder each time', async () => 
   assert.equal(await change('bypass', run.checkouts, 'auto'), 1);
   assert.equal(await change('bypass', run.checkouts, 'bypass'), 0);
   assert.equal(await change('auto', run.checkouts, 'bypass'), 0);
+  assert.equal(await change('assist', run.checkouts, 'bypass'), 1);
+  assert.equal(await change('assist', run.checkouts, 'assist'), 0);
   assert.equal(await change('auto', original, 'bypass'), 1);
 });
 

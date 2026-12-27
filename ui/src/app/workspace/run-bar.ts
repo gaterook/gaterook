@@ -82,6 +82,12 @@ export class RunBar {
     const last = this.thread()?.messages.at(-1);
     return last?.role === 'Status' && !last.note ? last.text.trim().split('\n')[0] : '';
   });
+  /** When Assist goes on by itself, and what it waits for. */
+  private readonly later = computed(() => {
+    const { going, after, waits } = this.run().assist ?? {};
+    const again = going && after ? renewal(after) : '';
+    return again ? `${waits ? waits + ' ' : ''}Assist goes on ${again}.` : '';
+  });
   private readonly spent = computed(() => {
     const { fiveHour, weekly } = this.account()?.limits ?? {};
     const gone = [
@@ -108,20 +114,21 @@ export class RunBar {
         spent: true,
       };
     }
+    const assist = this.later();
     const ends: Readonly<Record<string, View>> = {
       Stopped: { icon: 'circle-pause', tone: 'warning', heading: `${agent} stopped${place}`, text: safe, ended: true },
       Interrupted: {
         icon: 'circle-pause',
         tone: 'warning',
         heading: `${agent} was interrupted${place}`,
-        text: 'GateRook closed while it worked. ' + safe,
+        text: assist || 'GateRook closed while it worked. ' + safe,
         ended: true,
       },
       Failed: {
         icon: 'circle-alert',
         tone: 'danger',
         heading: `${agent} could not go on${place}`,
-        text: this.why() || safe,
+        text: assist || this.why() || safe,
         ended: true,
       },
     };

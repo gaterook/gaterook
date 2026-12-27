@@ -43,6 +43,17 @@ describe('Transcript', () => {
     expect(ready).toHaveBeenCalledOnce();
   });
 
+  it('tells what Assist has written from the words of the person', () => {
+    const { host } = show([
+      { role: 'You', text: 'Retry failed jobs' },
+      { role: 'codex', text: 'Done.' },
+      { role: 'You', text: 'Test these changes.', assist: true },
+    ]);
+    const [person, assist] = Array.from(host.querySelectorAll('.studio-user'));
+    expect(person.querySelector('.gw-text-caption')).toBeNull();
+    expect(assist.querySelector('.gw-text-caption')?.textContent?.trim()).toBe('Assist');
+  });
+
   it('says below the answer what the agent has kept for later tasks, and forgets it on a press', async () => {
     const dropped: unknown[] = [];
     window.workspace = {

@@ -32,7 +32,7 @@
           @if (busy() !== 'rerun') {
             <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>
           }
-          {{ failure.environment === 'Dev' ? 'Rerun test' : 'Rerun check' }}
+          {{ failure.environment === 'Production' ? 'Rerun check' : 'Rerun test' }}
         </button>
       }
       @if (main(); as main) {

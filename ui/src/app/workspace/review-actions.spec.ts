@@ -73,6 +73,7 @@ class Reviews {
   readonly readPulls = vi.fn(async (..._args: unknown[]) => undefined);
   readonly merge = vi.fn(async (..._args: unknown[]) => undefined);
   readonly test = vi.fn(async (_run: Run, _environment: string, _checks: string[]): Promise<void> => {});
+  readonly letAssist = vi.fn(async (_run: Run) => undefined);
   readonly repair = vi.fn(async (..._args: unknown[]) => undefined);
   readonly changePull = vi.fn(async (_run: Run, folder: string): Promise<Pull> => {
     this.pulls.update((all) => ({ ...all, [folder]: landed }));
@@ -947,6 +948,43 @@ describe('Next step in the conversation', () => {
       // Production cannot have work that has not left this computer.
       block.set({ Dev: dev }, { status: 'Merged', standing: { files: 0, added: 0, removed: 0, unpushed: true } });
       expect(block.now()).toBeUndefined();
+    });
+
+    it('takes the later one of the tests on the branch and on Dev, and still offers the other', () => {
+      reviews.rows.set([repo('api')]);
+      const [branch, dev] = [
+        tested('passed', { environment: 'Branch', ended: '2026-01-02T10:05:00Z' }),
+        tested('failed', { ended: '2026-01-02T10:00:00Z' }),
+      ];
+      const block = showWith({ Dev: dev, Branch: branch });
+      expect(block.now()).toEqual({ environment: 'Branch', state: 'passed', last: branch });
+      expect(block.note()).toContain('Test passed');
+      block.act('Test on Dev');
+      expect(reviews.test.mock.calls[0].slice(1, 2)).toEqual(['Dev']);
+      block.set({ Dev: { ...dev, ended: '2026-01-02T10:09:00Z' }, Branch: branch });
+      expect(block.now()?.environment).toBe('Dev');
+    });
+
+    it('says why Assist has left the work to the person, and lets it go on where that helps', async () => {
+      reviews.rows.set([repo('api', { dirty: true })]);
+      const held = 'The test passed. This changes payments, so you merge it.';
+      const branch = tested('passed', { environment: 'Branch', ended: '2026-01-02T10:05:00Z' });
+      const block = showWith({ Branch: branch }, { mode: 'assist', fits: ['merge'], assist: { held, yours: true } });
+      expect(block.note()).toContain(held);
+      expect(block.note()).not.toContain('Test passed');
+      expect([block.label(), block.quick()]).toEqual(['Merge to main', []]);
+      block.set({ Branch: branch }, { mode: 'assist', fits: ['merge'], assist: { held: 'Assist has taken 12 steps without news from you.' } });
+      expect(block.quick()).toEqual(['Let Assist go on']);
+      block.act('Let Assist go on');
+      await settled(block, () => expect(reviews.letAssist).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'r1' })));
+      await settled(block, () => expect(block.main()!.getAttribute('aria-disabled')).toBeNull());
+      // A problem that it could not have fixed is for the agent, or for another round.
+      const failed = tested('failed', { environment: 'Branch', ended: '2026-01-02T10:05:00Z', checks: [{ title: 'It works', result: 'failed', finding: 'It does not.' }] });
+      block.set({ Branch: failed }, { mode: 'assist', assist: { held: 'The test still finds a problem after 3 fixes.' } });
+      expect([block.title(), block.label(), block.quick()]).toEqual(['Test failed', 'Ask Codex to fix it', []]);
+      block.host.querySelector<HTMLButtonElement>('.studio-next-actions > button')!.click();
+      await settled(block, () => expect(reviews.letAssist).toHaveBeenCalledTimes(2));
+      expect(reviews.test).not.toHaveBeenCalled();
     });
 
     it('keeps the result on screen while the present work is being read', () => {

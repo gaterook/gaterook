@@ -60,10 +60,12 @@ type Facts struct {
 	Turns, Fixes, Idle, Retries int
 }
 
-// Decision is the next step. Why is for the developer, when Assist stops before the end.
+// Decision is the next step. Why is for the developer, when Assist stops before the end. Yours
+// is true when the work is ready, and only its merge is left to them.
 type Decision struct {
-	Step Step
-	Why  string
+	Step  Step
+	Why   string
+	Yours bool
 }
 
 func hold(format string, args ...any) Decision { return Decision{Why: fmt.Sprintf(format, args...)} }
@@ -117,9 +119,9 @@ func Next(f Facts) Decision {
 	case f.Placed:
 		return Decision{}
 	case len(f.Touches) > 0:
-		return hold("The test passed. This changes %s, so you merge it.", list(f.Touches))
+		return Decision{Why: "The test passed. This changes " + list(f.Touches) + ", so you merge it.", Yours: true}
 	case !f.Merges:
-		return hold("The test passed. You merge in this project.")
+		return Decision{Why: "The test passed. You merge in this project.", Yours: true}
 	case f.Tried:
 		return hold("The test passed, but the merge did not go through. The last answer says why.")
 	}

@@ -114,6 +114,7 @@
   "review.commit": "write",
   "review.diff": "read",
   "run.answer": "write",
+  "run.assist": "write",
   "run.checkouts.set": "write",
   "run.configure": "write",
   "run.delete": "write",

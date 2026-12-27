@@ -120,9 +120,11 @@ export class RunCheck {
     const told = `${worker} reported ${of(good)} passed${when}.`;
     const again: Button = {
       action: 'start',
-      label: environment === 'Dev' ? 'Test again' : 'Check again',
+      label: environment === 'Production' ? 'Check again' : 'Test again',
       icon: 'rotate-cw',
     };
+    // Only Assist tests a branch, so it is asked again, as long as the run is in its mode.
+    const asks = environment === 'Branch' && this.run().mode !== 'assist' ? [] : [again];
     const views: Readonly<Record<Shown, View>> = {
       running: {
         tone,
@@ -137,7 +139,7 @@ export class RunCheck {
         icon: 'check',
         title: name + ' passed',
         text: told,
-        buttons: [again],
+        buttons: asks,
         rows: true,
       },
       failed: {
@@ -161,7 +163,7 @@ export class RunCheck {
         icon: 'triangle-alert',
         title: blocked,
         text: last?.why ?? '',
-        buttons: [{ ...again, label: 'Try again' }],
+        buttons: asks.map((button) => ({ ...button, label: 'Try again' })),
         // Without a result there is nothing to list.
         rows: good > 0,
       },
@@ -170,7 +172,7 @@ export class RunCheck {
         icon: 'circle-stop',
         title: name + ' stopped',
         text: of(reported.length) + ' finished. The rest did not run.',
-        buttons: [again],
+        buttons: asks,
         rows: true,
       },
     };
@@ -192,7 +194,8 @@ export class RunCheck {
     let stops = false;
     let refused = '';
     try {
-      if (action === 'start') {
+      if (action === 'start' && environment === 'Branch') await this.reviews.letAssist(run);
+      else if (action === 'start') {
         const [first, ...checks] = this.plan();
         await this.reviews.test(run, environment, checks, first);
         if (this.run().id === run.id && !this.destroyRef.destroyed)

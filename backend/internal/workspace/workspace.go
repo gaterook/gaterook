@@ -254,7 +254,7 @@ type runView struct {
 
 func (st *state) view(r *run, accounts map[string]string) runView {
 	answers, binding := r.next()
-	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(), Waits: r.waits(), Test: r.lastTest(), Steps: r.progress(), Fits: r.fitting(), Assist: r.assisted(),
+	v := runView{summary: r.shown(), Account: accounts[r.owner()], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(), Waits: r.waits(), Test: r.lastTest(), Steps: r.progress(), Fits: r.fitting(), Assist: r.assisted(),
 		AccountMismatch: st.Connected[answers.Agent] && binding != "" && binding != st.Bindings[answers.Agent],
 		Unmeasured:      r.Next != nil || r.Previous != nil || len(r.Parts) > 0 && r.Tokens == 0 && r.Cost == nil && r.Usage == nil}
 	for _, away := range r.Removed {
@@ -560,6 +560,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.control(ctx, m, b)
 	case "check.stop":
 		return s.stopTest(b)
+	case "run.assist":
+		return s.letAssist(b)
 	case "run.configure":
 		return s.configure(ctx, b, s.inspectAccount)
 	case "run.checkouts.set":
@@ -756,7 +758,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if r == nil {
 			return nil, denied
 		}
-		view := map[string]any{"run": r.summary, "noted": s.noted(r), "messages": s.recorded(st, r), "questions": r.open(time.Now()), "plan": r.Plan, "next": r.offers()}
+		view := map[string]any{"run": r.shown(), "noted": s.noted(r), "messages": s.recorded(st, r), "questions": r.open(time.Now()), "plan": r.Plan, "next": r.offers()}
 		if len(r.Requests) > 0 {
 			view["request"], view["decisions"] = r.request(), r.decisions()
 		}

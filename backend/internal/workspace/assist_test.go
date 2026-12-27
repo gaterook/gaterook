@@ -169,7 +169,7 @@ func TestAssistLeavesToTheDeveloperWhatTheyKeep(t *testing.T) {
 	if r.Driven.Going || !strings.Contains(r.Driven.Held, "the database schema") || r.Status != "In review" {
 		t.Fatal(r.Driven, r.Status)
 	}
-	if line := r.assisted(); line == nil || line.Held == "" {
+	if line := r.assisted(); line == nil || line.Held == "" || !line.Yours {
 		t.Error("the window does not hear why")
 	}
 	// Their own words begin the way again.
@@ -239,6 +239,17 @@ func TestTheDeveloperTakesOver(t *testing.T) {
 	if d.next(reports(t)) {
 		t.Fatal("it went on after a stop")
 	}
+	// One press lets it go on, and it can be stopped between two steps as well.
+	handle := func(method string) error {
+		_, err := d.s.Handle(t.Context(), method, encodeRun(t, map[string]any{"id": "safe123", "revision": d.run().Revision}))
+		return err
+	}
+	if err := handle("run.assist"); err != nil || d.run().shown().Status != "Running" {
+		t.Fatal(err, d.run().Driven)
+	}
+	if err := handle("run.stop"); err != nil || d.run().shown().Status != "In review" || d.next(reports(t)) {
+		t.Fatal(err, d.run().Driven)
+	}
 	// Another mode takes the run away from Assist.
 	set := func(mode string) {
 		t.Helper()
@@ -250,7 +261,7 @@ func TestTheDeveloperTakesOver(t *testing.T) {
 	if err := d.give("run.send", map[string]any{"text": "Go on"}, func(agents.Request) {}); err != nil {
 		t.Fatal(err)
 	}
-	if d.next(reports(t)) || d.run().Driven.Going {
+	if d.next(reports(t)) || d.run().Driven.Going || handle("run.assist") == nil {
 		t.Fatal("Assist goes on without its mode")
 	}
 	// With the mode, the finished work is tested at once.

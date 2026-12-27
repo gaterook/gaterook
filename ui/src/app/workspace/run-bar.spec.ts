@@ -71,6 +71,16 @@ describe('The bar of a run without finished work', () => {
     expect(bar.buttons()).toEqual(['Continue']);
   });
 
+  it('says when Assist goes on by itself', () => {
+    vi.useFakeTimers({ now: new Date(2026, 0, 2, 9), toFake: ['Date'] });
+    const assist = { going: true, after: new Date(2026, 0, 2, 9, 4).toISOString(), waits: 'Codex stopped with an error.' };
+    const bar = show(run('Failed', { mode: 'assist', assist }));
+    expect(bar.text()).toBe('Codex stopped with an error. Assist goes on at 09:04.');
+    expect(bar.main()).toBe('Continue');
+    bar.set(run('Failed', { mode: 'assist', assist: { held: 'x' } }));
+    expect(bar.text()).toBe('The messages and the changes are still here.');
+  });
+
   it('offers another app once the plan of this one is used up', () => {
     vi.useFakeTimers({ now: new Date(2026, 0, 2, 9), toFake: ['Date'] });
     const reset = new Date(2026, 0, 2, 14, 30).toISOString();
