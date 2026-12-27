@@ -21,7 +21,7 @@ import { FormsModule } from '@angular/forms';
 import { NgTemplateOutlet } from '@angular/common';
 import { workspaceIcons } from '../icons';
 import { ComputerSettings } from '../computer/computer-settings';
-import { AgentMark, agentName } from '../parts';
+import { agentName } from '../parts';
 import { Announcer } from '../../kit/announcer';
 import { GwIcon } from '../../kit/icons';
 import { GwDialog } from '../../kit/dialog';
@@ -34,6 +34,8 @@ const errors: Record<string, string> = {
   CANCELLED: 'Cancelled.',
   STALE: 'The selection changed or expired. Review it again.',
   ADDRESS: 'Enter an HTTP or HTTPS address without credentials, query or fragment.',
+  DOMAIN: 'Enter a domain or an address, such as bank.example.',
+  LIMIT: 'The list is full. Remove a site first.',
   FILES: 'Allow GateRook to read browser data under Files & Folders, then retry.',
   BUSY: 'Wait for the current operation to finish.',
 };
@@ -189,10 +191,6 @@ export class AccessBanner implements OnChanges {
   }
 }
 
-/** The site of a page of GateRook itself, which an agent can have for a test of GateRook. */
-const OWN_SITE = 'app://gw';
-const siteName = (site: string) => (site === OWN_SITE ? 'this GateRook' : site);
-
 interface Page {
   current: string;
   tabs: { id: string; title: string; own?: boolean }[];
@@ -204,47 +202,75 @@ interface Page {
   loading: boolean;
   failed: boolean;
   selecting: boolean;
-  /** The origins that the agent of this run can use. */
-  sites: string[];
+  /** The blocked domain that covers this page. Agents stay away from it. */
+  rule?: string;
+  /** The person decides about the requests of agents here, so the page is closed to them anyway. */
+  decides?: boolean;
   /** Where the sign-in for this page was imported from. */
   imported: string;
   mention?: string;
   escape?: boolean;
 }
 
-/** What the window about site access says. */
-type SiteQuestion = 'allow' | 'connect' | 'expired' | 'refused' | 'approvals' | 'limit' | 'failed';
-const siteQuestions: Record<string, SiteQuestion> = {
-  STALE: 'expired',
-  DENIED: 'refused',
-  APPROVALS: 'approvals',
-  LIMIT: 'limit',
-};
-const siteAnswers: Record<SiteQuestion, { title: string; text: string }> = {
-  allow: { title: 'Allow access to this site?', text: '' },
-  connect: { title: 'Connect an AI app first', text: '' },
-  expired: {
-    title: 'Site access expired',
-    text: 'Check the current tab and connected AI account before allowing access.',
-  },
-  refused: {
-    title: 'Site access unavailable',
-    text: 'Open the page in this run and choose Allow agent again.',
-  },
-  approvals: {
-    title: 'Site access unavailable',
-    text: 'You approve what agents do in GRAI on this page, so no agent can use it.',
-  },
-  limit: {
-    title: 'Too many allowed sites',
-    text: 'Remove a site under Browser options, then allow this one.',
-  },
-  failed: { title: 'Site access unavailable', text: 'Nothing was allowed. Try again.' },
-};
+/** The sites that agents have to stay away from, as they are after a change. `by` covers the site already. */
+interface Blocked {
+  blocked: string[];
+  by?: string;
+}
+const closes = (domain: string) => `Agents can no longer use ${domain}.`;
+const opens = (domain: string) => `Agents can use ${domain} again.`;
+
+/** The list of these sites. It counts for every run, and the person can open them all the same. */
+@Component({
+  selector: 'gw-blocked-sites',
+  imports: [FormsModule, GwIcon],
+  providers: [workspaceIcons()],
+  host: { '[style.display]': '"contents"' },
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  templateUrl: './blocked-sites.html',
+})
+export class BlockedSites implements OnInit {
+  /** Tells two of these lists on a page apart. */
+  readonly prefix = input.required<string>();
+  readonly sites = signal<readonly string[]>([]);
+  readonly problem = signal('');
+  site = '';
+  private readonly announcer = inject(Announcer);
+
+  ngOnInit() {
+    void this.change(browser<Blocked>('blocked'));
+  }
+  /** The desktop reads the text, because it knows how a browser writes a host. */
+  protected async add(field: HTMLElement) {
+    field.focus();
+    const now = await this.change(browser<Blocked>('block', { site: this.site }));
+    if (!now) return;
+    if (now.by) return this.problem.set(`Already blocked by ${now.by}.`);
+    this.site = '';
+    this.announcer.announce(closes(now.blocked.at(-1)!));
+  }
+  /** Only the click itself can open a site to agents. Nothing may come before the call. */
+  protected async unblock(domain: string, field: HTMLElement) {
+    if (!(await this.change(browser<Blocked>('unblock', { domain })))) return;
+    field.focus();
+    this.announcer.announce(opens(domain));
+  }
+  private async change(answer: Promise<Blocked>) {
+    this.problem.set('');
+    try {
+      const now = await answer;
+      this.sites.set(now.blocked);
+      return now;
+    } catch (e) {
+      this.problem.set((e as Error).message);
+      return;
+    }
+  }
+}
 
 @Component({
   selector: 'gw-workspace-browser',
-  imports: [AgentMark, GwIcon, GwDialog, AccessBanner, PaneResize, forwardRef(() => BrowserSettings)],
+  imports: [GwIcon, GwDialog, AccessBanner, BlockedSites, PaneResize, forwardRef(() => BrowserSettings)],
   providers: [workspaceIcons()],
   host: {
     '[style.display]': '"contents"',
@@ -257,10 +283,6 @@ const siteAnswers: Record<SiteQuestion, { title: string; text: string }> = {
 export class WorkspaceBrowser {
   readonly runId = input.required<string>();
   readonly agent = input('');
-  /** The app of this run is connected with the account that the run belongs to. */
-  readonly connected = input(false);
-  /** The name of that account. Not every app tells it. */
-  readonly account = input('');
   readonly dismiss = output<void>();
   /** Task browsers are turned off in Settings. */
   readonly off = output<void>();
@@ -273,32 +295,22 @@ export class WorkspaceBrowser {
   readonly full = signal(false);
   readonly address = viewChild.required<ElementRef<HTMLInputElement>>('address');
   readonly options = viewChild.required<GwDialog>('options');
-  readonly access = viewChild.required<GwDialog>('access');
-  readonly question = signal<{ kind: SiteQuestion; origin: string }>({ kind: 'allow', origin: '' });
-  readonly answer = computed(() => siteAnswers[this.question().kind]);
-  readonly allowing = signal(false);
-  /** Counts the questions, so that a late answer never counts for the next one. */
-  private asking = 0;
   readonly name = computed(() => agentName(this.agent()));
-  readonly origin = computed(() => {
-    const { address, own } = this.state() ?? {};
-    return own ? OWN_SITE : address ? new URL(address).origin : '';
-  });
-  protected readonly siteName = siteName;
-  readonly allowed = computed(() => !!this.state()?.sites?.includes(this.origin()));
+  /** The host of the page, which a press can close to agents. */
+  readonly host = computed(() => URL.parse(this.state()?.address ?? '')?.hostname ?? '');
   private readonly announcer = inject(Announcer);
   private readonly injector = inject(Injector);
   readonly banner = viewChild.required(AccessBanner);
   readonly importer = viewChild.required(BrowserSettings);
   readonly viewport = viewChild.required<ElementRef<HTMLElement>>('viewport');
-  private host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private element = inject<ElementRef<HTMLElement>>(ElementRef);
   private alive = true;
   private moving = false;
   private pending = false;
   /** The page could not be shown. The next successful try takes the message away. */
   private lost = false;
   private get pane() {
-    return this.host.nativeElement.parentElement!;
+    return this.element.nativeElement.parentElement!;
   }
   constructor() {
     afterNextRender(() => {
@@ -400,70 +412,37 @@ export class WorkspaceBrowser {
     this.options().open();
   }
 
-  // The desktop checks every answer again. It knows the page in front, and the core knows the account.
-  async askAccess() {
-    const origin = this.origin();
-    const asked = ++this.asking;
-    this.park();
-    this.question.set({ kind: this.connected() ? 'allow' : 'connect', origin });
-    this.access().openAfterRender();
-    if (!this.connected()) return;
+  /** One press closes the site of the page to every agent. */
+  block(host: string) {
+    void this.change(browser('block', { site: this.state()!.address }), host, closes(host));
+  }
+  /** Takes back the rule that covers the page. Only the click itself can do that, so nothing comes before the call. */
+  unblock(rule: string) {
+    void this.change(browser('unblock', { domain: rule }), '', opens(rule));
+  }
+  private async change(answer: Promise<unknown>, rule: string, words: string) {
+    this.error.set('');
     try {
-      const { connected } = await browser<{ connected: boolean }>('site', {
-        runId: this.runId(),
-        origin,
+      await answer;
+      if (!this.alive) return;
+      // Another rule can cover the page as well. The next look at the page says so.
+      this.state.update((page) => page && { ...page, rule });
+      this.announcer.announce(words);
+      afterNextRender(() => this.pane.querySelector<HTMLElement>('#web-site-access')?.focus({ preventScroll: true }), {
+        injector: this.injector,
       });
-      if (!connected) this.answerAccess(asked, 'connect');
-    } catch (e) {
-      this.refuseAccess(asked, e);
-    }
-  }
-  async allowAccess() {
-    if (this.allowing()) return;
-    const asked = this.asking;
-    const { origin } = this.question();
-    // Only the click itself can allow the site. Nothing may come before this call.
-    const answer = browser<string[]>('siteAllow', { runId: this.runId(), origin });
-    this.allowing.set(true);
-    try {
-      const sites = await answer;
-      // Closing the question before the answer means no.
-      if (asked !== this.asking || !this.access().element.open) return await this.revokeAccess(origin);
-      this.access().close();
-      this.settleAccess(origin, sites);
-    } catch (e) {
-      this.refuseAccess(asked, e);
-    } finally {
-      this.allowing.set(false);
-    }
-  }
-  async revokeAccess(origin: string) {
-    const answer = browser<string[]>('siteRevoke', { runId: this.runId(), origin });
-    this.options().close();
-    try {
-      this.settleAccess(origin, await answer);
     } catch (e) {
       this.error.set((e as Error).message);
     }
   }
-  private settleAccess(origin: string, sites: string[]) {
-    if (!this.alive) return;
-    this.state.update((page) => page && { ...page, sites });
-    this.announcer.announce(
-      sites.includes(origin)
-        ? `${this.name()} can use ${origin} for this run.`
-        : `${this.name()} can no longer use ${siteName(origin)}.`,
-    );
-    if (this.origin() !== origin) return;
-    afterNextRender(() => this.pane.querySelector<HTMLElement>('#web-site-access')?.focus({ preventScroll: true }), {
-      injector: this.injector,
-    });
-  }
-  private refuseAccess(asked: number, error: unknown) {
-    this.answerAccess(asked, siteQuestions[(error as { code?: string }).code ?? ''] ?? 'failed');
-  }
-  private answerAccess(asked: number, kind: SiteQuestion) {
-    if (this.alive && asked === this.asking) this.question.update(({ origin }) => ({ kind, origin }));
+  /** Takes the page of GateRook away from the agent. Its tab closes. */
+  async leavePage() {
+    try {
+      await browser('leave', { runId: this.runId() });
+      this.announcer.announce(`${this.name()} can no longer use this GateRook.`);
+    } catch (e) {
+      this.error.set((e as Error).message);
+    }
   }
   startImport() {
     this.options().close();
@@ -521,7 +500,7 @@ interface ImportResult {
   selector: 'gw-browser-settings',
   providers: [workspaceIcons()],
   host: { '[style.display]': '"contents"' },
-  imports: [ComputerSettings, GwIcon, GwDialog, FormsModule, NgTemplateOutlet],
+  imports: [BlockedSites, ComputerSettings, GwIcon, GwDialog, FormsModule, NgTemplateOutlet],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './settings.html',
 })

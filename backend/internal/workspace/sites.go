@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"fmt"
+	"net"
 	"net/url"
 	"slices"
 	"strconv"
@@ -16,26 +16,29 @@ import (
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 )
 
-// The agent of a run can use a site in the browser of that run after the
-// developer allows its exact origin there. Everything here lives in memory. No
-// grant, command, address or result is written to the workspace history.
+// The agent of a run works in the browser of that run. Every site is open to it, except the
+// ones that the developer has blocked for agents. The page of GateRook itself has a consent of
+// its own (page.go). No command, address or result is written to the workspace history.
 type siteDesk struct {
 	version int64
 	changed chan struct{}
 	reader  chan struct{}
-	// A pending approval names the account it was shown for. The name ends
-	// with the connection, so an approval never outlives a disconnect.
-	consent map[string]string
-	runs    map[string]*siteGrant
+	// The domains that no agent may use, as the state keeps them.
+	blocked []string
+	runs    map[string]*siteUse
 	// The window has a page of GateRook for agents, as far as it said when it last asked.
 	page bool
 	seen time.Time
 }
-type siteGrant struct {
+
+// siteUse is what the agent of a run does in its browser. It ends with the account that owns
+// the run.
+type siteUse struct {
 	agent, binding string
-	origins        []string
-	command        *siteCommand
-	change         *pageChange
+	// The developer has allowed the page of GateRook to this agent.
+	page    bool
+	command *siteCommand
+	change  *pageChange
 }
 type siteCommand struct {
 	agents.SiteAction
@@ -53,38 +56,46 @@ type siteResult struct {
 }
 
 const (
-	maxSites    = 32
+	maxBlocked  = 1000
+	maxTabs     = 8
 	maxSiteText = 96 << 10
 	siteTime    = 45 * time.Second
 	siteWait    = 25 * time.Second
 )
 
 var (
-	siteMissing = errors.New("No site is allowed here. Ask the developer to open the page in Browser and choose Allow agent. Then try again.")
-	siteOther   = errors.New("This site is not allowed for this run. Ask the developer to open it in Browser and choose Allow agent. Use tabs to see the allowed sites.")
+	siteBlocked = errors.New("The developer has blocked this site for agents. Go on without it and do not look for another way to it. If the task needs it, tell them.")
+	siteDecides = errors.New("The developer decides about the requests of agents on this page, so no agent can use it.")
+	siteUnsure  = errors.New("GateRook could not check which program serves this port. Nothing was opened. Try again.")
 	siteEnded   = errors.New("Access ended while this action ran. Do not assume that it had no effect. Ask the developer before you go on.")
 	siteBusy    = errors.New("Another browser action of this run is still in progress. Wait for its result.")
 	siteLate    = errors.New("The browser did not answer in time. Check the page before you repeat the action.")
 )
 
+// newSiteDesk begins with the time, so its versions are newer than those of an earlier core.
 func newSiteDesk() siteDesk {
-	return siteDesk{changed: make(chan struct{}), consent: map[string]string{}, runs: map[string]*siteGrant{}}
+	return siteDesk{version: time.Now().UnixMilli(), changed: make(chan struct{}), runs: map[string]*siteUse{}}
 }
 
-// change wakes the window. It then drops what is no longer allowed and stops
-// the actions that nobody waits for.
+// change wakes the window. It then takes over the blocked sites and stops the actions that
+// nobody waits for.
 func (d *siteDesk) change() {
 	d.version++
 	close(d.changed)
 	d.changed = make(chan struct{})
 }
-func (d *siteDesk) approval(agent string) string {
-	if d.consent[agent] == "" {
-		d.consent[agent] = rand.Text()
+
+// waits tells whether the window has not got an action yet. It can know the version already
+// from the answer to another request.
+func (d *siteDesk) waits() bool {
+	for _, g := range d.runs {
+		if g.command != nil && !g.command.delivered {
+			return true
+		}
 	}
-	return d.consent[agent]
+	return false
 }
-func (g *siteGrant) end() {
+func (g *siteUse) end() {
 	if g.command != nil {
 		close(g.command.stopped)
 		g.command = nil
@@ -99,10 +110,9 @@ func (d *siteDesk) drop(run string) {
 	}
 }
 
-// forget ends the access of an app in every run, also in those that do nothing
-// now. Connecting the app again gives none of it back.
+// forget ends what an app does in every run. Connecting the app again gives none of it the
+// page of GateRook back.
 func (d *siteDesk) forget(agent string) {
-	delete(d.consent, agent)
 	for id, g := range d.runs {
 		if g.agent == agent {
 			d.drop(id)
@@ -110,13 +120,23 @@ func (d *siteDesk) forget(agent string) {
 	}
 }
 
+// blocks tells whether a domain on the list covers a host: the domain itself and everything
+// below it, on any port. An IP address covers nothing else.
+func (d *siteDesk) blocks(host string) bool {
+	host = strings.TrimSuffix(host, ".")
+	return slices.ContainsFunc(d.blocked, func(domain string) bool {
+		domain = strings.Trim(domain, "[]")
+		return host == domain || net.ParseIP(host) == nil && strings.HasSuffix(host, "."+domain)
+	})
+}
+
 // siteAccount tells whether the account that owns a run is the connected one.
 func siteAccount(st *state, r *run) bool {
 	return st.Connected[r.Agent] && r.Binding != "" && r.Binding == st.Bindings[r.Agent]
 }
 
-// siteAccess returns the current access of a run. The caller holds s.mu.
-func (s *Service) siteAccess(st *state, id string) *siteGrant {
+// siteAccess returns what the agent of a run does now, if it began that. The caller holds s.mu.
+func (s *Service) siteAccess(st *state, id string) *siteUse {
 	g := s.sites.runs[id]
 	if g == nil {
 		return nil
@@ -128,19 +148,31 @@ func (s *Service) siteAccess(st *state, id string) *siteGrant {
 	return g
 }
 
-// siteOrigin accepts an origin exactly as a browser writes it.
-func siteOrigin(value string) (port int, ok bool) {
+// siteHost reads an origin exactly as a browser writes it. The port is 0 when the origin
+// names none.
+func siteHost(value string) (host string, port int, ok bool) {
 	u, err := url.Parse(value)
 	if err != nil || len(value) > 300 || u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" ||
 		value != u.Scheme+"://"+u.Host || value != strings.ToLower(value) {
-		return 0, false
+		return "", 0, false
 	}
 	if u.Port() == "" {
-		return 0, !strings.HasSuffix(u.Host, ":")
+		return u.Hostname(), 0, !strings.HasSuffix(u.Host, ":")
 	}
 	port, err = strconv.Atoi(u.Port())
 	standard := map[string]int{"http": 80, "https": 443}[u.Scheme]
-	return port, err == nil && port > 0 && port < 1<<16 && port != standard && strconv.Itoa(port) == u.Port()
+	return u.Hostname(), port, err == nil && port > 0 && port < 1<<16 && port != standard && strconv.Itoa(port) == u.Port()
+}
+
+// siteDomain accepts a host exactly as a browser writes it, with an IPv6 address in brackets.
+func siteDomain(value string) bool {
+	if address, bracket := strings.CutPrefix(value, "["); bracket {
+		address, bracket = strings.CutSuffix(address, "]")
+		return bracket && strings.Contains(address, ":") && net.ParseIP(address) != nil && address == strings.ToLower(address)
+	}
+	return len(value) <= 253 && !slices.ContainsFunc(strings.Split(value, "."), func(label string) bool {
+		return label == "" || strings.Trim(label, "abcdefghijklmnopqrstuvwxyz0123456789-_") != ""
+	})
 }
 
 // siteOf names the origin of an address that an agent wrote. The window reads
@@ -163,94 +195,37 @@ func (s *Service) site(ctx context.Context, method string, raw []byte) (any, err
 		limit = ipc.Limit
 	}
 	var p struct {
-		ID, Generation, Origin, Command, Error string
-		Text, JPEG                             *string
-		Origins                                []string
-		Version                                int64
-		Page                                   bool
+		ID, Command, Error, Block, Unblock string
+		Text, JPEG                         *string
+		Origins                            []string
+		Version                            int64
+		Page                               bool
 	}
-	if len(raw) > limit || ipc.Decode(raw, &p) != nil || (method == "private.sites.next") != (p.ID == "") {
+	if len(raw) > limit || ipc.Decode(raw, &p) != nil {
 		return nil, invalid
 	}
 	if method == "private.sites.next" {
 		return s.nextSite(ctx, p.Version, p.Page)
-	}
-	// The developer allows the page of GateRook in the conversation, and ends that access like any other.
-	if p.Origin != "" && !(p.Origin == ownPage && method == "private.sites.revoke") {
-		port, ok := siteOrigin(p.Origin)
-		if !ok {
-			return nil, invalid
-		}
-		// The page of GRAI decides on the approvals of this very agent.
-		if port >= 1024 && method != "private.sites.revoke" {
-			if own, err := s.approvalPage(ctx, port); err != nil {
-				return nil, err
-			} else if own {
-				return nil, denied
-			}
-		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	st, _, err := s.read()
-	if err != nil {
-		return nil, err
-	}
-	r := st.find(p.ID)
-	g := s.siteAccess(st, p.ID)
-	// The window repeats a revocation until it succeeds, also for a run that is gone.
-	if r == nil && method != "private.sites.revoke" {
-		return nil, denied
-	}
 	switch method {
-	case "private.sites.inspect":
-		if !siteAccount(st, r) {
-			return map[string]any{"agent": r.Agent, "connected": false}, nil
-		}
-		return map[string]any{"agent": r.Agent, "connected": true, "generation": s.sites.approval(r.Agent)}, nil
-	case "private.sites.allow":
-		if !siteAccount(st, r) || p.Generation == "" || p.Generation != s.sites.consent[r.Agent] {
-			return nil, stale
-		}
-		if p.Origin == "" {
+	case "private.sites.settings":
+		return s.sites.settings(), nil
+	case "private.sites.save":
+		return s.saveSites(p.Block, p.Unblock)
+	case "private.sites.revoke":
+		// The window repeats this until it succeeds, also for a run that is gone.
+		if p.ID == "" {
 			return nil, invalid
 		}
-		if g == nil {
-			g = &siteGrant{agent: r.Agent, binding: r.Binding}
-			s.sites.runs[p.ID] = g
-		}
-		if !slices.Contains(g.origins, p.Origin) {
-			if len(g.origins) >= maxSites {
-				return nil, errors.New("LIMIT")
-			}
-			g.origins = append(g.origins, p.Origin)
-			s.sites.change()
-		}
-		return map[string]any{"origins": slices.Clone(g.origins), "version": s.sites.version}, nil
-	case "private.sites.revoke":
-		if g == nil {
-			return map[string]any{"origins": []string{}, "version": s.sites.version}, nil
-		}
-		if p.Origin == "" {
-			s.sites.drop(p.ID)
-			return map[string]any{"origins": []string{}, "version": s.sites.version}, nil
-		}
-		g.origins = slices.DeleteFunc(g.origins, func(o string) bool { return o == p.Origin })
-		if len(g.origins) == 0 {
-			s.sites.drop(p.ID)
-		} else {
-			// The action may be on the site that has just ended.
-			g.end()
-			if !g.ownsPage() {
-				g.withdraw()
-			}
-			s.sites.change()
-		}
-		return map[string]any{"origins": slices.Clone(g.origins), "version": s.sites.version}, nil
+		s.sites.drop(p.ID)
+		return map[string]any{"version": s.sites.version}, nil
 	case "private.sites.finish":
+		g := s.sites.runs[p.ID]
 		if g == nil || g.command == nil || !g.command.delivered || g.command.ID != p.Command {
 			return nil, stale
 		}
@@ -261,7 +236,7 @@ func (s *Service) site(ctx context.Context, method string, raw []byte) (any, err
 		if p.JPEG != nil {
 			result.JPEG = *p.JPEG
 		}
-		if len(p.Origins) > maxSites || len(result.Text) > maxSiteText || len(p.Error) > 2000 ||
+		if len(p.Origins) > maxTabs || len(result.Text) > maxSiteText || len(p.Error) > 2000 ||
 			(p.Error == "") == (result.Text == "") || p.Error != "" && p.JPEG != nil || p.JPEG != nil && !validJPEG(*p.JPEG) {
 			return nil, invalid
 		}
@@ -270,6 +245,39 @@ func (s *Service) site(ctx context.Context, method string, raw []byte) (any, err
 		return true, nil
 	}
 	return nil, invalid
+}
+
+// settings is the list with the version that the window compares with what it hears later.
+func (d *siteDesk) settings() map[string]any {
+	return map[string]any{"version": d.version, "blocked": append([]string{}, d.blocked...)}
+}
+
+// saveSites closes a domain to every agent, or opens it again. The window hears of it at once
+// and ends what an agent does there. The caller holds s.mu.
+func (s *Service) saveSites(block, unblock string) (any, error) {
+	if (block == "") == (unblock == "") || !siteDomain(block+unblock) {
+		return nil, invalid
+	}
+	st, n, err := s.read()
+	if err != nil {
+		return nil, err
+	}
+	next := slices.DeleteFunc(slices.Clone(st.Blocked), func(domain string) bool { return domain == block+unblock })
+	if block != "" {
+		if len(next) >= maxBlocked {
+			return nil, errors.New("LIMIT")
+		}
+		next = append(next, block)
+	}
+	if len(next) != len(st.Blocked) {
+		st.Blocked = next
+		if err := s.DB.Put("state", n, st); err != nil {
+			return nil, err
+		}
+		s.sites.blocked = next
+		s.sites.change()
+	}
+	return s.sites.settings(), nil
 }
 
 // nextSite holds one request of the window until there is something to do or
@@ -290,7 +298,7 @@ func (s *Service) nextSite(ctx context.Context, since int64, page bool) (any, er
 		}
 	}()
 	timeout := time.After(siteWait)
-	for waiting := true; d.version == since && waiting; {
+	for waiting := true; d.version == since && !d.waits() && waiting; {
 		changed := d.changed
 		s.mu.Unlock()
 		select {
@@ -310,11 +318,12 @@ func (s *Service) nextSite(ctx context.Context, since int64, page bool) (any, er
 	if d.reader != reader {
 		return nil, stale
 	}
-	grants := map[string][]string{}
-	commands := []siteCommand{}
-	running := []string{}
+	news := d.settings()
+	commands, running, pages := []siteCommand{}, []string{}, []string{}
 	for id, g := range d.runs {
-		grants[id] = slices.Clone(g.origins)
+		if g.page {
+			pages = append(pages, id)
+		}
 		if c := g.command; c != nil {
 			if !c.delivered {
 				c.delivered = true
@@ -323,21 +332,51 @@ func (s *Service) nextSite(ctx context.Context, since int64, page bool) (any, er
 			running = append(running, c.ID)
 		}
 	}
-	return map[string]any{"version": d.version, "grants": grants, "commands": commands, "running": running}, nil
+	news["pages"], news["commands"], news["running"] = pages, commands, running
+	return news, nil
 }
 
-// siteTurn returns the access that a live turn has now. The caller holds s.mu.
-func (s *Service) siteTurn(job, ctx context.Context, own *run, t *turn) (*siteGrant, error) {
+// siteTurn returns the browser of a live turn. The caller holds s.mu.
+func (s *Service) siteTurn(job, ctx context.Context, own *run, t *turn) (*siteUse, error) {
 	st, _, r := s.live(job, own, t)
 	if r == nil || ctx.Err() != nil {
 		return nil, siteEnded
 	}
-	return s.siteAccess(st, r.ID), nil
+	g := s.siteAccess(st, r.ID)
+	if g == nil {
+		g = &siteUse{agent: r.Agent, binding: r.Binding}
+		s.sites.runs[r.ID] = g
+	}
+	return g, nil
 }
 
-// useSites gives the agent of one turn the allowed sites. It checks the turn,
-// the account and the site before an action leaves and before a result returns.
-// Without ask it gives no access to the page of GateRook.
+// admitSite looks at an address before the agent opens it. The window reads the address the way
+// the browser does, and follows the page to every other one, so its answer is the last word.
+func (s *Service) admitSite(ctx context.Context, address string) error {
+	host, port, ok := siteHost(siteOf(address))
+	if !ok {
+		return nil // The window understands more ways to write an address.
+	}
+	s.mu.Lock()
+	blocked := s.sites.blocks(host)
+	s.mu.Unlock()
+	if blocked {
+		return siteBlocked
+	}
+	// A name can lead to this computer as well, so the port alone decides.
+	if port >= 1024 {
+		if own, err := s.approvalPage(ctx, port); err != nil {
+			return siteUnsure
+		} else if own {
+			return siteDecides
+		}
+	}
+	return nil
+}
+
+// useSites gives the agent of one turn the browser of its run. It checks the turn, the account
+// and the site before an action leaves and before a result returns. Without ask it gives no
+// access to the page of GateRook.
 func (s *Service) useSites(job context.Context, r run, t *turn, ask asker) func(context.Context, agents.SiteAction) (agents.BrowserResult, error) {
 	asking := make(chan struct{}, 1)
 	s.mu.Lock()
@@ -350,6 +389,10 @@ func (s *Service) useSites(job context.Context, r run, t *turn, ask asker) func(
 			if err := s.admitPage(job, ctx, &r, t, asking, ask); err != nil {
 				return none, err
 			}
+		} else if action.URL != "" {
+			if err := s.admitSite(ctx, action.URL); err != nil {
+				return none, err
+			}
 		}
 		if err := s.awaitChange(job, ctx, r.ID); err != nil {
 			return none, err
@@ -360,15 +403,8 @@ func (s *Service) useSites(job context.Context, r run, t *turn, ask asker) func(
 		if err != nil {
 			return none, err
 		}
-		hint := ""
-		if ask != nil && !g.ownsPage() && s.sites.offers() {
-			hint = "\n" + pageHint
-		}
-		if g == nil {
-			return none, fmt.Errorf("%w%s", siteMissing, hint)
-		}
-		if action.URL != "" && !slices.Contains(g.origins, siteOf(action.URL)) {
-			return none, siteOther
+		if page && !g.page {
+			return none, siteEnded
 		}
 		if g.command != nil {
 			return none, siteBusy
@@ -408,7 +444,10 @@ func (s *Service) useSites(job context.Context, r run, t *turn, ask asker) func(
 			return fail(refusal)
 		}
 		for _, origin := range result.origins {
-			if !slices.Contains(g.origins, origin) {
+			if origin == ownPage && g.page {
+				continue
+			}
+			if host, _, ok := siteHost(origin); !ok || s.sites.blocks(host) {
 				return fail(siteEnded)
 			}
 		}
@@ -416,8 +455,8 @@ func (s *Service) useSites(job context.Context, r run, t *turn, ask asker) func(
 		switch {
 		case page:
 			result.Text = pageWords + "\n" + result.Text
-		case action.Action == "tabs":
-			result.Text += hint
+		case action.Action == "tabs" && ask != nil && !g.page && s.sites.offers():
+			result.Text += "\n" + pageHint
 		}
 		return result.BrowserResult, nil
 	}

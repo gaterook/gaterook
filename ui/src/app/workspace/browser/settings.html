@@ -33,18 +33,20 @@
 <div id="web-settings" class="gw-stack">
   @if(!dialog().isOpen()){<ng-container [ngTemplateOutlet]="feedback"/>}
   @if(state();as s) {
-    <section class="gw-card"><div class="gw-card__body">
+    <section class="gw-card"><div class="gw-card__body gw-stack">
       <div class="studio-web-setting">
         <span class="gw-icon-tile gw-icon-tile--sm"><svg lucideIcon="globe" class="gw-icon"></svg></span>
-        <div class="gw-card__heading"><h3 class="gw-text-h3">Browser for task agents</h3><p class="gw-text-small gw-fg-muted">A separate browser for each run. Agents need permission for each site.</p></div>
+        <div class="gw-card__heading"><h3 class="gw-text-h3">Browser for task agents</h3><p class="gw-text-small gw-fg-muted">A separate browser for each run. Agents can use every site that you haven’t blocked.</p></div>
         <label class="gw-switch"><input id="web-enabled" type="checkbox" role="switch" aria-label="Browser for task agents" class="gw-switch__input" [checked]="s.enabled" [disabled]="busy()" (change)="$any($event.target).checked=s.enabled;act('toggle')"><span class="gw-switch__control" aria-hidden="true"></span></label>
       </div>
+      <div class="gw-divider"></div>
+      <gw-blocked-sites prefix="web"/>
     </div></section>
     <section class="gw-section">
       <div class="gw-toolbar"><h2 class="gw-section__title">Browser sign-ins</h2>
         <div class="gw-toolbar__end"><button class="gw-btn gw-btn--sm" type="button" data-web="import" [disabled]="busy() || !!s.unavailable" (click)="start()"><svg lucideIcon="import" class="gw-icon gw-icon--sm"></svg>Import cookies</button></div>
       </div>
-      <p class="gw-text-small gw-fg-secondary">{{s.unavailable || 'Import every site in a browser profile except excluded domains. Agents still need permission to use each site.'}}</p>
+      <p class="gw-text-small gw-fg-secondary">{{s.unavailable || 'Import every site in a browser profile except excluded domains. Agents can use these sign-ins on every site that you haven’t blocked.'}}</p>
       <div class="gw-card"><div class="gw-card__body gw-stack">
         @for(site of s.sites;track site.site){
           <div class="studio-web-setting">
@@ -73,7 +75,7 @@
         <gw-computer-settings/>
       </div></div>
     </section>
-    <p class="studio-meta gw-text-caption gw-fg-muted"><svg lucideIcon="info" class="gw-icon gw-icon--sm"></svg>{{s.capabilities?.sampleData?'Local preview. Browser profiles, sign-ins and system permissions use sample data.':'Imported sign-ins and system permissions grant no agent access.'}}</p>
+    <p class="studio-meta gw-text-caption gw-fg-muted"><svg lucideIcon="info" class="gw-icon gw-icon--sm"></svg>{{s.capabilities?.sampleData?'Local preview. Browser profiles, sign-ins and system permissions use sample data.':'System permissions alone let no agent use an app.'}}</p>
   }
 </div>
 }
@@ -102,7 +104,7 @@
       <div class="gw-alert gw-alert--warning">
         <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
         <div class="gw-alert__content"><p class="gw-alert__title">Save your work before importing</p>
-          <p class="gw-alert__body">Matching tabs in all open runs may reload. Agents can use these sign-ins only on sites they have permission to open.</p>
+          <p class="gw-alert__body">Matching tabs in all open runs may reload. Agents can use these sign-ins on every site that you haven’t blocked.</p>
         </div>
       </div>
     }@else{

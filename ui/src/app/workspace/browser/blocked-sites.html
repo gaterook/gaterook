@@ -1,0 +1,18 @@
+<form [id]="prefix()+'-block-form'" class="gw-stack gw-stack--sm" (submit)="$event.preventDefault();add(field)">
+  <label class="gw-text-h3" [for]="prefix()+'-block'">Blocked sites</label>
+  <div class="studio-web-inline">
+    <input #field class="gw-input gw-input--mono" [id]="prefix()+'-block'" name="site" placeholder="bank.example" maxlength="2048" [(ngModel)]="site" (ngModelChange)="problem.set('')" autocomplete="off" spellcheck="false" [attr.aria-describedby]="prefix()+'-block-error '+prefix()+'-block-hint'">
+    <button class="gw-btn" type="submit"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add</button>
+  </div>
+  @if(problem()){<p class="gw-field__error" [id]="prefix()+'-block-error'" role="alert">{{problem()}}</p>}
+  @if(sites().length){
+    <div class="gw-tag-list">
+      @for(domain of sites();track domain){
+        <span class="gw-tag gw-tag--mono"><span class="gw-tag__label" [title]="domain">{{domain}}</span>
+          <button type="button" class="gw-tag__remove" [attr.data-unblock-site]="domain" [attr.aria-label]="'Unblock '+domain" (click)="unblock(domain,field)"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button>
+        </span>
+      }
+    </div>
+  }
+  <p class="gw-field__hint" [id]="prefix()+'-block-hint'">Agents can’t open these sites or their subdomains, in any run. You still can.</p>
+</form>

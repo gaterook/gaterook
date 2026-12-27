@@ -619,7 +619,7 @@ func (s *Service) useComputer(job context.Context, r run, t *turn, ask asker) fu
 
 // copyWords tell the agent what a second copy of GateRook is, so that it takes nothing there for a fault of the work.
 const copyWords = "It is a second copy of the GateRook that you work in, with data of its own. The title of its window ends with the commit that it was built from. " +
-	"Only the developer can connect accounts and AI apps there, choose and trust folders, or allow sites. When you press such a button, access is denied, and that is no fault of the work. " +
+	"Only the developer can connect accounts and AI apps there, choose and trust folders, or change which sites are blocked for agents. When you press such a button, access is denied, and that is no fault of the work. " +
 	"If a check needs one of these, ask the developer to do it in that window, and wait for the answer. It stays there for the next test."
 
 var levelWords = map[string]string{agents.LevelView: "only looking", agents.LevelClick: "looking, clicking and scrolling", agents.LevelFull: "everything"}

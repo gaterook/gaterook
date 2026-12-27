@@ -6,27 +6,28 @@ import type { WebContents } from 'electron';
 import type { RunBrowserLoad } from '../src/main/run-browser-load.ts';
 import { leads, note, SiteAgent, touch, type AgentRun, type AgentTab } from '../src/workspace/site-agent.ts';
 import { cover, originOf, OWN_SITE, shown, type Box } from '../src/workspace/site-tab.ts';
-import { SiteDesk, type SiteCommand, type SiteResult } from '../src/workspace/sites.ts';
+import { closed, hostOf, SiteDesk, type SiteCommand, type SiteResult } from '../src/workspace/sites.ts';
 
 const [A, B] = ['http://localhost:4200', 'http://localhost:4300'];
-const place = { run: 'run', tab: 'tab', origin: A };
 type Input = Record<string, unknown>;
 
-/** The core with its grants. It answers `next` only when something has changed. */
+/** The core with its list and its consents. It answers `next` only when something has changed. */
 function setup() {
   const state = {
-    version: 0,
-    grants: {} as Record<string, string[]>,
+    version: 1,
+    blocked: [] as string[],
+    pages: [] as string[],
     commands: [] as SiteCommand[],
     running: [] as string[],
+    /** The port of GRAI's page. */
+    grai: 4999,
     lost: false,
-    /** Requests that fail, and requests that arrive although their answer is lost. */
+    /** Requests that fail. */
     fails: [] as string[],
-    silent: [] as string[],
     held: undefined as Promise<void> | undefined,
     calls: [] as string[],
     finished: [] as Input[],
-    ended: [] as string[],
+    changes: 0,
     worked: [] as string[],
     /** Whether the window offered a page of GateRook each time it asked. */
     offers: [] as unknown[],
@@ -38,41 +39,39 @@ function setup() {
     wake.resolve();
     wake = Promise.withResolvers();
   };
-  const reply = (run: string) => ({ version: state.version, origins: [...(state.grants[run] ?? [])] });
+  const list = () => ({ version: state.version, blocked: [...state.blocked] });
   const answers: Record<string, (input: Input) => unknown> = {
-    inspect: () => ({ agent: 'codex', connected: true, generation: 'account' }),
-    allow({ id, generation, origin }) {
-      assert.equal(generation, 'account');
-      state.grants[String(id)] = [...new Set([...(state.grants[String(id)] ?? []), String(origin)])];
+    'private.sites.settings': list,
+    'private.sites.save': ({ block, unblock }) => {
+      state.blocked = state.blocked.filter((domain) => domain !== unblock).concat(block ? [String(block)] : []);
       change();
-      return reply(String(id));
+      return list();
     },
-    revoke({ id, origin }) {
-      state.grants[String(id)] = (state.grants[String(id)] ?? []).filter((site) => origin && site !== origin);
+    'private.sites.revoke': ({ id }) => {
+      state.pages = state.pages.filter((run) => run !== id);
       change();
-      return reply(String(id));
+      return { version: state.version };
     },
-    async next({ version, page }) {
+    'private.sites.next': async ({ version, page }) => {
       state.offers.push(page);
       while (version === state.version && !state.lost) await wake.promise;
       if (state.lost) throw new Error('UNAVAILABLE');
-      const { grants, running } = structuredClone({ grants: state.grants, running: state.running });
-      return { version: state.version, grants, running, commands: state.commands.splice(0) };
+      const { pages, running } = state;
+      return { ...list(), pages: [...pages], running: [...running], commands: state.commands.splice(0) };
     },
-    finish(input) {
+    'private.sites.finish': (input) => {
       state.finished.push(input);
       return true;
     },
+    'private.computer.page': ({ port }) => ({ own: port === state.grai }),
   };
   const core = {
     async call(method: string, input: unknown) {
-      const name = method.replace('private.sites.', '');
+      const name = method.split('.').at(-1)!;
       state.calls.push(name);
       await state.held;
       if (state.lost || state.fails.includes(name)) throw new Error('UNAVAILABLE');
-      const answer = answers[name]!(input as Input);
-      if (state.silent.includes(name)) throw new Error('UNAVAILABLE');
-      return answer;
+      return answers[method]!(input as Input);
     },
   };
   const desk = new SiteDesk(
@@ -81,11 +80,13 @@ function setup() {
       state.worked.push(command.id);
       return state.perform(command, signal);
     },
-    (run) => state.ended.push(run),
+    () => state.changes++,
   );
-  const allow = async (where = place) => {
-    await desk.ask(where);
-    await desk.allow(where.origin, () => where);
+  /** The core says that the person has allowed the page of GateRook. */
+  const consent = (...pages: string[]) => {
+    state.pages = pages;
+    change();
+    return delay(5);
   };
   const send = (command: Partial<SiteCommand> = {}) => {
     const next = { id: 'command', run: 'run', action: 'text', deadline: Date.now() + 45_000, ...command };
@@ -93,172 +94,173 @@ function setup() {
     state.running = [next.id];
     change();
   };
-  return { state, desk, allow, send, change };
+  /** The window is there. The list has arrived with the first answer. */
+  const begin = async (page = () => true) => {
+    const stop = desk.open(page);
+    await delay(5);
+    return stop;
+  };
+  return { state, desk, consent, send, change, begin };
 }
 
-test('an approval counts once, for the page that the person was asked about', async () => {
-  const { state, desk } = setup();
-  await assert.rejects(desk.allow(A, () => place), /STALE/);
-  await desk.ask(place);
-  await assert.rejects(desk.allow(B, () => place), /STALE/);
-  await assert.rejects(desk.allow(A, () => place), /STALE/, 'the question is over');
-  for (const now of [undefined, { ...place, run: 'other' }, { ...place, tab: 'other' }, { ...place, origin: B }]) {
-    await desk.ask(place);
-    await assert.rejects(desk.allow(A, () => now), /STALE/);
+test('every site is open to agents until the person blocks its domain', async () => {
+  const { state, desk, begin } = setup();
+  const stop = await begin();
+  for (const origin of [A, B, 'https://bank.example', 'https://shop.example:8443'])
+    assert.equal(desk.bars('run', origin), '', origin);
+  assert.equal(desk.bars('run', ''), closed.empty);
+  assert.deepEqual(await desk.save({ block: 'bank.example' }), ['bank.example']);
+  assert.equal(state.changes, 1, 'the browser hears of it at once');
+  for (const [origin, why] of [
+    ['https://bank.example', closed.blocked],
+    ['http://login.bank.example:8080', closed.blocked],
+    ['https://a.b.bank.example.', closed.blocked],
+    ['https://notbank.example', ''],
+    ['https://bank.example.org', ''],
+  ]) {
+    assert.equal(desk.bars('run', origin!), why, origin);
+    assert.equal(desk.bars('other', origin!), why, 'in every run');
   }
-  assert(!state.calls.includes('allow'));
-  await desk.ask(place);
-  await desk.allow(A, () => place);
-  assert.deepEqual([desk.of('run'), desk.of('other')], [[A], []]);
+  await desk.save({ block: '10.0.0.1' });
+  assert.deepEqual([desk.covering('10.0.0.1'), desk.covering('110.0.0.1'), desk.covering('LOGIN.bank.example.')], ['10.0.0.1', '', 'bank.example']);
+  assert.deepEqual(await desk.save({ unblock: 'bank.example' }), ['10.0.0.1']);
+  assert.equal(desk.bars('run', 'https://bank.example'), '');
+  // A change in another window, and the end of the list with the core.
+  state.blocked = ['shop.example'];
+  assert.deepEqual(await desk.list(), ['shop.example']);
+  stop();
+});
+
+test('an older answer never opens a site again', async () => {
+  const { state, desk } = setup();
+  const held = Promise.withResolvers<void>();
+  const before = desk.list();
+  await before;
+  state.held = held.promise;
+  const late = desk.save({ block: 'bank.example' });
+  held.resolve();
+  await late;
+  state.version -= 1;
+  state.blocked = [];
+  await desk.list();
+  assert.equal(desk.covering('bank.example'), 'bank.example');
+});
+
+test('a person means the host of an address, and a word alone is a slip', () => {
+  for (const [typed, host] of [
+    ['bank.example', 'bank.example'],
+    [' https://Bank.Example:8443/login?from=home ', 'bank.example'],
+    ['bank.example./', 'bank.example'],
+    ['www.bücher.example', 'www.xn--bcher-kva.example'],
+    ['localhost:4200', 'localhost'],
+    ['http://wiki/start', 'wiki'],
+    ['http://[2001:DB8::1]:80/', '[2001:db8::1]'],
+    ['my_app.example', 'my_app.example'],
+  ])
+    assert.equal(hostOf(typed!), host, typed);
+  for (const typed of ['', 'com', 'bank', 'two words.example', 'ftp://bank.example', 'https://', 'app://gw/', 'javascript:alert(1)', '*'])
+    assert.equal(hostOf(typed), '', typed);
+});
+
+test('a page on which the person decides about agents stays closed to them, whoever opens it', async () => {
+  const { state, desk } = setup();
+  const page = 'http://127.0.0.1:4999';
+  assert.equal(desk.bars('run', page), '', 'who serves it shows only when it is on its way');
+  assert.equal(desk.refusal('run', page), closed.unsure);
+  assert.equal(await desk.check(page + '/approvals'), closed.decides);
+  assert.equal(desk.refusal('run', page), closed.decides);
+  assert.deepEqual([desk.decides(page), desk.decides(A)], [true, false]);
+  assert.equal(await desk.check('http://alias.example:4999/'), closed.decides, 'a name can lead to this computer');
+  // Another program has the port now, and later GRAI again.
+  state.grai = 5000;
+  assert.equal(await desk.check(page), '');
+  assert.equal(desk.refusal('run', page), '');
+  state.grai = 4999;
+  assert.equal(await desk.check(page), closed.decides);
+  assert.equal(state.changes, 1, 'an agent that is there has to leave');
+  state.fails = ['page'];
+  assert.equal(await desk.check(A), closed.unsure);
+  assert.equal(desk.refusal('run', A), closed.unsure);
+  // Ports that GRAI cannot take need no question.
+  const { length } = state.calls;
+  for (const url of ['https://shop.example/', 'http://localhost/', 'http://localhost:1023/', 'about:blank']) assert.equal(await desk.check(url), '');
+  assert.equal(state.calls.length, length);
+  assert.equal(desk.refusal('run', 'https://shop.example'), '');
+});
+
+test('an agent waits until it is known who serves the pages on their way', async () => {
+  const { state, desk } = setup();
+  const held = Promise.withResolvers<void>();
+  state.held = held.promise;
+  const checks = [desk.check(A), desk.check(A + '/frame'), desk.check('http://localhost:4999/')];
+  let over = false;
+  const known = desk.known().then(() => (over = true));
+  await delay(5);
+  assert.deepEqual([over, state.calls], [false, ['page', 'page']], 'one question for each port');
+  held.resolve();
+  await known;
+  assert.deepEqual(await Promise.all(checks), ['', '', closed.decides]);
+  assert.equal(desk.refusal('run', A), '');
+});
+
+test('the page of GateRook ends at once, and no late answer brings it back', async () => {
+  const { state, desk, consent, begin, change } = setup();
+  const stop = await begin();
+  assert.equal(desk.bars('run', OWN_SITE), closed.own);
+  await consent('run', 'other');
+  assert.deepEqual([desk.bars('run', OWN_SITE), desk.bars('third', OWN_SITE)], ['', closed.own]);
+  const held = Promise.withResolvers<void>();
+  state.held = held.promise;
+  const { changes } = state;
   desk.revoke('run');
-});
-
-test('a later question replaces the earlier one, and a revocation ends it', async () => {
-  const { state, desk } = setup();
-  await desk.ask(place);
-  await desk.ask({ ...place, origin: B });
-  await assert.rejects(desk.allow(A, () => place), /STALE/);
-  await desk.ask(place);
-  desk.revoke('run', A);
-  await assert.rejects(desk.allow(A, () => place), /STALE/);
-  assert(!state.calls.includes('allow'));
-  // The same while the core still says who would get it.
-  const held = Promise.withResolvers<void>();
-  state.held = held.promise;
-  const asking = desk.ask(place);
-  const allowing = desk.allow(A, () => place);
-  desk.revoke('run', A);
-  held.resolve();
-  await asking;
-  await assert.rejects(allowing, /STALE/);
-  assert(!state.calls.includes('allow'));
-});
-
-test('a page that changes while the core answers gets no access', async () => {
-  const { state, desk } = setup();
-  let now = place;
-  const held = Promise.withResolvers<void>();
-  await desk.ask(place);
-  state.held = held.promise;
-  const allowing = desk.allow(A, () => now);
-  await delay(1);
-  now = { ...place, origin: B };
-  held.resolve();
-  await assert.rejects(allowing, /STALE/);
-  assert.deepEqual(desk.of('run'), []);
-  await delay(5);
-  assert.deepEqual(state.grants['run'], [], 'the core hears of it');
-});
-
-test('a revocation while the core answers is the last word', async () => {
-  const { state, desk } = setup();
-  await desk.ask(place);
-  const held = Promise.withResolvers<void>();
-  state.held = held.promise;
-  const allowing = desk.allow(A, () => place);
-  await delay(1);
-  desk.revoke('run', A);
-  held.resolve();
-  await assert.rejects(allowing, /STALE/);
-  await delay(5);
-  assert.deepEqual([desk.of('run'), state.grants['run']], [[], []]);
-});
-
-test('an approval whose answer was lost gives no access', async () => {
-  const { state, desk, allow } = setup();
-  state.silent = ['allow'];
-  await assert.rejects(allow(), /UNAVAILABLE/);
-  assert.deepEqual(desk.of('run'), []);
-  await delay(5);
-  assert.deepEqual(state.grants['run'], [], 'the core gave it, and takes it back');
-  state.silent = [];
-  await allow();
-  assert.deepEqual(desk.of('run'), [A]);
-});
-
-test('no account means no approval', async () => {
-  const { state, desk } = setup();
-  const core = { call: async () => ({ agent: 'codex', connected: false }) };
-  const signedOut = new SiteDesk(core, state.perform, () => undefined);
-  assert.deepEqual(await signedOut.ask(place), { agent: 'codex', connected: false });
-  await assert.rejects(signedOut.allow(A, () => place), /STALE/);
-  assert.deepEqual(desk.of('run'), []);
-});
-
-test('revoked access ends at once and no late answer brings it back', async () => {
-  const { state, desk, allow, change } = setup();
-  await allow();
-  await allow({ ...place, origin: B });
-  const held = Promise.withResolvers<void>();
-  state.held = held.promise;
-  desk.revoke('run', A);
-  assert.deepEqual(desk.of('run'), [B], 'before the core knows');
-  assert.deepEqual(state.ended, ['run']);
+  assert.equal(desk.bars('run', OWN_SITE), closed.own, 'before the core knows');
+  assert.equal(state.changes, changes + 1);
   change();
   await delay(5);
-  assert.deepEqual(desk.of('run'), [B]);
+  assert.equal(desk.bars('run', OWN_SITE), closed.own);
   held.resolve();
   await delay(5);
-  assert.deepEqual([desk.of('run'), state.grants['run']], [[B], [B]]);
-  await allow();
-  assert.deepEqual(desk.of('run'), [B, A], 'the person can allow it again');
-  desk.revoke('run');
-  assert.deepEqual(desk.of('run'), []);
-  await delay(5);
-  assert.deepEqual(state.grants['run'], []);
+  assert.deepEqual([state.pages, desk.bars('other', OWN_SITE)], [['other'], '']);
+  // The person can allow it again in the conversation.
+  await consent('run', 'other');
+  assert.equal(desk.bars('run', OWN_SITE), '');
+  // The core takes it back with the account.
+  await consent();
+  assert.equal(desk.bars('run', OWN_SITE), closed.own);
+  stop();
 });
 
 test('a revocation that did not reach the core is repeated until it does', async (t) => {
+  const { state, desk, consent, begin } = setup();
+  const stop = await begin();
+  await consent('run');
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const wait = async (ms: number) => {
     t.mock.timers.tick(ms);
     for (let n = 0; n < 20; n++) await new Promise(setImmediate);
   };
-  const { state, desk, allow } = setup();
   const told = () => state.calls.filter((name) => name === 'revoke').length;
-  await allow();
   state.fails = ['revoke'];
-  desk.revoke('run', A);
+  desk.revoke('run');
+  desk.revoke('run');
+  desk.revoke('unknown');
   await wait(0);
-  assert.deepEqual([desk.of('run'), state.grants['run'], told()], [[], [A], 1]);
+  assert.deepEqual([desk.bars('run', OWN_SITE), state.pages, told()], [closed.own, ['run'], 1]);
   await wait(300);
   await wait(300);
   assert.equal(told(), 2, 'it waits longer each time');
   state.fails = [];
   await wait(300);
-  assert.deepEqual([desk.of('run'), state.grants['run'], told()], [[], [], 3]);
+  assert.deepEqual([state.pages, told()], [[], 3]);
   await wait(60_000);
   assert.equal(told(), 3);
-  // Once the person allows the site again, the earlier revocation must not end that.
-  await allow();
-  state.fails = ['revoke'];
-  desk.revoke('run', A);
-  await wait(0);
-  await allow();
-  state.fails = [];
-  await wait(60_000);
-  assert.deepEqual([desk.of('run'), told()], [[A], 4]);
+  stop();
 });
 
-test('access ends when the core drops it', async () => {
-  const { state, desk, allow, change } = setup();
-  await allow();
-  state.grants = {};
-  change();
-  await delay(5);
-  assert.deepEqual([desk.of('run'), state.ended], [[], ['run']]);
-});
-
-test('without the core nobody keeps access', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const settle = async () => {
-    for (let n = 0; n < 40; n++) {
-      await new Promise(setImmediate);
-      t.mock.timers.tick(100);
-    }
-  };
-  const { state, desk, allow, send, change } = setup();
-  await allow();
+test('without the core nobody goes on with an action or with the page of GateRook', async (t) => {
+  const { state, desk, consent, begin, send, change } = setup();
+  const stop = await begin();
+  await consent('run');
   let reason: unknown;
   state.perform = (_command, signal) =>
     new Promise((done) =>
@@ -268,17 +270,22 @@ test('without the core nobody keeps access', async (t) => {
       }),
     );
   send();
-  await settle();
+  await delay(5);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   state.lost = true;
   change();
-  await settle();
-  assert.deepEqual([desk.of('run'), state.ended], [[], ['run']]);
-  assert.equal(reason, 'Access to this site ended.');
+  for (let n = 0; n < 40; n++) {
+    await new Promise(setImmediate);
+    t.mock.timers.tick(100);
+  }
+  assert.equal(desk.bars('run', OWN_SITE), closed.own);
+  assert.equal(reason, 'The action was cancelled.');
+  stop();
 });
 
 test('a command runs once and its answer names the run', async () => {
-  const { state, desk, allow, send, change } = setup();
-  await allow();
+  const { state, send, change, begin } = setup();
+  const stop = await begin();
   send();
   await delay(5);
   change();
@@ -292,22 +299,22 @@ test('a command runs once and its answer names the run', async () => {
   await delay(5);
   assert.match(JSON.stringify(state.finished), /could not do this/);
   assert.doesNotMatch(JSON.stringify(state.finished), /private/);
-  desk.revoke('run');
+  stop();
 });
 
 test('an answer that the core does not accept still ends the command', async () => {
-  const { state, desk, allow, send } = setup();
-  await allow();
+  const { state, send, begin } = setup();
+  const stop = await begin();
   state.fails = ['finish'];
   send();
   await delay(5);
   assert.equal(state.calls.filter((name) => name === 'finish').length, 2, 'the second one only says that it failed');
-  desk.revoke('run');
+  stop();
 });
 
 test('a command stops when nobody waits for it and before its time is over', async () => {
-  const { state, desk, allow, send, change } = setup();
-  await allow();
+  const { state, send, change, begin } = setup();
+  const stop = await begin();
   const reasons: unknown[] = [];
   state.perform = (_command, signal) =>
     new Promise((done) =>
@@ -325,31 +332,24 @@ test('a command stops when nobody waits for it and before its time is over', asy
   await delay(40);
   assert.match(String(reasons[0]), /cancelled/);
   assert.match(String(reasons[1]), /did not answer in time/);
-  desk.revoke('run');
+  stop();
 });
 
-test('while GateRook offers its page, the core is asked without a grant and hears whether there is one', async () => {
-  const { state, desk, change } = setup();
+test('the core hears whether GateRook offers its page, and nobody asks after the end of the window', async () => {
+  const { state, change, begin } = setup();
   let on = true;
-  const stop = desk.offer(() => on);
-  await delay(5);
-  assert.deepEqual([state.calls, state.offers], [['next'], [true]]);
-  // The core gives access to the page itself, after the person has agreed in the conversation.
-  state.grants['run'] = [OWN_SITE];
+  const stop = await begin(() => on);
   on = false;
   change();
   await delay(5);
-  assert.deepEqual([desk.of('run'), state.offers], [[OWN_SITE], [true, false]]);
-  desk.revoke('run', OWN_SITE);
-  await delay(5);
-  assert.deepEqual([desk.of('run'), state.ended], [[], ['run']]);
+  assert.deepEqual(state.offers, [true, true, false]);
   stop();
   change();
   await delay(5);
   const { length } = state.calls;
   change();
   await delay(5);
-  assert.equal(state.calls.length, length, 'nobody asks after the end of the window');
+  assert.equal(state.calls.length, length);
 });
 
 test('a site is an exact origin of a web page', () => {
@@ -584,6 +584,8 @@ function fakePage(first = A + '/orders') {
 
 function browser() {
   const allowed = new Set([A]);
+  const other = 'This one is closed.';
+  const rule = (id: string, origin: string) => (id === 'run' && allowed.has(origin) ? '' : other);
   const pages: Record<string, ReturnType<typeof fakePage>['page']> = {};
   const frames: Record<string, ReturnType<typeof fakePage>['frame']> = {};
   const tabs = new Map<string, AgentTab>();
@@ -593,8 +595,8 @@ function browser() {
   const steps: string[] = [];
   /** How the next address loads. */
   const loads = { open: async (page: { url: string }, url: string) => void (page.url = url) };
-  /** The person has not opened a browser in this run. */
-  const gone = { now: false };
+  /** Nobody has opened a browser in this run, there is no room for one, or the person has turned them off. */
+  const gone = { now: false, full: false, off: false, known: 0 };
   const add = (id: string, url?: string, build?: string) => {
     const { page, contents, frame } = fakePage(url);
     pages[id] = page;
@@ -605,12 +607,14 @@ function browser() {
     return tab;
   };
   const agent = new SiteAgent({
+    off: () => gone.off,
     run: (id) => (id === 'run' && !gone.now ? run : undefined),
-    start: () => {
+    async start() {
+      if (gone.full) return;
       gone.now = false;
       return run;
     },
-    allowed: (id) => (id === 'run' ? [...allowed] : []),
+    rules: () => ({ bars: rule, refusal: rule, known: async () => void gone.known++ }),
     add: (_run, site) => (tabs.size < 8 ? add('new' + tabs.size, 'about:blank', site === OWN_SITE ? 'cbb59071' : undefined) : undefined),
     close: (_run, tab) => {
       closed.push(tab.id);
@@ -632,14 +636,33 @@ function browser() {
   return { agent, act, ref, add, run, tabs, pages, frames, allowed, drawn, closed, steps, loads, stop, gone };
 }
 
-test('the agent sees the tabs of allowed sites and only learns that there are others', async () => {
-  const { act, add } = browser();
+test('the agent sees the tabs that it can use and only learns that there are others', async () => {
+  const { act, add, gone } = browser();
   add('two', B + '/secret');
+  add('three', A + '/cart');
+  add('blank', 'about:blank');
   const { text, origins } = await act('tabs');
-  assert.match(text!, /- one \(the developer sees this one\): "Orders" http:\/\/localhost:4200\/orders\n1 more/);
-  assert.doesNotMatch(text!, /two|secret|4300/);
+  assert.match(text!, /^Tabs:\n- one \(the developer sees this one\): "Orders" http:\/\/localhost:4200\/orders\n- three: .*\n1 more that you cannot use\.$/);
+  assert.doesNotMatch(text!, /two|secret|4300|blank/);
   assert.deepEqual(origins, [A]);
-  assert.match((await act('tabs', { run: 'other' })).error!, /browser of this run is closed/);
+  assert.equal(gone.known, 1, 'after it is known who serves them');
+  assert.deepEqual(await act('tabs', { run: 'other' }), { text: 'No page is open for you. Use open with an address.', origins: [] });
+});
+
+test('an agent opens its first page without the person, and only a page starts a browser', async () => {
+  const { act, gone, tabs } = browser();
+  tabs.clear();
+  gone.now = true;
+  assert.equal((await act('text')).error, 'No page is open in this run. Use open with an address.');
+  assert.equal((await act('open', { url: B + '/' })).error, 'This one is closed.');
+  assert(gone.now, 'a blocked site starts nothing');
+  gone.full = true;
+  assert.match((await act('open', { url: A + '/' })).error!, /^Too many browsers are open\./);
+  gone.full = false;
+  assert.match((await act('open', { url: A + '/docs' })).text!, /^Opened the page\.\nThe tab new0 shows "Orders" http:\/\/localhost:4200\/docs$/);
+  gone.off = true;
+  for (const action of ['tabs', 'text', 'open'])
+    assert.equal((await act(action, { url: A })).error, 'The developer has turned off the browser for agents. Go on without it.');
 });
 
 test('the browser hears of each step on a page, and of one that was stopped', async () => {
@@ -668,14 +691,14 @@ test('an action never reaches a tab of another site', async () => {
   run.used = 'two';
   for (const action of ['snapshot', 'text', 'screenshot', 'reload']) {
     const refused = await act(action, { tab: 'two' });
-    assert.match(refused.error!, /shows another site/);
+    assert.equal(refused.error, 'This one is closed.');
     assert.deepEqual(refused.origins, []);
   }
   assert.match((await act('text', { tab: 'three' })).error!, /no such tab/);
-  assert.equal((await act('text')).text, 'Words', 'it takes the allowed tab instead');
+  assert.equal((await act('text')).text, 'Words', 'it takes the open tab instead');
   assert.deepEqual(pages['two']!.sent, []);
   allowed.clear();
-  assert.match((await act('text')).error!, /No tab shows an allowed site/);
+  assert.equal((await act('text')).error, 'No page is open for you. Use open with an address.');
 });
 
 test('a snapshot leaves out a frame of another site', async () => {
@@ -693,14 +716,14 @@ test('a click is refused where a frame of another site lies on top', async () =>
   const page = pages['one']!;
   page.under = { backendNodeId: 21, frameId: 'other' };
   page.sent = [];
-  assert.match((await act('click', { ref: save })).error!, /belongs to a site that is not allowed/);
+  assert.match((await act('click', { ref: save })).error!, /belongs to another site/);
   assert(!page.sent.includes('Input.dispatchMouseEvent mousePressed'));
   assert.match((await act('click', { ref: 'e99' })).error!, /no element "e99"/);
 });
 
 const secure = 'This field is for a password, card details or a one-time code. Ask the developer to fill it in.';
 
-/** The same page on this computer and on another one, both allowed. */
+/** The same page on this computer and on another one, both open to the agent. */
 function signIn() {
   const given = browser();
   const site = 'https://shop.example';
@@ -749,7 +772,7 @@ test('a password that the page shows as plain text stays a password', async () =
   assert.match((await other.act('snapshot')).text!, /"hunter2"/);
 });
 
-test('a key goes to a field that the agent may fill in, on an allowed site', async () => {
+test('a key goes to a field that the agent may fill in, on a site that is open to it', async () => {
   const { act, page, pages, run } = signIn();
   const pressed = () => page.sent.splice(0).filter((sent) => sent.startsWith('Input.')).length;
   page.focus = 6;
@@ -759,7 +782,7 @@ test('a key goes to a field that the agent may fill in, on an allowed site', asy
   assert(pressed() > 0);
   // A frame of another site has the keyboard.
   page.focus = 3;
-  assert.match((await act('press', { key: 'Enter' })).error!, /belongs to a site that is not allowed/);
+  assert.match((await act('press', { key: 'Enter' })).error!, /belongs to another site/);
   assert.equal(pressed(), 0);
   page.focus = 1;
   page.kind = 'select';
@@ -900,7 +923,7 @@ test('nothing leaves a page that moved to another site during the action', async
     page.before = { method: method!, run: () => (page.url = B + '/secret') };
     const { text, jpeg, error } = await act(action!);
     assert.deepEqual([text, jpeg], [undefined, undefined]);
-    assert.match(error!, /not allowed|another site/);
+    assert.match(error!, /This one is closed|another site/);
   }
 });
 
@@ -982,6 +1005,29 @@ test('the core ends an action, and access that ended takes the tab away', async 
   held.resolve();
 });
 
+test('a page rests between two actions, and the agent goes on with its references', async () => {
+  const { act, ref, tabs, pages, stop } = browser();
+  const save = await ref('Save');
+  const focus = () => pages['one']!.sent.filter((sent) => sent.startsWith('Emulation.setFocusEmulationEnabled'));
+  assert.equal(focus().length, 1, 'the hold begins with it');
+  await act('text');
+  assert.equal(focus().length, 1);
+  const { site } = tabs.get('one')!;
+  site!.rest();
+  site!.rest();
+  assert.equal(focus().length, 2);
+  pages['one']!.sent = [];
+  assert.match((await act('click', { ref: save })).text!, /^Clicked button "Save"\./);
+  assert.equal(pages['one']!.sent[0], 'Emulation.setFocusEmulationEnabled', 'it wakes first');
+  assert.equal(focus().length, 1);
+  // An action that was cancelled does not keep the page awake.
+  stop.abort('The action was cancelled.');
+  await act('text');
+  pages['one']!.sent = [];
+  site!.rest();
+  assert.equal(focus().length, 1);
+});
+
 test('while the person selects an element the agent only reads', async () => {
   const { act, ref, tabs } = browser();
   const save = await ref('Save');
@@ -999,15 +1045,14 @@ test('the reference of a selected element works while its page is open', async (
   assert.match((await later('click', { ref: 'gone' })).error!, /no element "gone"/);
 });
 
-test('open stays on allowed sites and keeps no new tab that did not load', async () => {
+test('open leads to no closed site and keeps no new tab that did not load', async () => {
   const { act, add, tabs, closed, loads, pages } = browser();
-  assert.match((await act('open', { url: B + '/' })).error!, /another site/);
-  assert.match((await act('open', { url: 'https://localhost:4200/' })).error!, /another site/, 'another scheme');
+  assert.equal((await act('open', { url: B + '/' })).error, 'This one is closed.');
   assert.equal(tabs.size, 1);
   assert.match((await act('open', { url: A + '/new' })).text!, /^Opened the page\.\nThe tab new1 shows "Orders" http:\/\/localhost:4200\/new$/);
   loads.open = async (page) => void (page.url = B + '/login');
   const moved = await act('open', { url: A + '/leaves' });
-  assert.match(moved.error!, /now shows another site/);
+  assert.equal(moved.error, 'The tab now shows another page. This one is closed.');
   loads.open = async () => {
     throw Object.assign(new Error('refused'), { code: 'ERR_CONNECTION_REFUSED' });
   };
@@ -1032,12 +1077,11 @@ test('the agent hears that the person is asked, also when the question takes a m
 
 test('GateRook itself opens only in a tab of its own, which says what runs', async () => {
   const { act, tabs, allowed, gone, add } = browser();
-  assert.match((await act('open', { url: 'app://gw/' })).error!, /another site/, 'nobody has allowed it');
+  assert.equal((await act('open', { url: 'app://gw/' })).error, 'This one is closed.', 'nobody has allowed it');
   allowed.add(OWN_SITE);
   assert.match((await act('open', { url: 'app://gw/#tasks', tab: 'one' })).error!, /never share a tab/);
   tabs.clear();
   gone.now = true;
-  assert.match((await act('text')).error!, /browser of this run is closed/);
   const opened = await act('open', { url: 'app://gw/#tasks' });
   assert.match(opened.text!, /^Opened the page\.\nThe tab new0 shows "Orders · cbb59071" app:\/\/gw\/#tasks$/);
   assert.deepEqual(opened.origins, [OWN_SITE]);
@@ -1048,7 +1092,7 @@ test('GateRook itself opens only in a tab of its own, which says what runs', asy
   const { text } = await act('tabs');
   assert.match(text!, /- new0: "Orders · cbb59071" app:\/\/gw\/#tasks\n- two: "Orders" http/);
   allowed.delete(OWN_SITE);
-  assert.match((await act('text', { tab: 'new0' })).error!, /shows another site/);
+  assert.equal((await act('text', { tab: 'new0' })).error, 'This one is closed.');
 });
 
 test('a new tab that the person already uses stays, also when the agent\'s page did not come', async () => {
@@ -1077,11 +1121,11 @@ test('a page that did not load has nothing to read', async () => {
   assert.equal((await act('text')).text, 'Words');
 });
 
-test('the history leads only to allowed sites', async () => {
+test('the history leads to no closed site', async () => {
   const { act, pages } = browser();
   const page = pages['one']!;
   Object.assign(page, { history: [B + '/login', A + '/orders', A + '/next'], index: 1 });
-  assert.match((await act('back')).error!, /on another site/);
+  assert.equal((await act('back')).error, 'This one is closed.');
   assert.match((await act('forward')).text!, /Went forward\.\n.*\/next/);
   assert.match((await act('forward')).error!, /no page to go forward to/);
 });

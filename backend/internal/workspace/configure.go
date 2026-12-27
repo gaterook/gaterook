@@ -144,8 +144,8 @@ func (r *run) pick(c choice, binding string) {
 
 // change hands the run to the app that was picked for it. The new app has no
 // session here, so it reads the conversation with its first message. What the
-// earlier one used stays counted for it. The sites in the browser and the apps of
-// the computer were allowed to the earlier one alone, and stay closed when the
+// earlier one used stays counted for it. The page of GateRook and the apps of the
+// computer were allowed to the earlier one alone, and stay closed when the
 // developer returns to it.
 func (s *Service) change(r *run) {
 	if r.Next == nil {
