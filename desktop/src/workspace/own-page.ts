@@ -22,6 +22,8 @@ const reads: ReadonlySet<string> = new Set<Method>([
   'issue.list',
   'issue.picture',
   'issue.resolve',
+  'memory.list',
+  'memory.read',
   'pull.read',
   'repository.branches',
   'repository.folders',

@@ -53,6 +53,9 @@ type Service struct {
 	mu           sync.Mutex
 	turns        map[string]*turn
 	files        map[string]attachment
+	// The memories that were read, and the entries that the developer can bring back.
+	books   map[string]*book
+	deleted map[string][]deletedEntry
 	// download reads a picture of a ticket. Without it the ticket system itself does.
 	download func(ctx context.Context, bindings []trackers.Binding, ticket, file string, limit int64) ([]byte, error)
 	sites    siteDesk
@@ -514,6 +517,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, invalid
 		}
 		return true, s.DB.Put(p.ID, n, p.Value)
+	case "memory.list", "memory.read", "memory.put", "memory.drop", "memory.restore", "memory.keep", "memory.agents":
+		return s.memories(m, b)
 	case "private.services.console":
 		var p map[string]*string
 		if ipc.Decode(b, &p) != nil || len(p) != 1 || p["pairing"] == nil {
@@ -626,7 +631,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 	case "repository.pick":
 		return s.addFolder(ctx, b)
 	}
-	var app string
+	var app, erased string
 	var target agents.App
 	if m == "agent.connect" || m == "agent.disconnect" {
 		var p struct {
@@ -678,6 +683,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		snap["migration"] = result
 		snap["indexed"] = s.indexStatus(st)
 		snap["savedEfforts"] = s.savedEfforts(st)
+		snap["memories"] = s.known(st)
 		var bindings []trackers.Binding
 		// The workspace opens without a name as well.
 		if _, err := s.DB.Get("bindings", &bindings); err == nil {
@@ -733,7 +739,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if r == nil {
 			return nil, denied
 		}
-		view := map[string]any{"run": r.summary, "messages": r.Messages, "questions": r.open(time.Now()), "plan": r.Plan, "next": r.offers()}
+		view := map[string]any{"run": r.summary, "noted": s.noted(r), "messages": s.recorded(st, r), "questions": r.open(time.Now()), "plan": r.Plan, "next": r.offers()}
 		if len(r.Requests) > 0 {
 			view["request"], view["decisions"] = r.request(), r.decisions()
 		}
@@ -830,11 +836,15 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 				st.Drafts[id] = d
 			}
 		}
+		erased = projectBook(p.ID)
 	default:
 		return nil, invalid
 	}
 	if err := s.DB.Put("state", n, st); err != nil {
 		return nil, err
+	}
+	if erased != "" {
+		s.burn(erased)
 	}
 	if app != "" {
 		if cached := s.models.catalogs[app]; cached.Binding != target.Binding {

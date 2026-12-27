@@ -20,7 +20,8 @@ import { isAddress, safeWebHref, textParts } from './address';
 import { Address, AddressLink } from './address-link';
 import { request } from './client';
 import { fileIcon } from './file-view';
-import type { Thread } from './model';
+import { MemoryStore, memoryPath, refusalOf } from './memory/memory-store';
+import type { Kept, Thread } from './model';
 import { AgentMark, agentName } from './parts';
 import {
   PictureFile,
@@ -380,6 +381,13 @@ const AT_ONCE = 30;
               <p class="studio-meta gw-text-small gw-fg-danger">
                 <svg class="gw-icon gw-icon--sm" lucideIcon="circle-alert"></svg>{{ m.text }}
               </p>
+            } @else if (m.kept; as kept) {
+              <p class="studio-remembered studio-meta gw-text-small gw-fg-secondary">
+                <svg class="gw-icon gw-icon--sm" lucideIcon="brain"></svg
+                ><span class="gw-wrap-anywhere"
+                  >Remembered for {{ kept.name }}: <a class="gw-link" [href]="memoryPath(kept.project, kept.id)">{{ kept.title }}</a></span
+                ><button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" (click)="forget(kept)">Forget</button>
+              </p>
             } @else if (m.by === 'note') {
               <p class="studio-meta gw-text-small gw-fg-secondary">
                 <svg class="gw-icon gw-icon--sm" lucideIcon="info"></svg>{{ m.text }}
@@ -407,7 +415,12 @@ export class Transcript {
   readonly grown = output<void>();
   private readonly pictures = inject(Pictures);
   protected readonly viewing = signal<Viewing | undefined>(undefined);
-  private readonly all = computed(() => conversation(this.thread().messages, this.thread().run.agent));
+  private readonly memory = inject(MemoryStore);
+  private readonly toasts = inject(Toasts);
+  private readonly all = computed(() => {
+    const gone = this.memory.gone();
+    return conversation(this.thread().messages, this.thread().run.agent).filter(({ kept }) => !kept || !gone.has(kept.id));
+  });
   /**
    * The first message on the page. A long conversation opens with its end, which is what the person sees, and the
    * earlier messages follow above it a few at a time.
@@ -427,6 +440,7 @@ export class Transcript {
       }));
   });
   protected readonly agentName = agentName;
+  protected readonly memoryPath = memoryPath;
 
   constructor() {
     afterNextRender(() => this.ready.emit());
@@ -438,5 +452,13 @@ export class Transcript {
   }
   protected today(value: string) {
     return new Date(value).toDateString() === new Date().toDateString();
+  }
+  /** An entry for later tasks is one press away from being gone, and as easy to bring back. */
+  protected async forget(kept: Kept) {
+    try {
+      await this.memory.drop({ project: kept.project }, kept);
+    } catch (e) {
+      this.toasts.report('The entry was not deleted', refusalOf(e), 'warning');
+    }
   }
 }

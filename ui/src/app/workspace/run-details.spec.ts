@@ -113,6 +113,19 @@ describe('Run details', () => {
     ]);
   });
 
+  it('leads from where the agent works to what is known about it', () => {
+    const { fixture, host, text } = show({ run: run(), project: 'Payments', projectID: 'pay', known: 0 });
+    const link = () => host.querySelector('a[href="#project/pay/memory"]');
+    expect(link()).toBeNull();
+    fixture.componentRef.setInput('known', 4);
+    fixture.detectChanges();
+    expect(text('a[href="#project/pay/memory"]')).toBe('Memory of Payments4');
+    // A chat without a project has only a memory of its own.
+    fixture.componentRef.setInput('projectID', '');
+    fixture.detectChanges();
+    expect(link()).toBeNull();
+  });
+
   it('reads the changes again once Git is there', async () => {
     window.workspace = { 'program.install': async () => ({ value: true }) };
     failure = 'GIT_REQUIRED';

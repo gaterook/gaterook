@@ -1,6 +1,8 @@
 import { Component, computed, inject, input, output } from '@angular/core';
 import { GwIcon } from '../kit/icons';
 import { folderIcon } from './folders';
+import { MemoryNotes } from './memory/memory-notes';
+import { memoryPath } from './memory/memory-store';
 import type { PlanStep, Run, Subagent } from './model';
 import { RemedyButton, hasRemedy } from './remedy';
 import { RunChanges, type ReviewStep } from './run-review';
@@ -21,7 +23,7 @@ export interface RunRepository {
 /** What a run plans, what it changed, who helps it and where it works. */
 @Component({
   selector: 'aside[gwRunDetails]',
-  imports: [GwIcon, RemedyButton, RunChanges, RunPlan, RunSubagents],
+  imports: [GwIcon, MemoryNotes, RemedyButton, RunChanges, RunPlan, RunSubagents],
   templateUrl: './run-details.html',
   host: { class: 'studio-details', id: 'details', 'aria-label': 'Run details' },
 })
@@ -33,7 +35,14 @@ export class RunDetails {
   readonly stoppable = input(false);
   /** Chats linked to this task. */
   readonly chats = input<readonly Run[]>([]);
+  /** All runs, for the entries of the memory that lead to one of them. */
+  readonly runs = input<readonly Run[]>([]);
+  /** Goes up when an agent writes in the memory of the task. */
+  readonly noted = input(0);
   readonly project = input('');
+  readonly projectID = input('');
+  /** How many entries the memory of the project has. */
+  readonly known = input(0);
   readonly repositories = input<readonly RunRepository[]>([]);
   readonly mode = input('');
   /** The description of a new pull request. */
@@ -47,6 +56,7 @@ export class RunDetails {
   private readonly reviews = inject(RunReviews);
   protected readonly runPath = runPath;
   protected readonly folderIcon = folderIcon;
+  protected readonly memoryPath = memoryPath;
   protected readonly awaitsPlan = awaitsPlan;
 
   protected readonly hasChanges = computed(() => {

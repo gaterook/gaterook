@@ -60,6 +60,7 @@
       (changed)="changed.emit()"
     ></section>
   }
+  <section gwMemoryNotes [run]="r" [noted]="noted()" [project]="projectID() ? project() : ''" [runs]="runs()"></section>
 }
 @if (chats().length) {
   <section class="gw-section">
@@ -109,6 +110,12 @@
     }
   } @else {
     <p class="gw-text-small gw-fg-muted">No project</p>
+  }
+  @if (known() && projectID()) {
+    <a class="studio-meta gw-text-small gw-fg-secondary" [href]="memoryPath(projectID())"
+      ><svg class="gw-icon gw-icon--sm" lucideIcon="brain"></svg><span class="gw-truncate">Memory of {{ project() }}</span
+      ><span class="gw-counter">{{ known() }}</span></a
+    >
   }
   @if (mode()) {
     <span class="studio-meta gw-text-small gw-fg-secondary"

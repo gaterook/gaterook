@@ -30,6 +30,9 @@
           The tasks and chats of {{ project()?.name }} stay here, and so do its folders with their
           files.
         </p>
+        @if (known(); as count) {
+          <p>Its memory goes for good, with {{ count === 1 ? '1 entry' : count + ' entries' }}.</p>
+        }
         @if (error()) {
           <p role="alert" class="gw-field__error">{{ error() }}</p>
         }
@@ -140,7 +143,7 @@
           <p class="gw-field__error" id="repo-error" role="alert" [hidden]="!folderError()">
             {{ folderError() }}
           </p>
-          @if (known().length) {
+          @if (quick().length) {
             <div class="gw-toolbar" id="repo-known">
               <span class="gw-text-small gw-fg-muted">Quick add</span>
               <div
@@ -149,7 +152,7 @@
                 role="group"
                 aria-label="Available folders"
               >
-                @for (folder of known(); track folder.id) {
+                @for (folder of quick(); track folder.id) {
                   <button
                     type="button"
                     class="gw-btn gw-btn--sm"

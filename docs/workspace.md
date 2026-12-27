@@ -255,9 +255,10 @@ Your next message gets through wherever the agent has left its folder. GateRook 
 
 The trash icon is in the heading of a chat or a run, and on the row of a chat under the pointer. An agent at work has to stop first. **Stop** is in the message box, and beside **Needs you** while the agent waits for an answer.
 
-A deleted run cannot come back. Its conversation, its unsent message and its worktrees go. What the AI apps have recorded of the conversation in the folders that GateRook has for them goes too, also that of subagents and of an app that worked in the run before. These stay:
+A deleted run cannot come back. Its conversation, its unsent message and its worktrees go. The [memory of the task](workspace-ai-apps.md#keep-what-is-worth-knowing) goes with its last run, and the window names it before. What the AI apps have recorded of the conversation in the folders that GateRook has for them goes too, also that of subagents and of an app that worked in the run before. These stay:
 
 - The ticket, a pull request on GitHub and files in original folders.
+- What an agent has noted for later tasks in the memory of the project.
 - Branches with commits. A branch that nobody has committed to goes with its worktree.
 - Requests that wait in GRAI.
 - What the provider of an AI app keeps on its own servers.
@@ -298,6 +299,7 @@ A project groups folders with the tasks and chats about them. Its page shows the
 
 - **Task sources** selects Jira projects and the GitHub repositories whose origin matches a folder of the project. Jira tasks can be limited by assignee, status and keyword. Matching tasks appear as suggestions. A task joins the project when you add it or start a run there. The ticket itself does not change.
 - **Add task** finds any ticket that has no project yet, also outside the sources. To move a ticket or take it out, choose the project on its issue tab.
+- **Memory** has what agents and you know about the project, such as decisions, how to test and pitfalls. Every agent that works in the project reads it. See [Keep what is worth knowing](workspace-ai-apps.md#keep-what-is-worth-knowing).
 - **Edit project** changes the name and the folders, up to 16. The first folder leads. If the project changed in the meantime, the window keeps your input and asks you to save again.
 
 ## Folders, Git and GitHub

@@ -89,6 +89,8 @@ import { UsagePage } from './usage/usage-page';
 import { Chats } from './work/chats';
 import { Pictures, PictureTile, PictureViewer, type Viewing } from './pictures';
 import { ProjectForm } from './work/project-form';
+import { MemoryPage } from './memory/memory-page';
+import { MemoryStore } from './memory/memory-store';
 import { ProjectPage } from './work/project-page';
 import { RecentWork } from './work/recent-work';
 import { WaitingRows } from './work/waiting-rows';
@@ -254,6 +256,7 @@ interface Setup {
     PictureViewer,
     Loading,
     ProjectForm,
+    MemoryPage,
     ProjectPage,
     ProjectPicker,
     Questions,
@@ -307,6 +310,7 @@ export class Workspace {
   readonly desktopTitlebar = window.workspaceTitlebar === true;
   readonly theme = inject(ThemeService);
   readonly tickets = inject(TicketsStore);
+  private readonly memory = inject(MemoryStore);
   private readonly computer = inject(Computer);
   readonly change = inject(ChangeDetectorRef);
   readonly sheet = viewChild.required<ElementRef<HTMLDialogElement>>('sheet');
@@ -524,6 +528,10 @@ export class Workspace {
     effect(() => {
       this.outbox.all();
       untracked(() => this.showSent());
+    });
+    // The numbers beside the memory of a project come from the core.
+    effect(() => {
+      if (this.memory.version()) untracked(() => void this.reload().catch(() => undefined));
     });
     effect(() => {
       this.tickets.issues();
@@ -1597,6 +1605,11 @@ export class Workspace {
   get projectFolders() {
     return this.state?.projects.find((p) => p.id === this.run?.project)?.folders ?? NO_FOLDERS;
   }
+  /** The project of the run on screen, or of the one being prepared, for as long as there is such a project. */
+  get projectID() {
+    const id = this.run?.project ?? this.draft.project;
+    return this.state?.projects.some((p) => p.id === id) ? id : '';
+  }
   get projectName() {
     const id = this.run?.project ?? this.draft.project;
     return this.state?.projects.find((p) => p.id === id)?.name ?? this.run?.repository ?? '';
@@ -1650,7 +1663,7 @@ export class Workspace {
     this.panel = false;
     this.panelAsked = false;
     this.browserAsked = false;
-    const last = { path: this.path, page: this.page };
+    const last = { path: this.path, page: this.page, memory: this.memoryEntry !== undefined };
     const from = this.page === 'project' ? this.id : '';
     const before = this.id;
     // Settings leads back to the conversation that the person came from. Its own tabs change nothing.
@@ -1701,7 +1714,8 @@ export class Workspace {
     this.renewUsage(this.page !== last.page);
     this.entitle();
     if (this.page === 'new' || (this.arriving && [this.tab, this.id].includes(this.arriving))) this.focus();
-    else if (last.path && (this.page !== last.page || this.id !== before)) this.land(this.page === last.page);
+    else if (last.path && (this.page !== last.page || this.id !== before || last.memory !== (this.memoryEntry !== undefined)))
+      this.land(this.page === last.page);
     this.arriving = '';
     if (this.toAnswer !== this.run?.id) this.toAnswer = '';
     if (this.toWork?.run !== this.run?.id) this.toWork = undefined;
@@ -1753,9 +1767,20 @@ export class Workspace {
     this.announcer.announce(`${outcomes[state] ?? 'The request no longer waits.'} Back in ${requested.name}.`);
     location.replace('#' + runPath(run));
   }
+  /** The memory of the project is open: the entry that the link has named, or nothing in particular. */
+  get memoryEntry(): string | undefined {
+    const [page, , part, entry = ''] = this.path.split('/');
+    if (page !== 'project' || part !== 'memory') return undefined;
+    try {
+      return decodeURIComponent(entry);
+    } catch {
+      return '';
+    }
+  }
   /** The link in the title bar that leads back. */
   get back(): readonly [path: string, name: string] {
     if (this.requested) return [runPath(this.requested.run), this.requested.name];
+    if (this.project && this.memoryEntry !== undefined) return ['project/' + this.project.id, this.project.name];
     const name = this.page === 'task' ? 'Tasks' : this.run ? 'Chats' : 'Home';
     return [name.toLowerCase(), name];
   }
@@ -2143,6 +2168,7 @@ export class Workspace {
   title() {
     if (this.page === 'task') return this.taskKey || 'Task';
     if (this.requested) return 'Review request';
+    if (this.project && this.memoryEntry !== undefined) return 'Memory';
     return this.run?.title ?? this.project?.name ?? titles[this.page] ?? '';
   }
   private entitle() {

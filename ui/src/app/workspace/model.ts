@@ -184,6 +184,42 @@ export interface Waits {
   /** What the person has to decide first in GRAI. */
   readonly request?: Requested;
 }
+/** One fact that an agent or the person has written down for later: in a task for its other runs, in a project for its later tasks. */
+export interface MemoryEntry {
+  readonly id: string;
+  readonly title: string;
+  readonly text?: string;
+  /** What else somebody might search for. */
+  readonly words?: readonly string[];
+  /** The id of an AI app, or "developer". */
+  readonly by: string;
+  /** Where it comes from, with the name of that for the person, such as PAY-318. */
+  readonly run?: string;
+  readonly source?: string;
+  readonly updated: string;
+  readonly revision: number;
+  /** The text goes on. */
+  readonly more?: boolean;
+  /** The project whose memory has it now. */
+  readonly project?: string;
+}
+export interface MemoryList {
+  readonly entries: readonly MemoryEntry[];
+  /** All entries of the memory, and those that the search has found. */
+  readonly total: number;
+  readonly found: number;
+  /** Agents only read it. */
+  readonly closed: boolean;
+}
+/** What the conversation says about an entry for a project. */
+export interface Kept {
+  readonly project: string;
+  readonly name: string;
+  readonly id: string;
+  readonly title: string;
+  /** Somebody has deleted the entry since. */
+  readonly gone?: boolean;
+}
 /** Where the agent tests finished work: on Dev before the merge, on Production after it. */
 export type Environment = 'Dev' | 'Production';
 /** One thing that a test looks at. */
@@ -277,6 +313,8 @@ export interface Snapshot {
   /** The effort last chosen on each connected account, by app. */
   savedEfforts?: Record<string, string>;
   runs: Run[];
+  /** How many entries the memory of each project has. */
+  memories?: Record<string, number>;
   accounts?: Account[];
   migration: Migration;
 }
@@ -394,6 +432,8 @@ export interface Message {
   steps?: Step[];
   /** A line of GateRook itself that reports no failure. */
   note?: boolean;
+  /** The entry that the agent has made for later tasks, which is what the line is about. */
+  kept?: Kept;
   /** The test that ended with this line. */
   test?: Tested;
 }
@@ -421,6 +461,8 @@ export interface Thread {
   /** The last test of the finished work in each environment. */
   tests?: Readonly<Partial<Record<Environment, Tested>>>;
   plan?: PlanStep[] | null;
+  /** Goes up with each change in the memory of the task. */
+  noted?: number;
   /** What the agent offers next. The core sends it while the agent rests and nothing was said since. */
   next?: readonly NextOffer[] | null;
   subagents?: Subagent[];

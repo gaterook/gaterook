@@ -22,6 +22,7 @@ import { relevant, type Project, type Run } from '../model';
 import { BusyButton } from '../parts';
 import { DeleteRunButton } from '../run-delete';
 import { active, runPath } from '../run-view';
+import { MemoryCard } from '../memory/memory-card';
 import { TaskPicker } from '../task-picker';
 import { TicketSettings } from '../tickets/ticket-settings';
 import { SourceNotes } from '../tickets/source-notes';
@@ -64,6 +65,7 @@ interface Row {
     DeleteRunButton,
     GwDialog,
     GwIcon,
+    MemoryCard,
     NgTemplateOutlet,
     ProjectSources,
     RowAction,
@@ -87,6 +89,8 @@ export class ProjectPage {
   readonly runs = input<readonly Run[]>([]);
   /** The run opened last for each ticket. */
   readonly opened = input<ReadonlyMap<string, string>>(new Map());
+  /** How many entries its memory has. */
+  readonly known = input(0);
   readonly simulated = input(false);
   readonly browserAuth = input(false);
   /** The person starts a chat in this project. */

@@ -43,6 +43,37 @@ describe('Transcript', () => {
     expect(ready).toHaveBeenCalledOnce();
   });
 
+  it('says below the answer what the agent has kept for later tasks, and forgets it on a press', async () => {
+    const dropped: unknown[] = [];
+    window.workspace = {
+      'memory.drop': async (input: unknown) => {
+        dropped.push(input);
+        return { value: true };
+      },
+    } as unknown as typeof window.workspace;
+    const kept = { project: 'pay', name: 'Payments', id: 'e1', title: 'The tests need Docker' };
+    const { fixture, host } = show([
+      { role: 'You', text: 'Test it' },
+      { role: 'codex', text: 'I start the tests.' },
+      { role: 'Status', note: true, text: 'Remembered for Payments: The tests need Docker', kept },
+      { role: 'Status', note: true, text: 'Remembered for Payments: Old', kept: { ...kept, id: 'e0', gone: true } },
+      { role: 'codex', text: 'They passed.' },
+    ]);
+    // One answer stays one answer, and the line comes after all of it.
+    expect(host.querySelectorAll('gw-agent-mark')).toHaveLength(1);
+    expect(host.textContent).not.toContain('Old');
+    const lines = Array.from(host.querySelectorAll('.studio-answer .studio-copy, .studio-remembered span'), (one) => one.textContent!.trim());
+    expect(lines).toEqual(['I start the tests.', 'They passed.', 'Remembered for Payments: The tests need Docker']);
+    expect(host.querySelector('.studio-remembered a')?.getAttribute('href')).toBe('#project/pay/memory/e1');
+    host.querySelector<HTMLButtonElement>('.studio-remembered button')!.click();
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(host.querySelector('.studio-remembered')).toBeNull();
+    });
+    expect(dropped).toEqual([{ project: 'pay', id: 'e1' }]);
+    delete window.workspace;
+  });
+
   it('keeps sent pictures in the message, away from the names of other files', async () => {
     window.workspace = {
       'context.picture': async () => ({ value: { type: 'image/png', size: 3, data: 'QUJD' } }),

@@ -153,3 +153,9 @@ func (s *Store) Finish(id, outcome string) error {
 	_, err := s.db.Exec("UPDATE operation SET outcome=? WHERE id=?", outcome, id)
 	return err
 }
+
+// Drop deletes a record for good.
+func (s *Store) Drop(name string) error {
+	_, err := s.db.Exec("DELETE FROM records WHERE name=?", name)
+	return err
+}

@@ -21,11 +21,15 @@ interface Toast {
   readonly tone: 'success' | 'warning' | 'neutral';
   /** It is about work on its way, and stays until that is over. */
   readonly busy?: boolean;
-  /** Leads to what the toast is about. */
-  readonly link?: ToastLink;
+  /** Leads to what the toast is about, or takes back what it says. */
+  readonly link?: ToastLink | ToastAction;
 }
 export interface ToastLink {
   readonly href: string;
+  readonly label: string;
+}
+export interface ToastAction {
+  readonly run: () => void;
   readonly label: string;
 }
 /** A fourth toast takes the place of the oldest. */
@@ -42,7 +46,7 @@ export class Toasts {
   readonly all = this.list.asReadonly();
   private last = 0;
 
-  report(title: string, body = '', tone: Toast['tone'] = 'success', link?: ToastLink) {
+  report(title: string, body = '', tone: Toast['tone'] = 'success', link?: Toast['link']) {
     this.list.update((all) => [...all.slice(1 - MOST), { id: ++this.last, title, body, tone, link }]);
   }
   /** Says what is on its way. `finish` puts the result in its place. */
@@ -51,7 +55,7 @@ export class Toasts {
     this.list.update((all) => [...all.slice(1 - MOST), { id, title, body, tone: 'neutral', busy: true }]);
     return id;
   }
-  finish(id: number, title: string, body = '', tone: Toast['tone'] = 'success', link?: ToastLink) {
+  finish(id: number, title: string, body = '', tone: Toast['tone'] = 'success', link?: Toast['link']) {
     const result = { id: ++this.last, title, body, tone, link };
     if (!this.list().some((toast) => toast.id === id)) return this.report(title, body, tone, link);
     this.list.update((all) => all.map((toast) => (toast.id === id ? result : toast)));
@@ -136,7 +140,11 @@ export class GwToast {
           }
           @if (toast.link; as link) {
             <div class="gw-toast__actions">
-              <a class="gw-btn gw-btn--sm" [href]="link.href" (click)="toasts.dismiss(toast.id)">{{ link.label }}</a>
+              @if ('href' in link) {
+                <a class="gw-btn gw-btn--sm" [href]="link.href" (click)="toasts.dismiss(toast.id)">{{ link.label }}</a>
+              } @else {
+                <button type="button" class="gw-btn gw-btn--sm" (click)="link.run(); toasts.dismiss(toast.id)">{{ link.label }}</button>
+              }
             </div>
           }
         </div>

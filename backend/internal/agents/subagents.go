@@ -371,6 +371,14 @@ func (r Request) by(actor string) Request {
 	}
 	if members.title(actor) != "" {
 		r.Threads = nil
+		if memory := r.Memory; memory != nil {
+			r.Memory = func(ctx context.Context, a MemoryAction) (string, error) {
+				if a.writes() {
+					return "", mainWrites
+				}
+				return memory(ctx, a)
+			}
+		}
 		if r.Suggest != nil {
 			r.planned = func([]PlanStep) error { return mainOnly }
 			r.Suggest = func(Next) error { return mainOnly }
