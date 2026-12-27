@@ -3,6 +3,7 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  Injectable,
   Injector,
   afterNextRender,
   computed,
@@ -99,10 +100,27 @@ export class DiffStats {
   });
 }
 
+/** The sidebar and the creation dialogs share a choice for each source branch of a run. */
+@Injectable({ providedIn: 'root' })
+class PullTargets {
+  private readonly choices = signal<ReadonlyMap<string, string>>(new Map());
+
+  private key(run: Run, repo: RepoChanges) {
+    return run.id + '/' + repo.id + '/' + repo.branch;
+  }
+  base(run: Run, repo: RepoChanges) {
+    return this.choices().get(this.key(run, repo)) ?? repo.base;
+  }
+  choose(run: Run, repo: RepoChanges, base: string) {
+    const key = this.key(run, repo);
+    this.choices.update((all) => new Map(all).set(key, base));
+  }
+}
+
 /** The Changes section of Details: a summary and pull request for each repository. */
 @Component({
   selector: 'section[gwRunChanges]',
-  imports: [BusyButton, DiffStats, GwCopy, GwIcon, GwMenu, GwMenuTrigger, RemedyButton],
+  imports: [BranchMenu, BusyButton, DiffStats, GwCopy, GwIcon, GwMenu, GwMenuTrigger, RemedyButton],
   templateUrl: './run-changes.html',
   host: { class: 'gw-section', id: 'studio-changes' },
 })
@@ -117,6 +135,7 @@ export class RunChanges {
   private readonly injector = inject(Injector);
   private readonly announcer = inject(Announcer);
   protected readonly reviews = inject(RunReviews);
+  protected readonly pullTargets = inject(PullTargets);
   protected readonly modes = pullModes;
   // Everything below is kept by run and repository, because this list stays while the person changes runs.
   protected readonly mode = signal<Readonly<Record<string, PullMode>>>({});
@@ -217,6 +236,7 @@ export class RunChanges {
         title: pullTitle(this.run()),
         body: this.body()(),
         draft: mode === 'draft',
+        base: this.pullTargets.base(this.run(), repo),
       };
       const pull = await this.reviews.publish(this.run(), repo, text);
       if (pull) this.announcer.announce(createdPull(pull, repo));
@@ -331,6 +351,7 @@ export class RunDialogs {
   /** An action failed after the person had closed its window. */
   readonly failed = output<string>();
   protected readonly reviews = inject(RunReviews);
+  protected readonly pullTargets = inject(PullTargets);
   private readonly dialog = viewChild.required(GwDialog);
   private readonly destroyRef = inject(DestroyRef);
   private readonly toasts = inject(Toasts);
@@ -374,6 +395,7 @@ export class RunDialogs {
         // GitHub has nothing to compare in a repository whose work it has already.
         (kind !== 'pull' ||
           (this.reviews.hosted(r.id) &&
+            !this.reviews.published(this.run(), r) &&
             (!!this.folder() || !r.done || this.reviews.lacks(this.run(), r)))),
     );
   });
@@ -630,10 +652,12 @@ export class RunDialogs {
     const several = this.targets().length > 1;
     let created = 0;
     let news = '';
+    // Take all destinations before the first confirmation. The person can leave this dialog.
+    const targets = this.chosen().map((repo) => ({ repo, base: this.pullTargets.base(run, repo) }));
     // The backend keeps one confirmed preview at a time.
-    for (const repo of this.chosen()) {
+    for (const { repo, base } of targets) {
       if (this.reviews.published(run, repo)) continue;
-      const pull = await this.reviews.publish(run, repo, text);
+      const pull = await this.reviews.publish(run, repo, { ...text, base });
       if (!pull) continue;
       created++;
       news = createdPull(pull, repo);

@@ -19,6 +19,8 @@
   "context.picture": "read",
   "draft.save": "write",
   "github.signin": "write",
+  "instructions.read": "read",
+  "instructions.save": "write",
   "integration.begin": "write",
   "integration.cancel": "write",
   "integration.disconnect": "write",

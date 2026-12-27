@@ -126,6 +126,117 @@ describe('Run details', () => {
     expect(link()).toBeNull();
   });
 
+  describe('Repository instructions', () => {
+    function editor(started = true) {
+      HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
+        this.open = true;
+      };
+      HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement, value = '') {
+        this.returnValue = value;
+        this.open = false;
+        this.dispatchEvent(new Event('close'));
+      };
+      const repositories = [checkout('api'), checkout('store')];
+      const read = vi.fn(async (input: object) => ({
+        value: (input as { scope: string }).scope === 'shared'
+          ? { file: 'AGENTS.md', branch: 'main', text: 'Build first', revision: 'v1' }
+          : { text: 'Keep it short', revision: 'private' },
+      }));
+      const save = vi.fn(async (_input: object): Promise<{ error?: string; value?: boolean }> => ({ value: true }));
+      window.workspace = { 'instructions.read': read, 'instructions.save': save };
+      const { fixture, host } = show({
+        project: 'Payments', repositories, run: started ? run({ checkouts: repositories }) : undefined,
+      });
+      const get = <T extends HTMLElement = HTMLButtonElement>(selector: string) => host.querySelector<T>(selector)!;
+      const settle = async () => {
+        fixture.detectChanges();
+        await new Promise((done) => setTimeout(done));
+        await fixture.whenStable();
+        fixture.detectChanges();
+      };
+      const text = () => get<HTMLTextAreaElement>('#repo-instructions');
+      const type = (value: string) => {
+        text().value = value;
+        text().dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+      };
+      const click = async (selector: string) => {
+        get(selector).click();
+        await settle();
+      };
+      const open = () => click('[aria-label="Instructions for store"]');
+      return { host, get, text, open, click, type, read, save, fixture, settle };
+    }
+
+    it('reads only on open, keeps both drafts and saves to the chosen checkout and scope', async () => {
+      const { get, text, open, click, type, read, save } = editor();
+      expect(read).not.toHaveBeenCalled();
+      await open();
+      expect(read).toHaveBeenCalledExactlyOnceWith({ id: 'store', run: 'r1', scope: 'shared' });
+      expect(get('dialog').textContent).toContain('AGENTS.md');
+      expect(get('[data-instructions]').disabled).toBe(true);
+      type('Build and test');
+      await click('input[value="personal"]');
+      expect(text().value).toBe('Keep it short');
+      type('Show commands');
+      await click('input[value="shared"]');
+      expect(text().value).toBe('Build and test');
+      await click('[data-instructions]');
+      expect(save).toHaveBeenCalledExactlyOnceWith({
+        id: 'store', run: 'r1', scope: 'shared', revision: 'v1', text: 'Build and test',
+      });
+      expect(text().value).toBe('Show commands');
+      await click('[data-instructions]');
+      expect(save).toHaveBeenLastCalledWith({
+        id: 'store', run: 'r1', scope: 'personal', revision: 'private', text: 'Show commands',
+      });
+      expect(get('dialog')).toBeNull();
+      expect(load).toHaveBeenCalledOnce();
+    });
+
+    it('keeps stale edits for copying, requires a reload and refreshes an original folder after saving', async () => {
+      const { get, text, open, click, type, read, save, fixture } = editor(false);
+      const refresh = vi.fn();
+      fixture.componentInstance.folderEdited.subscribe(refresh);
+      await open();
+      expect(read).toHaveBeenCalledWith({ id: 'store', run: '', scope: 'shared' });
+      expect(get('#instructions-status').textContent).toContain('Original folder');
+      save.mockResolvedValueOnce({ error: 'STALE' });
+      type('A draft');
+      await click('[data-instructions]');
+      expect(get('[role=alert]').textContent).toContain('changed');
+      expect(text().value).toBe('A draft');
+      expect(get('[data-instructions]').disabled).toBe(true);
+      read.mockResolvedValueOnce({ value: { file: 'AGENTS.md', branch: 'main', text: 'Agent edit', revision: 'v2' } });
+      await click('dialog .gw-dialog__body button');
+      expect(text().value).toBe('Agent edit');
+      type('Agent edit and mine');
+      await click('[data-instructions]');
+      expect(save).toHaveBeenLastCalledWith({
+        id: 'store', run: '', scope: 'shared', revision: 'v2', text: 'Agent edit and mine',
+      });
+      expect(refresh).toHaveBeenCalledOnce();
+    });
+
+    it('keeps a late read in its own tab and confirms discarding a private draft', async () => {
+      const { get, text, open, click, type, read, save, settle } = editor();
+      let resolve!: (reply: Awaited<ReturnType<typeof read>>) => void;
+      read.mockReturnValueOnce(new Promise((done) => (resolve = done)));
+      await open();
+      expect(text().readOnly).toBe(true);
+      await click('input[value="personal"]');
+      type('Mine');
+      resolve({ value: { file: 'CLAUDE.md', text: 'Theirs', revision: 'v2', branch: 'main' } });
+      await settle();
+      expect(text().value).toBe('Mine');
+      await click('.gw-dialog__close');
+      expect(get('[role=alert]').textContent).toContain('Discard');
+      await click('button.gw-btn--danger');
+      expect(get('dialog')).toBeNull();
+      expect(save).not.toHaveBeenCalled();
+    });
+  });
+
   it('reads the changes again once Git is there', async () => {
     window.workspace = { 'program.install': async () => ({ value: true }) };
     failure = 'GIT_REQUIRED';

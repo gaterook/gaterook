@@ -46,6 +46,26 @@ func (f Folder) Is(identity string) bool {
 // Open looks at any folder. It fails only when agents cannot work there at all,
 // when the folder is changing or when its repository needs a Git to be installed.
 func Open(ctx context.Context, path string) (Folder, error) {
+	return openFolder(ctx, path, true)
+}
+
+// CheckFolder verifies a grant and returns the checked-out branch, if any.
+// Reading repository instructions needs no scan of the working files.
+func CheckFolder(ctx context.Context, path, identity string) (string, error) {
+	f, err := openFolder(ctx, path, false)
+	if err == programs.Missing("git") && f.Place == identity && identity != "" {
+		return "", nil
+	}
+	if err != nil || f.Root != path || !f.Is(identity) {
+		return "", stale
+	}
+	if f.Repository == nil {
+		return "", nil
+	}
+	return f.Repository.Branch, nil
+}
+
+func openFolder(ctx context.Context, path string, statusNeeded bool) (Folder, error) {
 	root, err := filepath.EvalSymlinks(path)
 	if err != nil || !filepath.IsAbs(path) || !rootPath(root) || filepath.Dir(root) == root {
 		return Folder{}, invalid
@@ -60,7 +80,7 @@ func Open(ctx context.Context, path string) (Folder, error) {
 	value := sha256.Sum256([]byte(root + "\x00" + diskIdentity(st)))
 	f := Folder{Root: root, Place: hex.EncodeToString(value[:])}
 	f.Identity = f.Place
-	r, err := Inspect(ctx, root)
+	r, err := inspect(ctx, root, statusNeeded)
 	if r.common != "" {
 		f.Identity = r.Identity()
 	}

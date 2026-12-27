@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld(
         if (
           (isRunnerButton(method) ||
             trust ||
+            method === 'instructions.save' ||
             method === 'integration.begin' ||
             method === 'integration.result') &&
           !clicks.take(method, input)

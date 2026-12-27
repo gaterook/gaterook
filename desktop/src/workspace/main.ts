@@ -416,6 +416,7 @@ async function launch() {
           data = { paths: selection.filePaths.slice(0, SENT_FILES), files: input['files'], ticket };
         }
         if (method === 'integration.begin') data = tokenRequest(input);
+        if (method === 'instructions.save' && !attended()) throw new Error('DENIED');
         if (method === 'repository.trust') {
           const { id, trusted } = input;
           if (typeof id !== 'string' || typeof trusted !== 'boolean') throw new Error('INVALID_INPUT');

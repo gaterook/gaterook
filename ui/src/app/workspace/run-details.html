@@ -86,7 +86,7 @@
         </div>
       }
     </div>
-    @for (repo of repositories(); track $index) {
+    @for (repo of repositories(); track repo.id) {
       <div class="gw-card__heading">
         <div class="gw-toolbar">
           <svg class="gw-icon gw-icon--sm" [lucideIcon]="folderIcon(!!repo.base)"></svg
@@ -107,6 +107,28 @@
           <span class="gw-text-caption gw-fg-muted">No branch</span>
         }
       </div>
+      <div class="gw-toolbar">
+        <button
+          #opener
+          type="button"
+          class="gw-btn gw-btn--ghost gw-btn--sm"
+          aria-haspopup="dialog"
+          [attr.aria-label]="'Instructions for ' + repo.name"
+          (click)="instructions(repo, opener)"
+        >
+          <svg class="gw-icon gw-icon--sm" lucideIcon="file-text"></svg>Instructions
+        </button>
+      </div>
+      @if (editing(); as target) {
+        @if (target.id === repo.id && target.run === (run()?.id ?? '')) {
+          <gw-repo-instructions
+            [target]="target"
+            (closed)="editing.set(undefined)"
+            (edited)="edited()"
+            (draftRequested)="draftInstructions.emit($index)"
+          />
+        }
+      }
     }
   } @else {
     <p class="gw-text-small gw-fg-muted">No project</p>

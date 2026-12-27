@@ -467,6 +467,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			return nil, denied
 		}
 		return f.Path, nil
+	case "instructions.read", "instructions.save":
+		return s.instructions(ctx, m, b)
 	case "repository.index", "repository.search":
 		return s.index(ctx, m, b)
 	case "repository.origins":

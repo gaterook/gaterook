@@ -1207,7 +1207,7 @@ function install({
       const key = id + "/" + folder;
       const now = update
         ? { ...requests.get(key), headSHA: head, push: true }
-        : { ...request(part(input)), title, body, draft };
+        : { ...request(part(input)), base: input.base ?? part(input).base, title, body, draft };
       requests.set(key, now);
       return { value: { preview: "sample", pull: now } };
     },

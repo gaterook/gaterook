@@ -1009,6 +1009,25 @@ describe('A started chat', () => {
       });
     });
 
+    it('adds a draft request for the selected repository without sending or replacing my message', async () => {
+      const read = vi.fn(async (_input: object) => ({
+        value: { file: 'AGENTS.md', text: '', revision: 'v1', branch: 'update/r1' },
+      }));
+      window.workspace!['instructions.read'] = read;
+      const send = vi.fn(async () => ({ value: true }));
+      window.workspace!['run.send'] = send;
+      const { root, settled, click, get } = await open();
+      root.draft.text = 'Review the API.';
+      click('#details-toggle');
+      click('[aria-label="Instructions for web"]');
+      await settled(() => expect(get('[aria-describedby="draft-guide-hint"]')).toBeTruthy());
+      expect(read).toHaveBeenCalledExactlyOnceWith({ id: 'web', run: 'r1', scope: 'shared' });
+      click('[aria-describedby="draft-guide-hint"]');
+      await settled(() => expect(root.draft.text).toContain('Review the API.\nDraft shared instructions for workspace root 1'));
+      expect(root.draft.text).toContain('"web"');
+      expect(send).not.toHaveBeenCalled();
+    });
+
     it('works in other repositories from the next message on', async () => {
       const change = vi.fn(async (_: object) => {
         const [run] = snapshot.runs;

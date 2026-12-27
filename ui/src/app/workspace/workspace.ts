@@ -1597,7 +1597,7 @@ export class Workspace {
   get repositories() {
     return this.repositoriesOnce([this.run?.checkouts, this.run ?? this.selections], () => {
       if (this.run) return this.run.checkouts ?? [];
-      return this.selectedRows.map(({ name, base, direct }) => ({ name, base, direct, branch: '' }));
+      return this.selectedRows.map(({ id, name, base, direct }) => ({ id, name, base, direct, branch: '' }));
     });
   }
   get runProject() {
@@ -3604,6 +3604,16 @@ export class Workspace {
         `Review ${work} for regressions and missing tests.`,
         `Which paths in ${repo} have the biggest gaps in test coverage?`,
       ][index],
+    );
+  }
+  suggestInstructions(index: number) {
+    const repo = this.repositories[index];
+    if (!repo) return;
+    this.append(
+      `Draft shared instructions for workspace root ${index} (repository label ${JSON.stringify(repo.name)}). ` +
+        'Inspect the repository and write a short guide covering verified setup, build and test commands, ' +
+        'and important conventions. Use the existing guide or create AGENTS.md. Preserve existing guidance ' +
+        'and leave out secrets and personal preferences.',
     );
   }
   continueWith(action: string) {

@@ -416,10 +416,10 @@ export class RunReviews {
   async publish(
     run: Run,
     repo: RepoChanges,
-    text: { title: string; body: string; draft: boolean },
+    text: { title: string; body: string; draft: boolean; base?: string },
   ) {
     const [{ pull, isNew }] = await this.act(run, [repo], () =>
-      this.send(run, repo, text, publishRefusals),
+      this.send(run, repo, text, publishRefusals, text.base),
     );
     return isNew ? pull : undefined;
   }
@@ -442,13 +442,19 @@ export class RunReviews {
       throw code === 'STALE' ? moved() : e;
     }
   }
-  private async send(run: Run, repo: RepoChanges, what: object, reasons: typeof publishRefusals) {
+  private async send(
+    run: Run,
+    repo: RepoChanges,
+    what: object,
+    reasons: typeof publishRefusals,
+    base = repo.base,
+  ) {
     const { digest } = (await this.unchanged(run, repo)).diff;
     const target = { id: run.id, folder: repo.id, digest };
     const refused = (e: unknown) => {
       const code = codeOf(e);
       const scope = this.origins.known().get(repo.id) || 'this repository';
-      const reason = reasons[code]?.(repo, scope);
+      const reason = reasons[code]?.({ ...repo, base }, scope);
       return reason ? refusal(reason, access(code)) : e;
     };
     let found: { preview: string; pull: Pull };
