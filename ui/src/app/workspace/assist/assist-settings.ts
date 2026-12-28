@@ -5,6 +5,7 @@ import { GwIcon } from '../../kit/icons';
 import { GwModelPicker } from '../../pages/task/model-picker';
 import { MODEL_TTL_MS, modelAge, runModels, type Agent, type Choice, type Project } from '../model';
 import { BusyButton, agentName } from '../parts';
+import { Setting, SettingGroup } from '../setting';
 import {
   AssistStore,
   commandOf,
@@ -28,10 +29,24 @@ import {
 } from './assist-store';
 import { Counts, Saving } from './saving';
 
-/** How far Assist goes in each project, what it leaves to the person and which apps it uses. */
+/** The groups of the page by the settings that are in them. */
+const groups: Partial<Record<keyof Settings, keyof Settings>> = {
+  on: 'level',
+  slots: 'source',
+  own: 'source',
+  tester: 'worker',
+  keep: 'worker',
+  times: 'kinds',
+  hour: 'kinds',
+};
+
+/**
+ * Whether Assist works and how far it goes, which tasks it takes, who does them, what it leaves to the person, where that
+ * is different, and what it looks for. A choice that counts for nothing at the chosen level is not there.
+ */
 @Component({
   selector: 'gw-assist-settings',
-  imports: [BusyButton, Counts, GwCopy, GwDialog, GwIcon, GwModelPicker],
+  imports: [BusyButton, Counts, GwCopy, GwDialog, GwIcon, GwModelPicker, Setting, SettingGroup],
   templateUrl: './assist-settings.html',
   host: { '[style.display]': '"contents"' },
 })
@@ -48,8 +63,8 @@ export class AssistSettingsPage {
   protected readonly saving = new Saving();
   protected readonly writing = new Saving();
   protected readonly view = this.store.view;
-  protected readonly takes = this.store.takes;
   protected readonly levels = levels;
+  protected readonly levelNames = levelNames;
   protected readonly sources = sources;
   protected readonly sourceNames = Object.keys(sources) as readonly Source[];
   protected readonly guards = guards;
@@ -63,10 +78,30 @@ export class AssistSettingsPage {
 
   /** No project goes further than Assist as a whole. */
   protected readonly possible = computed(() => levelNames.filter((name) => includes(this.view()?.level ?? 'ideas', name)));
-  protected readonly jobs = [
-    { key: 'worker', title: 'New tasks', hint: 'Those that Assist begins by itself', label: 'AI app for new tasks', usual: 'The app that you used last' },
-    { key: 'tester', title: 'Tests and releases', hint: 'Also the look around for ideas', label: 'AI app that tests', usual: 'Another app than wrote it' },
+  protected readonly merges = computed(() => this.possible().includes('merge'));
+  private readonly work = [
+    {
+      key: 'worker',
+      icon: 'bot',
+      title: 'New tasks',
+      hint: 'Those that Assist begins by itself',
+      label: 'AI app for new tasks',
+      usual: 'The app that you used last',
+    },
+    {
+      key: 'tester',
+      icon: 'flask-conical',
+      title: 'Tests and releases',
+      hint: 'Also the look around for ideas',
+      label: 'AI app that tests',
+      usual: 'Another app than wrote it',
+    },
   ] as const;
+  /** Below Autopilot no task begins by itself. An app that the person has chosen stays in sight. */
+  protected readonly jobs = computed(() => {
+    const { level, worker } = this.view()!;
+    return this.work.filter(({ key }) => key !== 'worker' || level === 'autopilot' || worker.agent);
+  });
   protected offered(agent: string) {
     const list = this.apps().map(({ id, name }) => ({ id, name }));
     // The chosen app can be disconnected at the moment.
@@ -88,9 +123,21 @@ export class AssistSettingsPage {
   protected setUp() {
     this.store.asks.set('setup');
   }
+  /** The group with the setting that the person has changed last. */
+  private readonly tried = signal<keyof Settings>('level');
   protected save(change: Partial<Settings>) {
+    if (!this.saving.busy()) this.note(change);
     return this.saving.run(() => this.store.save(change));
   }
+  protected pick(level: Level) {
+    this.note({ level });
+    this.store.reach(level, this.saving);
+  }
+  private note(change: Partial<Settings>) {
+    const [name] = Object.keys(change) as (keyof Settings)[];
+    this.tried.set(groups[name] ?? name);
+  }
+  protected problem = (group: keyof Settings) => (this.tried() === group ? this.saving.error() : '');
   protected limit(project: string, level: string) {
     // The same level as everywhere is no limit, so a higher one later counts here as well.
     const own = level === this.view()?.level ? undefined : (level as Level);

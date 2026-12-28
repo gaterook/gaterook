@@ -509,33 +509,21 @@
             <ng-container *ngTemplateOutlet="composer"></ng-container>
             @if (page === 'home') {
               @if (assist.takes()) {
-                <nav gwAssistFlow [runs]="s.runs"></nav>
+                <div class="gw-grid studio-pilot">
+                  <section gwAssistNow [runs]="s.runs" [projects]="s.projects"></section>
+                  <ng-container *ngTemplateOutlet="needs"></ng-container>
+                </div>
               }
               @if (assist.proposed().length && !starting) {
                 <section gwIdeaLine [ideas]="assist.proposed()" (take)="takeIdea($event)"></section>
               }
-              @if (waits) {
-                <section class="gw-card studio-waits" id="waiting" aria-labelledby="waiting-title">
-                  <header class="gw-card__header"
-                    ><h2 class="gw-card__title" id="waiting-title"
-                      >Waiting for you <span class="gw-counter gw-counter--attention">{{ waits }}</span></h2
-                    ></header
-                  >
-                  <div class="gw-card__body"
-                    ><ul gwWaitingRows #rows [runs]="waiting" [most]="5"></ul
-                    >@if (rows.left(); as left) {<button
-                      type="button"
-                      class="gw-btn gw-btn--ghost gw-btn--sm"
-                      (click)="rows.showAll()"
-                      >Show {{ left }} more</button
-                    >}</div
-                  >
-                </section>
+              @if (waits && !assist.takes()) {
+                <ng-container *ngTemplateOutlet="needs"></ng-container>
               }
               <section
                 gwRecentWork
                 [runs]="s.runs"
-                [waiting]="waiting"
+                [above]="above"
                 [opened]="lastRun"
                 [projects]="s.projects"
                 [assignments]="s.assignments"
@@ -2033,6 +2021,33 @@
       }
     </div>
   </div>
+</ng-template>
+<ng-template #needs>
+  <section class="gw-card studio-waits" id="waiting" aria-labelledby="waiting-title">
+    <header class="gw-card__header"
+      ><h2 class="gw-card__title" id="waiting-title"
+        >Waiting for you @if (waits) {<span class="gw-counter gw-counter--attention">{{ waits }}</span>}</h2
+      ></header
+    >
+    <div class="gw-card__body">
+      @if (waits) {
+        <ul gwWaitingRows #rows [runs]="waiting" [most]="mostWaiting"></ul>
+        @if (rows.left(); as left) {
+          <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="rows.showAll()">Show {{ left }} more</button>
+        }
+      } @else if (unsure) {
+        <p class="gw-text-small gw-fg-secondary">Loading tasks…</p>
+      } @else {
+        <div class="gw-empty gw-empty--compact">
+          <span class="gw-empty__icon gw-icon-tile gw-icon-tile--success" aria-hidden="true"
+            ><svg lucideIcon="circle-check" class="gw-icon"></svg
+          ></span>
+          <h3 class="gw-empty__title">Nothing needs you</h3>
+          <p class="gw-empty__text">Questions, merges and releases for you show up here.</p>
+        </div>
+      }
+    </div>
+  </section>
 </ng-template>
 <ng-template #sky>
   <svg

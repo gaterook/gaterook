@@ -3,6 +3,7 @@ import { request } from '../client';
 import type { Attachment, Choice } from '../model';
 import { Notices } from '../notices';
 import { TicketsStore, type Issue } from '../tickets/tickets-store';
+import type { Saving } from './saving';
 
 /** How far Assist goes by itself. Each level adds to the one before, and no level releases. */
 export type Level = 'ideas' | 'review' | 'merge' | 'autopilot';
@@ -381,6 +382,12 @@ export class AssistStore {
     const { level = view.level } = change;
     const guards = level !== view.level && same(view.guards, usualGuards(view.level)) ? { guards: usualGuards(level) } : {};
     this.take(await request<AssistView>('assist.save', { ...settings, ...guards, ...change }));
+  }
+  /** Full Autopilot is turned on in a window of its own, so that no arrow key starts work by accident. */
+  reach(level: Level, saving: Saving) {
+    if (level !== 'autopilot') return void saving.run(() => this.save({ level }));
+    saving.settle();
+    this.asks.set('autopilot');
   }
   /** Puts a ticket first, keeps it for the person, or gives it back to Autopilot. */
   async place(ticket: string, place: 'first' | 'keep' | 'let') {

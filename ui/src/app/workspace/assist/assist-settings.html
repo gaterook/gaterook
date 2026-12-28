@@ -1,250 +1,295 @@
 @if (view(); as view) {
-  @if (!view.ready) {
-    <section class="gw-section" aria-labelledby="assist-about">
-      <h2 class="gw-section__title" id="assist-about">Assist</h2>
-      <p class="gw-text-small gw-fg-secondary">Takes tasks, builds, tests and merges them in the background. You release.</p>
-      <div class="gw-toolbar">
-        <button type="button" class="gw-btn gw-btn--primary" aria-haspopup="dialog" (click)="setUp()">Set up</button>
-      </div>
-    </section>
-  } @else {
-    @if (saving.error()) {
-      <p class="gw-field__error" role="alert">{{ saving.error() }}</p>
-    }
-    <section class="gw-section" aria-labelledby="assist-levels">
-      <h2 class="gw-section__title" id="assist-levels">Works by itself up to</h2>
-      @for (project of projects(); track project.id) {
-        <div class="gw-toolbar">
-          <div class="gw-card__heading"><span class="gw-text-h3">{{ project.name }}</span></div>
-          <div class="gw-toolbar__end">
-            <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" aria-haspopup="dialog" (click)="guide(project)">
+  <div class="gw-stack gw-stack--lg" id="assist-settings">
+    @if (!view.ready) {
+      <gw-setting-group>
+        <gw-setting main icon="radar" name="Assist" text="Takes tasks, builds, tests and merges them in the background. You release.">
+          <button type="button" class="gw-btn gw-btn--sm gw-btn--primary" aria-haspopup="dialog" (click)="setUp()">Set up</button>
+        </gw-setting>
+      </gw-setting-group>
+    } @else {
+      <gw-setting-group [error]="problem('level')">
+        <gw-setting
+          main
+          icon="radar"
+          name="Assist"
+          [lit]="view.on"
+          [text]="view.on ? 'Works in the background, also while the window is closed.' : 'Nothing runs in the background.'"
+        >
+          <label class="gw-switch"
+            ><input
+              #power
+              type="checkbox"
+              role="switch"
+              class="gw-switch__input"
+              aria-label="Assist"
+              [gwCounts]="view.on"
+              [saving]="saving"
+              (change)="save({ on: power.checked })" /><span class="gw-switch__control" aria-hidden="true"></span
+          ></label>
+        </gw-setting>
+        <div class="gw-divider"></div>
+        <div class="gw-stack gw-stack--sm">
+          <p class="gw-text-h3" aria-hidden="true">Works by itself up to</p>
+          <fieldset class="gw-grid gw-grid--2 studio-choices">
+            <legend class="gw-sr-only">Assist works by itself up to</legend>
+            @for (name of levelNames; track name) {
+              <label class="gw-choice-card gw-choice-card--compact"
+                ><input
+                  type="radio"
+                  class="gw-choice-card__input"
+                  name="assist-reach"
+                  [value]="name"
+                  [attr.aria-labelledby]="'reach-' + name"
+                  [attr.aria-describedby]="'reach-' + name + '-d'"
+                  [gwCounts]="name === view.level"
+                  [saving]="saving"
+                  (change)="pick(name)" /><span class="gw-choice-card__icon"
+                  ><svg class="gw-icon" [lucideIcon]="levels[name][1]"></svg></span
+                ><span class="gw-choice-card__title" [id]="'reach-' + name">{{ levels[name][0] }}</span
+                ><span class="gw-choice-card__description" [id]="'reach-' + name + '-d'">{{ levels[name][2] }}</span></label
+              >
+            }
+          </fieldset>
+        </div>
+      </gw-setting-group>
+      @if (view.level === 'autopilot') {
+        <gw-setting-group name="New tasks" key="assist-new" [error]="problem('source')">
+          <gw-setting icon="inbox" name="Autopilot takes" [text]="sources[view.source][1]">
+            <select
+              #source
+              class="gw-select"
+              aria-label="Which tasks Autopilot takes"
+              [gwCounts]="view.source"
+              [saving]="saving"
+              (change)="save({ source: $any(source.value) })"
+            >
+              @for (name of sourceNames; track name) {
+                <option [value]="name">{{ sources[name][0] }}</option>
+              }
+            </select>
+          </gw-setting>
+          <div class="gw-divider"></div>
+          <gw-setting icon="layers" name="At the same time" text="More get done sooner and use up your plans faster">
+            <fieldset class="gw-segmented">
+              <legend class="gw-sr-only">Tasks at the same time</legend>
+              @for (n of [1, 2, 3]; track n) {
+                <label class="gw-segmented__option"
+                  ><input
+                    type="radio"
+                    class="gw-segmented__input"
+                    name="assist-slots"
+                    [value]="n"
+                    [gwCounts]="n === view.slots"
+                    [saving]="saving"
+                    (change)="save({ slots: n })" /><span class="gw-segmented__label">{{ n }}</span></label
+                >
+              }
+            </fieldset>
+          </gw-setting>
+          <div class="gw-divider"></div>
+          <gw-setting icon="lightbulb" name="Its own ideas" text="Begins with them once To do is empty">
+            <label class="gw-switch"
+              ><input
+                #ideas
+                type="checkbox"
+                role="switch"
+                class="gw-switch__input"
+                aria-label="Its own ideas once To do is empty"
+                [gwCounts]="view.own"
+                [saving]="saving"
+                (change)="save({ own: ideas.checked })" /><span class="gw-switch__control" aria-hidden="true"></span
+            ></label>
+          </gw-setting>
+        </gw-setting-group>
+      }
+      <gw-setting-group name="AI apps" key="assist-apps" [error]="problem('worker')">
+        @for (job of jobs(); track job.key) {
+          @let chosen = view[job.key];
+          <gw-setting [icon]="job.icon" [agent]="chosen.agent" [name]="job.title" [text]="job.hint">
+            <select
+              #hired
+              class="gw-select"
+              [style.width]="'calc(4.5 * var(--gw-space-12))'"
+              [attr.aria-label]="job.label"
+              [gwCounts]="chosen.agent"
+              [saving]="saving"
+              (change)="hire(job.key, { agent: hired.value, model: '', effort: '' })"
+            >
+              <option value="">{{ job.usual }}</option>
+              @for (app of offered(chosen.agent); track app.id) {
+                <option [value]="app.id">{{ app.name }}</option>
+              }
+            </select>
+            @if (appOf(chosen.agent); as app) {
+              @let models = modelsOf(app);
+              <gw-model-picker
+                [controlId]="'assist-' + job.key + '-model'"
+                [agent]="app.id === 'claude-desktop' ? 'claude-code' : app.id"
+                [accountId]="app.account ?? ''"
+                [options]="models"
+                [strictCatalog]="true"
+                [value]="chosen.model"
+                [defaultModel]="app.defaultModel ?? ''"
+                [effort]="chosen.effort"
+                [effortLevels]="app.efforts ?? []"
+                [modelEfforts]="app.modelEfforts"
+                [disabled]="saving.busy()"
+                [loading]="!models.length && modelsLoading()(app.id)"
+                [note]="models.length ? null : 'Models unavailable. Reopen the picker to refresh.'"
+                (opened)="needsModels.emit(app.id)"
+                (modelPicked)="hire(job.key, withModel(app, chosen, $event))"
+                (effortPicked)="hire(job.key, { agent: app.id, model: chosen.model, effort: $event })"
+              />
+            }
+          </gw-setting>
+          <div class="gw-divider"></div>
+        }
+        <gw-setting icon="gauge" name="Kept for you" text="Assist waits when less of a plan is left">
+          <select
+            #keep
+            class="gw-select"
+            aria-label="Part of each plan that Assist leaves to you"
+            [gwCounts]="view.keep"
+            [saving]="saving"
+            (change)="save({ keep: +keep.value })"
+          >
+            @for (part of parts; track part) {
+              <option [value]="part">{{ part ? part + '% of each plan' : 'Nothing' }}</option>
+            }
+          </select>
+        </gw-setting>
+      </gw-setting-group>
+      @if (merges()) {
+        <gw-setting-group
+          name="You merge yourself"
+          key="assist-guards"
+          text="Assist builds and tests such changes, and leaves their merge to you."
+          [error]="problem('guards')"
+        >
+          <div class="gw-grid gw-grid--2 studio-several">
+            @for (name of guardNames; track name) {
+              <label class="gw-checkbox"
+                ><input
+                  #own
+                  type="checkbox"
+                  class="gw-checkbox__input"
+                  [gwCounts]="view.guards.includes(name)"
+                  [saving]="saving"
+                  (change)="guard(name, own.checked)" /><span class="gw-checkbox__control" aria-hidden="true"></span
+                ><span class="gw-checkbox__label">{{ guards[name] }}</span></label
+              >
+            }
+          </div>
+          <div class="gw-divider"></div>
+          <gw-setting icon="lock" name="Releases" text="Assist prepares them. They always wait for you." />
+        </gw-setting-group>
+      }
+      <gw-setting-group
+        name="Projects"
+        key="assist-projects"
+        [text]="possible().length > 1 && projects().length ? 'A project can stop earlier than the others.' : ''"
+        [error]="problem('projects')"
+      >
+        @for (project of projects(); track project.id) {
+          @if (!$first) {
+            <div class="gw-divider"></div>
+          }
+          <gw-setting icon="folder" [tint]="'studio-folder-' + ($index % 3)" [name]="project.name">
+            <button
+              type="button"
+              class="gw-btn gw-btn--sm gw-btn--ghost"
+              aria-haspopup="dialog"
+              [attr.aria-label]="'Tests and release of ' + project.name"
+              (click)="guide(project)"
+            >
               <svg class="gw-icon gw-icon--sm" lucideIcon="flask-conical"></svg>Tests and release
             </button>
-            <select
-              #level
-              class="gw-select"
-              [attr.aria-label]="'How far Assist goes in ' + project.name"
-              [gwCounts]="levelOf(project.id)"
-              [saving]="saving"
-              (change)="limit(project.id, level.value)"
-            >
-              @for (name of possible(); track name) {
-                <option [value]="name">{{ levels[name][0] }}</option>
-              }
-            </select>
-          </div>
-        </div>
-      } @empty {
-        <p class="gw-text-small gw-fg-secondary">Add a project first.</p>
-      }
-    </section>
-    @if (takes()) {
-      <section class="gw-section" aria-labelledby="assist-new">
-        <h2 class="gw-section__title" id="assist-new">New tasks</h2>
-          <div class="gw-toolbar">
-            <div class="gw-card__heading"><span class="gw-text-h3">Autopilot takes</span></div>
-            <div class="gw-toolbar__end">
+            @if (possible().length > 1) {
               <select
-                #source
+                #level
                 class="gw-select"
-                aria-label="Which tasks Autopilot takes"
-                [gwCounts]="view.source"
+                [attr.aria-label]="'How far Assist goes in ' + project.name"
+                [gwCounts]="levelOf(project.id)"
                 [saving]="saving"
-                (change)="save({ source: $any(source.value) })"
+                (change)="limit(project.id, level.value)"
               >
-                @for (name of sourceNames; track name) {
-                  <option [value]="name">{{ sources[name][0] }}</option>
+                @for (name of possible(); track name) {
+                  <option [value]="name">{{ levels[name][0] }}</option>
                 }
               </select>
-            </div>
-          </div>
-          <div class="gw-toolbar">
-            <div class="gw-card__heading"><span class="gw-text-h3">At the same time</span></div>
-            <div class="gw-toolbar__end">
-              <select
-                #slots
-                class="gw-select"
-                aria-label="Tasks at the same time"
-                [gwCounts]="view.slots"
-                [saving]="saving"
-                (change)="save({ slots: +slots.value })"
-              >
-                @for (n of [1, 2, 3]; track n) {
-                  <option [value]="n">{{ n }}</option>
-                }
-              </select>
-            </div>
-          </div>
-          <div class="gw-toolbar">
-            <div class="gw-card__heading"><span class="gw-text-h3">Its own ideas once To do is empty</span></div>
-            <div class="gw-toolbar__end">
-              <label class="gw-switch"
-                ><input
-                  #ideas
-                  type="checkbox"
-                  role="switch"
-                  class="gw-switch__input"
-                  aria-label="Its own ideas once To do is empty"
-                  [gwCounts]="view.own"
-                  [saving]="saving"
-                  (change)="save({ own: ideas.checked })" /><span class="gw-switch__control" aria-hidden="true"></span
-              ></label>
-            </div>
-          </div>
-      </section>
-    }
-    <section class="gw-section" aria-labelledby="assist-guards">
-      <h2 class="gw-section__title" id="assist-guards">You merge yourself</h2>
-      <div class="gw-stack gw-stack--sm">
-        @for (name of guardNames; track name) {
-          <label class="gw-checkbox"
-            ><input
-              #own
-              type="checkbox"
-              class="gw-checkbox__input"
-              [gwCounts]="view.guards.includes(name)"
-              [saving]="saving"
-              (change)="guard(name, own.checked)" /><span class="gw-checkbox__control" aria-hidden="true"></span
-            ><span class="gw-checkbox__label">{{ guards[name] }}</span></label
-          >
+            }
+          </gw-setting>
+        } @empty {
+          <gw-setting icon="folder" name="No projects" text="Assist works in your projects. Add one first." />
         }
-        <p class="studio-meta gw-text-small gw-fg-secondary">
-          <svg class="gw-icon gw-icon--sm" lucideIcon="lock"></svg>Releases are always yours
-        </p>
-      </div>
-    </section>
-    <section class="gw-section" aria-labelledby="assist-apps">
-      <h2 class="gw-section__title" id="assist-apps">AI apps</h2>
-        @for (job of jobs; track job.key) {
-          @let chosen = view[job.key];
-          <div class="gw-toolbar">
-            <div class="gw-card__heading">
-              <span class="gw-text-h3">{{ job.title }}</span>
-              <span class="gw-text-small gw-fg-secondary">{{ job.hint }}</span>
-            </div>
-            <div class="gw-toolbar__end">
-              <select
-                #hired
-                class="gw-select"
-                [style.width]="'calc(4.5 * var(--gw-space-12))'"
-                [attr.aria-label]="job.label"
-                [gwCounts]="chosen.agent"
-                [saving]="saving"
-                (change)="hire(job.key, { agent: hired.value, model: '', effort: '' })"
-              >
-                <option value="">{{ job.usual }}</option>
-                @for (app of offered(chosen.agent); track app.id) {
-                  <option [value]="app.id">{{ app.name }}</option>
-                }
-              </select>
-              @if (appOf(chosen.agent); as app) {
-                @let models = modelsOf(app);
-                <gw-model-picker
-                  [controlId]="'assist-' + job.key + '-model'"
-                  [agent]="app.id === 'claude-desktop' ? 'claude-code' : app.id"
-                  [accountId]="app.account ?? ''"
-                  [options]="models"
-                  [strictCatalog]="true"
-                  [value]="chosen.model"
-                  [defaultModel]="app.defaultModel ?? ''"
-                  [effort]="chosen.effort"
-                  [effortLevels]="app.efforts ?? []"
-                  [modelEfforts]="app.modelEfforts"
-                  [disabled]="saving.busy()"
-                  [loading]="!models.length && modelsLoading()(app.id)"
-                  [note]="models.length ? null : 'Models unavailable. Reopen the picker to refresh.'"
-                  (opened)="needsModels.emit(app.id)"
-                  (modelPicked)="hire(job.key, withModel(app, chosen, $event))"
-                  (effortPicked)="hire(job.key, { agent: app.id, model: chosen.model, effort: $event })"
-                />
-              }
-            </div>
-          </div>
-        }
-        <div class="gw-toolbar">
-          <div class="gw-card__heading">
-            <span class="gw-text-h3">Kept for you</span>
-            <span class="gw-text-small gw-fg-secondary">Assist waits when less of a plan is left</span>
-          </div>
-          <div class="gw-toolbar__end">
-            <select
-              #keep
-              class="gw-select"
-              aria-label="Part of each plan that Assist leaves to you"
-              [gwCounts]="view.keep"
-              [saving]="saving"
-              (change)="save({ keep: +keep.value })"
-            >
-              @for (part of parts; track part) {
-                <option [value]="part">{{ part ? part + '% of each plan' : 'Nothing' }}</option>
-              }
-            </select>
-          </div>
-        </div>
-    </section>
-    <section class="gw-section" aria-labelledby="assist-kinds">
-      <h2 class="gw-section__title" id="assist-kinds">Looks for</h2>
-      <div class="gw-toolbar">
-        <div class="gw-card__heading"><span class="gw-text-h3">Looks around</span></div>
-        <div class="gw-toolbar__end">
+      </gw-setting-group>
+      <gw-setting-group name="Ideas" key="assist-kinds" [error]="problem('kinds')">
+        <gw-setting icon="radar" name="Looks around" text="Reads your projects and tries your applications">
           @if (view.times === 'daily') {
-            <select #hour class="gw-select" aria-label="Time of the look around" [gwCounts]="view.hour" [saving]="saving" (change)="save({ hour: +hour.value })">
+            <select
+              #hour
+              class="gw-select"
+              aria-label="Time of the look around"
+              [gwCounts]="view.hour"
+              [saving]="saving"
+              (change)="save({ hour: +hour.value })"
+            >
               @for (one of hours; track one.hour) {
                 <option [value]="one.hour">{{ one.name }}</option>
               }
             </select>
           }
-          <select #when class="gw-select" aria-label="When Assist looks around" [gwCounts]="view.times" [saving]="saving" (change)="save({ times: $any(when.value) })">
+          <select
+            #when
+            class="gw-select"
+            aria-label="When Assist looks around"
+            [gwCounts]="view.times"
+            [saving]="saving"
+            (change)="save({ times: $any(when.value) })"
+          >
             @for (name of timeNames; track name) {
               <option [value]="name">{{ times[name] }}</option>
             }
           </select>
-        </div>
-      </div>
-      @for (name of kindNames; track name) {
-        <div class="gw-toolbar">
-          <div class="gw-card__heading">
-            <span class="gw-text-h3"
-              ><span class="studio-meta"><svg class="gw-icon gw-icon--sm" [lucideIcon]="kinds[name][1]"></svg>{{ kinds[name][0] }}</span></span
-            >
-            <span class="gw-text-small gw-fg-secondary">{{
-              view.quiet.includes(name) ? 'Quiet, because you sent its ideas away' : kinds[name][2]
-            }}</span>
-          </div>
-          <div class="gw-toolbar__end">
-            <label class="gw-switch"
+        </gw-setting>
+        <div class="gw-divider"></div>
+        <div class="gw-grid gw-grid--2 studio-several">
+          @for (name of kindNames; track name) {
+            <label class="gw-checkbox"
               ><input
                 #looks
                 type="checkbox"
-                role="switch"
-                class="gw-switch__input"
-                [attr.aria-label]="kinds[name][0]"
+                class="gw-checkbox__input"
+                [attr.aria-labelledby]="'kind-' + name"
+                [attr.aria-describedby]="'kind-' + name + '-d'"
                 [gwCounts]="view.kinds.includes(name)"
                 [saving]="saving"
-                (change)="look(name, looks.checked)" /><span class="gw-switch__control" aria-hidden="true"></span
-            ></label>
-          </div>
+                (change)="look(name, looks.checked)" /><span class="gw-checkbox__control" aria-hidden="true"></span
+              ><span class="gw-checkbox__label" [id]="'kind-' + name"
+                ><span class="studio-meta"
+                  ><svg class="gw-icon gw-icon--sm" [lucideIcon]="kinds[name][1]"></svg>{{ kinds[name][0] }}</span
+                ></span
+              >
+              <span class="gw-checkbox__hint" [id]="'kind-' + name + '-d'">{{
+                view.quiet.includes(name) ? 'Quiet, because you sent its ideas away' : kinds[name][2]
+              }}</span></label
+            >
+          }
         </div>
-      }
-    </section>
-    <section class="gw-section" aria-labelledby="assist-hooks">
-      <div class="gw-toolbar">
-        <h2 class="gw-section__title" id="assist-hooks">Hooks</h2>
-        @if (projects().length && view.hooks.length < 10) {
-          <div class="gw-toolbar__end">
-            <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" aria-haspopup="dialog" (click)="editHook()">
+      </gw-setting-group>
+      <gw-setting-group name="Hooks" key="assist-hooks" [error]="problem('hooks')">
+        <div end class="gw-toolbar__end">
+          @if (projects().length && view.hooks.length < 10) {
+            <button type="button" class="gw-btn gw-btn--sm" aria-haspopup="dialog" (click)="editHook()">
               <svg class="gw-icon gw-icon--sm" lucideIcon="plus"></svg>Add hook
             </button>
-          </div>
-        }
-      </div>
-      @for (one of view.hooks; track one.name) {
-        <div class="gw-toolbar">
-          <div class="gw-card__heading">
-            <span class="gw-text-h3 gw-mono">{{ one.name }}</span>
-            <span class="gw-text-small gw-fg-secondary gw-truncate">{{ nameOf(one.project) }}{{ one.look ? ' · ' + one.look : '' }}</span>
-          </div>
-          <div class="gw-toolbar__end">
+          }
+        </div>
+        @for (one of view.hooks; track one.name) {
+          @if (!$first) {
+            <div class="gw-divider"></div>
+          }
+          <gw-setting code icon="code" [name]="one.name" [text]="nameOf(one.project) + (one.look ? ' · ' + one.look : '')">
             <button
               type="button"
               class="gw-btn gw-btn--sm gw-btn--ghost"
@@ -255,19 +300,32 @@
             >
               <svg class="gw-icon gw-icon--sm" lucideIcon="copy"></svg>Copy command
             </button>
-            <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" title="Edit" [attr.aria-label]="'Edit ' + one.name" aria-haspopup="dialog" (click)="editHook(one)">
+            <button
+              type="button"
+              class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon"
+              title="Edit"
+              [attr.aria-label]="'Edit ' + one.name"
+              aria-haspopup="dialog"
+              (click)="editHook(one)"
+            >
               <svg class="gw-icon gw-icon--sm" lucideIcon="pencil"></svg>
             </button>
-            <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" title="Remove" [attr.aria-label]="'Remove ' + one.name" (click)="removeHook(one)">
+            <button
+              type="button"
+              class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon"
+              title="Remove"
+              [attr.aria-label]="'Remove ' + one.name"
+              (click)="removeHook(one)"
+            >
               <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg>
             </button>
-          </div>
-        </div>
-      } @empty {
-        <p class="gw-text-small gw-fg-secondary">A script of yours can ask for a look, for example after a deployment.</p>
-      }
-    </section>
-  }
+          </gw-setting>
+        } @empty {
+          <gw-setting icon="code" name="No hooks" text="A script of yours can ask for a look, for example after a deployment." />
+        }
+      </gw-setting-group>
+    }
+  </div>
 }
 <dialog class="gw-dialog gw-dialog--md" id="assist-hook" #script="gwDialog" gwDialog gwDialogStatic gwDialogInShell aria-labelledby="assist-hook-title">
   <header class="gw-dialog__header">

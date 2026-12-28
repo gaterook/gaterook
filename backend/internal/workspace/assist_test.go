@@ -467,7 +467,7 @@ func TestOnlyTheDeveloperMergesIntoMain(t *testing.T) {
 	if !d.next(reports(t)) || d.next(reports(t)) {
 		t.Fatal("one test and nothing else was due")
 	}
-	if r := d.run(); r.Checkouts[0].Base != "main" || r.Driven.Going || !r.Driven.Yours || r.Driven.Held != "The test passed. Only you merge into main." {
+	if r := d.run(); r.Checkouts[0].Base != "main" || r.Driven.Going || !r.Driven.Yours || r.Driven.Held != "Tested. Only you merge into main." {
 		t.Fatalf("%+v", r.Driven)
 	}
 }

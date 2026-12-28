@@ -263,7 +263,7 @@ describe('Lists of work', () => {
     fixture.detectChanges();
     expect(titles(host)[0]).toBe('Chat asks');
     // What waits for the person stands above the recent work, and first in its stage.
-    fixture.componentRef.setInput('waiting', [list[7]]);
+    fixture.componentRef.setInput('above', [list[7]]);
     fixture.detectChanges();
     expect(titles(host)).toEqual(['Chat done', 'Chat w5', 'Chat w4', 'Chat w3', 'Chat w2']);
     fixture.componentRef.setInput('runs', [list[7]]);

@@ -269,6 +269,8 @@ export interface Tested {
   readonly ended?: string;
 }
 export interface LastTest extends Pick<Tested, 'environment' | 'state' | 'fixing' | 'ended'> {
+  /** The app that tests, or did so. */
+  readonly agent?: string;
   readonly done: number;
   readonly total: number;
 }

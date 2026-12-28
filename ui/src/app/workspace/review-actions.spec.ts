@@ -981,7 +981,7 @@ describe('Next step in the conversation', () => {
 
     it('says why Assist has left the work to the person, and lets it go on where that helps', async () => {
       reviews.rows.set([repo('api', { dirty: true })]);
-      const held = 'The test passed. This changes payments, so you merge it.';
+      const held = 'Tested. This changes payments, so you merge it.';
       const branch = tested('passed', { environment: 'Branch', ended: '2026-01-02T10:05:00Z' });
       const block = showWith({ Branch: branch }, { mode: 'assist', fits: ['merge'], assist: { held, yours: true } });
       expect(block.note()).toContain(held);

@@ -108,6 +108,42 @@ describe('The window while Assist works', () => {
     expect(root.title()).toBe('Release Shop 1.1.0');
   });
 
+  it('says on Home what Autopilot does, what it needs from the person, and that it needs nothing', async () => {
+    snapshot.runs.push(run('a1', { title: 'Sort the orders', mode: 'assist', status: 'Running', asked: at(45) }));
+    const { fixture, root, host, text, settled } = await open();
+    const titles = (selector: string) => [...host.querySelectorAll(selector + ' .gw-text-h3')].map((one) => one.textContent!.trim());
+    expect([titles('[gwAssistNow]'), text('#waiting')]).toEqual([
+      ['Sort the orders'],
+      'Waiting for you Nothing needs you Questions, merges and releases for you show up here.',
+    ]);
+    // What stands above is not repeated below.
+    expect(titles('#work-list')).not.toContain('Sort the orders');
+    // Three rows are enough beside the other card, together with the release.
+    const asks = ['w1', 'w2', 'w3', 'w4'].map((id, n) => run(id, { title: 'Question ' + id, status: 'Needs you', waits: { since: at(n), question: 'How?' } }));
+    root.state = { ...root.state!, runs: [...root.state!.runs, ...asks] };
+    root.assist.view.set(view({ releases: [release()] }));
+    await settled(() => expect(titles('#waiting')).toEqual(['Question w1', 'Question w2', 'Release Shop 1.1.0']));
+    expect(text('#waiting .gw-counter')).toBe('5');
+    const more = [...host.querySelectorAll<HTMLElement>('#waiting button')].find((one) => one.textContent!.includes('Show 2 more'))!;
+    more.click();
+    fixture.detectChanges();
+    expect(titles('#waiting')).toHaveLength(5);
+    // Only the person merges this one, and its button says so. It leads to the task, where they do it.
+    const yours = run('t1', {
+      ...{ title: 'Tested', mode: 'assist', standing: { added: 1, removed: 0, files: 1, uncommitted: 1 } as Run['standing'] },
+      assist: { held: 'Tested. Only you merge into main.', yours: true },
+    });
+    root.state = { ...root.state!, runs: [...root.state!.runs.filter(({ status }) => status !== 'Needs you'), yours] };
+    root.assist.view.set(view());
+    await settled(() => expect(text('#waiting li')).toBe('Quick chat Tested Chat · Tested. Only you merge into main. Merge…'));
+    expect(host.querySelector('#waiting li a.gw-btn')!.getAttribute('aria-label')).toBe('Merge: Tested');
+    // Without Autopilot the card has the whole row, and it is there only while something waits.
+    root.assist.view.set(view({ level: 'merge' }));
+    root.state = { ...root.state!, runs: root.state!.runs.filter(({ id }) => id !== 't1') };
+    await settled(() => expect([host.querySelector('.studio-pilot'), host.querySelector('#waiting')]).toEqual([null, null]));
+    expect(titles('#work-list')).toContain('Sort the orders');
+  });
+
   it('puts an idea into the message box, where the person sends it or removes it', async () => {
     const one: Idea = {
       ...{ id: 'i1', project: 'shop', kind: 'slow', title: 'Speed up the order page', fact: 'Opens in 2.8 s', why: 'Everybody waits.' },
@@ -217,7 +253,7 @@ describe('The window while Assist works', () => {
       assist = view({ ideas: [one], kinds: ['slow'] });
       const { root, host, settled, text } = await open();
       await settled(() => expect(text('.studio-ideas')).toBe('Speed up the order page'));
-      expect(host.querySelector('[gwAssistFlow], .studio-flow, nav[aria-label*="Autopilot"]')).not.toBeNull();
+      expect(text('#pilot-title')).toBe('Autopilot');
       root.assist.view.set(view({ ideas: [one], kinds: ['slow'], own: true }));
       await settled(() => expect(host.querySelector('.studio-ideas')).toBeNull());
     });

@@ -215,7 +215,7 @@ describe('The stage of a task', () => {
     expect(reasonOf(run('Merged', { standing: landed }), active)).toEqual(success('Merged into main and develop', 'git-merge', 'Merged'));
     expect(reasonOf(run('Merged', { standing: landed }), closed)).toBeUndefined();
     // What Assist has left to the person says why, and what it goes on with asks for nothing.
-    const held = 'The test passed. This changes payments, so you merge it.';
+    const held = 'Tested. This changes payments, so you merge it.';
     expect(review(work, { assist: { held, yours: true } }, active)).toEqual(success(held, 'circle-check', 'Tested'));
     expect(review(work, { assist: { held: 'The last fixes changed nothing.' } }, active)).toEqual(
       warning('The last fixes changed nothing.', 'circle-pause', 'Needs you'),

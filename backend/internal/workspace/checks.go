@@ -473,12 +473,14 @@ func (s *Service) stopTest(raw []byte) (any, error) {
 
 // testLine is what a list and a notice say about the last test of a run.
 type testLine struct {
-	Environment string    `json:"environment"`
-	State       string    `json:"state"`
-	Fixing      bool      `json:"fixing,omitempty"`
-	Done        int       `json:"done"`
-	Total       int       `json:"total"`
-	Ended       time.Time `json:"ended,omitzero"`
+	Environment string `json:"environment"`
+	State       string `json:"state"`
+	// The app that tests, or did so.
+	Agent  string    `json:"agent,omitempty"`
+	Fixing bool      `json:"fixing,omitempty"`
+	Done   int       `json:"done"`
+	Total  int       `json:"total"`
+	Ended  time.Time `json:"ended,omitzero"`
 }
 
 func (r *run) lastTest() *testLine {
@@ -492,7 +494,7 @@ func (r *run) lastTest() *testLine {
 		return nil
 	}
 	done, _ := last.count()
-	return &testLine{last.Environment, last.State, last.Fixing, done, len(last.Checks), last.Ended}
+	return &testLine{last.Environment, last.State, last.Agent, last.Fixing, done, len(last.Checks), last.Ended}
 }
 
 // testViews is what the page of a run shows of its tests.
