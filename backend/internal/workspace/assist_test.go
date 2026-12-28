@@ -438,3 +438,25 @@ func TestAssistDecidesNothingForOtherModes(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestAnAppOpensForTheDeveloperAlone(t *testing.T) {
+	d := assistedDesk(t)
+	for name, c := range map[string]struct {
+		last  message
+		opens int64
+	}{
+		"the developer writes": {message{Role: "You", Text: "Go on."}, 1},
+		"Assist goes on":       {message{Role: "You", Text: "Test these changes.", Assist: true}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := run{summary: summary{ID: "alone", Agent: "cursor"}, Messages: []message{{Role: "You", Text: "Fix it."}, {Role: "Cursor", Text: "Fixed."}, c.last}}
+			before := desktops.Load()
+			ctx, cancel := context.WithCancel(t.Context())
+			d.s.jobs.Add(1)
+			d.s.work(ctx, r, &turn{cancel: cancel, wake: make(chan struct{}, 1)}, "", func(context.Context, agents.Request, func(agents.Event)) error { return nil })
+			if n := desktops.Load() - before; n != c.opens {
+				t.Error("opened", n)
+			}
+		})
+	}
+}

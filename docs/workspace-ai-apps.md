@@ -6,7 +6,7 @@ In **Settings → AI apps**, check the account beside each runner. Choose **Sign
 
 If a runner needs a browser login, **Sign in** starts it explicitly. It also comes first for a connected app that lost its login, with **Disconnect** beside it. The progress indicator and **Cancel** appear immediately. Complete authorization in the browser. Antigravity sends the result back to its CLI through a local callback. If you close the tab early, cancel and try again. If the CLI cannot confirm the result, check the account and choose **Scan again**. A desktop app and its runner can be signed into different accounts.
 
-GateRook opens the selected desktop app at the start of a new conversation for Claude Desktop, Cursor, Antigravity and GitHub Copilot. The separate runner receives the prompt through a private local channel. Opening the GUI does not inject a message into an existing conversation there. Codex uses its own app-server directly.
+GateRook opens the selected desktop app at the start of a new conversation for Claude Desktop, Cursor, Antigravity and GitHub Copilot, unless [Assist](workspace-assist.md) begins it in the background. The separate runner receives the prompt through a private local channel. Opening the GUI does not inject a message into an existing conversation there. Codex uses its own app-server directly.
 
 ## Required software on macOS
 
@@ -110,6 +110,9 @@ If the account of a conversation is no longer in use, switch back to it or choos
 | **Manual** | You review each one | You allow each one | None |
 | **Auto** | Applied after one system confirmation | You allow each one | None |
 | **Bypass** | Applied after one system confirmation | Run after the same confirmation | Run after the same confirmation |
+| **Assist** | As in **Bypass** | As in **Bypass** | As in **Bypass** |
+
+In the mode **Assist** GateRook also goes on by itself after each turn: another app tests the work, the agent fixes what it finds, and work that passed can be merged. [Assist](workspace-assist.md) says how far it goes and what stays with you.
 
 The confirmation comes with your first run in a mode. Later runs in this mode start without it, and one for **Bypass** covers **Auto** as well. A run that works in an original folder instead of a worktree asks each time.
 
@@ -136,6 +139,7 @@ In **Bypass** an agent can run shell commands, for example to build and test the
 - On macOS a sandbox keeps commands away from the private data of GateRook and GRAI, other runs, other applications and the screen. Requests to services still wait for their approvals in GRAI. The sandbox stops accidents. It does not hold back a program that sets out to escape it.
 - `sudo`, `ps` and tools that start a sandbox of their own do not work inside it.
 - A command runs in a login `zsh` without a terminal or input, for at most 10 minutes. When it ends, or when you choose **Stop**, everything that it started ends too, unless a program detached itself. Taking Bypass back stops the next command, not one at work.
+- An agent can also start the application of a folder and use it in the browser. The application keeps running until the turn ends or the agent stops it, at most three at a time. A port that another program uses already stays with that program.
 - The conversation shows the first 200 characters of each command. GateRook does not keep the output.
 
 Codex conversations keep the tools that they started with. Start a new run if an older one says that it cannot use Git, run commands or reach your trusted folders.
@@ -292,7 +296,7 @@ The app receives the words of your request, your answer and the files that you a
 The agent of a run can open and use web pages in the browser of that run, for example your development preview or the documentation of a library. Every site is open to it, and it does not ask you first. You only say which sites agents have to stay away from.
 
 1. Ask the agent to open, read or test a page. If the run has no browser yet, the first page starts one, and [a card in the conversation](#see-what-an-agent-has-open) shows it.
-2. The agent can read the page, take pictures of it, click, type, choose from lists, scroll and open other addresses. It works in its own tabs or in the tab that you see, and each action appears in the conversation.
+2. The agent can read the page, take pictures of it, click, type, choose from lists, scroll and open other addresses. It can also read the console and the failed requests of the page, measure how it loads, and look at it in the size of a phone or a tablet. It works in its own tabs or in the tab that you see, and each action appears in the conversation.
 3. To keep agents away from a site, open it in **Browser** and choose **Block for agents**. You can also add it under **Blocked sites**, in **Browser options** or in **Settings → Browser**. **Unblock for agents**, or the cross beside a site in the list, opens it again.
 
 - A blocked site counts for every run and every agent, with its subdomains and on every port. If you paste an address, its host counts. A change applies at once and ends what an agent does on that site. You can still open the site yourself, and your tabs stay.

@@ -1160,8 +1160,8 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 		before := r.spent()
 		var err error
-		if req.Session == "" && r.Agent != "codex" {
-			err = agents.LaunchDesktop(ctx, r.Agent)
+		if req.Session == "" && r.Agent != "codex" && !r.byAssist() {
+			err = openDesktop(ctx, r.Agent)
 		}
 		if err == nil {
 			err = start(ctx, req, func(ev agents.Event) {

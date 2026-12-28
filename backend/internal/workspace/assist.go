@@ -85,6 +85,21 @@ func (r *run) owner() string {
 	return r.Binding
 }
 
+// openDesktop shows the app that works in a new conversation. It is a variable only for tests, which
+// open no app of the developer.
+var openDesktop = agents.LaunchDesktop
+
+// byAssist tells whether Assist has asked for this turn. It works in the background, so no app
+// opens for it.
+func (r *run) byAssist() bool {
+	for _, m := range slices.Backward(r.Messages) {
+		if m.Role == "You" {
+			return m.Assist
+		}
+	}
+	return false
+}
+
 // letAssist goes on with a run that Assist has left to the developer, or that they stopped.
 func (s *Service) letAssist(raw []byte) (any, error) {
 	var p struct {

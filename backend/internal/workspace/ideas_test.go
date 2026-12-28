@@ -88,6 +88,7 @@ func TestOnlyWhatTwoAgentsHaveSeenIsAnIdea(t *testing.T) {
 	gittest.Full(t)
 	d := newRoundDesk(t, func(a *assistance) { a.Projects = map[string]assistedProject{"shop": {Tests: "Never open /admin."}} })
 	picture := []byte("\xff\xd8 a picture")
+	before := desktops.Load()
 	if !d.looks(func(req agents.Request) error {
 		if req.Confirm != nil || req.Suggest != nil || req.Computer != nil || req.Release != nil || req.Found != nil {
 			t.Error("wrong rights")
@@ -125,6 +126,9 @@ func TestOnlyWhatTwoAgentsHaveSeenIsAnIdea(t *testing.T) {
 	}
 	if !d.looks(doubts(t, map[string]bool{"Speed up the order page": true, "Repair the footer": true, "Add a dark theme": false})) {
 		t.Fatal("nobody checked it")
+	}
+	if n := desktops.Load() - before; n != 0 {
+		t.Error("work in the background opened an app", n)
 	}
 	if first, second := d.asked[0], d.asked[1]; first.Agent != "codex" || second.Agent != "cursor" || second.Session != "" || second.Notice != nil || !strings.Contains(second.Prompt, "argue against each one first") {
 		t.Fatal("not checked by somebody else:", first.Agent, second.Agent)
