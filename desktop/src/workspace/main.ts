@@ -59,6 +59,9 @@ import {
 
 /** The commit that this was built from. */
 declare const BUILD: string;
+/** A standalone development build made for workspace_computer. */
+declare const COMPUTER_COPY: string;
+const copyId = typeof COMPUTER_COPY === 'string' ? COMPUTER_COPY : '';
 
 const refused = [
   ...findDangerousSwitches(process.argv, (name) => app.commandLine.hasSwitch(name), {
@@ -72,14 +75,14 @@ const launchDir = process.env['GW_DEV_LAUNCH_DIR'];
 const devHome = process.env['GW_DEV_HOME'];
 const started = startedByHost(process.env);
 /** Set in a second copy, whose window agents use while it stays in the background. */
-const forAgents = app.isPackaged ? undefined : started;
+const forAgents = !app.isPackaged && (!!started || !!copyId);
 /** The copy for tests looks like the GateRook that works beside it, so it says what it is. */
-const forTests = !app.isPackaged && !!process.env['GW_DEV_TEST'];
+const forTests = forAgents || (!app.isPackaged && !!process.env['GW_DEV_TEST']);
 delete process.env['GW_DEV_TEST'];
 delete process.env['GW_DEV_LAUNCH_DIR'];
 delete process.env['GW_DEV_LAUNCH_CWD'];
 delete process.env['GW_DEV_HOME'];
-if (forAgents) endWith(forAgents.host, () => app.quit());
+if (forAgents && started) endWith(started.host, () => app.quit());
 if (
   process.platform === 'darwin' &&
   !app.isPackaged &&
@@ -96,7 +99,7 @@ if (
   });
   watchDevLauncher(process.stdin, () => app.quit());
 }
-const home = selectProfile(app, __dirname, homedir(), devHome);
+const home = selectProfile(app, __dirname, homedir(), devHome, copyId);
 mkdirSync(home, { recursive: true, mode: 0o700 });
 if (realpathSync(home) !== home) throw new Error('Invalid workspace location');
 if (app.isPackaged) {
@@ -135,7 +138,7 @@ async function key() {
 }
 async function launch() {
   // Both copies have the same icon in the Dock.
-  if (forAgents || forTests) app.dock?.setBadge('Test');
+  if (forTests) app.dock?.setBadge('Test');
   const credentials = await key();
   const storage = Buffer.from(credentials.key, 'base64');
   try {
@@ -177,7 +180,7 @@ async function launch() {
   // preserve a restored window's size, including on a second display.
   win.once('ready-to-show', () => {
     if (win.isDestroyed()) return;
-    if (forAgents) return openBehind(win, screen.getDisplayMatching(win.getBounds()).workArea, forAgents.above);
+    if (forAgents) return openBehind(win, screen.getDisplayMatching(win.getBounds()).workArea, started?.above);
     win.maximize();
     win.show();
     win.focus();
@@ -188,7 +191,7 @@ async function launch() {
   if (!app.isPackaged)
     win.on('page-title-updated', (event, title) => {
       event.preventDefault();
-      win.setTitle([title, forTests && 'Test', BUILD].filter(Boolean).join(' · '));
+      win.setTitle([title, forTests && 'Test', copyId, BUILD].filter(Boolean).join(' · '));
     });
   if (forTests) {
     const mark = '.gw-titlebar__title::after { content: " · Test"; color: var(--gw-color-warning-fg) }';
@@ -220,7 +223,7 @@ async function launch() {
   let known = new Map<string, KnownRun>();
   let publication: { preview: string; pull: NewPull } | undefined;
   // An agent can test a development build in a page of its own, which has only the rights that OwnPage names.
-  const pages = app.isPackaged ? undefined : { build: BUILD, preload: join(__dirname, 'preload.cjs'), serve };
+  const pages = app.isPackaged || forAgents ? undefined : { build: BUILD, preload: join(__dirname, 'preload.cjs'), serve };
   let [asked, answered] = [0, 0];
   /** Reads the state, and keeps the runs in it. */
   const snapshot = async (input: object) => {
@@ -252,7 +255,7 @@ async function launch() {
   // Assist goes on while the window is closed. A copy for agents ends with its host.
   const background = forAgents ? undefined : installBackground(win, core, __dirname);
   installComputer(win, core, (id) => known.has(id), {
-    off: !!forAgents,
+    off: forAgents,
     copy: app.isPackaged ? undefined : secondCopy(join(__dirname, 'main.cjs'), home),
   });
   // What an agent opens in a copy takes the keyboard from nobody.
@@ -265,7 +268,7 @@ async function launch() {
   /** A click counts only in the window that the person looks at. */
   const attended = () => win.isVisible() && win.isFocused() && wc.isFocused();
   /** In a copy for agents their clicks count too, but not where the person decides about accounts, programs or folders. */
-  const used = () => !!forAgents || attended();
+  const used = () => forAgents || attended();
   const failure = (e: unknown) => ({
     error: e instanceof Error && /^[A-Z_]{3,32}$/.test(e.message) ? e.message : 'UNAVAILABLE',
   });

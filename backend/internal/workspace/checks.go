@@ -315,7 +315,7 @@ func (t *test) task(work []string) string {
 		text += "1. Find out which release runs on Production, and report " + first + ". If it does not contain this work, or you cannot tell, report " + first + " as failed and stop. Never deploy.\n" +
 			"2. Carry out the other checks by reading: existing records, logs and metrics. This turn cannot change anything, so do not look for a way to do it.\n"
 	} else {
-		text += "1. Find out what runs on Dev, and report " + first + ". If it is not this work, or you cannot tell, report " + first + " as failed and stop. Never commit, push or deploy for a test.\n" +
+		text += "1. " + testCopyGuide + " Find out what runs on Dev, and report " + first + ". If it is not this work, or you cannot tell, report " + first + " as failed and stop. Never commit, push or deploy for a test.\n" +
 			"2. Carry out the other checks one after the other. Use test data of your own, and leave other data alone. GRAI gives you only connections that are marked dev or stage.\n"
 	}
 	return text + "3. Call " + agents.ReportTool + " for each check as soon as you know its result, with what you saw in one line. Never report a check that you did not carry out.\n" +

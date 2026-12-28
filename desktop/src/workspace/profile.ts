@@ -8,7 +8,16 @@ export function selectProfile(
   userHome: string,
   /** The profile that the start of a development build names. An installed application has only one. */
   devHome?: string,
+  /** Only the standalone test build sets this, at build time. */
+  copyId?: string,
 ) {
+  if (copyId) {
+    if (app.isPackaged || !/^[a-f0-9]{16}$/.test(copyId)) throw new Error('Invalid test runtime');
+    // An ad hoc signature changes with each build. Never request a key from another copy.
+    app.setName('GateRook Test ' + copyId);
+    // The entry point is in GateRook Test.app/Contents/Resources/app/workspace.
+    return resolve(bundleDir, '../../../../../profile');
+  }
   if (app.isPackaged) {
     app.setName('GateRook');
     return join(userHome, '.gaterook');

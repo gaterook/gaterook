@@ -36,3 +36,17 @@ test('workspace uses a stable development Keychain identity and a separate profi
   assert.deepEqual(run(false, second), { ...dev, path: second });
   assert.deepEqual(run(true, second), run(true));
 });
+
+test('each standalone copy uses its own Keychain item and ignores an inherited home', () => {
+  const names: string[] = [];
+  const app = { isPackaged: false, setName: (name: string) => names.push(name) };
+  const home = resolve('example', 'user');
+  for (const id of ['aaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbb']) {
+    const folder = resolve('copies', id);
+    const entry = resolve(folder, 'GateRook Test.app/Contents/Resources/app/workspace');
+    assert.equal(selectProfile(app, entry, home, resolve('host'), id), resolve(folder, 'profile'));
+    assert.equal(names.at(-1), 'GateRook Test ' + id);
+    assert.throws(() => selectProfile({ ...app, isPackaged: true }, entry, home, undefined, id));
+    assert.throws(() => selectProfile(app, entry, home, undefined, '../other'));
+  }
+});
