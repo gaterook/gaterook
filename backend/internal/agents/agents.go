@@ -261,6 +261,9 @@ type Request struct {
 	Suggest func(Next) error
 	// Release takes the plan of the next release. It is nil unless Assist prepares one.
 	Release func(ReleasePlan) error
+	// Notice takes what could be better in the project. It is nil unless Assist looks around or
+	// tests in this turn.
+	Notice func(Idea) (string, error)
 	// Memory searches and writes what is known from earlier work, for the task and the project
 	// of the run.
 	Memory func(context.Context, MemoryAction) (string, error)
@@ -287,7 +290,7 @@ func (r Request) offered(folders int) []fields {
 	}
 	list := tools(folders, offer{personal: r.Browser != nil, sites: r.Sites != nil, computer: r.Computer != nil,
 		commands: r.commands(folders), trusted: r.Trusted != nil, reports: r.Found != nil || r.Agent == "codex",
-		plan: r.guided(), next: r.guided(), threads: r.hasThreads(), memory: r.Memory != nil, release: r.Release != nil})
+		plan: r.guided(), next: r.guided(), threads: r.hasThreads(), memory: r.Memory != nil, release: r.Release != nil, ideas: r.Notice != nil})
 	if r.asks() {
 		list = append(list, askTool())
 	}

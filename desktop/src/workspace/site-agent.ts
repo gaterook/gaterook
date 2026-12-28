@@ -81,7 +81,7 @@ function news(tab: AgentTab): string[] {
   return told;
 }
 
-const reads = ['snapshot', 'find', 'text', 'screenshot'];
+const reads = ['snapshot', 'find', 'text', 'screenshot', 'console', 'requests', 'measure'];
 /** These lead to a page. They need no hold on the one that is there, which may have crashed. */
 const visits = ['open', 'reload', 'back', 'forward'];
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -374,6 +374,14 @@ export class SiteAgent {
         return { text: (await site.words(c.ref)) || '(The page has no text.)' };
       case 'screenshot':
         return site.capture(c.ref);
+      case 'console':
+        return { text: await site.console(c.text) };
+      case 'requests':
+        return { text: await site.loaded(c.text) };
+      case 'measure':
+        return { text: await site.timing() };
+      case 'size':
+        return { text: await site.resizeTo(c.size ?? '') };
       case 'click':
         return { text: await site.activate(ref) };
       case 'type':

@@ -41,8 +41,9 @@ import { Computer } from './computer/computer';
 import { AssistControl } from './assist/assist-control';
 import { AssistFlow } from './assist/assist-flow';
 import { AssistSettingsPage } from './assist/assist-settings';
-import { AssistStore, releaseName, releasePath } from './assist/assist-store';
+import { AssistStore, releaseName, releasePath, requestOf, type Idea } from './assist/assist-store';
 import { AssistWindow } from './assist/assist-window';
+import { IdeaContext, IdeaLine, ideasPath } from './assist/ideas';
 import { QueueBar } from './assist/queue-bar';
 import { ReleasePage } from './assist/release-page';
 import { AtWork } from './at-work';
@@ -264,6 +265,8 @@ interface Setup {
     AssistFlow,
     AssistSettingsPage,
     AssistWindow,
+    IdeaContext,
+    IdeaLine,
     QueueBar,
     ReleasePage,
     PictureTile,
@@ -2742,6 +2745,7 @@ export class Workspace {
     this.close();
     this.choosing = false;
     if (this.run) return void this.linkChat(i, this.run);
+    this.idea = undefined;
     const project = resolveProject(i, this.state?.projects ?? [], this.state?.folders ?? {}, {
       saved: this.state?.assignments[i.id],
       preferred: this.chosen.has(this.draftID) ? this.draft.project : '',
@@ -2774,6 +2778,37 @@ export class Workspace {
     }
   }
   /** Keeps the unsent text without its ticket. */
+  /** The idea in the message box of Home. It stays there until the person sends it or removes it. */
+  idea?: Idea;
+  readonly ideasPath = ideasPath;
+  /** The idea that the unsent message on screen is about. */
+  get aboutIdea() {
+    return !this.run && !this.departure && this.draftID === 'launch' ? this.idea : undefined;
+  }
+  /** Puts an idea into the message box. Nothing starts before the person sends it. */
+  takeIdea(idea: Idea) {
+    if (this.page !== 'home') {
+      this.go('home');
+      this.route();
+    }
+    this.choosing = false;
+    if (this.draft.ticket) this.draft.ticket = '';
+    this.idea = idea;
+    if (this.state?.projects.some(({ id }) => id === idea.project)) this.selectProject(idea.project);
+    else this.edited();
+    this.announcer.announce(`${idea.title} selected. Press Enter to start with the idea or add instructions.`);
+    this.focus();
+  }
+  removeIdea() {
+    this.idea = undefined;
+    this.choosing = false;
+    this.focus();
+  }
+  /** Something that a test has noticed beside its task. The agent of the task can do it as well, unless its work is merged. */
+  alsoDo(idea: Idea) {
+    if (!this.run || this.run.status === 'Merged') return this.takeIdea(idea);
+    this.append(`${idea.title}. ${idea.fact}. ${idea.why}`);
+  }
   detach() {
     this.draft.ticket = '';
     if (this.draft.project === UNDECIDED) this.draft.project = '';
@@ -2789,18 +2824,26 @@ export class Workspace {
     const { run, draft } = this;
     if (run) return this.createTicket('link', command || this.thread?.messages.find((m) => m.role === 'You')?.text);
     if (!['home', 'new'].includes(this.page)) return this.quickTicket();
-    this.createTicket('attach', command ?? draft.text, draft.project, {
-      project: draft.project,
-      picked: this.chosen.has(this.draftID),
-      rows: this.selections,
-    });
+    const setup = { project: draft.project, picked: this.chosen.has(this.draftID), rows: this.selections };
+    const idea = this.aboutIdea;
+    if (!idea) return this.createTicket('attach', command ?? draft.text, draft.project, setup);
+    const words = [requestOf(idea), draft.text.trim()].filter(Boolean).join('\n\n');
+    this.createTicket('attach', words, draft.project, setup, idea);
+    if (idea.picture) void this.withPicture(this.creating!, idea);
+  }
+  /** The picture of an idea goes to its ticket like one that the person has pasted there, and they can remove it. */
+  private async withPicture(origin: TicketOrigin, idea: Idea) {
+    const file = await this.assist.pictureOf(idea).catch(() => undefined);
+    if (!file || this.creating !== origin) return;
+    this.creating = { ...origin, files: [...origin.files, file] };
+    this.change.markForCheck();
   }
   /** Opens an empty window from anywhere. The person stays where they are, unless the work starts at once. */
   quickTicket(text = '') {
     const project = this.page === 'project' ? this.id : '';
     this.createTicket('list', text, project, project ? { project, picked: true, rows: [] } : undefined);
   }
-  private createTicket(purpose: TicketOrigin['purpose'], text = '', project = '', setup?: TicketOrigin['setup']) {
+  private createTicket(purpose: TicketOrigin['purpose'], text = '', project = '', setup?: TicketOrigin['setup'], idea?: Idea) {
     const list = purpose === 'list';
     const { agent, model = '', mode = 'manual' } = list ? { ...blank(), ...this.settingsOf(this.lastOwn) } : this.draft;
     const worker = this.available.find((a) => a.id === agent) ?? this.app ?? this.available.at(0);
@@ -2813,7 +2856,9 @@ export class Workspace {
       apps: this.available.map((a) => ({ id: a.id, label: this.accountLabel(a), accountId: this.modelAccount(a) })),
       preferred: worker?.id ?? '',
       // The app of the message box gets the words that it would have got anyway.
-      drafted: !list && !!this.app,
+      drafted: !list && !!this.app && !idea,
+      written: !!idea,
+      idea: idea?.id,
       sources: this.state?.projects.find((p) => p.id === (project || this.run?.project))?.sources ?? [],
       setup,
       worker: worker && { agent: worker.id, model: agent === worker.id ? model : '', mode: this.modeName(mode) },
@@ -2907,6 +2952,13 @@ export class Workspace {
       this.save(id, box);
     }
     this.making = undefined;
+    if (origin?.idea) {
+      this.beginIdea(origin.idea);
+      // Its picture goes to the agent like a file of the message.
+      const kept = this.attachments.get(id) ?? [];
+      kept.push(...origin.files.filter((file) => !kept.some((one) => one.id === file.id)));
+      this.attachments.set(id, kept);
+    }
     const link = { href: '#' + TASK + encodeURIComponent(issue.id), label: 'Open' };
     if (start) {
       const typed = away?.page ? this.landAgain(away) : '';
@@ -3093,7 +3145,8 @@ export class Workspace {
       if (picker?.getAttribute('aria-expanded') === 'false') picker.click();
       return;
     }
-    if (!d.ticket && !d.text.trim() && !this.continues) {
+    const idea = this.aboutIdea;
+    if (!d.ticket && !d.text.trim() && !this.continues && !idea) {
       this.focus();
       return;
     }
@@ -3116,7 +3169,7 @@ export class Workspace {
     }
     if (this.departure) return this.sendAfterStart(d);
     const asked = plain || d.text === this.declined;
-    const wanted = r?.ticket || r?.linked || d.ticket || asked ? undefined : ticketCommand(d.text);
+    const wanted = r?.ticket || r?.linked || d.ticket || asked || idea ? undefined : ticketCommand(d.text);
     if (wanted !== undefined) {
       // Closing the window leaves a way to send these words as they are.
       if (!r && this.canTrack) this.askForTicket();
@@ -3165,8 +3218,15 @@ export class Workspace {
       });
       // The draft has gone with its message.
       this.versions.set(id, 0);
+      // What the person has asked for as well is no idea any more.
+      for (const idea of this.assist.besideOf(run)) if (text.includes(idea.title)) this.beginIdea(idea.id);
       return saved;
     });
+  }
+  /** Somebody works on an idea now, so it leaves the lists. */
+  private beginIdea(id: string) {
+    if (this.idea?.id === id) this.idea = undefined;
+    void this.assist.actOnIdea('begin', id).catch(() => undefined);
   }
   /** What did not go out is unsent again, in front of what the person has written since. */
   private giveBack(id: string, back: readonly Outgoing[], rest: Partial<Draft> = {}) {
@@ -3237,8 +3297,10 @@ export class Workspace {
     const effort = d.effort || this.lastEffort(agent, d.model);
     const rows = id === this.draftID ? (this.branches ?? Promise.resolve(this.selections)) : this.rowsOf(id, d);
     this.stored(id);
-    const words = this.outbox.add(id, d.text, { typed: d.text, files });
-    const settings = { agent: agent.id, project: d.project, mode: d.mode, model: d.model, effort, ticket: d.ticket };
+    const idea = id === 'launch' && !d.ticket ? this.idea : undefined;
+    const said = idea ? [requestOf(idea), d.text.trim()].filter(Boolean).join('\n\n') : d.text;
+    const words = this.outbox.add(id, said, { typed: d.text, files });
+    const settings = { agent: agent.id, project: d.project, mode: d.mode, model: d.model, effort, ticket: d.ticket, title: idea?.title };
     const show = () => {
       const issue = this.known(d.ticket);
       const about = this.tickets.detail(d.ticket)?.description;
@@ -3248,6 +3310,7 @@ export class Workspace {
     show();
     this.error = '';
     this.choosing = false;
+    if (idea) this.idea = undefined;
     this.emptied(id, d, id === 'launch' ? { ticket: '' } : {});
     try {
       const run = await this.inOrder.run(id, async () => {
@@ -3257,9 +3320,13 @@ export class Workspace {
         // A new ticket starts only in all of its repositories.
         if (ready && this.error) throw Error(this.error);
         if (this.failedWrites.has(id)) throw Error('Draft not saved. Review your changes before sending.');
-        const input = { ...command, draftID: id, draftRevision: this.versionOf(id), files: files.map((f) => f.id) };
+        const about = idea ? { idea: idea.id } : {};
+        const input = { ...command, ...about, draftID: id, draftRevision: this.versionOf(id), files: files.map((f) => f.id) };
         const saved = await request<Run>('run.start', input).catch(async (e) => {
           if (codeOf(e) !== 'STALE') throw e;
+          await this.assist.read().catch(() => undefined);
+          if (idea && !this.assist.ideas().some((one) => one.id === idea.id))
+            throw Error('Somebody works on this idea already, or it is no longer true. Remove it to send your own words.');
           // Someone committed to a base branch or took the name of the new one. The next press uses what is there now.
           await this.reload();
           if (id === this.draftID) void this.loadBranches();
@@ -3275,6 +3342,7 @@ export class Workspace {
       this.depart(id, undefined);
       const { text: _text, revision: _version, ...rest } = d;
       this.giveBack(id, this.outbox.recall(id), rest);
+      if (idea) this.idea ??= idea;
       if (setup) this.setups.set(id, setup);
       const here = id === this.draftID;
       if (here) [this.choosing, this.draft] = [choosing, this.draftOf(id)];
@@ -3622,7 +3690,7 @@ export class Workspace {
   }
   /** The first message of a run on a ticket. */
   get starting() {
-    return !this.run && !this.departure && !!this.draft.ticket;
+    return !this.run && !this.departure && (!!this.draft.ticket || !!this.aboutIdea);
   }
   /** The chat on screen, also before the core has it. */
   get talk() {
@@ -3662,7 +3730,7 @@ export class Workspace {
     if (this.answering) return this.question ? 'Send answer' : 'Go to the question';
     if (this.run) return this.continues ? 'Continue' : 'Send message';
     if (this.draft.project === UNDECIDED) return 'Choose project';
-    if (this.draft.ticket) return 'Start agent';
+    if (this.draft.ticket || this.aboutIdea) return 'Start agent';
     return this.canTrack && !this.choosing ? 'Choose how to start' : 'Send message';
   }
   get sendHint() {
@@ -3687,7 +3755,7 @@ export class Workspace {
         return `Message ${name}. It reads this conversation first${this.attachedBefore ? ', without its files' : ''}…`;
       return `Message ${name}${this.continues ? ' or press Enter to continue' : ''}…`;
     }
-    if (this.draft.ticket) return 'Add instructions (optional) or start with the task as written…';
+    if (this.starting) return 'Add instructions (optional) or start with the task as written…';
     return this.canTrack
       ? 'Ask a question, describe a task, or paste an issue link…'
       : 'Ask a question or describe a task…';

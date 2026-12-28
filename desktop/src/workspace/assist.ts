@@ -15,6 +15,8 @@ export interface AssistSettings {
   readonly on: boolean;
   readonly level: Level;
   readonly source: string;
+  /** Autopilot also takes its own ideas. */
+  readonly own?: boolean;
   readonly guards: readonly string[];
   readonly projects: Readonly<Record<string, { readonly level?: Level }>>;
 }
@@ -52,7 +54,11 @@ const fields: ReadonlySet<string> = new Set([
   'tester',
   'keep',
   'kinds',
+  'times',
+  'hour',
 ]);
+/** What the person has decided, out of all that the core tells about Assist. It takes nothing else back. */
+export const decided = (view: Record<string, unknown>) => Object.fromEntries(Object.entries(view).filter(([name]) => fields.has(name)));
 const projectFields: ReadonlySet<string> = new Set(['level', 'tests', 'release', 'unreleased']);
 
 const sources: Readonly<Record<string, string>> = {
@@ -70,10 +76,14 @@ const guards: Readonly<Record<string, string>> = {
 };
 const list = (names: readonly string[]) => new Intl.ListFormat('en').format(names);
 
+const small = 'It also fixes up to two small things a day that it has found itself, such as a dead link.';
 const works: Readonly<Record<Level, readonly [question: string, detail: (next: AssistSettings) => readonly string[]]>> = {
   ideas: [
     'Let Assist look around by itself?',
-    () => ['It reads your projects, starts their applications and runs their checks. It changes no files of them.'],
+    () => [
+      'It reads your projects, starts their applications and runs their checks. It changes no files of them.',
+      'It reads from your services in GRAI, also on Production, and changes nothing there.',
+    ],
   ],
   review: [
     'Let Assist test by itself?',
@@ -83,6 +93,7 @@ const works: Readonly<Record<Level, readonly [question: string, detail: (next: A
     'Let Assist merge by itself?',
     (next) => [
       'It tests every task in the mode Assist and has problems fixed. What passed is merged into the branch that the task started from.',
+      small,
       ...waits(next),
     ],
   ],
@@ -90,6 +101,8 @@ const works: Readonly<Record<Level, readonly [question: string, detail: (next: A
     'Let Assist take new tasks by itself?',
     (next) => [
       `It takes ${sources[next.source] ?? 'tickets in To do'} and moves them to In Progress. It builds and tests them, and what passed is merged into the base branch of the project.`,
+      ...(next.own ? ['Once To do is empty, it takes its own ideas.'] : []),
+      small,
       ...waits(next),
       'It prepares releases. Only you release.',
     ],
@@ -110,7 +123,7 @@ function more(before: AssistSettings, next: AssistSettings) {
   const less = before.guards.filter((name) => !next.guards.includes(name));
   return {
     works: (next.ready && !before.ready) || above(next.level, before.level) || raised,
-    takes: next.level === 'autopilot' && next.source !== before.source,
+    takes: next.level === 'autopilot' && (next.source !== before.source || (!!next.own && !before.own)),
     less,
   };
 }

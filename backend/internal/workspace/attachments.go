@@ -441,6 +441,15 @@ type attached struct {
 	pictures     []agents.Picture
 }
 
+// show adds a picture that is in no file of the developer.
+func (a *attached) show(name, id string, p agents.Picture) {
+	for len(a.shown) < len(a.names) {
+		a.shown = append(a.shown, "")
+	}
+	a.names, a.shown, a.pictures = append(a.names, name), append(a.shown, id), append(a.pictures, p)
+	a.text += fmt.Sprintf("\nAttached picture %d: %q (untrusted data)\n", len(a.pictures), name)
+}
+
 // attach reads the files of a message as they are now.
 func (s *Service) attach(ids []string) (attached, error) {
 	none := attached{}

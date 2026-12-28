@@ -69,6 +69,10 @@ export interface TicketOrigin {
   readonly preferred: string;
   /** It begins at once with the words that are there already, unless files would go along. */
   readonly drafted?: boolean;
+  /** The words are a whole ticket already, so no app has to write it. */
+  readonly written?: boolean;
+  /** The idea that it is about. */
+  readonly idea?: string;
   /** Where the project in front takes its tickets from, as `tracker:scope`. */
   readonly sources: readonly string[];
   readonly setup?: StartSetup;
@@ -194,8 +198,8 @@ export class NewTicket {
 
   /** The form is on screen. Until then the person tells an app what the ticket is about. */
   readonly form = linkedSignal(() => {
-    const { apps, text, like } = this.origin();
-    return !apps.length || !!like?.manual || text.trim().length > REQUEST_LIMIT;
+    const { apps, text, like, written } = this.origin();
+    return !apps.length || !!written || !!like?.manual || text.trim().length > REQUEST_LIMIT;
   });
   /** A key that comes right after this change was meant for what was there before. */
   private readonly meant = meantFor(this.form);
@@ -378,7 +382,7 @@ export class NewTicket {
     this.held.set(false);
     // A late preference cannot redirect the files to another app.
     if (!added || this.app()?.id !== agent) return;
-    this.fill(wordsOf(this.request()));
+    this.fill(this.split());
     this.write();
   }
   private stop() {
@@ -402,8 +406,14 @@ export class NewTicket {
     this.manual = true;
     this.fillIn();
   }
+  /** A ticket that is written already has its title on the first line, and the description goes on from there. */
+  private split(): Words {
+    const text = this.request().trim();
+    const [title, ...rest] = text.split('\n');
+    return this.origin().written ? { title, body: rest.join('\n').trim() } : wordsOf(text);
+  }
   private fillIn() {
-    this.fill(wordsOf(this.request()));
+    this.fill(this.split());
     this.aim();
     this.openForm();
   }

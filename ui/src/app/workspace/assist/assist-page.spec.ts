@@ -4,7 +4,7 @@ import { workspaceIcons } from '../icons';
 import type { Agent, Run, Snapshot } from '../model';
 import type { Issue } from '../tickets/tickets-store';
 import { Workspace } from '../workspace';
-import { AssistStore, type AssistView, type Release } from './assist-store';
+import { AssistStore, type AssistView, type Idea, type Release } from './assist-store';
 
 const at = (minute: number) => `2026-01-01T00:${String(minute).padStart(2, '0')}:00Z`;
 const run = (id: string, over: Partial<Run> = {}): Run => ({
@@ -24,7 +24,7 @@ const release = (over: Partial<Release> = {}): Release => ({
 const view = (over: Partial<AssistView> = {}) =>
   ({
     ...{ revision: 1, ready: true, on: true, level: 'autopilot', projects: {}, source: 'mine', slots: 2, own: false, guards: [], keep: 25, kinds: [] },
-    ...{ tester: { agent: '', model: '', effort: '' }, queue: [], releases: [], moved: [] },
+    ...{ tester: { agent: '', model: '', effort: '' }, queue: [], releases: [], moved: [], ideas: [], quiet: [], rounds: [], times: 'work', hour: 9 },
     ...over,
   }) as AssistView;
 
@@ -106,6 +106,60 @@ describe('The window while Assist works', () => {
     root.go('release/shop');
     await settled(() => expect(host.querySelector('gw-release-page h1')).not.toBeNull());
     expect(root.title()).toBe('Release Shop 1.1.0');
+  });
+
+  it('puts an idea into the message box, where the person sends it or removes it', async () => {
+    const one: Idea = {
+      ...{ id: 'i1', project: 'shop', kind: 'slow', title: 'Speed up the order page', fact: 'Opens in 2.8 s', why: 'Everybody waits.' },
+      ...{ done: ['It opens within a second.'], found: '' },
+    };
+    assist = view({ level: 'review', ideas: [one], kinds: ['slow'] });
+    const { root, host, text, settled } = await open('#tasks/ideas');
+    await settled(() => expect(text('[role="tab"][aria-selected="true"]')).toBe('Ideas 1 idea'));
+    expect(text('#work-list')).toContain('Speed up the order pageShop · Opens in 2.8 s');
+    // Nothing that sorts tickets fits ideas, but for the search.
+    const filters = () => ['#task-filters', '#task-saved', '#source', '.task-assignees'].filter((part) => host.querySelector(part)).length;
+    expect([filters(), text('h1'), host.querySelector<HTMLInputElement>('.studio-catalog [type="search"]')!.placeholder]).toEqual([0, 'Tasks 1', 'Search ideas…']);
+    [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => tab.textContent!.includes('To do'))!.click();
+    await settled(() => expect([location.hash, filters(), host.querySelector<HTMLInputElement>('.studio-catalog [type="search"]')!.placeholder]).toEqual(['#tasks', 4, 'Search tasks…']));
+    [...host.querySelectorAll<HTMLElement>('.studio-catalog [role="tab"]')].at(-1)!.click();
+    await settled(() => expect(host.querySelector('.studio-idea')).not.toBeNull());
+    host.querySelector<HTMLElement>('.studio-idea')!.click();
+    await settled(() => expect(text('gw-idea-context summary')).toBe('Speed up the order page Opens in 2.8 s'));
+    expect([location.hash, root.draft.project, root.sendLabel, host.querySelector('[gwIdeaLine], .studio-ideas')]).toEqual(['#home', 'shop', 'Start agent', null]);
+    // The question before a new chat stays, and the ticket needs no other words.
+    await root.send();
+    await settled(() => expect(root.choosing).toBe(true));
+    root.newTicket();
+    expect(root.creating).toMatchObject({ purpose: 'attach', written: true, drafted: false, idea: 'i1', text: expect.stringContaining('Speed up the order page\n\nOpens in 2.8 s. Everybody waits.') });
+    root.creating = undefined;
+    root.removeIdea();
+    await settled(() => expect(text('.studio-ideas')).toBe('Speed up the order page'));
+    expect(root.draft.text).toBe('');
+  });
+
+  it('starts from an idea, and gives it back after a refusal', async () => {
+    const one = { id: 'i1', project: '', kind: 'slow', title: 'Speed up the order page', fact: 'Opens in 2.8 s', why: 'Everybody waits.', done: ['It opens within a second.'], found: '' } as Idea;
+    assist = view({ level: 'review', ideas: [one] });
+    const { root, settled } = await open();
+    let error = 'DENIED';
+    const start = vi.fn(async (_input: object) => ({ error }));
+    window.workspace!['run.start'] = start;
+    root.takeIdea(one);
+    root.draft.project = '';
+    root.draft.text = 'Only for large customers';
+    await root.send(undefined, true);
+    root.choosing = true;
+    await root.send(undefined, true);
+    await settled(() => expect(start).toHaveBeenCalledOnce());
+    expect(start.mock.calls[0][0]).toMatchObject({ idea: 'i1', text: 'Only for large customers', ticket: '' });
+    await settled(() => expect([root.idea?.id, root.draft.text]).toEqual(['i1', 'Only for large customers']));
+    // Assist has begun with it a moment ago.
+    [error, assist] = ['STALE', view({ level: 'review' })];
+    root.choosing = true;
+    await root.send(undefined, true);
+    await settled(() => expect(root.error).toMatch(/^Somebody works on this idea already/));
+    expect([root.idea?.id, root.draft.text]).toEqual(['i1', 'Only for large customers']);
   });
 
   it('keeps the conversations of Assist itself out of every list', async () => {

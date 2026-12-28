@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { MessageBoxOptions } from 'electron';
-import { confirmAssist, confirmRelease, type AssistSettings, type KnownRelease } from '../src/workspace/assist.ts';
+import { confirmAssist, confirmRelease, decided, type AssistSettings, type KnownRelease } from '../src/workspace/assist.ts';
 
 const all = ['payments', 'access', 'migrations', 'deleting', 'delivery', 'large'];
 const settings = (change: object = {}) =>
@@ -24,6 +24,7 @@ test('whatever lets Assist do more by itself needs a yes to a question of the sy
     [settings(), { level: 'merge' }, 'Let Assist merge by itself?'],
     [settings({ level: 'merge' }), { level: 'autopilot' }, 'Let Assist take new tasks by itself?'],
     [settings({ level: 'autopilot' }), { level: 'autopilot', source: 'sprint' }, 'Let Assist take new tasks by itself?'],
+    [settings({ level: 'autopilot', own: false }), { level: 'autopilot', own: true }, 'Let Assist take new tasks by itself?'],
     [settings({ level: 'merge', projects: { shop: { level: 'review' } } }), { level: 'merge' }, 'Let Assist merge by itself?'],
     [settings({ level: 'merge' }), { level: 'merge', guards: all.slice(1) }, 'Let Assist merge these changes as well?'],
     // Turning the level up while Assist is off is no way around the question.
@@ -50,6 +51,17 @@ test('the question says what Assist takes, what it merges and what waits', async
   assert.deepEqual(buttons, ['Cancel', 'Turn on']);
   await confirmAssist(confirm, () => true, settings({ level: 'merge' }), input({ level: 'merge', guards: [] }));
   assert.match(dialogs[1]!.detail!, /No kind of change waits for you\.$/);
+  // Its own ideas are named only where it takes them.
+  assert.doesNotMatch(detail, /its own ideas/);
+  await confirmAssist(confirm, () => true, settings(), input({ level: 'autopilot', own: true }));
+  assert.match(dialogs[2]!.detail!, /Once To do is empty, it takes its own ideas\.\nIt also fixes up to two small things a day/);
+  await confirmAssist(confirm, () => true, settings({ ready: false }), input({ level: 'ideas' }));
+  assert.match(dialogs[3]!.detail!, /^It reads your projects.* It changes no files of them\.\nIt reads from your services in GRAI, also on Production, and changes nothing there\.\n/);
+});
+
+test('turning Assist off sends back only what the person has decided', () => {
+  const view = { ...settings(), revision: 4, times: 'daily', hour: 7, held: 'plan', queue: [], releases: [], moved: [], ideas: [], quiet: [], rounds: [], since: '', raised: false };
+  assert.deepEqual(decided(view), { ...settings(), revision: 4, times: 'daily', hour: 7 });
 });
 
 test('less for Assist counts at once, also without a click', async () => {
@@ -59,7 +71,7 @@ test('less for Assist counts at once, also without a click', async () => {
     { level: 'merge', guards: ['payments'] },
     { level: 'autopilot', guards: all },
     { level: 'autopilot', guards: ['payments'], projects: { shop: { level: 'ideas', tests: 'npm test' } } },
-    { level: 'autopilot', guards: ['payments'], slots: 1, keep: 40, kinds: [] },
+    { level: 'autopilot', guards: ['payments'], slots: 1, keep: 40, kinds: [], times: 'daily', hour: 7 },
   ]) {
     const asked = setup(0);
     await confirmAssist(asked.confirm, () => false, before, input(next));

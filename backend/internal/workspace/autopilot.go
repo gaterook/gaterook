@@ -36,6 +36,10 @@ type pilot struct {
 	// which counts how often a ticket did not take its status.
 	moved   []movedTicket
 	refused map[string]int
+	// wanted are the projects that the developer wants to have looked at now, and seen tells when
+	// a base branch had nothing new.
+	wanted map[string]bool
+	seen   map[string]time.Time
 }
 
 // ticketDesk stands in for the ticket systems in a test.
@@ -47,7 +51,7 @@ type ticketDesk struct {
 
 func newPilot() pilot {
 	// A later start of the core has higher numbers than this one.
-	return pilot{wake: make(chan struct{}, 1), version: time.Now().UnixMilli(), skipped: map[string]time.Time{}, due: map[string]bool{}, refused: map[string]int{}}
+	return pilot{wake: make(chan struct{}, 1), version: time.Now().UnixMilli(), skipped: map[string]time.Time{}, due: map[string]bool{}, refused: map[string]int{}, wanted: map[string]bool{}, seen: map[string]time.Time{}}
 }
 
 func (p *pilot) touch() { p.version++ }
@@ -361,10 +365,37 @@ func (s *Service) takeTasks(ctx context.Context, inspect inspectApp, begin runTu
 				continue
 			}
 		}
+		if held == "" && next == nil && !full && a.Own {
+			// No ticket is left, and the developer lets it take its own ideas then.
+			if i, ok := s.ownIdea(st, a); ok {
+				var rest postponed
+				if err := s.beginIdea(ctx, st, i, false, inspect, begin); errors.As(err, &rest) {
+					held = rest.why
+				} else if err == nil {
+					continue
+				}
+			}
+		}
 		s.brake(held)
 		break
 	}
 	return time.Now().Add(queuePause)
+}
+
+// ownIdea is the first idea of a project on Autopilot.
+func (s *Service) ownIdea(st *state, a assistance) (idea, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, _, err := s.ideas()
+	if err != nil {
+		return idea{}, false
+	}
+	for _, i := range b.waiting(st, a) {
+		if a.levelOf(i.Project) == assist.Autopilot {
+			return i, true
+		}
+	}
+	return idea{}, false
 }
 
 // brake notes why nothing new is taken.
@@ -611,7 +642,7 @@ func (s *Service) pilots(ctx context.Context, inspect inspectApp, begin runTurn)
 	for {
 		var later <-chan time.Time
 		next := s.takeTasks(ctx, inspect, begin)
-		for _, at := range []time.Time{s.tendReleases(ctx, inspect, begin), s.tellReviews(ctx)} {
+		for _, at := range []time.Time{s.tendReleases(ctx, inspect, begin), s.tellReviews(ctx), s.tendRounds(ctx, inspect, begin)} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
 			}

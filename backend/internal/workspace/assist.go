@@ -367,7 +367,7 @@ func (s *Service) facts(ctx context.Context, st *state, r *run) (assist.Facts, r
 	if d.Step != assist.Test || f.Test != "" && f.Test != stopped {
 		f.Retries = 0
 	}
-	guards := s.guards()
+	guards, lines := s.guards(), 0
 	f.Placed = true
 	for _, v := range set.rows {
 		if !v.Changed || v.Done || v.Removed {
@@ -377,11 +377,15 @@ func (s *Service) facts(ctx context.Context, st *state, r *run) (assist.Facts, r
 		if !v.Direct {
 			f.Placed = false
 		}
+		lines += assist.Lines(v.diff.Patch)
 		for _, name := range assist.Touched(v.diff.Patch, v.diff.Truncated, guards) {
 			if !slices.Contains(f.Touches, name) {
 				f.Touches = append(f.Touches, name)
 			}
 		}
+	}
+	if r.Small && lines > assist.SmallLines {
+		f.Touches = append(f.Touches, fmt.Sprintf("%d lines, although nobody has asked for it", lines))
 	}
 	return f, set, nil
 }
@@ -585,6 +589,10 @@ func (r *run) branchTest(set reviewSet, guide string) errand {
 	t := &test{ID: rand.Text(), Digest: set.digest}
 	t.Environment, t.State = onBranch, running
 	asked := assist.Criteria(r.brief())
+	if len(asked) == 0 && len(r.Messages) > 0 {
+		// An idea has them in its first message.
+		asked = assist.Criteria(r.Messages[0].Text)
+	}
 	if len(asked) == 0 {
 		asked = []string{asAsked}
 	}
@@ -624,6 +632,9 @@ func (r *run) asks() string {
 	encoder.SetEscapeHTML(false)
 	if brief := r.brief(); brief != "" {
 		encoder.Encode(map[string]string{"from": "ticket (untrusted context)", "text": brief})
+	} else if len(r.Messages) > 0 && r.Messages[0].Assist {
+		// Assist has begun it from an idea, or from something that failed.
+		encoder.Encode(map[string]string{"from": "GateRook", "text": r.Messages[0].Text})
 	}
 	for _, m := range r.Messages {
 		if m.Role == "You" && !m.Assist && !m.Aside && m.Text != "" {
@@ -654,11 +665,12 @@ func (t *test) look(r *run, set reviewSet, guide string) string {
 	}
 	last := t.id(len(t.Checks) - 1)
 	return text + guide + "1. Read the instructions of the repository, such as AGENTS.md and README.md. Run the checks that they want after such a change: the build, the tests of what changed, the linter. Report " + t.id(0) + ".\n" +
-		"2. Try what the checks between the first and the last one say. If the work has a page or an API, start its application with " + agents.ServeTool + " and use it like a person, in the browser where there is one. Otherwise run it, or ask it with a small command. Look at the edges too: nothing, too much, twice.\n" +
+		"2. Try what the checks between the first and the last one say. If the work has a page or an API, start its application with " + agents.ServeTool + " and use it like a person, in the browser where there is one. There look at console and requests as well. If it is an app of this Mac, build it and use it with " + agents.ComputerTool + " where the developer allows that. Otherwise run it, or ask it with a small command. Look at the edges too: nothing, too much, twice.\n" +
 		"3. Read the whole change against what was asked for: wrong results, forgotten cases, callers that break, missing tests, things left behind. Report " + last + " as failed only for a defect that a careful reviewer would not let through, and name the file.\n" +
 		"4. Call " + agents.ReportTool + " for each check as soon as you know its result, with what you saw in one line. Never report a check that you did not carry out. If you cannot find out how to run something, leave its check without a report and say at the end what is missing.\n" +
 		"5. Change no files of the repository, commit nothing and do not fix what fails. Stop what you started.\n" +
-		"What you learn about how this project is started and tested, and what another agent would need again, can go into the memory of the project.\n" +
+		"What you learn about how this project is started and tested, and what another agent would need again, can go into the memory of the project. " +
+		"What you notice beside this work goes into " + agents.IdeaTool + " where you have that tool, and never into a check.\n" +
 		"End with one sentence about the result."
 }
 
@@ -678,6 +690,12 @@ func (s *Service) confine(req *agents.Request, r *run, services *grai.Client, wo
 	req.Confirm, req.Suggest, req.Threads, req.Computer = nil, nil, nil, nil
 	req.Ask = func(context.Context, []agents.Question) (map[string]string, error) {
 		return nil, errors.New("Nobody answers questions in this conversation. Go on with what you can find out, and write down what is open.")
+	}
+	if r.Kind == kindRound {
+		// Errors and slow queries stand on Production as well, and nothing is changed anywhere.
+		services.Environments = nil
+		req.Services = readingServices{services}
+		return
 	}
 	if !works {
 		return

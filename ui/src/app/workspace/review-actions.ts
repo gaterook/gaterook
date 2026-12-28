@@ -18,6 +18,7 @@ import { Announcer } from '../kit/announcer';
 import { GwIcon } from '../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../kit/menu';
 import { Toasts } from '../kit/toast';
+import { kinds, type Idea } from './assist/assist-store';
 import { fitting, unpushed } from './fitting';
 import type { Environment, Fitting, Run, Thread } from './model';
 import { NextBar } from './next-bar';
@@ -117,6 +118,10 @@ export class ReviewActions {
   readonly closedTicket = input<ClosedTicket>();
   /** The release that takes the merged work to Production. It closes the ticket as well. */
   readonly release = input<{ readonly name: string; readonly path: string }>();
+  /** What the test of Assist has noticed beside this work. */
+  readonly noticed = input<readonly Idea[]>([]);
+  /** The person wants one of them done as well. */
+  readonly also = output<Idea>();
   /** The acceptance criteria of the ticket, which a test checks. */
   readonly criteria = input<readonly string[]>();
   /** Whether the AI app of the run can work. The page shows what it lacks. */
@@ -142,6 +147,7 @@ export class ReviewActions {
   /** An action failed after the person had gone to another run. */
   readonly failed = output<string>();
   protected readonly reviews = inject(RunReviews);
+  protected readonly kinds = kinds;
   private readonly announcer = inject(Announcer);
   private readonly toasts = inject(Toasts);
   private readonly injector = inject(Injector);

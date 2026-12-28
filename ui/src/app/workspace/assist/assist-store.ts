@@ -1,6 +1,6 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { request } from '../client';
-import type { Choice } from '../model';
+import type { Attachment, Choice } from '../model';
 import { Notices } from '../notices';
 import { TicketsStore } from '../tickets/tickets-store';
 
@@ -46,6 +46,14 @@ export const guards: Readonly<Record<Guard, string>> = {
 };
 export const guardNames = Object.keys(guards) as readonly Guard[];
 
+/** When Assist looks around by itself. */
+export type Times = 'work' | 'daily' | 'asked';
+export const times: Readonly<Record<Times, string>> = {
+  work: 'After new work, every 4 hours at most',
+  daily: 'Once a day',
+  asked: 'Only when I ask',
+};
+
 export interface AssistedProject {
   /** Assist goes no further than this here. */
   readonly level?: Level;
@@ -73,6 +81,9 @@ export interface AssistSettings {
   /** The part of a plan that stays for the person, in percent. */
   readonly keep: number;
   readonly kinds: readonly Kind[];
+  /** When it looks around by itself, and at which hour once a day. */
+  readonly times: Times;
+  readonly hour: number;
   readonly since?: string;
   /** When it began to build and test what the person starts. */
   readonly raised?: string;
@@ -145,6 +156,34 @@ export interface Release {
   readonly seen: readonly ReleaseCheck[];
   readonly fix?: string;
 }
+/** One thing that is worth the time of the person. Two agents have seen it. */
+export interface Idea {
+  readonly id: string;
+  readonly project: string;
+  readonly kind: Kind;
+  readonly title: string;
+  /** What was seen or measured. */
+  readonly fact: string;
+  readonly why: string;
+  /** What will be true at the end. */
+  readonly done: readonly string[];
+  /** The page that it is about. */
+  readonly url?: string;
+  /** There is a picture under its ID. */
+  readonly picture?: boolean;
+  /** The run whose test has noticed it. */
+  readonly beside?: string;
+  readonly found: string;
+}
+/** An idea in words, the way the core gives it to an agent. */
+export const requestOf = ({ title, fact, why, url, done }: Idea) =>
+  `${title}\n\n${fact}. ${why}${url ? '\n' + url : ''}\n\nAcceptance criteria\n${done.map((line) => '- ' + line).join('\n')}`;
+/** A look around that is at work. */
+export interface Round {
+  readonly project: string;
+  readonly run: string;
+  readonly phase: 'looking' | 'checking';
+}
 export interface AssistView extends AssistSettings {
   /** Why Autopilot takes nothing new. */
   readonly held?: string;
@@ -152,7 +191,17 @@ export interface AssistView extends AssistSettings {
   readonly releases: readonly Release[];
   /** The tickets that have got another status from Assist. */
   readonly moved: readonly { readonly id: string; readonly status: string }[];
+  /** The most useful ones first, each kind in its turn. */
+  readonly ideas: readonly Idea[];
+  /** The kinds that the person kept sending away. */
+  readonly quiet: readonly Kind[];
+  readonly rounds: readonly Round[];
 }
+/** What the person decides. The core takes nothing else back. */
+const settingNames = [
+  ...(['revision', 'ready', 'on', 'level', 'projects', 'source', 'slots', 'own', 'guards'] as const),
+  ...(['tester', 'keep', 'kinds', 'times', 'hour'] as const),
+] satisfies readonly (keyof AssistSettings)[];
 
 /** The page of a release. */
 export const releasePath = ({ project }: Pick<Release, 'project'>) => 'release/' + encodeURIComponent(project);
@@ -187,6 +236,13 @@ export function needOf(release: Release): { readonly title: string; readonly tex
   return undefined;
 }
 
+/** The same page on this computer can have another port with each start. */
+function pageOf(address = '') {
+  const url = URL.parse(address);
+  if (!url || !/^https?:$/.test(url.protocol)) return '';
+  const host = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ? 'here' : url.host;
+  return host + url.pathname.replace(/\/$/, '');
+}
 /** So long the window looks more often after the person has changed something. */
 const SETTLES = 20_000;
 
@@ -200,6 +256,7 @@ export class AssistStore {
   private readonly notices = inject(Notices);
   private version = 0;
   private asked = 0;
+  private taken = 0;
   /** When the person last changed something here. */
   private touched = 0;
   readonly on = computed(() => !!this.view()?.on);
@@ -223,6 +280,17 @@ export class AssistStore {
     });
     return rows.sort((a, b) => Number(b.failing) - Number(a.failing));
   });
+  readonly ideas = computed(() => this.view()?.ideas ?? []);
+  readonly rounds = computed(() => this.view()?.rounds ?? []);
+  /** What the test of a run has noticed beside its task. */
+  besideOf(run?: { readonly id?: string }) {
+    return run?.id ? this.ideas().filter(({ beside }) => beside === run.id) : [];
+  }
+  /** The ideas about a page, whatever part of it is on screen. */
+  ideasAbout(address = '') {
+    const page = pageOf(address);
+    return page ? this.ideas().filter(({ url }) => pageOf(url) === page) : [];
+  }
   /** The release that takes merged work to Production, as long as it is not there. */
   releaseOf(run?: { readonly id?: string }) {
     const id = run?.id;
@@ -246,15 +314,19 @@ export class AssistStore {
     this.version = version;
     await this.read();
   }
-  async read() {
-    const asked = ++this.asked;
+  async read(): Promise<void> {
+    const [asked, taken] = [++this.asked, this.taken];
     const view = await request<AssistView>('assist.get');
-    // An older answer that comes late would bring back what has changed since.
-    if (asked === this.asked) this.show(view);
+    // A later one is on its way.
+    if (asked !== this.asked) return;
+    // The person has changed something meanwhile, and nobody knows whether this answer has it already.
+    if (taken !== this.taken) return this.read();
+    this.show(view);
   }
   /** The system asks the person before anything that lets Assist do more. */
   async save(change: Partial<AssistSettings>) {
-    const { held: _held, queue: _queue, releases: _releases, moved: _moved, since: _since, raised: _raised, ...settings } = this.view()!;
+    const view = this.view()!;
+    const settings = Object.fromEntries(settingNames.map((name) => [name, view[name]]));
     this.take(await request<AssistView>('assist.save', { ...settings, ...change }));
   }
   /** Puts a ticket first, keeps it for the person, or gives it back to Autopilot. */
@@ -265,8 +337,16 @@ export class AssistStore {
     const { project, id } = release;
     this.take(await request<AssistView>('assist.release', { project, id, action, ...more }));
   }
+  /** Sends an idea away or brings it back, says that somebody works on it, or looks around now. */
+  async actOnIdea(action: 'drop' | 'undo' | 'begin' | 'look', id = '') {
+    this.take(await request<AssistView>('assist.idea', { action, ...(id ? { id } : {}) }));
+  }
+  /** Its picture as a file, which a new ticket takes along unless the person removes it there. */
+  pictureOf({ id }: Idea) {
+    return request<Attachment>('assist.idea', { action: 'picture', id });
+  }
   private take(view: AssistView) {
-    this.asked++;
+    this.taken++;
     this.touched = Date.now();
     this.show(view);
   }

@@ -75,6 +75,22 @@
               </select>
             </div>
           </div>
+          <div class="gw-toolbar">
+            <div class="gw-card__heading"><span class="gw-text-h3">Its own ideas once To do is empty</span></div>
+            <div class="gw-toolbar__end">
+              <label class="gw-switch"
+                ><input
+                  #ideas
+                  type="checkbox"
+                  role="switch"
+                  class="gw-switch__input"
+                  aria-label="Its own ideas once To do is empty"
+                  [gwCounts]="view.own"
+                  [saving]="saving"
+                  (change)="save({ own: ideas.checked })" /><span class="gw-switch__control" aria-hidden="true"></span
+              ></label>
+            </div>
+          </div>
       </section>
     }
     <section class="gw-section" aria-labelledby="assist-guards">
@@ -143,13 +159,32 @@
     </section>
     <section class="gw-section" aria-labelledby="assist-kinds">
       <h2 class="gw-section__title" id="assist-kinds">Looks for</h2>
+      <div class="gw-toolbar">
+        <div class="gw-card__heading"><span class="gw-text-h3">Looks around</span></div>
+        <div class="gw-toolbar__end">
+          @if (view.times === 'daily') {
+            <select #hour class="gw-select" aria-label="Time of the look around" [gwCounts]="view.hour" [saving]="saving" (change)="save({ hour: +hour.value })">
+              @for (one of hours; track one.hour) {
+                <option [value]="one.hour">{{ one.name }}</option>
+              }
+            </select>
+          }
+          <select #when class="gw-select" aria-label="When Assist looks around" [gwCounts]="view.times" [saving]="saving" (change)="save({ times: $any(when.value) })">
+            @for (name of timeNames; track name) {
+              <option [value]="name">{{ times[name] }}</option>
+            }
+          </select>
+        </div>
+      </div>
       @for (name of kindNames; track name) {
         <div class="gw-toolbar">
           <div class="gw-card__heading">
             <span class="gw-text-h3"
               ><span class="studio-meta"><svg class="gw-icon gw-icon--sm" [lucideIcon]="kinds[name][1]"></svg>{{ kinds[name][0] }}</span></span
             >
-            <span class="gw-text-small gw-fg-secondary">{{ kinds[name][2] }}</span>
+            <span class="gw-text-small gw-fg-secondary">{{
+              view.quiet.includes(name) ? 'Quiet, because you sent its ideas away' : kinds[name][2]
+            }}</span>
           </div>
           <div class="gw-toolbar__end">
             <label class="gw-switch"

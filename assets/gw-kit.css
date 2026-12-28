@@ -16337,6 +16337,17 @@ body:has(.gw-studio #web-pane) .gw-toast-region {
   grid-template-columns: auto minmax(0, 1fr);
   padding-inline-end: var(--gw-space-10);
 }
+@container studio (width < 46rem) {
+  .gw-shell.gw-studio .studio-idea + .gw-btn {
+    display: inline-flex;
+    opacity: 1;
+  }
+}
+@container studio (width < 50rem) {
+  .gw-shell.gw-studio .studio-task-status .studio-look span {
+    display: none;
+  }
+}
 .gw-shell.gw-studio .studio-assist-foot {
   justify-content: space-between;
 }

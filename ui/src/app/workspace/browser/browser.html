@@ -26,6 +26,12 @@
     </button>
     <input #address id="web-url" type="text" maxlength="4096" class="gw-input gw-input--sm" autocomplete="off" inputmode="url" spellcheck="false" aria-label="Browser address" placeholder="Enter an address">
   </form>
+  @if (ideas().length) {
+    @let idea = ideas()[0];
+    <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" data-web="idea" [title]="idea.title + ': ' + idea.fact" [attr.aria-label]="ideas().length + (ideas().length === 1 ? ' idea' : ' ideas') + ' for this page: ' + idea.title" (click)="take.emit(idea)">
+      <svg [lucideIcon]="kinds[idea.kind][1]" class="gw-icon gw-icon--sm"></svg><span>{{ ideas().length }}</span>
+    </button>
+  }
   <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" data-web="select" aria-label="Select element" title="Select element" [disabled]="!state()?.address || state()?.failed" [attr.aria-pressed]="!!state()?.selecting" (click)="action('select')">
     <svg lucideIcon="mouse-pointer-square-dashed" class="gw-icon gw-icon--sm"></svg><span>Select</span>
   </button>

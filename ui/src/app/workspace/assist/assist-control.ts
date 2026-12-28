@@ -1,7 +1,7 @@
 import { Component, computed, inject, input } from '@angular/core';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
-import type { Run } from '../model';
+import type { Project, Run } from '../model';
 import { runPath, workTitle } from '../run-view';
 import { TicketsStore } from '../tickets/tickets-store';
 import { AssistStore, levelNames, levels, releaseName, releasePath, type Level, type Release } from './assist-store';
@@ -45,6 +45,7 @@ export function stateOfRelease({ state, tasks, out = '' }: Release) {
 })
 export class AssistControl {
   readonly runs = input.required<readonly Run[]>();
+  readonly projects = input<readonly Project[]>([]);
   private readonly store = inject(AssistStore);
   private readonly tickets = inject(TicketsStore);
   protected readonly saving = new Saving();
@@ -77,6 +78,12 @@ export class AssistControl {
         name: releaseName(release),
         state,
       }));
+    const looks = view.rounds.map(({ project, run, phase }) => ({
+      href: '#chat/' + run,
+      icon: '',
+      name: this.projects().find(({ id }) => id === project)?.name ?? 'Projects',
+      state: phase === 'checking' ? 'Checking ideas' : 'Looking around',
+    }));
     const tasks = this.busy().map((run) => ({
       href: '#' + runPath(run),
       icon: '',
@@ -90,7 +97,7 @@ export class AssistControl {
       name: title,
       state: why || view.held ? 'Waits' : at ? 'Then' : 'Next',
     }));
-    return [...releases, ...tasks, ...next];
+    return [...releases, ...tasks, ...looks, ...next];
   });
 
   protected toggle(on: boolean) {

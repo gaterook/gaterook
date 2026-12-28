@@ -45,12 +45,10 @@ func Usual() []string {
 	return ids
 }
 
-// Touched names what a patch changes of the kinds that the developer has chosen. A patch that
-// is cut off cannot be judged, so every kind counts then.
-func Touched(patch string, cut bool, chosen []string) (names []string) {
-	var paths []string
-	var added strings.Builder
-	lines := 0
+// changes reads a patch: the files that it names, the text that it adds and how many lines it
+// adds and removes.
+func changes(patch string) (paths []string, added string, lines int) {
+	var text strings.Builder
 	for line := range strings.Lines(patch) {
 		line = strings.TrimRight(line, "\r\n")
 		switch {
@@ -66,18 +64,25 @@ func Touched(patch string, cut bool, chosen []string) (names []string) {
 			}
 		case strings.HasPrefix(line, "+"):
 			lines++
-			added.WriteString(line[1:] + "\n")
+			text.WriteString(line[1:] + "\n")
 		case strings.HasPrefix(line, "-"):
 			lines++
 		}
 	}
+	return paths, text.String(), lines
+}
+
+// Touched names what a patch changes of the kinds that the developer has chosen. A patch that
+// is cut off cannot be judged, so every kind counts then.
+func Touched(patch string, cut bool, chosen []string) (names []string) {
+	paths, added, lines := changes(patch)
 	for _, g := range Guards {
 		if !slices.Contains(chosen, g.ID) {
 			continue
 		}
 		hit := cut || g.ID == Large && lines > MaxLines ||
 			g.paths != nil && slices.ContainsFunc(paths, g.paths.MatchString) ||
-			g.lines != nil && g.lines.MatchString(added.String())
+			g.lines != nil && g.lines.MatchString(added)
 		if hit {
 			names = append(names, g.Name)
 		}

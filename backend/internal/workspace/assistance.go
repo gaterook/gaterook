@@ -36,8 +36,11 @@ type assistance struct {
 	Tester choice `json:"tester"`
 	// Keep is the part of a plan, in percent, that Assist leaves to the developer.
 	Keep int `json:"keep"`
-	// Kinds are the ideas that it looks for.
+	// Kinds are the ideas that it looks for. Times says when it looks around by itself, and Hour
+	// at which one once a day.
 	Kinds []string `json:"kinds"`
+	Times string   `json:"times"`
+	Hour  int      `json:"hour"`
 	// Since is when the developer turned it on first. What was merged before is no news. Raised is
 	// when it began to build and test what they start, so an older choice of a mode does not count.
 	Since  time.Time `json:"since,omitzero"`
@@ -58,7 +61,7 @@ type assistedProject struct {
 const maxGuide = 4000
 
 func newAssistance() assistance {
-	return assistance{Level: assist.Review, Projects: map[string]assistedProject{}, Source: trackers.QueueMine, Slots: 2, Guards: assist.Usual(), Keep: 25, Kinds: assist.Kinds()}
+	return assistance{Level: assist.Review, Projects: map[string]assistedProject{}, Source: trackers.QueueMine, Slots: 2, Guards: assist.Usual(), Keep: 25, Kinds: assist.Kinds(), Times: assist.AfterWork, Hour: 9}
 }
 
 // assistance reads what the developer has decided. Without a record nothing is on.
@@ -86,7 +89,7 @@ func (a assistance) reaches(project string, level assist.Level) bool {
 }
 
 func (a assistance) valid(st *state) bool {
-	if !a.Level.Valid() || a.Slots < 1 || a.Slots > 3 || a.Keep < 0 || a.Keep > 90 || a.On && !a.Ready ||
+	if !a.Level.Valid() || a.Slots < 1 || a.Slots > 3 || a.Keep < 0 || a.Keep > 90 || a.On && !a.Ready || !slices.Contains(assist.Times(), a.Times) || a.Hour < 0 || a.Hour > 23 ||
 		!slices.Contains([]string{trackers.QueueMine, trackers.QueueSprint, trackers.QueueLabel}, a.Source) ||
 		a.Tester.Agent != "" && !agents.Supported(a.Tester.Agent) || len(a.Tester.Model) > 128 || len(a.Tester.Effort) > 24 {
 		return false
@@ -143,6 +146,9 @@ func (s *Service) saveAssistance(raw json.RawMessage) (any, error) {
 	if err := s.DB.Put(assistKey, n, next); err != nil {
 		return nil, err
 	}
+	if err := s.louder(before, next); err != nil {
+		return nil, err
+	}
 	if before.On && !next.On {
 		if err := s.restAssist(); err != nil {
 			return nil, err
@@ -187,6 +193,10 @@ type assistView struct {
 	Releases []releaseView  `json:"releases"`
 	// Moved are the tickets that have got another status from Assist.
 	Moved []movedTicket `json:"moved"`
+	// Ideas are those that wait for the developer, and Quiet the kinds that they did not want.
+	Ideas  []idea      `json:"ideas"`
+	Quiet  []string    `json:"quiet"`
+	Rounds []roundView `json:"rounds"`
 }
 
 // viewAssistance is for the window. The caller holds s.mu.
@@ -195,7 +205,7 @@ func (s *Service) viewAssistance() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	view := assistView{assistance: a, Queue: []queuedTicket{}, Releases: []releaseView{}, Moved: append([]movedTicket{}, s.pilot.moved...)}
+	view := assistView{assistance: a, Queue: []queuedTicket{}, Releases: []releaseView{}, Moved: append([]movedTicket{}, s.pilot.moved...), Ideas: []idea{}, Quiet: []string{}, Rounds: []roundView{}}
 	st, _, err := s.read()
 	if err != nil {
 		return nil, err
@@ -204,6 +214,14 @@ func (s *Service) viewAssistance() (any, error) {
 		if view.Releases, err = s.releaseViews(st, a); err != nil {
 			return nil, err
 		}
+	}
+	b, _, err := s.ideas()
+	if err != nil {
+		return nil, err
+	}
+	view.Quiet = append(view.Quiet, b.Quiet...)
+	if a.On {
+		view.Ideas, view.Rounds = b.waiting(st, a), b.roundsAtWork(st)
 	}
 	if a.On && a.Level == assist.Autopilot {
 		view.Held = s.pilot.held
@@ -236,6 +254,12 @@ func (s *Service) guards() []string {
 		return assist.Usual()
 	}
 	return a.Guards
+}
+
+// collects tells whether the developer wants ideas about a project.
+func (s *Service) collects(project string) bool {
+	a, _, err := s.assistance()
+	return err == nil && project != "" && a.reaches(project, assist.Ideas) && len(a.Kinds) > 0
 }
 
 // tester is the app that the developer has chosen for tests.

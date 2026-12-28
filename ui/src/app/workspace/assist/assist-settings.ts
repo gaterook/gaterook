@@ -13,12 +13,14 @@ import {
   levelNames,
   levels,
   sources,
+  times,
   type AssistSettings as Settings,
   type AssistedProject,
   type Guard,
   type Kind,
   type Level,
   type Source,
+  type Times,
 } from './assist-store';
 import { Counts, Saving } from './saving';
 
@@ -47,6 +49,9 @@ export class AssistSettingsPage {
   protected readonly kinds = kinds;
   protected readonly kindNames = kindNames;
   protected readonly parts = [0, 10, 25, 40, 60];
+  protected readonly times = times;
+  protected readonly timeNames = Object.keys(times) as readonly Times[];
+  protected readonly hours = Array.from({ length: 24 }, (_, hour) => ({ hour, name: String(hour).padStart(2, '0') + ':00' }));
 
   /** No project goes further than Assist as a whole. */
   protected readonly possible = computed(() => levelNames.filter((name) => includes(this.view()?.level ?? 'ideas', name)));

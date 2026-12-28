@@ -127,8 +127,10 @@ type run struct {
 	// How far Assist has come.
 	Driven driven `json:",omitzero"`
 	// What the ticket said when the agent read it, and whether Autopilot has moved it to In Progress.
-	Read     string `json:",omitempty"`
-	Begun    bool   `json:",omitempty"`
+	Read  string `json:",omitempty"`
+	Begun bool   `json:",omitempty"`
+	// Small is a fix that nobody has asked for, so it has to stay small.
+	Small    bool `json:",omitempty"`
 	Messages []message
 	Plan     []agents.PlanStep
 	// What the agent said last about what the developer can do next.
@@ -186,6 +188,8 @@ type turn struct {
 	waits int
 	// How often the turn has changed the memory.
 	kept int
+	// The last picture that the agent has seen in the browser.
+	seen string
 	// How the window asks about a change that the agent begins on the page of GateRook.
 	job context.Context
 	ask asker
@@ -251,12 +255,15 @@ type command struct {
 	QueuedID, Action                                                           string
 	ID, Project, Ticket, Agent, Model, Effort, Mode, Text, Base, Head, DraftID string
 	Branch                                                                     string
-	Fast, Ultra                                                                bool
-	Revision, DraftRevision, ProjectRevision                                   int64
-	Files                                                                      []string
-	Answers                                                                    map[string]string
+	// Idea is what a run starts from in place of a ticket.
+	Idea                                     string
+	Fast, Ultra                              bool
+	Revision, DraftRevision, ProjectRevision int64
+	Files                                    []string
+	Answers                                  map[string]string
 	// Only the core sets these. No answer of the window reaches them.
 	kind, title, words string
+	small              bool
 }
 
 const (
@@ -559,6 +566,13 @@ func (s *Service) carry(ctx context.Context, m string, p command, own errand, si
 	if e != nil {
 		return nil, e
 	}
+	from, e := s.fromIdea(p, own == nil && start)
+	if e != nil {
+		return nil, e
+	}
+	if from != nil {
+		p.Text, p.title = strings.TrimSpace(from.request()+"\n\n"+p.Text), from.Title
+	}
 	prompt, title, first := opening(p.Text, issue)
 	if first.Assist = assisted; p.title != "" {
 		title = p.title
@@ -572,7 +586,7 @@ func (s *Service) carry(ctx context.Context, m string, p command, own errand, si
 	checked, taken := st, false
 	if start {
 		// Git needs seconds for a large repository. Every other request goes on in the meantime.
-		r = &run{Binding: binding, summary: summary{ID: rand.Text(), Title: title, Ticket: p.Ticket, Project: p.Project, Agent: p.Agent, Mode: p.Mode, Model: p.Model, Effort: p.Effort, Fast: p.Fast, Ultra: p.Ultra, Kind: p.kind, Taken: assisted && p.kind == ""}}
+		r = &run{Binding: binding, summary: summary{ID: rand.Text(), Title: title, Ticket: p.Ticket, Project: p.Project, Agent: p.Agent, Mode: p.Mode, Model: p.Model, Effort: p.Effort, Fast: p.Fast, Ultra: p.Ultra, Kind: p.kind, Taken: assisted && p.kind == ""}, Small: p.small}
 		if e := s.prepare(ctx, checked, r, p); e != nil {
 			return nil, e
 		}
@@ -606,9 +620,18 @@ func (s *Service) carry(ctx context.Context, m string, p command, own errand, si
 	if !st.Connected[p.Agent] || st.Bindings[p.Agent] != binding || own == nil && !assisted && !validDraft(st, p, start) {
 		return nil, stale
 	}
+	// Somebody else can have begun with the same idea meanwhile.
+	if _, e := s.fromIdea(p, start); e != nil {
+		return nil, e
+	}
 	files, e := s.attach(p.Files)
 	if e != nil {
 		return nil, e
+	}
+	if from != nil && from.Picture {
+		if shown, ok := s.ideaPicture(from.ID); ok {
+			files.show("Screenshot.jpg", from.ID, shown)
+		}
 	}
 	now := time.Now().UTC()
 	first.Files, first.Pictures, first.Time = files.names, files.shown, now
@@ -651,7 +674,7 @@ func (s *Service) carry(ctx context.Context, m string, p command, own errand, si
 			r.reopen()
 		}
 		r.passOver(now)
-		if r.Session == "" && sits == nil {
+		if r.Session == "" && sits == nil && r.Kind == "" {
 			prompt = r.history() + prompt
 		}
 		prompt += r.tell()
@@ -684,6 +707,10 @@ func (s *Service) carry(ctx context.Context, m string, p command, own errand, si
 		return nil, e
 	}
 	taken = true
+	if from != nil {
+		// Somebody works on it now, so no list shows it any more.
+		_ = s.jotLocked(func(b *notebook) error { b.end(from.ID, goneBegun, now); return nil })
+	}
 	pictures := files.pictures
 	for i, id := range p.Files {
 		if i < len(files.shown) && files.shown[i] != "" {
@@ -1126,6 +1153,10 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 		if r.Kind != "" {
 			s.confine(&req, &r, services, test == nil)
+		}
+		if r.Kind == kindRound && test == nil || test != nil && test.Environment == onBranch && r.Kind == "" && s.collects(r.Project) {
+			sees := r
+			req.Notice = func(i agents.Idea) (string, error) { return s.notice(&sees, t, i) }
 		}
 		before := r.spent()
 		var err error

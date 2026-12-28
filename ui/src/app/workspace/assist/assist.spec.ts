@@ -1,14 +1,16 @@
 import type { Type } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Toasts } from '../../kit/toast';
 import { workspaceIcons } from '../icons';
 import type { Run } from '../model';
 import { TicketsStore, type Issue } from '../tickets/tickets-store';
 import { AssistControl, doingOf, stateOfRelease } from './assist-control';
 import { AssistFlow } from './assist-flow';
 import { AssistSettingsPage } from './assist-settings';
-import { AssistStore, needOf, type AssistView, type Release } from './assist-store';
+import { AssistStore, needOf, requestOf, type AssistView, type Idea, type Release } from './assist-store';
 import { AssistWindow } from './assist-window';
+import { IdeaContext, IdeaLine, IdeaList, LookAround } from './ideas';
 import { QueueBar } from './queue-bar';
 import { ReleasePage } from './release-page';
 
@@ -48,9 +50,19 @@ const view = (over: Partial<AssistView> = {}): AssistView => ({
   tester: { agent: '', model: '', effort: '' },
   keep: 25,
   kinds: ['broken', 'slow', 'unfinished', 'coming', 'better'],
+  times: 'work',
+  hour: 9,
   queue: [],
   releases: [],
   moved: [],
+  ideas: [],
+  quiet: [],
+  rounds: [],
+  ...over,
+});
+const idea = (id: string, over: Partial<Idea> = {}): Idea => ({
+  ...{ id, project: 'shop', kind: 'slow', title: 'Speed up page ' + id, fact: 'Opens in 2.8 s', why: 'Everybody waits.' },
+  ...{ done: ['It opens within a second.', 'It shows the same.'], found: '' },
   ...over,
 });
 const waiting = (id: string, over = {}) => ({ id, key: 'PAY-' + id, title: 'Ticket ' + id, project: 'shop', ...over });
@@ -71,7 +83,7 @@ describe('Assist in the window', () => {
       if (method === 'assist.save') now = { ...now, ...input };
       return { value: now };
     };
-    window.workspace = Object.fromEntries(['assist.get', 'assist.save', 'assist.take', 'assist.release'].map((name) => [name, answers(name)]));
+    window.workspace = Object.fromEntries(['assist.get', 'assist.save', 'assist.take', 'assist.release', 'assist.idea'].map((name) => [name, answers(name)]));
     TestBed.configureTestingModule({ providers: [workspaceIcons()] });
   });
   afterEach(() => {
@@ -124,7 +136,7 @@ describe('Assist in the window', () => {
       expect(sent.mock.calls.map(([method]) => method)).toEqual(['assist.get']);
       await store.save({ level: 'merge' });
       expect(Object.keys(sent.mock.calls.at(-1)![1])).toEqual([
-        'revision', 'ready', 'on', 'level', 'projects', 'source', 'slots', 'own', 'guards', 'tester', 'keep', 'kinds',
+        'revision', 'ready', 'on', 'level', 'projects', 'source', 'slots', 'own', 'guards', 'tester', 'keep', 'kinds', 'times', 'hour',
       ]);
       expect(store.stirs()).toBe(true);
     });
@@ -199,7 +211,8 @@ describe('Assist in the window', () => {
         run('Over', { status: 'Merged' }),
         run('helper', { kind: 'release' }),
       ];
-      const { host } = await show(AssistControl, { runs });
+      now = { ...now, rounds: [{ project: 'docs', run: 'look', phase: 'looking' }] };
+      const { host } = await show(AssistControl, { runs, projects: [{ id: 'docs', name: 'Docs' }] });
       expect(host.querySelector('button')!.getAttribute('aria-label')).toBe('Autopilot works on 3 tasks');
       expect(words(host.querySelector('button'))).toBe('Autopilot');
       const rows = [...host.querySelectorAll('.gw-nav__item')].map((row) => [words(row.querySelector('.gw-nav__label')), words(row.querySelector('.gw-text-caption')), row.getAttribute('href')]);
@@ -208,6 +221,7 @@ describe('Assist in the window', () => {
         ['Build it', 'Building', '#chat/Build it'],
         ['Test it', 'Testing', '#chat/Test it'],
         ['Merge it', 'Merging', '#chat/Merge it'],
+        ['Docs', 'Looking around', '#chat/look'],
         ['Ticket 1', 'Next', '#task/1'],
         ['Ticket 3', 'Then', '#task/3'],
         ['Ticket 4', 'Waits', '#task/4'],
@@ -355,8 +369,23 @@ describe('Assist in the window', () => {
       choose('AI app that tests', 'codex');
       await settled(() => expect(sent.mock.calls.at(-1)?.[1].tester).toEqual({ agent: 'codex', model: '', effort: '' }));
       await free();
-      host.querySelectorAll<HTMLInputElement>('.gw-section input[type="checkbox"]')[0].click();
+      host.querySelector<HTMLInputElement>('section[aria-labelledby="assist-guards"] input')!.click();
       await settled(() => expect(sent.mock.calls.at(-1)?.[1].guards).toEqual(['access', 'migrations', 'deleting', 'delivery', 'large']));
+    });
+    it('say when Assist looks around, and which kinds went quiet', async () => {
+      now = view({ quiet: ['better'], kinds: ['broken'] });
+      const { host, choose, settled, free, fixture } = await show(AssistSettingsPage, { projects });
+      expect(host.querySelector('select[aria-label="Time of the look around"]')).toBeNull();
+      expect(words(host)).toContain('Better Quiet, because you sent its ideas away');
+      choose('When Assist looks around', 'daily');
+      await settled(() => expect(sent.mock.calls.at(-1)?.[1]).toMatchObject({ times: 'daily', hour: 9 }));
+      await free();
+      choose('Time of the look around', '7');
+      await settled(() => expect(sent.mock.calls.at(-1)?.[1].hour).toBe(7));
+      await free();
+      host.querySelector<HTMLInputElement>('input[aria-label="Its own ideas once To do is empty"]')!.click();
+      fixture.detectChanges();
+      await settled(() => expect(sent.mock.calls.at(-1)?.[1].own).toBe(true));
     });
     it('take down how a project is tested and released', async () => {
       const { host, press, settled, fixture } = await show(AssistSettingsPage, { projects });
@@ -371,6 +400,84 @@ describe('Assist in the window', () => {
       press('Save');
       await settled(() => expect(host.querySelector('dialog')!.open).toBe(false));
       expect(sent.mock.calls.at(-1)?.[1].projects).toEqual({ shop: { tests: 'npm test', release: '', unreleased: true } });
+    });
+  });
+
+  describe('the ideas', () => {
+    it('are the same words for the person, the ticket and the agent', () => {
+      expect(requestOf(idea('1', { url: 'http://localhost:4317/orders' }))).toBe(
+        'Speed up page 1\n\nOpens in 2.8 s. Everybody waits.\nhttp://localhost:4317/orders\n\nAcceptance criteria\n- It opens within a second.\n- It shows the same.',
+      );
+    });
+    it('take one line on Home, and lead to the rest', async () => {
+      const take = vi.fn();
+      const { host, fixture, press } = await show(IdeaLine, { ideas: [1, 2, 3, 4, 5].map((n) => idea(String(n))) });
+      fixture.componentInstance.take.subscribe(take);
+      expect([...host.querySelectorAll('button')].map((b) => [words(b), b.title])).toEqual([1, 2, 3].map((n) => ['Speed up page ' + n, 'Opens in 2.8 s']));
+      expect([words(host.querySelector('a')), host.querySelector('a')!.getAttribute('href')]).toEqual(['5 ideas', '#tasks/ideas']);
+      press('Speed up page 2');
+      expect(take).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: '2' }));
+      fixture.componentRef.setInput('ideas', [idea('1')]);
+      fixture.detectChanges();
+      expect(host.querySelector('a')).toBeNull();
+    });
+    it('stand in a list, where the person sends them away and brings them back', async () => {
+      const report = vi.spyOn(TestBed.inject(Toasts), 'report');
+      now = view({ ideas: [idea('1'), idea('2', { kind: 'broken', title: 'Repair the footer', project: 'docs' })] });
+      const { host, fixture, press, settled } = await show(IdeaList, { projects: [{ id: 'shop', name: 'Shop' }, { id: 'docs', name: 'Docs' }] });
+      const rows = () => [...host.querySelectorAll('.studio-idea')].map(words);
+      expect(rows()).toEqual(['Slow Speed up page 1Shop · Opens in 2.8 s', 'Broken Repair the footerDocs · Opens in 2.8 s']);
+      fixture.componentRef.setInput('query', 'docs');
+      fixture.detectChanges();
+      expect(rows()).toHaveLength(1);
+      fixture.componentRef.setInput('query', 'nothing');
+      fixture.detectChanges();
+      expect(words(host.querySelector('[role="status"]'))).toBe('No matching ideas');
+      fixture.componentRef.setInput('query', '');
+      fixture.detectChanges();
+      now = { ...now, ideas: [idea('1')] };
+      press('Not useful: Repair the footer');
+      await settled(() => expect(rows()).toHaveLength(1));
+      expect(sent.mock.calls).toEqual([['assist.idea', { action: 'drop', id: '2' }]]);
+      const [title, , , link] = report.mock.calls[0];
+      expect([title, link!.label]).toEqual(['Assist shows fewer ideas like this', 'Undo']);
+      (link as { run: () => void }).run();
+      await settled(() => expect(sent.mock.calls.at(-1)).toEqual(['assist.idea', { action: 'undo', id: '2' }]));
+      // The kind has gone quiet with this one.
+      now = { ...now, ideas: [], quiet: ['slow'] };
+      press('Not useful: Speed up page 1');
+      await settled(() => expect(words(host.querySelector('[role="status"]'))).toBe('No ideas right now'));
+      expect(report.mock.calls.at(-1)![0]).toBe('No more ideas of the kind “Slow”');
+    });
+    it('come when the person asks for them', async () => {
+      const { host, press, settled, store, fixture } = await show(LookAround);
+      press('Look around now');
+      await settled(() => expect(sent.mock.calls).toEqual([['assist.idea', { action: 'look' }]]));
+      now = { ...now, rounds: [{ project: 'shop', run: 'r', phase: 'checking' }] };
+      await store.read();
+      fixture.detectChanges();
+      expect(words(host.querySelector('button'))).toBe('Looking around…');
+      host.querySelector('button')!.click();
+      expect(sent.mock.calls.filter(([method]) => method === 'assist.idea')).toHaveLength(1);
+    });
+    it('unfold in the message box', async () => {
+      const { host, fixture, press } = await show(IdeaContext, { idea: idea('1', { url: 'http://localhost:4317/orders' }) });
+      const remove = vi.fn();
+      fixture.componentInstance.remove.subscribe(remove);
+      expect(words(host.querySelector('summary'))).toBe('Speed up page 1 Opens in 2.8 s');
+      expect([...host.querySelectorAll('li')].map(words)).toEqual(['It opens within a second.', 'It shows the same.']);
+      expect(host.querySelector('gw-picture')).toBeNull();
+      press('Remove the idea');
+      expect(remove).toHaveBeenCalledOnce();
+    });
+    it('belong to a page or to a task', async () => {
+      const store = TestBed.inject(AssistStore);
+      now = view({ ideas: [idea('1', { url: 'http://localhost:4317/orders/' }), idea('2', { url: 'https://shop.example/a?x=1' }), idea('3', { beside: 'r1' })] });
+      await store.read();
+      const about = (address: string) => store.ideasAbout(address).map(({ id }) => id);
+      // A development server can have another port with each start.
+      expect([about('http://127.0.0.1:5173/orders?page=2'), about('https://shop.example/a'), about('https://shop.example/b'), about(''), about('about:blank')]).toEqual([['1'], ['2'], [], [], []]);
+      expect([store.besideOf({ id: 'r1' }).length, store.besideOf({ id: 'r2' }).length, store.besideOf().length]).toEqual([1, 0, 0]);
     });
   });
 

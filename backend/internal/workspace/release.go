@@ -435,10 +435,7 @@ func (s *Service) prepareRelease(ctx context.Context, st *state, p *Project, tas
 	if err != nil {
 		return err
 	}
-	worker, binding := st.worker()
-	if own := a.Tester; own.Agent != "" && st.Connected[own.Agent] {
-		worker, binding = own, st.Bindings[own.Agent]
-	}
+	worker, binding := s.helper(st, a)
 	if worker.Agent == "" {
 		return denied
 	}
@@ -472,8 +469,8 @@ func (s *Service) prepareRelease(ctx context.Context, st *state, p *Project, tas
 	const says = "Prepare the next release."
 	words := a.releaseWords(st, p, rel.Commits, places, all.Last[p.ID], tasks)
 	id := ""
-	if old != nil && s.moved(ctx, st, old.Run, rel.Commits) {
-		id, err = old.Run, s.errand(ctx, "assist.release", old.Run, says, words, inspect, begin)
+	if old != nil && s.moved(ctx, st, old.Run, worker.Agent, rel.Commits) {
+		id, err = old.Run, s.errand(ctx, "assist.release", old.Run, says, words, false, inspect, begin)
 	} else {
 		var v any
 		v, err = s.carry(ctx, "assist.start", command{Project: p.ID, ProjectRevision: p.Revision, Agent: worker.Agent, Model: worker.Model, Effort: worker.Effort, Mode: "bypass",
@@ -495,14 +492,17 @@ func (s *Service) prepareRelease(ctx context.Context, st *state, p *Project, tas
 		}
 		return err
 	}
+	if old != nil && old.Run != id {
+		s.retire(ctx, old.Run)
+	}
 	return s.amendRelease(p.ID, rel.ID, func(rel *release, _ *releases) bool { rel.Run = id; return true })
 }
 
 // moved brings the folders of an earlier conversation on to the present commits, so that it
 // keeps its installed packages. It returns false when a new one is needed.
-func (s *Service) moved(ctx context.Context, st *state, id string, commits map[string]string) bool {
+func (s *Service) moved(ctx context.Context, st *state, id, agent string, commits map[string]string) bool {
 	r := st.find(id)
-	if r == nil || len(r.Checkouts) != len(commits) || len(r.Messages) > 60 || !st.Connected[r.Agent] || st.Bindings[r.Agent] != r.Binding {
+	if r == nil || r.Agent != agent || len(r.Checkouts) != len(commits) || len(r.Messages) > 60 || !st.Connected[r.Agent] || st.Bindings[r.Agent] != r.Binding {
 		return false
 	}
 	s.mu.Lock()
@@ -523,8 +523,9 @@ func (s *Service) moved(ctx context.Context, st *state, id string, commits map[s
 	return true
 }
 
-// errand gives the agent of one of Assist's own conversations its next task.
-func (s *Service) errand(ctx context.Context, method, id, says, words string, inspect inspectApp, begin runTurn) error {
+// errand gives the agent of one of Assist's own conversations its next task. A fresh one begins
+// without what was said before.
+func (s *Service) errand(ctx context.Context, method, id, says, words string, fresh bool, inspect inspectApp, begin runTurn) error {
 	st, _, err := s.read()
 	if err != nil {
 		return err
@@ -533,7 +534,10 @@ func (s *Service) errand(ctx context.Context, method, id, says, words string, in
 	if r == nil {
 		return denied
 	}
-	_, err = s.carry(ctx, method, command{ID: id, Revision: r.Revision}, func(_ *run, now time.Time) (string, []message, error) {
+	_, err = s.carry(ctx, method, command{ID: id, Revision: r.Revision}, func(r *run, now time.Time) (string, []message, error) {
+		if fresh {
+			r.leave()
+		}
 		return says + "\n" + words, []message{{Role: "You", Text: says, Time: now, Assist: true}}, nil
 	}, nil, inspect, begin)
 	return err

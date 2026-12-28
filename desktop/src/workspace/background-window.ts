@@ -1,6 +1,7 @@
 // The icon in the menu bar and the closed window for Assist. The rules are in background.ts.
 import { Menu, Tray, app, nativeImage, powerMonitor, powerSaveBlocker, type BrowserWindow } from 'electron';
 import { join } from 'node:path';
+import { decided } from './assist.ts';
 import { Background, type MenuRow } from './background.ts';
 import type { Core } from './core.ts';
 
@@ -15,7 +16,7 @@ export function installBackground(win: BrowserWindow, core: Pick<Core, 'call'>, 
     win.focus();
   };
   const off = async () => {
-    const { held: _held, queue: _queue, releases: _releases, ideas: _ideas, since: _since, ...settings } = (await core.call('assist.get', {})) as Record<string, unknown>;
+    const settings = decided((await core.call('assist.get', {})) as Record<string, unknown>);
     background.settle(await core.call('assist.save', { ...settings, on: false }));
     // Nothing is left to do in the background, so the window comes back instead of a hidden app.
     open();

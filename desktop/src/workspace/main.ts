@@ -221,7 +221,24 @@ async function launch() {
   let publication: { preview: string; pull: NewPull } | undefined;
   // An agent can test a development build in a page of its own, which has only the rights that OwnPage names.
   const pages = app.isPackaged ? undefined : { build: BUILD, preload: join(__dirname, 'preload.cjs'), serve };
-  const controls = installBrowser(win, home, (id) => known.has(id), core, pages);
+  let [asked, answered] = [0, 0];
+  /** Reads the state, and keeps the runs in it. */
+  const snapshot = async (input: object) => {
+    const turn = ++asked;
+    const value = (await core.call('workspace.snapshot', input)) as { runs: KnownRun[] };
+    // An answer that a newer one has overtaken would take back what that one has brought.
+    if (turn > answered) {
+      answered = turn;
+      known = latest(known, value.runs);
+      background?.follow([...known.values()]);
+    }
+    return value;
+  };
+  const learns = async (id: string) => {
+    if (!known.has(id)) await snapshot({});
+    return known.has(id);
+  };
+  const controls = installBrowser(win, home, (id) => known.has(id), core, pages, learns);
   installGrai(win, core);
   // The person works in another window than a copy for agents, whose icon says what it is.
   if (!forAgents) installNotices(win, (id) => known.has(id), forTests ? 'Test' : '');
@@ -462,6 +479,7 @@ async function launch() {
             'project',
             'projectRevision',
             'ticket',
+            'idea',
             'text',
             'files',
             'base',
@@ -495,12 +513,8 @@ async function launch() {
         if (method === 'pull.merge' || method === 'pull.draft')
           data = await confirmPull(confirm, method, input, core);
         if (!valid()) throw new Error('DENIED');
-        const value = await core.call(method, data);
+        const value = method === 'workspace.snapshot' ? await snapshot(data) : await core.call(method, data);
         if (method === 'pull.preview') publication = value as typeof publication;
-        if (method === 'workspace.snapshot') {
-          known = latest(known, (value as { runs: KnownRun[] }).runs);
-          background?.follow([...known.values()]);
-        }
         if (method.startsWith('assist.')) background?.settle(value);
         if (method === 'run.delete') {
           known.delete(String(input['id']));

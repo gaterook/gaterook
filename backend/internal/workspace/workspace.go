@@ -586,6 +586,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.takeOrder(b)
 	case "assist.release":
 		return s.actOnRelease(ctx, b)
+	case "assist.idea":
+		return s.actOnIdea(b)
 	case "run.configure":
 		return s.configure(ctx, b, s.inspectAccount)
 	case "run.checkouts.set":
