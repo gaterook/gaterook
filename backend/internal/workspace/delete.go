@@ -109,8 +109,8 @@ func (s *Service) previewDelete(ctx context.Context, raw json.RawMessage) (any, 
 	return losses(ctx, s.worktrees(r)), nil
 }
 
-// deleteRun takes a run and its conversation out of GateRook for good. Its pictures, its
-// worktrees and the records of the AI apps go with it, and branches with commits stay. Work
+// deleteRun takes a run and its conversation out of GateRook for good. The files of its messages,
+// its worktrees and the records of the AI apps go with it, and branches with commits stay. Work
 // that is on none of them goes only when the developer has seen that it does, which is what
 // Unsaved says.
 func (s *Service) deleteRun(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -144,12 +144,17 @@ func (s *Service) deleteRun(ctx context.Context, raw json.RawMessage) (any, erro
 		return slices.ContainsFunc(st.Runs, func(other run) bool { return slices.Contains(other.records(), v) })
 	})
 	st.Recorded = append(st.Recorded, recorded...)
-	// The pictures go before the run does. An interrupted deletion can be repeated then, while
-	// nothing would lead to the pictures of a run that is gone already. Ideas that cannot be read
-	// show none.
+	// The files go before the run does. An interrupted deletion can be repeated then, while nothing
+	// would lead to the files of a run that is gone already. Ideas that cannot be read show no
+	// picture.
 	b, _, _ := s.ideas()
 	for _, id := range st.unseen(r.pictures(), b) {
 		if err := s.dropPicture(id); err != nil {
+			return nil, err
+		}
+	}
+	for _, q := range r.Queued {
+		if err := s.DB.Drop(queuedRecord(q.ID)); err != nil {
 			return nil, err
 		}
 	}
@@ -224,8 +229,8 @@ func (s *Service) forgetOthers(st *state) {
 	})
 }
 
-// clearPictures deletes the pictures that nobody can look at any more. Earlier builds left those
-// of deleted runs. It lists them before any run starts, so none of them is too new to be in the
+// clearPictures deletes the pictures that nobody needs any more. Earlier builds left those of
+// deleted runs. It lists them before any run starts, so none of them is too new to be in the
 // state. What is still there when GateRook ends goes at the next start.
 func (s *Service) clearPictures(st *state) {
 	parts, err := s.DB.Names(pictureRecords)

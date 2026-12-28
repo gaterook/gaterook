@@ -466,7 +466,9 @@ func TestPicturesOfRunsThatAreGoneGoOnce(t *testing.T) {
 	s := runWorkspace(t)
 	keep := func(ids ...string) {
 		for _, id := range ids {
-			s.keepPicture(id, agents.Picture{Type: "image/png", Data: padded(t, picturePart+1)})
+			if err := s.keepPicture(id, agents.Picture{Type: "image/png", Data: padded(t, picturePart+1)}); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	start := func(cleared bool, stay ...string) {
@@ -486,10 +488,14 @@ func TestPicturesOfRunsThatAreGoneGoOnce(t *testing.T) {
 			t.Error("looks again, or not any more", st.PicturesCleared, err)
 		}
 	}
-	keep("away", "begun", "left", "sent", "waiting")
+	keep("away", "begun", "left", "queued", "sent", "waiting")
 	change(t, s, func(st *state) {
 		st.PicturesCleared = false
-		st.Runs = []run{{summary: summary{ID: "one", Status: "Stopped", Revision: 1}, Messages: []message{{Role: "You", Files: []string{"a.png"}, Pictures: []string{"sent"}}}}}
+		st.Runs = []run{{
+			// This message goes to an agent once the developer lets it.
+			summary:  summary{ID: "one", Status: "Stopped", Revision: 1, Queued: []queued{{ID: "next", Text: "It looks like this", Files: []string{"notes.md", "b.png"}, Pictures: []string{"", "queued"}}}},
+			Messages: []message{{Role: "You", Files: []string{"a.png"}, Pictures: []string{"sent"}}},
+		}}
 	})
 	ideas := notebook{Open: []idea{{ID: "waiting", Picture: true}}, Past: []pastIdea{{idea: idea{ID: "away", Picture: true}, How: goneAway}, {idea: idea{ID: "begun", Picture: true}, How: goneBegun}}}
 
@@ -497,7 +503,7 @@ func TestPicturesOfRunsThatAreGoneGoOnce(t *testing.T) {
 	if err := s.DB.Put(ideasKey, 0, "damaged"); err != nil {
 		t.Fatal(err)
 	}
-	start(false, "away", "begun", "left", "sent", "waiting")
+	start(false, "away", "begun", "left", "queued", "sent", "waiting")
 	if err := s.DB.Put(ideasKey, 1, ideas); err != nil {
 		t.Fatal(err)
 	}
@@ -506,16 +512,16 @@ func TestPicturesOfRunsThatAreGoneGoOnce(t *testing.T) {
 	ended, end := context.WithCancel(present)
 	end()
 	s.Ctx = ended
-	start(false, "away", "begun", "left", "sent", "waiting")
+	start(false, "away", "begun", "left", "queued", "sent", "waiting")
 	s.Ctx = present
 	// It can also end between the parts of one.
 	if err := s.DB.Drop(pictureRecord("left", 0)); err != nil {
 		t.Fatal(err)
 	}
-	start(true, "away", "sent", "waiting")
+	start(true, "away", "queued", "sent", "waiting")
 	// From now on pictures go with their run, so nobody looks for them again.
 	keep("later")
-	start(true, "away", "later", "sent", "waiting")
+	start(true, "away", "later", "queued", "sent", "waiting")
 
 	// Ideas that nobody can read keep no chat from its deletion.
 	if err := s.DB.Put(ideasKey, 2, "damaged"); err != nil {

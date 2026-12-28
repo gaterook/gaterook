@@ -458,12 +458,12 @@ func (s *session) stream(ctx context.Context, req Request, files roots, id, turn
 	for ctx.Err() == nil {
 		if done && working == 0 && said.settle() {
 			late := said.close()
-			if late == "" {
+			if late.text == "" {
 				return nil
 			}
 			// What the developer said too late for the turn starts another one.
 			var err error
-			if turn, err = s.begin(req, id, []fields{{"type": "text", "text": late}}); err != nil {
+			if turn, err = s.begin(req, id, late.input()); err != nil {
 				return err
 			}
 			said, done = newReplies(own, s, id, turn, req), false

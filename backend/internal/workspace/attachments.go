@@ -255,13 +255,34 @@ const pictureRecords = "picture/"
 
 func pictureRecord(id string, from int) string { return fmt.Sprintf(pictureRecords+"%s/%d", id, from) }
 
-// keepPicture stores a sent picture for the conversation, as the page will ask for it.
-// Without it the page shows the name alone, so a failure does not undo the message.
-func (s *Service) keepPicture(id string, p agents.Picture) {
+// keepPicture stores a picture of a message, as the page will ask for it.
+func (s *Service) keepPicture(id string, p agents.Picture) error {
 	for from := 0; from < len(p.Data); from += picturePart {
 		view, err := partOf(p.Type, p.Data, from)
-		if err != nil || s.DB.Put(pictureRecord(id, from), 0, view) != nil {
-			return
+		if err != nil {
+			return err
+		}
+		if err := s.DB.Put(pictureRecord(id, from), 0, view); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keptPicture is a stored picture as a whole.
+func (s *Service) keptPicture(id string) (agents.Picture, bool) {
+	var whole agents.Picture
+	for from := 0; ; from += picturePart {
+		var part pictureView
+		n, err := s.DB.Get(pictureRecord(id, from), &part)
+		if err != nil {
+			return agents.Picture{}, false
+		}
+		if n > 0 {
+			whole.Type, whole.Data = part.Type, append(whole.Data, part.Data...)
+		}
+		if n == 0 || len(whole.Data) >= part.Size {
+			return whole, len(whole.Data) > 0
 		}
 	}
 }
@@ -275,19 +296,21 @@ func (s *Service) dropPicture(id string) error {
 	return err
 }
 
-// pictures lists those of the conversation.
+// pictures lists those of the conversation and of the messages that wait for an agent.
 func (r *run) pictures() []string {
 	var ids []string
 	for _, m := range r.Messages {
 		ids = append(ids, m.Pictures...)
 	}
+	for _, q := range r.Queued {
+		ids = append(ids, q.Pictures...)
+	}
 	return slices.DeleteFunc(ids, func(id string) bool { return id == "" })
 }
 
-// unseen lists those of the pictures that nobody can look at any more. A conversation shows its own,
-// and an idea shows the one under its ID while it waits or can come back. Nothing else leads to a
-// stored picture: a draft and a queued message are text alone, and the files of an unsent message
-// are only in the memory.
+// unseen lists those of the pictures that nobody needs any more. A run has those of its messages, also
+// of the ones that wait, and an idea has the one under its ID while it waits or can come back. Nothing
+// else leads to a stored picture: a draft is text alone, and its files are only in the memory.
 func (st *state) unseen(ids []string, b notebook) []string {
 	seen := map[string]bool{}
 	for i := range st.Runs {
@@ -534,4 +557,60 @@ func (s *Service) attach(ids []string) (attached, error) {
 	}
 	list.text = out.String()
 	return list, nil
+}
+
+// queuedRecord has what the files of a waiting message say. The state of the workspace stays small
+// without it. The pictures have records of their own.
+func queuedRecord(id string) string { return "queued/" + id }
+
+// keepFiles keeps the files of a message that waits. The access to them can end before its turn.
+func (s *Service) keepFiles(q *queued, files attached) error {
+	if len(files.names) == 0 {
+		return nil
+	}
+	q.Files, q.Pictures = files.names, files.shown
+	err := s.DB.Put(queuedRecord(q.ID), 0, files.text)
+	next := files.pictures
+	for _, id := range q.Pictures {
+		if id != "" && err == nil {
+			err = s.keepPicture(id, next[0])
+			next = next[1:]
+		}
+	}
+	if err != nil {
+		s.dropFiles(*q)
+	}
+	return err
+}
+
+// keptFiles gives back what goes with a message that has waited.
+func (s *Service) keptFiles(q queued) (attached, error) {
+	files := attached{names: q.Files, shown: q.Pictures}
+	if len(q.Files) == 0 {
+		return files, nil
+	}
+	if _, err := s.DB.Get(queuedRecord(q.ID), &files.text); err != nil {
+		return files, err
+	}
+	for _, id := range q.Pictures {
+		if id == "" {
+			continue
+		}
+		p, ok := s.keptPicture(id)
+		if !ok {
+			return files, fileChanged
+		}
+		files.pictures = append(files.pictures, p)
+	}
+	return files, nil
+}
+
+// dropFiles deletes the files of a waiting message that no agent gets any more.
+func (s *Service) dropFiles(q queued) {
+	_ = s.DB.Drop(queuedRecord(q.ID))
+	for _, id := range q.Pictures {
+		if id != "" {
+			_ = s.dropPicture(id)
+		}
+	}
 }

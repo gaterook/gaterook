@@ -291,7 +291,7 @@ func TestIdeasThatTheDeveloperSendsAway(t *testing.T) {
 		return list
 	}
 	s.tendRounds(t.Context(), accountOf, nil)
-	shows := func(id string) bool { _, ok := s.ideaPicture(id); return ok }
+	shows := func(id string) bool { _, ok := s.keptPicture(id); return ok }
 	for _, id := range []string{"a", "d"} {
 		s.keepPicture(id, agents.Picture{Type: "image/jpeg", Data: []byte("a picture")})
 		if err := s.jot(func(b *notebook) error {
@@ -672,7 +672,7 @@ func TestAssistTidiesUpAfterItself(t *testing.T) {
 	st, _, _ = d.s.read()
 	b, _, _ := d.s.ideas()
 	all, _, _ := d.s.releases()
-	_, shown := d.s.ideaPicture("a")
+	_, shown := d.s.keptPicture("a")
 	if _, err := os.Lstat(second.Grants[0].Directory); st.find(second.ID) != nil || !os.IsNotExist(err) || len(b.Open)+len(b.Rounds)+len(all.Now)+len(all.Last) != 0 || shown {
 		t.Errorf("%v %+v %+v %v", err, b, all, shown)
 	}

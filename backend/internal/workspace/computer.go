@@ -659,9 +659,19 @@ func (s *Service) requestApps(job, ctx context.Context, own *run, t *turn, actio
 	if err != nil {
 		return "", err
 	}
-	lines, wanted, err := s.sortApps(job, own, t, action.Apps, result.found)
+	lines, built, wanted, err := s.sortApps(job, own, t, action.Apps, result.found)
 	if err != nil {
 		return "", err
+	}
+	if len(built) > 0 {
+		use := make([]string, len(built))
+		for i, a := range built {
+			use[i] = appNames(built[i:i+1]) + map[bool]string{false: ", which this task has built"}[a.Copy]
+		}
+		if err := s.admitApps(job, ctx, own, t, built, allowRun, "Assist lets the agent use "+strings.Join(use, " and ")+"."); err != nil {
+			return "", err
+		}
+		lines = append(lines, granted(built)...)
 	}
 	if len(wanted) == 0 {
 		return strings.Join(lines, "\n"), nil
@@ -688,25 +698,48 @@ func (s *Service) requestApps(job, ctx context.Context, own *run, t *turn, actio
 		return "", err
 	}
 	choice := answer[q.ID]
-	if err := s.admitApps(job, ctx, own, t, wanted, choice); err != nil {
+	if err := s.admitApps(job, ctx, own, t, wanted, choice, ""); err != nil {
 		return "", err
 	}
 	if choice != allowRun && choice != allowAlways {
 		return strings.Join(append(lines, "The developer did not allow "+names+". Go on without, or ask them what to do. Do not ask for the same app again unless they bring it up."), "\n"), nil
 	}
-	for i, a := range wanted {
-		lines = append(lines, named[i]+" is allowed now: "+levelWords[a.Level]+"."+map[bool]string{false: " It is not running yet. Start it with open."}[a.Running]+map[bool]string{true: " " + copyWords}[a.Copy])
-	}
-	return strings.Join(lines, "\n"), nil
+	return strings.Join(append(lines, granted(wanted)...), "\n"), nil
 }
 
-// sortApps tells what became of each name and which apps the developer has to decide about.
-func (s *Service) sortApps(job context.Context, own *run, t *turn, names []string, list []computerFound) (lines []string, wanted []computerApp, err error) {
+// granted tells an agent what it can do with the apps that it has got.
+func granted(apps []computerApp) (lines []string) {
+	for i, name := range labels(apps...) {
+		a := apps[i]
+		lines = append(lines, name+" is allowed now: "+levelWords[a.Level]+"."+map[bool]string{false: " It is not running yet. Start it with open."}[a.Running]+map[bool]string{true: " " + copyWords}[a.Copy])
+	}
+	return lines
+}
+
+// made tells whether an app belongs to the work of the run, so that its agent needs no answer in
+// the mode Assist: a build in one of its folders, or a second copy of this GateRook. The agent runs
+// any command there already. An app with the certificate of its developer can act for the person
+// from any place, so it never counts, and neither does a link that leads out of the folder. Once
+// the developer has taken an app back from the run, they decide about each one.
+func (r *run) made(a computerApp) bool {
+	if r.Mode != assistMode || a.Signed || len(r.EndedApps) > 0 {
+		return false
+	}
+	path, err := filepath.EvalSymlinks(a.Path)
+	return a.Copy || err == nil && slices.ContainsFunc(r.directories(), func(dir string) bool {
+		dir, err := filepath.EvalSymlinks(dir)
+		return err == nil && strings.HasPrefix(path, dir+string(filepath.Separator))
+	})
+}
+
+// sortApps tells what became of each name. It separates the apps that the run has built from those
+// that the developer has to decide about.
+func (s *Service) sortApps(job context.Context, own *run, t *turn, names []string, list []computerFound) (lines []string, built, wanted []computerApp, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, n, r := s.live(job, own, t)
 	if r == nil {
-		return nil, nil, computerEnded
+		return nil, nil, nil, computerEnded
 	}
 	g := s.computerAccess(st, r)
 	allowed, moved := g.allowed(st, r), false
@@ -728,14 +761,18 @@ func (s *Service) sortApps(job context.Context, own *run, t *turn, names []strin
 			moved = g.follow(st, app) || moved
 		} else if t.refused[app.Key] {
 			lines = append(lines, "The developer did not allow "+labels(app)[0]+". Do not ask again unless they bring it up.")
-		} else if !slices.ContainsFunc(wanted, is) {
+		} else if slices.ContainsFunc(built, is) || slices.ContainsFunc(wanted, is) {
+			continue
+		} else if r.made(app) {
+			built = append(built, app)
+		} else {
 			wanted = append(wanted, app)
 		}
 	}
 	if moved {
 		err = s.DB.Put("state", n, st)
 	}
-	return lines, wanted, err
+	return lines, built, wanted, err
 }
 
 // follow keeps the name and the place of an allowed app that has moved. It tells whether one
@@ -756,8 +793,9 @@ func (g *computerRun) follow(st *state, now computerApp) bool {
 	return changed
 }
 
-// admitApps records what the developer decided, if the turn still counts.
-func (s *Service) admitApps(job, ctx context.Context, own *run, t *turn, wanted []computerApp, choice string) error {
+// admitApps records what the developer decided, if the turn still counts. The conversation says why
+// they were not asked.
+func (s *Service) admitApps(job, ctx context.Context, own *run, t *turn, wanted []computerApp, choice, why string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, n, r := s.live(job, own, t)
@@ -797,6 +835,12 @@ func (s *Service) admitApps(job, ctx context.Context, own *run, t *turn, wanted 
 		} else {
 			g.apps = append(g.apps, a)
 		}
+	}
+	if why != "" {
+		r.Updated = time.Now().UTC()
+		r.remark(r.Updated, "%s", why)
+		r.Revision++
+		dirty = true
 	}
 	g.used = wanted[0].Key
 	s.computer.change()
