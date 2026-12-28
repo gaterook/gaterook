@@ -246,7 +246,8 @@ func TestTheDeveloperAsksForALook(t *testing.T) {
 	if err := d.idea(map[string]string{"action": "look"}); err != nil {
 		t.Fatal(err)
 	}
-	if !d.looks(nothing) || d.looks(nothing) {
+	// Another press during the look brings no second one.
+	if !d.looks(func(agents.Request) error { return d.idea(map[string]string{"action": "look"}) }) || d.looks(nothing) || d.looks(nothing) {
 		t.Fatal("one look was due")
 	}
 	// Off ends everything, and the wish does not come back later.

@@ -92,4 +92,8 @@ func TestAStepOfARelease(t *testing.T) {
 	if _, err := RunStep(t.Context(), nil, dir, "true"); err == nil {
 		t.Fatal("ran without knowing what is private")
 	}
+	// A command that cannot start ends the release, and not GateRook.
+	if _, err := RunStep(t.Context(), []string{private}, filepath.Join(dir, "gone"), "true"); err == nil {
+		t.Fatal("ran nowhere")
+	}
 }

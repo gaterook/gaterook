@@ -187,7 +187,10 @@ func RunStep(ctx context.Context, private []string, dir, command string) (output
 	cmd.Cancel, cmd.WaitDelay = func() error { return askGroup(cmd) }, time.Second
 	out := new(tail)
 	cmd.Stdout, cmd.Stderr = out, out
-	err = cmd.Run()
+	if err = cmd.Start(); err != nil {
+		return "", commandUnknown
+	}
+	err = cmd.Wait()
 	endGroup(cmd)
 	output = signIns.ReplaceAllString(out.text(), "${1}…${2}")
 	var failed *exec.ExitError

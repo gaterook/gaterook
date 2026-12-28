@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"time"
@@ -40,6 +41,26 @@ func code(e error) string {
 	}
 	return "UNAVAILABLE"
 }
+
+// maxCrashes is how large the record of crashes gets before it begins again.
+const maxCrashes = 1 << 20
+
+// keepCrashes has a crash leave its words in the folder of the workspace, which belongs to the
+// developer alone. Nobody reads the standard error, and work in the background has no witness.
+func keepCrashes(root string) error {
+	path := filepath.Join(root, "crash.log")
+	if st, err := os.Lstat(path); err == nil && (!st.Mode().IsRegular() || st.Size() > maxCrashes) {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return debug.SetCrashOutput(f, debug.CrashOptions{})
+}
 func main() {
 	boot := os.NewFile(3, "bootstrap")
 	if boot == nil {
@@ -61,6 +82,8 @@ func main() {
 		return
 	}
 	defer db.Close()
+	// Without it everything works, and only a crash stays without a word.
+	_ = keepCrashes(root)
 	ctx, cancel := context.WithCancel(context.Background())
 	programs.Dir = filepath.Join(root, "tools")
 	service := workspace.Service{DB: db, Root: root, Legacy: init.Home, Ctx: ctx}

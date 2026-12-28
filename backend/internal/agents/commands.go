@@ -67,7 +67,8 @@ func commandTool(add func(name, desc string, props fields, required ...string), 
 	props, required := fields{"command": fields{"type": "string", "minLength": 1, "maxLength": maxCommand}}, []string{"command"}
 	if count > 0 {
 		props["root"] = fields{"type": "integer", "minimum": 0, "maximum": count - 1}
-		text += "While the developer has set Permissions to Bypass, any shell command runs in a root without waiting. "
+		text += "While the developer has set Permissions to Bypass, any shell command runs in a root without waiting. " +
+			"It has a login shell without .zshrc. A program that it does not find, such as node, can be in the folder of a version manager, for example ~/.nvm/versions. "
 	}
 	if trusted {
 		props["folder"] = fields{"type": "string"}

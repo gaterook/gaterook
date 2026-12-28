@@ -296,8 +296,13 @@ func (s *Service) actOnIdea(raw json.RawMessage) (any, error) {
 		if p.Project != "" && st.project(p.Project) == nil {
 			return nil, denied
 		}
+		b, _, err := s.ideas()
+		if err != nil {
+			return nil, err
+		}
 		for _, pr := range st.Projects {
-			if p.Project == "" || p.Project == pr.ID {
+			// One that is being looked at as a whole needs no second look.
+			if r := b.Rounds[pr.ID]; (p.Project == "" || p.Project == pr.ID) && (r == nil || r.Phase == "" || r.Heard.After(r.At)) {
 				s.pilot.wanted[pr.ID] = true
 			}
 		}
