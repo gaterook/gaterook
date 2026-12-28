@@ -86,7 +86,7 @@ func TestAnAgentGoesOnWithAQuestionOpen(t *testing.T) {
 		}
 		waiting, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 		defer cancel()
-		if text, err := req.Next(waiting); text != "" || !errors.Is(err, context.DeadlineExceeded) {
+		if text, _, err := req.Next(waiting); text != "" || !errors.Is(err, context.DeadlineExceeded) {
 			t.Error(text, err)
 		}
 		end()
@@ -98,7 +98,7 @@ func TestAnAgentGoesOnWithAQuestionOpen(t *testing.T) {
 		}
 		waiting, stop := context.WithTimeout(ctx, time.Second)
 		defer stop()
-		if text, err := req.Next(waiting); text != "Also test it" || err != nil {
+		if text, _, err := req.Next(waiting); text != "Also test it" || err != nil {
 			t.Error(text, err)
 		}
 	})
@@ -159,11 +159,11 @@ func TestAWaitingAgentGetsTheNextMessage(t *testing.T) {
 	}
 	done := working(t, run{}, func(ctx context.Context, s *Service, req agents.Request, _ func(agents.Event)) {
 		send(s, "Sent before")
-		if text, err := req.Next(ctx); err != nil || text != "Sent before" {
+		if text, _, err := req.Next(ctx); err != nil || text != "Sent before" {
 			t.Error(text, err)
 		}
 		time.AfterFunc(20*time.Millisecond, func() { send(s, "Take the second") })
-		if text, err := req.Next(ctx); err != nil || text != "Take the second" {
+		if text, _, err := req.Next(ctx); err != nil || text != "Take the second" {
 			t.Error(text, err)
 		}
 		if r := storedRun(t, s); r.Status != "Running" || len(r.Queued) != 0 {
@@ -182,7 +182,7 @@ func TestAWaitingAgentGetsTheNextMessage(t *testing.T) {
 			send(s, "Later")
 			waiting, end := context.WithTimeout(ctx, 30*time.Millisecond)
 			defer end()
-			if text, err := req.Next(waiting); text != "" || !errors.Is(err, context.DeadlineExceeded) {
+			if text, _, err := req.Next(waiting); text != "" || !errors.Is(err, context.DeadlineExceeded) {
 				t.Error(name, text, err)
 			}
 			if r := storedRun(t, s); len(r.Queued) != 1 || len(r.Messages) != 1 {

@@ -48,9 +48,17 @@ type selection struct {
 	Direct         bool
 }
 type queued struct {
-	ID   string `json:"id"`
-	Text string `json:"text"`
+	ID       string   `json:"id"`
+	Text     string   `json:"text"`
+	Files    []string `json:"files,omitempty"`
+	Pictures []string `json:"pictures,omitempty"`
 }
+
+// said is the message in the conversation, once an agent gets it.
+func (q queued) said(at time.Time) message {
+	return message{Role: "You", Text: q.Text, Time: at, Files: q.Files, Pictures: q.Pictures}
+}
+
 type summary struct {
 	Checkouts  []checkout `json:"checkouts"`
 	Queued     []queued   `json:"queued"`
@@ -264,6 +272,8 @@ type command struct {
 	// Only the core sets these. No answer of the window reaches them.
 	kind, title, words string
 	small              bool
+	// waiting is the queued message that goes out.
+	waiting string
 	// still is asked at the moment when a turn of Assist begins. Until then the developer can have
 	// changed their mind, or begun with the same thing. An error keeps the turn from beginning.
 	still func(*state, assistance) error
@@ -498,15 +508,15 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 	if m == "run.send" && !p.Queue && p.Action == "send" {
 		// The turn is over, and a message that waited for its end starts the next one.
 		waiting := p.QueuedID
-		p = command{ID: p.ID, Revision: p.Revision}
+		p = command{ID: p.ID, Revision: p.Revision, waiting: waiting}
 		own = func(r *run, now time.Time) (string, []message, error) {
 			i := slices.IndexFunc(r.Queued, func(q queued) bool { return q.ID == waiting })
 			if i < 0 {
 				return "", nil, stale
 			}
-			text := r.Queued[i].Text
+			q := r.Queued[i]
 			r.Queued = slices.Delete(r.Queued, i, i+1)
-			return text, []message{{Role: "You", Text: text, Time: now}}, nil
+			return q.Text, []message{q.said(now)}, nil
 		}
 	}
 	if m == "run.send" && (p.Queue || p.Action != "") {
@@ -637,11 +647,16 @@ func (s *Service) carry(ctx context.Context, m string, p command, own errand, si
 		}
 	}
 	files, e := s.attach(p.Files)
+	if r := st.find(p.ID); r != nil && p.waiting != "" {
+		if i := slices.IndexFunc(r.Queued, func(q queued) bool { return q.ID == p.waiting }); i >= 0 {
+			files, e = s.keptFiles(r.Queued[i])
+		}
+	}
 	if e != nil {
 		return nil, e
 	}
 	if from != nil && from.Picture {
-		if shown, ok := s.ideaPicture(from.ID); ok {
+		if shown, ok := s.keptPicture(from.ID); ok {
 			files.show("Screenshot.jpg", from.ID, shown)
 		}
 	}
@@ -727,10 +742,14 @@ func (s *Service) carry(ctx context.Context, m string, p command, own errand, si
 	pictures := files.pictures
 	for i, id := range p.Files {
 		if i < len(files.shown) && files.shown[i] != "" {
-			s.keepPicture(id, pictures[0])
+			// Without it the page shows the name alone. The agent has the picture all the same.
+			_ = s.keepPicture(id, pictures[0])
 			pictures = pictures[1:]
 		}
 		delete(s.files, id)
+	}
+	if p.waiting != "" {
+		_ = s.DB.Drop(queuedRecord(p.waiting))
 	}
 	job, cancel := context.WithCancel(s.Ctx)
 	t := &turn{cancel: cancel, wake: make(chan struct{}, 1), pictures: slices.Concat(files.pictures, enclosed.pictures)}
@@ -1079,18 +1098,18 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		return resolved, nil
 	}
 	// An agent that accepts input during a turn can listen before the first message arrives.
-	nextMessage := func(call context.Context) (string, error) {
+	nextMessage := func(call context.Context) (string, []agents.Picture, error) {
 		for {
 			if err := call.Err(); err != nil {
-				return "", err
+				return "", nil, err
 			}
 			growing.flush()
-			if text := s.take(ctx, &r, t); text != "" {
-				return text, nil
+			if text, pictures := s.take(ctx, &r, t); text != "" {
+				return text, pictures, nil
 			}
 			select {
 			case <-call.Done():
-				return "", call.Err()
+				return "", nil, call.Err()
 			case <-t.wake:
 			}
 		}
@@ -1733,8 +1752,9 @@ func (s *Service) awaitEnd(ctx context.Context, id string) error {
 var turnOver = errors.New("The turn is over. Nothing was queued.")
 
 // Queue actions target the persisted recipient. A queued turn never changes
-// accounts, implicitly reuses an attachment or answers a pending request. The error is
-// turnOver when no turn is left that a message could wait for.
+// accounts or answers a pending request. Its files are read now, because the access to them
+// can end before it begins. The error is turnOver when no turn is left that a message could
+// wait for.
 func (s *Service) queue(ctx context.Context, p command) (any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1748,10 +1768,11 @@ func (s *Service) queue(ctx context.Context, p command) (any, error) {
 		return nil, err
 	}
 	r := st.find(p.ID)
-	if r == nil || !r.heard(p.Revision) || s.publishing[p.ID] || len(p.Files) != 0 {
+	if r == nil || !r.heard(p.Revision) || s.publishing[p.ID] || !p.Queue && len(p.Files) != 0 {
 		return nil, stale
 	}
 	text := strings.TrimSpace(p.Text)
+	var added, gone queued
 	if p.Queue {
 		if !validDraft(st, p, false) {
 			return nil, stale
@@ -1765,7 +1786,15 @@ func (s *Service) queue(ctx context.Context, p command) (any, error) {
 		if len(r.Queued) >= 12 || !st.Connected[r.Agent] || r.Binding == "" || st.Bindings[r.Agent] != r.Binding {
 			return nil, invalid
 		}
-		r.Queued = append(r.Queued, queued{rand.Text(), text})
+		files, err := s.attach(p.Files)
+		if err != nil {
+			return nil, err
+		}
+		added = queued{ID: rand.Text(), Text: text}
+		if err := s.keepFiles(&added, files); err != nil {
+			return nil, err
+		}
+		r.Queued = append(r.Queued, added)
 		if p.DraftID != "" {
 			delete(st.Drafts, p.DraftID)
 		}
@@ -1776,6 +1805,7 @@ func (s *Service) queue(ctx context.Context, p command) (any, error) {
 		}
 		switch p.Action {
 		case "cancel":
+			gone = r.Queued[i]
 			r.Queued = slices.Delete(r.Queued, i, i+1)
 		case "first":
 			q := r.Queued[i]
@@ -1796,14 +1826,20 @@ func (s *Service) queue(ctx context.Context, p command) (any, error) {
 			size += len(q.Text)
 		}
 	}
-	if size > 96000 {
-		return nil, busy
+	err = busy
+	if size <= 96000 {
+		r.Revision++
+		r.Since = r.Revision
+		r.Updated = time.Now().UTC()
+		err = s.DB.Put("state", n, st)
 	}
-	r.Revision++
-	r.Since = r.Revision
-	r.Updated = time.Now().UTC()
-	if err := s.DB.Put("state", n, st); err != nil {
+	if err != nil {
+		s.dropFiles(added)
 		return nil, err
+	}
+	s.dropFiles(gone)
+	for _, id := range p.Files {
+		delete(s.files, id)
 	}
 	if p.Queue {
 		s.turns[p.ID].nudge()
@@ -1819,26 +1855,31 @@ func (r *run) listens() bool {
 
 // take hands the first queued message to a turn that goes on. One for another agent, and
 // new words during a test, wait for the end of the turn as any other.
-func (s *Service) take(job context.Context, own *run, t *turn) string {
+func (s *Service) take(job context.Context, own *run, t *turn) (string, []agents.Picture) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, n, r := s.live(job, own, t)
 	if r == nil || len(r.Queued) == 0 || !r.listens() || r.Next != nil || r.testing() != nil || !st.Connected[r.Agent] || st.Bindings[r.Agent] != r.Binding {
-		return ""
+		return "", nil
 	}
-	text := r.Queued[0].Text
+	next := r.Queued[0]
+	files, err := s.keptFiles(next)
+	if err != nil {
+		return "", nil
+	}
 	r.Updated = time.Now().UTC()
 	r.Queued = r.Queued[1:]
 	r.Driven = driven{}
-	r.Messages = append(r.Messages, message{Role: "You", Text: text, Time: r.Updated})
-	text += r.tell()
+	r.Messages = append(r.Messages, next.said(r.Updated))
+	text := next.Text + r.tell() + files.text
 	r.Revision++
 	// With new words of the developer, the agent can ask again for what they did not allow.
 	clear(t.refused)
 	if s.DB.Put("state", n, st) != nil {
-		return ""
+		return "", nil
 	}
-	return text
+	_ = s.DB.Drop(queuedRecord(next.ID))
+	return text, files.pictures
 }
 
 // Move one queued item to the transcript before dispatch. An interrupted
@@ -1894,20 +1935,26 @@ func (s *Service) advance(ctx context.Context, id string, t *turn) (*run, string
 	if r.testing() == nil {
 		r.reopen()
 	}
+	var next queued
+	var files attached
 	if len(r.Queued) > 0 {
-		prompt = r.Queued[0].Text
-		said := message{Role: "You", Text: prompt, Time: r.Updated}
+		next = r.Queued[0]
+		if files, err = s.keptFiles(next); err != nil {
+			return nil, ""
+		}
+		prompt = next.Text
 		if r.Session == "" {
 			prompt = r.history() + prompt + st.surroundings(r)
 		}
 		r.Queued = r.Queued[1:]
-		r.Messages = append(r.Messages, said)
+		r.Messages = append(r.Messages, next.said(r.Updated))
 	}
-	prompt += r.tell()
+	prompt += r.tell() + files.text
 	r.Revision++
 	if s.DB.Put("state", n, st) != nil {
 		return nil, ""
 	}
-	t.finishing = false
+	_ = s.DB.Drop(queuedRecord(next.ID))
+	t.finishing, t.pictures = false, files.pictures
 	return r, prompt
 }

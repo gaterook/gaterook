@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1161,7 +1162,7 @@ func TestQueueDispatchAndInterruption(t *testing.T) {
 		t.Fatal("dispatch", next, prompt)
 	}
 	st, n, err = s.read()
-	if err != nil || len(st.Drafts) != 0 || len(st.Runs[0].Messages) != 1 || len(st.Runs[0].Queued) != 1 || st.Runs[0].Queued[0] != first {
+	if err != nil || len(st.Drafts) != 0 || len(st.Runs[0].Messages) != 1 || len(st.Runs[0].Queued) != 1 || st.Runs[0].Queued[0].ID != first.ID {
 		t.Fatal("queue transition", st, err)
 	}
 	st.Connected["codex"] = false
@@ -1269,10 +1270,167 @@ func TestAWaitingMessageStartsTheNextTurn(t *testing.T) {
 			d.Error(prompt)
 		}
 		d.expect("Running", "Write a summary")
-		if left := storedRun(d.T, d.s).Queued; len(left) != 1 || left[0] != waiting[0] {
+		if left := storedRun(d.T, d.s).Queued; len(left) != 1 || left[0].ID != waiting[0].ID {
 			d.Error("the other message is gone", left)
 		}
 	})
+}
+
+// A person shows a working agent what went wrong. The files wait with their message, wherever it
+// goes out, and the access to them is over by then.
+func TestFilesWaitWithTheirMessage(t *testing.T) {
+	photo := pngOf(t, 4, 4)
+	// send has a picture of the clipboard and a text file, which then is another one.
+	send := func(d *desk, text string) (picture string) {
+		d.Helper()
+		notes := contextFile(d.T, d.TempDir(), "notes.md", "Keep the order.")
+		picture = pasted(d.T, d.s, photo)
+		picked, err := pickFiles(d.T, d.s, []string{picture}, notes)
+		if err != nil || len(picked.Files) != 2 {
+			d.Fatal(picked, err)
+		}
+		if err := d.do("run.send", command{Text: text, Queue: true, Files: picked.ids()}); err != nil {
+			d.Fatal(err)
+		}
+		if err := os.WriteFile(notes, []byte("Something else"), 0600); err != nil {
+			d.Fatal(err)
+		}
+		if len(d.s.files) != 0 {
+			d.Error("the window can send them once more", len(d.s.files))
+		}
+		return picture
+	}
+	names := []string{"Screenshot.png", "notes.md"}
+	whole := func(d *desk, text, picture, prompt string, pictures []agents.Picture) {
+		d.Helper()
+		for _, part := range []string{text, "Attached picture 1: \"Screenshot.png\"", "Keep the order."} {
+			if !strings.Contains(prompt, part) {
+				d.Errorf("%q is missing in %q", part, prompt)
+			}
+		}
+		if len(pictures) != 1 || pictures[0].Type != "image/png" || !bytes.Equal(pictures[0].Data, photo) {
+			d.Error("the agent gets other pictures", len(pictures))
+		}
+		r := storedRun(d.T, d.s)
+		if last := r.Messages[len(r.Messages)-1]; last.Text != text || !slices.Equal(last.Files, names) || !slices.Equal(last.Pictures, []string{picture, ""}) {
+			d.Errorf("%+v", last)
+		}
+		if _, data, err := showPicture(d.T, d.s, picture); err != nil || !bytes.Equal(data, photo) {
+			d.Error("the conversation does not show the picture", err)
+		}
+		d.kept(0)
+	}
+	t.Run("into the turn", func(t *testing.T) {
+		atDesk(t, func(d *desk) {
+			d.send("Cancel the order", false)
+			req := d.begun()
+			picture := send(d, "It looks like this")
+			if r := storedRun(d.T, d.s); len(r.Queued) != 1 || !slices.Equal(r.Queued[0].Files, names) || strings.Contains(string(encodeRun(d.T, r)), "Keep the order.") {
+				d.Errorf("%+v", r.Queued)
+			}
+			d.kept(1)
+			text, pictures, err := req.Next(d.Context())
+			if err != nil {
+				d.Fatal(err)
+			}
+			whole(d, "It looks like this", picture, text, pictures)
+			d.finish()
+			d.quiet()
+		})
+	})
+	t.Run("into the next one", func(t *testing.T) {
+		atDesk(t, func(d *desk) {
+			d.send("Cancel the order", false)
+			d.begun()
+			picture := send(d, "It looks like this")
+			d.finish()
+			req := d.begun()
+			whole(d, "It looks like this", picture, req.Prompt, req.Pictures)
+			d.finish()
+		})
+	})
+	t.Run("once the developer lets it", func(t *testing.T) {
+		atDesk(t, func(d *desk) {
+			d.send("Cancel the order", false)
+			d.begun()
+			picture := send(d, "It looks like this")
+			if err := d.do("run.stop", command{}); err != nil {
+				d.Fatal(err)
+			}
+			if err := d.do("run.send", command{Action: "send", QueuedID: storedRun(d.T, d.s).Queued[0].ID}); err != nil {
+				d.Fatal(err)
+			}
+			req := d.begun()
+			whole(d, "It looks like this", picture, req.Prompt, req.Pictures)
+			d.finish()
+		})
+	})
+	t.Run("never", func(t *testing.T) {
+		atDesk(t, func(d *desk) {
+			d.send("Cancel the order", false)
+			d.begun()
+			first, second := send(d, "One"), send(d, "Two")
+			d.kept(2)
+			if err := d.do("run.send", command{Action: "cancel", QueuedID: storedRun(d.T, d.s).Queued[0].ID}); err != nil {
+				d.Fatal(err)
+			}
+			d.kept(1)
+			if err := d.do("run.stop", command{}); err != nil {
+				d.Fatal(err)
+			}
+			left := storedRun(d.T, d.s)
+			if _, err := d.s.Handle(d.Context(), "run.delete", encodeRun(d.T, map[string]any{"id": "run", "revision": left.Revision})); err != nil {
+				d.Fatal(err)
+			}
+			var text string
+			if n, err := d.s.DB.Get(queuedRecord(left.Queued[0].ID), &text); err != nil || n != 0 {
+				d.Error("a file stays", err)
+			}
+			for _, id := range []string{first, second} {
+				if _, _, err := showPicture(d.T, d.s, id); !errors.Is(err, fileChanged) {
+					d.Error("a picture stays", err)
+				}
+			}
+		})
+	})
+	// Nothing is lost when the message cannot wait.
+	atDesk(t, func(d *desk) {
+		d.send("Cancel the order", false)
+		d.begun()
+		picture := pasted(d.T, d.s, photo)
+		if err := d.do("run.send", command{Text: strings.Repeat("a", 9000), Queue: true, Files: []string{picture, "gone"}}); !errors.Is(err, fileChanged) {
+			d.Error(err)
+		}
+		for range 10 {
+			d.send(strings.Repeat("a", 9000), true)
+		}
+		if err := d.do("run.send", command{Text: strings.Repeat("a", 9000), Queue: true, Files: []string{picture}}); !errors.Is(err, busy) {
+			d.Error(err)
+		}
+		d.kept(0)
+		if _, ok := d.s.chosen(picture); !ok || len(storedRun(d.T, d.s).Queued) != 10 {
+			d.Error("the picture is gone")
+		}
+		d.s.edit(func(st *state) { st.Runs[0].Queued = nil })
+		d.finish()
+	})
+}
+
+// kept counts the waiting messages whose files are stored.
+func (d *desk) kept(want int) {
+	d.Helper()
+	n := 0
+	for _, q := range storedRun(d.T, d.s).Queued {
+		var text string
+		if found, err := d.s.DB.Get(queuedRecord(q.ID), &text); err != nil {
+			d.Fatal(err)
+		} else if found > 0 {
+			n++
+		}
+	}
+	if n != want {
+		d.Error("messages with files:", n)
+	}
 }
 
 // An app needs a moment to end. Until then nobody can say whether the turn goes on.

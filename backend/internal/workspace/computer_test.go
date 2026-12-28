@@ -763,7 +763,7 @@ func TestQuestionsAboutAppsFollowEachOther(t *testing.T) {
 		err := s.DB.Put("state", n, st)
 		now := s.turns["run"]
 		s.mu.Unlock()
-		if err != nil || s.take(ctx, &run{summary: own.summary, Binding: own.Binding}, now) == "" {
+		if text, _ := s.take(ctx, &run{summary: own.summary, Binding: own.Binding}, now); err != nil || text == "" {
 			t.Fatal("the message did not reach the turn", err)
 		}
 		if text := allowApp(t, ctx, m, req, "run", "Notes"); text != "Notes is allowed now: everything." {

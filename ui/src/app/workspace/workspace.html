@@ -1529,7 +1529,8 @@
     @for (item of queuedOf(conversation); track item.id) {
       <div class="gw-toolbar"
         ><span class="gw-text-caption gw-fg-muted">Queued {{ $index + 1 }}</span
-        ><span class="gw-truncate">{{ item.text }}</span>
+        ><span class="gw-truncate">{{ item.text }}</span
+        ><ng-container *ngTemplateOutlet="along; context: { $implicit: item.files ?? [] }" />
         <div class="gw-toolbar__end">
           @if (!$first) {
             <button class="gw-btn gw-btn--sm" (click)="queue('first', item.id)">Move first</button>
@@ -1550,9 +1551,18 @@
   @for (words of waitingWords; track words) {
     <div class="gw-toolbar"
       ><span class="gw-text-caption gw-fg-muted">Queued {{ (run?.queued?.length ?? 0) + $index + 1 }}</span
-      ><span class="gw-truncate">{{ words.text }}</span></div
+      ><span class="gw-truncate">{{ words.text }}</span
+      ><ng-container *ngTemplateOutlet="along; context: { $implicit: namesOf(words.files) }" /></div
     >
   }
+  <ng-template #along let-names>
+    @if (names.length) {
+      <span class="studio-meta gw-text-caption gw-fg-muted" [title]="names.join('\n')"
+        ><svg lucideIcon="paperclip" class="gw-icon gw-icon--sm"></svg
+        >{{ names.length === 1 ? names[0] : names.length + ' files' }}</span
+      >
+    }
+  </ng-template>
   <div class="gw-composer" id="composer" role="group" [attr.aria-label]="sendLabel"
     >@if (error && !dialog && composing) {
       <ng-container *ngTemplateOutlet="failure; context: { $implicit: 'compact' }" />
@@ -1883,7 +1893,7 @@
               class="gw-btn"
               [class.gw-btn--primary]="!leads && !stops"
               [class.gw-btn--icon]="!starting"
-              [disabled]="!stops && (!app || occupied || (queues && files.length > 0))"
+              [disabled]="!stops && (!app || occupied)"
               [attr.aria-busy]="busy && !occupied ? 'true' : null"
               [attr.aria-label]="stops ? 'Stop' : sendLabel"
               [title]="stops ? 'Stop' : appCheck || sendLabel + ' (Enter)'"
