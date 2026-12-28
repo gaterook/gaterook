@@ -25,7 +25,7 @@ Whatever lets Assist do more needs your answer to a question of the system. Less
 2. If the test finds something, the agent of the task gets it and fixes it. Then the work is tested again.
 3. Work that passed is [merged](workspace.md#merge-on-this-computer) into the branch that the task started from, at the levels **Merge** and **Autopilot**. Assist merges one task at a time into each branch and pushes nothing. The level that you have chosen also counts for a single task in this mode while Assist is off.
 
-A message from Assist carries its name in the conversation. A question of an agent, a request in GRAI and the use of an app still wait for you. When you write to the agent or choose **Stop**, the task is yours again until its next turn ends.
+A message from Assist carries its name in the conversation. A question of an agent and a request in GRAI still wait for you. So does the [use of an app](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac), except for one that the task has built in its own folders: its agents open it and use its window without asking, and the conversation says so. An app that is signed by a known developer never counts as built here, and **Stop access** has them ask again. When you write to the agent or choose **Stop**, the task is yours again until its next turn ends.
 
 Some work is always left to you, with the reason in the bar above the message box:
 
