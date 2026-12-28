@@ -68,6 +68,11 @@ test(
       assert.equal(await active.call('draft.save', update), 1);
       await assert.rejects(active.call('draft.save', update), /STALE/);
       await assert.rejects(active.call('workspace.snapshot', { unexpected: true }), /INVALID_INPUT/);
+      // A request that cannot be read at all costs only itself. The core goes on and notes which one it was.
+      for (const odd of [undefined, null, { id: 'one', ID: 'two' }] as unknown as object[])
+        await assert.rejects(active.call('workspace.snapshot', odd), /INVALID_INPUT/);
+      assert.equal(((await active.call('workspace.snapshot', {})) as { started: boolean }).started, true);
+      assert.match(readFileSync(join(dir, 'workspace', 'v1', 'crash.log'), 'utf8'), /^\S+ A request could not be read: workspace\.snapshot\n$/);
       await assert.rejects(active.call('repository.branches', { id: 'unknown' }), /DENIED/);
       // Nobody has said yet whether agents can use a folder everywhere. One with private data of GateRook never can.
       assert.deepEqual(await active.call('repository.folders', {}), []);
