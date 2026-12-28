@@ -46,7 +46,7 @@ func TestTicketDraftGivesTheConnectedAppOnlyTheRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := ticketDraft{"Keep syncing orders", "Bug", "One order stops the sync.", []string{"The others are synced."}, "Retry it?", []string{"Yes", "No"}}
+	want := ticketDraft{Title: "Keep syncing orders", Type: "Bug", Description: "One order stops the sync.", Criteria: []string{"The others are synced."}, Question: "Retry it?", Options: []string{"Yes", "No"}}
 	if !reflect.DeepEqual(draft, want) {
 		t.Fatalf("draft %+v", draft)
 	}

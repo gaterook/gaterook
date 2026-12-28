@@ -599,11 +599,6 @@ func TestNothingBeginsOnceAssistIsOff(t *testing.T) {
 			d.keeps(idea{ID: "a", Project: "shop", Kind: assist.Slow, Title: "Speed it up", Done: []string{"Fast"}, Found: time.Now()})
 			d.s.takeTasks(t.Context(), inspect, play)
 		},
-		"a small fix": func(t *testing.T, d *releaseDesk, inspect inspectApp, play runTurn) {
-			allowed(t, d.s, func(a *assistance) { a.Times = assist.Asked })
-			d.keeps(idea{ID: "a", Project: "shop", Kind: assist.Broken, Title: "Repair it", Done: []string{"It works"}, Small: true, Found: time.Now()})
-			d.s.tendRounds(t.Context(), inspect, play)
-		},
 		"a look around": func(t *testing.T, d *releaseDesk, inspect inspectApp, play runTurn) {
 			d.s.tendRounds(t.Context(), inspect, play)
 		},

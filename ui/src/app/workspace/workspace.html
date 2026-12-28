@@ -510,8 +510,9 @@
             @if (page === 'home') {
               @if (assist.takes()) {
                 <nav gwAssistFlow [runs]="s.runs"></nav>
-              } @else if (assist.ideas().length && !starting) {
-                <section gwIdeaLine [ideas]="assist.ideas()" (take)="takeIdea($event)"></section>
+              }
+              @if (assist.proposed().length && !starting) {
+                <section gwIdeaLine [ideas]="assist.proposed()" (take)="takeIdea($event)"></section>
               }
               @if (waits) {
                 <section class="gw-card studio-waits" id="waiting" aria-labelledby="waiting-title">
@@ -568,6 +569,7 @@
             [showsIdeas]="id === 'ideas'"
             (openIdeas)="go($event ? ideasPath : 'tasks')"
             (takeIdea)="takeIdea($event)"
+            (startIdea)="approveIdea($event)"
           />
         } @else if (page === 'task') {
           <gw-ticket

@@ -30,8 +30,6 @@ type Idea struct {
 	URL string
 	// Picture keeps the last picture of the browser with it.
 	Picture bool
-	// Small is a change of a few lines that nobody has to decide about.
-	Small bool
 	// Gone is the ID of an earlier idea whose fact is not true any more. It has nothing else.
 	Gone string
 }
@@ -61,7 +59,6 @@ func ideaTool(add func(name, desc string, props fields, required ...string)) {
 			"done":    fields{"type": "array", "minItems": 1, "maxItems": maxIdeaDone, "items": fields{"type": "string"}, "description": "What will be true at the end, as acceptance criteria."},
 			"url":     text(500, "The address of the page that it is about."),
 			"picture": fields{"type": "boolean", "description": "true when your last screenshot in the browser shows it."},
-			"small":   fields{"type": "boolean", "description": "true only for a safe change of a few lines that nobody has to decide about, such as a dead link or a missing label."},
 			"gone":    text(40, "The ID of an earlier idea whose fact is no longer true. Leave everything else out then."),
 		})
 }
@@ -85,7 +82,7 @@ func passIdea(req Request, args json.RawMessage) (string, error) {
 func (i *Idea) clean() error {
 	wrong := func(what string) error { return fmt.Errorf("Check %s. Nothing was recorded.", what) }
 	if i.Gone != "" {
-		if len(i.Gone) > 40 || i.Kind+i.Title+i.Fact+i.Why+i.URL != "" || len(i.Done) > 0 || i.Picture || i.Small {
+		if len(i.Gone) > 40 || i.Kind+i.Title+i.Fact+i.Why+i.URL != "" || len(i.Done) > 0 || i.Picture {
 			return wrong("gone: it takes the ID of an earlier idea and nothing else")
 		}
 		return nil

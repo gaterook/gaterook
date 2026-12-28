@@ -91,10 +91,11 @@ type release struct {
 	Looks int                   `json:"looks,omitempty"`
 	Look  string                `json:"look,omitempty"`
 	Seen  []agents.ReleaseCheck `json:"seen"`
-	// Fix is the task that repairs what was found. Tried is true once one has ended without a change,
-	// so the developer has to look.
-	Fix   string `json:"fix,omitempty"`
-	Tried bool   `json:"tried,omitempty"`
+	// Fix is the task that repairs what was found, and Ticket is what it works on. Tried is true once
+	// one has ended without a change, so the developer has to look.
+	Fix    string `json:"fix,omitempty"`
+	Ticket string `json:"ticket,omitempty"`
+	Tried  bool   `json:"tried,omitempty"`
 }
 
 // shipped is the last release of a project that went out with GateRook. It has what was merged
@@ -703,23 +704,62 @@ func (s *Service) tendRelease(ctx context.Context, st *state, p *Project, rel *r
 	return time.Time{}
 }
 
-// repairMain starts a task for something that no ticket knows yet.
+// repairMain starts a task for something that no ticket knows yet. It creates the ticket first,
+// unless no ticket system has to do with the project.
 func (s *Service) repairMain(ctx context.Context, st *state, p *Project, rel *release, text string, inspect inspectApp, begin runTurn) error {
-	worker, _, err := s.worker(st)
+	if s.rests(rel.ID) {
+		return busy
+	}
+	worker, binding, err := s.worker(st)
 	if err != nil {
 		return err
 	}
-	places, _, err := s.places(ctx, st, p)
-	if err != nil {
+	if err := s.rested(worker.Agent, binding, false); err != nil {
 		return err
 	}
 	what, _, _ := strings.Cut(rel.Why, ": ")
-	v, err := s.carry(ctx, "assist.start", command{Project: p.ID, ProjectRevision: p.Revision, Agent: worker.Agent, Model: worker.Model, Effort: worker.Effort, Mode: assistMode, Text: text, Checkouts: places,
-		title: agents.OneLine("Repair "+p.Name+": "+what, maxTitle), still: func(_ *state, a assistance) error { return a.wants(p.ID, assist.Autopilot) }}, nil, nil, inspect, begin)
+	title := agents.OneLine("Repair "+p.Name+": "+what, maxTitle)
+	ticket := rel.Ticket
+	if ticket == "" {
+		issue, err := s.file(ctx, st, p, finding{Title: title, Text: text, Done: []string{"The checks of the merged branch pass."}, Broken: true}, begin)
+		if err != nil && !errors.Is(err, noPlace) {
+			s.skip(rel.ID, pauseAfter(err))
+			return err
+		}
+		if ticket = issue.ID; ticket != "" {
+			_ = s.amendRelease(p.ID, rel.ID, func(rel *release, _ *releases) bool { rel.Ticket = ticket; return true })
+		}
+	}
+	id := ""
+	if ticket != "" {
+		if id, err = s.startTicket(ctx, st, queuedTicket{ID: ticket, Project: p.ID, found: true}, inspect, begin); errors.Is(err, notWaiting) {
+			// The developer works on it, or has closed it.
+			s.mu.Lock()
+			st, _, e := s.read()
+			s.mu.Unlock()
+			if e != nil {
+				return e
+			}
+			if i := slices.IndexFunc(st.Runs, func(r run) bool { return r.Ticket == ticket }); i >= 0 {
+				id = st.Runs[i].ID
+			}
+			return s.amendRelease(p.ID, rel.ID, func(rel *release, _ *releases) bool { rel.Fix, rel.Tried = id, id == ""; return true })
+		}
+	} else {
+		places, _, e := s.places(ctx, st, p)
+		if e != nil {
+			return e
+		}
+		var v any
+		if v, err = s.carry(ctx, "assist.start", command{Project: p.ID, ProjectRevision: p.Revision, Agent: worker.Agent, Model: worker.Model, Effort: worker.Effort, Mode: assistMode, Text: text, Checkouts: places,
+			title: title, found: true, still: func(_ *state, a assistance) error { return a.wants(p.ID, assist.Autopilot) }}, nil, nil, inspect, begin); err == nil {
+			id = v.(summary).ID
+		}
+	}
 	if err != nil {
 		return err
 	}
-	return s.amendRelease(p.ID, rel.ID, func(rel *release, _ *releases) bool { rel.Fix = v.(summary).ID; return true })
+	return s.amendRelease(p.ID, rel.ID, func(rel *release, _ *releases) bool { rel.Fix = id; return true })
 }
 
 // sendRelease carries out the commands that the developer has confirmed.

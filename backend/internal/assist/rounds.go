@@ -33,10 +33,6 @@ const (
 	MaxFound = 5
 	// IdeaAge is how long an idea stays that nobody has touched.
 	IdeaAge = 14 * 24 * time.Hour
-	// SmallFixes is how many small ones Assist fixes in a day without a ticket, and SmallLines
-	// how many lines such a fix may change.
-	SmallFixes = 2
-	SmallLines = 60
 )
 
 // Look is what the core knows before Assist looks around in a project.

@@ -203,7 +203,7 @@
           <h2 class="gw-section__title" id="ideas-title">Ideas</h2>
           <div class="gw-toolbar__end"><gw-look-around /></div>
         </div>
-        <gw-idea-list [projects]="projects()" (take)="takeIdea.emit($event)" />
+        <gw-idea-list [projects]="projects()" [tracks]="store.bindings().length > 0" (take)="takeIdea.emit($event)" (start)="startIdea.emit($event)" />
       </section>
     }
   } @else {
@@ -257,7 +257,7 @@
       }
       <div id="work-list" role="tabpanel" [attr.aria-label]="showsIdeas() ? 'Ideas' : 'Work items'" [attr.aria-busy]="store.busy()">
         @if (showsIdeas()) {
-          <gw-idea-list [projects]="projects()" [query]="filter().query" (take)="takeIdea.emit($event)" />
+          <gw-idea-list [projects]="projects()" [tracks]="store.bindings().length > 0" [query]="filter().query" (take)="takeIdea.emit($event)" (start)="startIdea.emit($event)" />
         } @else {
         @for (g of groups(); track g.id; let n = $index) {
           <section class="studio-sprint" [attr.aria-label]="g.title ? null : g.stage">

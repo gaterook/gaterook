@@ -2,7 +2,7 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import { request } from '../client';
 import type { Attachment, Choice } from '../model';
 import { Notices } from '../notices';
-import { TicketsStore } from '../tickets/tickets-store';
+import { TicketsStore, type Issue } from '../tickets/tickets-store';
 
 /** How far Assist goes by itself. Each level adds to the one before, and no level releases. */
 export type Level = 'ideas' | 'review' | 'merge' | 'autopilot';
@@ -325,7 +325,11 @@ export class AssistStore {
     });
     return rows.sort((a, b) => Number(b.failing) - Number(a.failing));
   });
-  readonly ideas = computed(() => this.view()?.ideas ?? []);
+  /** The ideas whose tickets are on their way. Nobody has to decide about them any more. */
+  private readonly filing = signal<readonly string[]>([]);
+  readonly ideas = computed(() => (this.view()?.ideas ?? []).filter(({ id }) => !this.filing().includes(id)));
+  /** What the person can decide about where work begins. Autopilot takes its own ideas once it may. */
+  readonly proposed = computed(() => (this.takes() && this.view()?.own ? [] : this.ideas()));
   readonly rounds = computed(() => this.view()?.rounds ?? []);
   /** What the test of a run has noticed beside its task. */
   besideOf(run?: { readonly id?: string }) {
@@ -389,6 +393,17 @@ export class AssistStore {
   /** Sends an idea away or brings it back, says that somebody works on it, or looks around now. */
   async actOnIdea(action: 'drop' | 'undo' | 'begin' | 'look', id = '') {
     this.take(await request<AssistView>('assist.idea', { action, ...(id ? { id } : {}) }));
+  }
+  /** A yes to an idea. An app writes its ticket, and the core creates it where the tickets of the project are. */
+  async file({ id }: Idea, agent: string, text = '') {
+    this.filing.update((ids) => [...ids, id]);
+    try {
+      const issue = await request<Issue>('assist.file', { id, agent, text });
+      await this.read().catch(() => undefined);
+      return issue;
+    } finally {
+      this.filing.update((ids) => ids.filter((other) => other !== id));
+    }
   }
   /** Its picture as a file, which a new ticket takes along unless the person removes it there. */
   pictureOf({ id }: Idea) {
