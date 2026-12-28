@@ -76,6 +76,18 @@ export const environments: Readonly<Record<Environment, Words>> = {
   },
 };
 
+/** After a look around another agent checks what was found, in place of changes. */
+const findings: Words = {
+  ...environments.Branch,
+  title: 'Check the findings',
+  name: 'Check',
+  noun: 'check',
+  busy: 'is checking the findings',
+  blocked: 'Couldn’t check the findings',
+};
+export const looksAround = ({ kind }: Pick<Run, 'kind'>) => kind === 'round';
+export const wordsFor = (run: Pick<Run, 'kind'>, environment: Environment) => (looksAround(run) ? findings : environments[environment]);
+
 /** How a test ended, for a notice. */
 export function testEnd({ environment, state }: Pick<Tested, 'environment' | 'state'>) {
   const { name, blocked } = environments[environment];

@@ -30,6 +30,9 @@ func TestWhenAssistLooksAround(t *testing.T) {
 		"once a day, late but not too late":   {Look{Times: Daily, Hour: 20, Last: at(3, 20, 0), Changed: true}, at(5, 20, 0)},
 		"once a day, nothing has changed":     {Look{Times: Daily, Hour: 9, Last: at(4, 9, 0)}, time.Time{}},
 		"once a day, but never looked before": {Look{Times: Daily, Hour: 20}, now},
+		"a script, a moment ago":              {Look{Times: Asked, Last: at(5, 14, 0), Any: at(5, 14, 0), Ideas: MaxIdeas, Heard: now}, now.Add(HookWait)},
+		"a script, some minutes ago":          {Look{Times: Asked, Heard: at(5, 14, 20), Answered: at(5, 14, 0)}, now},
+		"a script, after another look for it": {Look{Times: Asked, Heard: at(5, 14, 28), Answered: at(5, 14, 25)}, at(5, 14, 35)},
 	} {
 		if got := c.look.Due(now); !got.Equal(c.want) {
 			t.Errorf("%s: %v, want %v", name, got, c.want)

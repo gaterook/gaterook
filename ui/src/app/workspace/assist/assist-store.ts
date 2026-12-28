@@ -84,6 +84,7 @@ export interface AssistSettings {
   /** When it looks around by itself, and at which hour once a day. */
   readonly times: Times;
   readonly hour: number;
+  readonly hooks: readonly Hook[];
   readonly since?: string;
   /** When it began to build and test what the person starts. */
   readonly raised?: string;
@@ -156,6 +157,16 @@ export interface Release {
   readonly seen: readonly ReleaseCheck[];
   readonly fix?: string;
 }
+/** A script of the person can ask Assist for a look under this name. */
+export interface Hook {
+  readonly name: string;
+  readonly project: string;
+  /** What to look at then, in the words of the person. */
+  readonly look?: string;
+}
+/** The command for a script. Everybody who writes one has curl, and it can say what has happened. */
+export const commandOf = (door: string, name: string) =>
+  `curl -fsS --unix-socket "${door}" http://gaterook/${name} -d "What happened"`;
 /** One thing that is worth the time of the person. Two agents have seen it. */
 export interface Idea {
   readonly id: string;
@@ -191,6 +202,8 @@ export interface AssistView extends AssistSettings {
   readonly releases: readonly Release[];
   /** The tickets that have got another status from Assist. */
   readonly moved: readonly { readonly id: string; readonly status: string }[];
+  /** Where the hooks are heard. */
+  readonly door?: string;
   /** The most useful ones first, each kind in its turn. */
   readonly ideas: readonly Idea[];
   /** The kinds that the person kept sending away. */
@@ -200,7 +213,7 @@ export interface AssistView extends AssistSettings {
 /** What the person decides. The core takes nothing else back. */
 const settingNames = [
   ...(['revision', 'ready', 'on', 'level', 'projects', 'source', 'slots', 'own', 'guards'] as const),
-  ...(['tester', 'keep', 'kinds', 'times', 'hour'] as const),
+  ...(['tester', 'keep', 'kinds', 'times', 'hour', 'hooks'] as const),
 ] satisfies readonly (keyof AssistSettings)[];
 
 /** The page of a release. */

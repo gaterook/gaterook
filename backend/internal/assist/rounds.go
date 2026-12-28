@@ -21,6 +21,10 @@ func Times() []string { return []string{AfterWork, Daily, Asked} }
 const (
 	// RoundPause is the least time between two looks after new work.
 	RoundPause = 4 * time.Hour
+	// HookWait is how long a look waits after a script has asked for it, because others often
+	// follow. HookPause is the least time between two such looks at a project.
+	HookWait  = 20 * time.Second
+	HookPause = 10 * time.Minute
 	// CatchUp is how late a daily look still helps, for example after the computer slept.
 	CatchUp = 12 * time.Hour
 	// MaxIdeas is how many ideas may wait. More would only pile up.
@@ -46,6 +50,9 @@ type Look struct {
 	Changed bool
 	// Wanted is true when the developer has asked for it.
 	Wanted bool
+	// Heard is when a script of the developer asked for a look that nobody has begun, and Answered
+	// when the last look for a script began.
+	Heard, Answered time.Time
 	// Ideas counts those that wait already.
 	Ideas int
 }
@@ -55,6 +62,15 @@ func (l Look) Due(now time.Time) time.Time {
 	switch {
 	case l.Wanted:
 		return now
+	case !l.Heard.IsZero():
+		at := l.Heard.Add(HookWait)
+		if next := l.Answered.Add(HookPause); next.After(at) {
+			at = next
+		}
+		if at.Before(now) {
+			return now
+		}
+		return at
 	case l.Ideas >= MaxIdeas, l.Times == Asked:
 		return time.Time{}
 	case l.Last.IsZero():

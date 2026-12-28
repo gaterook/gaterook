@@ -56,6 +56,7 @@ const fields: ReadonlySet<string> = new Set([
   'kinds',
   'times',
   'hour',
+  'hooks',
 ]);
 /** What the person has decided, out of all that the core tells about Assist. It takes nothing else back. */
 export const decided = (view: Record<string, unknown>) => Object.fromEntries(Object.entries(view).filter(([name]) => fields.has(name)));

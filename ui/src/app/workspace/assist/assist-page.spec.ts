@@ -24,7 +24,7 @@ const release = (over: Partial<Release> = {}): Release => ({
 const view = (over: Partial<AssistView> = {}) =>
   ({
     ...{ revision: 1, ready: true, on: true, level: 'autopilot', projects: {}, source: 'mine', slots: 2, own: false, guards: [], keep: 25, kinds: [] },
-    ...{ tester: { agent: '', model: '', effort: '' }, queue: [], releases: [], moved: [], ideas: [], quiet: [], rounds: [], times: 'work', hour: 9 },
+    ...{ tester: { agent: '', model: '', effort: '' }, queue: [], releases: [], moved: [], ideas: [], quiet: [], rounds: [], times: 'work', hour: 9, hooks: [] },
     ...over,
   }) as AssistView;
 

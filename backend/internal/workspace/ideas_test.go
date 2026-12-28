@@ -141,7 +141,7 @@ func TestOnlyWhatTwoAgentsHaveSeenIsAnIdea(t *testing.T) {
 		t.Error("no picture", err)
 	}
 	st, _, _ := d.s.read()
-	if r := st.Runs[len(st.Runs)-1]; r.Kind != kindRound || r.Title != "Look around in Shop" || r.Status != "In review" {
+	if r := st.Runs[len(st.Runs)-1]; r.Kind != kindRound || r.Title != "Look around in Shop" || r.Status != "In review" || r.Messages[len(r.Messages)-1].Text != "Another agent has confirmed 2 of 4 findings." {
 		t.Errorf("%+v", r.summary)
 	}
 

@@ -114,6 +114,11 @@ func TestCommandsStayOutOfPrivateData(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(scratch, "token"), []byte("content of scratch"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	door, err := net.Listen("unix", filepath.Join(scratch, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer door.Close()
 	missing := filepath.Join(temp(t), "later")
 	req := Request{Directories: []string{mine}, Private: []string{private, short, missing}, Commands: func() bool { return true }}
 	run := func(command string) string {
@@ -130,7 +135,7 @@ func TestCommandsStayOutOfPrivateData(t *testing.T) {
 	for _, command := range []string{
 		"cat ../other/key", "ls ../..", "cat " + scratch + "/token", "echo x > ../other/new", "ln ../other/key link && cat link",
 		"ln -s ../other/key soft; cat soft", "mv " + private + " " + private + "-moved", "mkdir " + missing,
-		"nc -w 1 -U " + short + "/s </dev/null",
+		"nc -w 1 -U " + short + "/s </dev/null", "nc -w 1 -U " + scratch + "/s </dev/null",
 	} {
 		if text := run(command); strings.HasPrefix(text, "Exit code 0.") || strings.Contains(text, "content of") {
 			t.Fatal(command, text)

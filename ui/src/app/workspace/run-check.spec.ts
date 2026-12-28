@@ -130,6 +130,14 @@ describe('Test of the finished work', () => {
     expect([card.title(), card.offered()]).toEqual(['Test passed', []]);
   });
 
+  it('speaks of findings after a look around, where a wrong one is no problem of the work', () => {
+    const look = { kind: 'round', mode: 'bypass' } as Partial<Run>;
+    const card = show(now('running', { environment: 'Branch', agent: 'cursor' }), look);
+    expect([card.title(), card.offered()]).toEqual(['Cursor is checking the findings', ['Stop check']]);
+    const done = show(now('failed', { environment: 'Branch', agent: 'cursor', checks: [second, broken] }), look);
+    expect([done.title(), done.text(), done.offered()]).toEqual(['Findings checked', expect.stringContaining('Cursor confirmed 1 of 2.'), []]);
+    expect(done.rows().at(-1)).toContain('Not confirmed');
+  });
   it('starts the test again with all that has to be true now, once', async () => {
     const card = show(now('passed', { checks: [first, second] }), {}, ['Support sees the reason.', 'Old refunds stay']);
     expect(card.host.getAttribute('role')).toBe('region');

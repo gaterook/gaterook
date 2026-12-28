@@ -202,9 +202,105 @@
         </div>
       }
     </section>
+    <section class="gw-section" aria-labelledby="assist-hooks">
+      <div class="gw-toolbar">
+        <h2 class="gw-section__title" id="assist-hooks">Hooks</h2>
+        @if (projects().length && view.hooks.length < 10) {
+          <div class="gw-toolbar__end">
+            <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" aria-haspopup="dialog" (click)="editHook()">
+              <svg class="gw-icon gw-icon--sm" lucideIcon="plus"></svg>Add hook
+            </button>
+          </div>
+        }
+      </div>
+      @for (one of view.hooks; track one.name) {
+        <div class="gw-toolbar">
+          <div class="gw-card__heading">
+            <span class="gw-text-h3 gw-mono">{{ one.name }}</span>
+            <span class="gw-text-small gw-fg-secondary gw-truncate">{{ nameOf(one.project) }}{{ one.look ? ' · ' + one.look : '' }}</span>
+          </div>
+          <div class="gw-toolbar__end">
+            <button
+              type="button"
+              class="gw-btn gw-btn--sm gw-btn--ghost"
+              [title]="commandFor(one.name)"
+              [attr.aria-label]="'Copy the command for ' + one.name"
+              [disabled]="!view.door"
+              [gwCopy]="commandFor(one.name)"
+            >
+              <svg class="gw-icon gw-icon--sm" lucideIcon="copy"></svg>Copy command
+            </button>
+            <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" title="Edit" [attr.aria-label]="'Edit ' + one.name" aria-haspopup="dialog" (click)="editHook(one)">
+              <svg class="gw-icon gw-icon--sm" lucideIcon="pencil"></svg>
+            </button>
+            <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" title="Remove" [attr.aria-label]="'Remove ' + one.name" (click)="removeHook(one)">
+              <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg>
+            </button>
+          </div>
+        </div>
+      } @empty {
+        <p class="gw-text-small gw-fg-secondary">A script of yours can ask for a look, for example after a deployment.</p>
+      }
+    </section>
   }
 }
-<dialog class="gw-dialog gw-dialog--md" id="assist-guide" gwDialog gwDialogStatic gwDialogInShell aria-labelledby="assist-guide-title">
+<dialog class="gw-dialog gw-dialog--md" id="assist-hook" #script="gwDialog" gwDialog gwDialogStatic gwDialogInShell aria-labelledby="assist-hook-title">
+  <header class="gw-dialog__header">
+    <h2 class="gw-dialog__title" id="assist-hook-title">{{ renamed() ? 'Edit hook' : 'Add hook' }}</h2>
+    <button type="button" class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close" aria-label="Close" (click)="script.close()">
+      <svg class="gw-icon" lucideIcon="x"></svg>
+    </button>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      <div class="gw-field">
+        <label class="gw-field__label" for="hook-name">Name</label>
+        <input
+          #called
+          class="gw-input"
+          id="hook-name"
+          autofocus
+          autocomplete="off"
+          spellcheck="false"
+          maxlength="40"
+          placeholder="deployed"
+          [value]="hook().name"
+          (input)="change({ name: called.value })"
+          (keydown.enter)="writeHook()"
+        />
+      </div>
+      <div class="gw-field">
+        <label class="gw-field__label" for="hook-project">Project</label>
+        <select #where class="gw-select" id="hook-project" [value]="hook().project" (change)="change({ project: where.value })">
+          @for (project of projects(); track project.id) {
+            <option [value]="project.id" [selected]="project.id === hook().project">{{ project.name }}</option>
+          }
+        </select>
+      </div>
+      <div class="gw-field">
+        <label class="gw-field__label" for="hook-look">What to look at</label>
+        <textarea
+          #what
+          class="gw-textarea"
+          id="hook-look"
+          rows="3"
+          maxlength="4000"
+          placeholder="For example: the order page on Stage and its log of the last 10 minutes."
+          [value]="hook().look ?? ''"
+          (input)="change({ look: what.value })"
+        ></textarea>
+      </div>
+      @if (scripting.error()) {
+        <p class="gw-field__error" role="alert">{{ scripting.error() }}</p>
+      }
+    </div>
+  </div>
+  <footer class="gw-dialog__footer">
+    <button type="button" class="gw-btn" (click)="script.close()">Cancel</button>
+    <button type="button" class="gw-btn gw-btn--primary" [gwBusy]="scripting.busy()" (click)="writeHook()">Save</button>
+  </footer>
+</dialog>
+<dialog class="gw-dialog gw-dialog--md" id="assist-guide" #guides="gwDialog" gwDialog gwDialogStatic gwDialogInShell aria-labelledby="assist-guide-title">
   <header class="gw-dialog__header">
     <h2 class="gw-dialog__title" id="assist-guide-title">How {{ open()?.name }} is tested and released</h2>
     <button type="button" class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close" aria-label="Close" (click)="close()">

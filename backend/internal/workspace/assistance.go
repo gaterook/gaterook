@@ -41,6 +41,8 @@ type assistance struct {
 	Kinds []string `json:"kinds"`
 	Times string   `json:"times"`
 	Hour  int      `json:"hour"`
+	// Hooks are the scripts of the developer that can ask for a look.
+	Hooks []assistHook `json:"hooks"`
 	// Since is when the developer turned it on first. What was merged before is no news. Raised is
 	// when it began to build and test what they start, so an older choice of a mode does not count.
 	Since  time.Time `json:"since,omitzero"`
@@ -61,7 +63,7 @@ type assistedProject struct {
 const maxGuide = 4000
 
 func newAssistance() assistance {
-	return assistance{Level: assist.Review, Projects: map[string]assistedProject{}, Source: trackers.QueueMine, Slots: 2, Guards: assist.Usual(), Keep: 25, Kinds: assist.Kinds(), Times: assist.AfterWork, Hour: 9}
+	return assistance{Level: assist.Review, Projects: map[string]assistedProject{}, Source: trackers.QueueMine, Slots: 2, Guards: assist.Usual(), Keep: 25, Kinds: assist.Kinds(), Times: assist.AfterWork, Hour: 9, Hooks: []assistHook{}}
 }
 
 // assistance reads what the developer has decided. Without a record nothing is on.
@@ -73,6 +75,9 @@ func (s *Service) assistance() (assistance, int64, error) {
 	}
 	if a.Projects == nil {
 		a.Projects = map[string]assistedProject{}
+	}
+	if a.Hooks == nil {
+		a.Hooks = []assistHook{}
 	}
 	a.Revision = n
 	return a, n, nil
@@ -107,7 +112,7 @@ func (a assistance) valid(st *state) bool {
 			return false
 		}
 	}
-	return known(a.Guards, assist.Usual()) && known(a.Kinds, assist.Kinds())
+	return known(a.Guards, assist.Usual()) && known(a.Kinds, assist.Kinds()) && validHooks(a.Hooks, st)
 }
 
 // saveAssistance takes over what the developer has decided. The desktop has asked them before
@@ -129,6 +134,7 @@ func (s *Service) saveAssistance(raw json.RawMessage) (any, error) {
 	}
 	// A project can have been deleted since.
 	maps.DeleteFunc(next.Projects, func(id string, p assistedProject) bool { return st.project(id) == nil || p == (assistedProject{}) })
+	next.Hooks = slices.DeleteFunc(next.Hooks, func(h assistHook) bool { return st.project(h.Project) == nil })
 	if !next.valid(st) {
 		return nil, invalid
 	}
@@ -193,6 +199,8 @@ type assistView struct {
 	Releases []releaseView  `json:"releases"`
 	// Moved are the tickets that have got another status from Assist.
 	Moved []movedTicket `json:"moved"`
+	// Door is the socket that the hooks write to, while it is open.
+	Door string `json:"door,omitempty"`
 	// Ideas are those that wait for the developer, and Quiet the kinds that they did not want.
 	Ideas  []idea      `json:"ideas"`
 	Quiet  []string    `json:"quiet"`
@@ -205,7 +213,7 @@ func (s *Service) viewAssistance() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	view := assistView{assistance: a, Queue: []queuedTicket{}, Releases: []releaseView{}, Moved: append([]movedTicket{}, s.pilot.moved...), Ideas: []idea{}, Quiet: []string{}, Rounds: []roundView{}}
+	view := assistView{assistance: a, Door: s.pilot.door.path, Queue: []queuedTicket{}, Releases: []releaseView{}, Moved: append([]movedTicket{}, s.pilot.moved...), Ideas: []idea{}, Quiet: []string{}, Rounds: []roundView{}}
 	st, _, err := s.read()
 	if err != nil {
 		return nil, err

@@ -1,10 +1,12 @@
 import { Component, computed, inject, input, signal, viewChild } from '@angular/core';
+import { GwCopy } from '../../kit/copy';
 import { GwDialog } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import type { Agent, Project } from '../model';
 import { BusyButton, agentName } from '../parts';
 import {
   AssistStore,
+  commandOf,
   guardNames,
   guards,
   includes,
@@ -17,6 +19,7 @@ import {
   type AssistSettings as Settings,
   type AssistedProject,
   type Guard,
+  type Hook,
   type Kind,
   type Level,
   type Source,
@@ -27,7 +30,7 @@ import { Counts, Saving } from './saving';
 /** How far Assist goes in each project, what it leaves to the person and which apps it uses. */
 @Component({
   selector: 'gw-assist-settings',
-  imports: [BusyButton, Counts, GwDialog, GwIcon],
+  imports: [BusyButton, Counts, GwCopy, GwDialog, GwIcon],
   templateUrl: './assist-settings.html',
   host: { '[style.display]': '"contents"' },
 })
@@ -36,7 +39,8 @@ export class AssistSettingsPage {
   /** The connected apps. */
   readonly apps = input<readonly Agent[]>([]);
   private readonly store = inject(AssistStore);
-  private readonly dialog = viewChild.required(GwDialog);
+  private readonly dialog = viewChild.required<GwDialog>('guides');
+  private readonly script = viewChild.required<GwDialog>('script');
   protected readonly saving = new Saving();
   protected readonly writing = new Saving();
   protected readonly view = this.store.view;
@@ -111,5 +115,37 @@ export class AssistSettingsPage {
   }
   protected close() {
     this.dialog().close();
+  }
+
+  /** The hook in the dialog, and the name that it had before. */
+  protected readonly hook = signal<Hook>({ name: '', project: '' });
+  protected readonly renamed = signal('');
+  protected readonly scripting = new Saving();
+  protected nameOf = (id: string) => this.projects().find((project) => project.id === id)?.name ?? '';
+  protected commandFor(name: string) {
+    const { door = '' } = this.view() ?? {};
+    return door ? commandOf(door, name) : '';
+  }
+  protected editHook(hook: Hook = { name: '', project: this.projects()[0]?.id ?? '' }) {
+    this.hook.set(hook);
+    this.renamed.set(hook.name);
+    this.scripting.error.set('');
+    this.script().openAfterRender();
+  }
+  protected change(change: Partial<Hook>) {
+    this.hook.update((hook) => ({ ...hook, ...change }));
+  }
+  protected async writeHook() {
+    const { project, look = '', ...rest } = this.hook();
+    const name = rest.name.trim();
+    const hooks = this.view()?.hooks ?? [];
+    if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(name)) return this.scripting.error.set('Use small letters, digits and hyphens, for example deployed.');
+    if (name !== this.renamed() && hooks.some((hook) => hook.name === name)) return this.scripting.error.set('There is a hook with this name already.');
+    const next = { name, project, look: look.trim() };
+    const changed = this.renamed() ? hooks.map((hook) => (hook.name === this.renamed() ? next : hook)) : [...hooks, next];
+    if (await this.scripting.run(() => this.store.save({ hooks: changed }))) this.script().close('saved');
+  }
+  protected removeHook({ name }: Hook) {
+    void this.save({ hooks: this.view()!.hooks.filter((hook) => hook.name !== name) });
   }
 }

@@ -19,7 +19,7 @@ import type { Check, Run } from './model';
 import { BusyButton, agentName, meantFor } from './parts';
 import { RunReviews } from './run-reviews';
 import { workTitle } from './run-view';
-import { checksOf, environments, type Shown, type TestNow } from './test-state';
+import { checksOf, environments, looksAround, wordsFor, type Shown, type TestNow } from './test-state';
 
 type Action = 'start' | 'stop';
 interface Button {
@@ -100,6 +100,7 @@ export class RunCheck {
     const running = this.test().state === 'running';
     const next = this.checks().findIndex((c) => !c.result);
     return this.checks().map(({ title, result, finding }, i) => {
+      if (result === 'failed' && looksAround(this.run())) return { title, finding, label: 'Not confirmed', icon: 'circle-x', tone: 'muted' };
       if (result === 'failed')
         return { title, finding, label: 'Failed', icon: 'circle-x', tone: 'danger' };
       if (result) return { title, finding, label: 'Passed', icon: 'circle-check', tone: 'success' };
@@ -109,7 +110,7 @@ export class RunCheck {
   });
   protected readonly view = computed<View>(() => {
     const { environment, state, last } = this.test();
-    const { name, noun, icon, tone, busy, blocked } = environments[environment];
+    const { name, noun, icon, tone, busy, blocked } = wordsFor(this.run(), environment);
     const worker = agentName(last?.agent ?? this.run().agent);
     const checks = this.checks();
     const reported = checks.filter((c) => c.result);
@@ -125,6 +126,8 @@ export class RunCheck {
     };
     // Only Assist tests a branch, so it is asked again, as long as the run is in its mode.
     const asks = environment === 'Branch' && this.run().mode !== 'assist' ? [] : [again];
+    if (looksAround(this.run()) && ['passed', 'failed'].includes(state))
+      return { tone: 'success', icon: 'check', title: 'Findings checked', text: `${worker} confirmed ${good} of ${checks.length}${when}.`, buttons: [], rows: true };
     const views: Readonly<Record<Shown, View>> = {
       running: {
         tone,

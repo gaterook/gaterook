@@ -40,6 +40,10 @@ type pilot struct {
 	// a base branch had nothing new.
 	wanted map[string]bool
 	seen   map[string]time.Time
+	// heard is what scripts of the developer have said, by the project. Nobody has looked into it
+	// yet. door is where they say it.
+	heard map[string][]heardHook
+	door  hookDoor
 }
 
 // ticketDesk stands in for the ticket systems in a test.
@@ -51,7 +55,7 @@ type ticketDesk struct {
 
 func newPilot() pilot {
 	// A later start of the core has higher numbers than this one.
-	return pilot{wake: make(chan struct{}, 1), version: time.Now().UnixMilli(), skipped: map[string]time.Time{}, due: map[string]bool{}, refused: map[string]int{}, wanted: map[string]bool{}, seen: map[string]time.Time{}}
+	return pilot{wake: make(chan struct{}, 1), version: time.Now().UnixMilli(), skipped: map[string]time.Time{}, due: map[string]bool{}, refused: map[string]int{}, wanted: map[string]bool{}, seen: map[string]time.Time{}, heard: map[string][]heardHook{}}
 }
 
 func (p *pilot) touch() { p.version++ }
@@ -639,8 +643,10 @@ func (r *run) firstLook() string {
 
 // pilots takes tickets for as long as the core runs.
 func (s *Service) pilots(ctx context.Context, inspect inspectApp, begin runTurn) {
+	defer s.closeHooks()
 	for {
 		var later <-chan time.Time
+		s.tendHooks()
 		next := s.takeTasks(ctx, inspect, begin)
 		for _, at := range []time.Time{s.tendReleases(ctx, inspect, begin), s.tellReviews(ctx), s.tendRounds(ctx, inspect, begin)} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {

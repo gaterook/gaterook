@@ -52,6 +52,7 @@ const view = (over: Partial<AssistView> = {}): AssistView => ({
   kinds: ['broken', 'slow', 'unfinished', 'coming', 'better'],
   times: 'work',
   hour: 9,
+  hooks: [],
   queue: [],
   releases: [],
   moved: [],
@@ -136,7 +137,7 @@ describe('Assist in the window', () => {
       expect(sent.mock.calls.map(([method]) => method)).toEqual(['assist.get']);
       await store.save({ level: 'merge' });
       expect(Object.keys(sent.mock.calls.at(-1)![1])).toEqual([
-        'revision', 'ready', 'on', 'level', 'projects', 'source', 'slots', 'own', 'guards', 'tester', 'keep', 'kinds', 'times', 'hour',
+        'revision', 'ready', 'on', 'level', 'projects', 'source', 'slots', 'own', 'guards', 'tester', 'keep', 'kinds', 'times', 'hour', 'hooks',
       ]);
       expect(store.stirs()).toBe(true);
     });
@@ -387,18 +388,59 @@ describe('Assist in the window', () => {
       fixture.detectChanges();
       await settled(() => expect(sent.mock.calls.at(-1)?.[1].own).toBe(true));
     });
+    it('give a script of the person a name and a command', async () => {
+      now = view({ door: '/home/.gaterook/hooks.sock' });
+      const { host, press, settled, fixture } = await show(AssistSettingsPage, { projects });
+      const section = () => host.querySelector('section[aria-labelledby="assist-hooks"]')!;
+      const write = (id: string, value: string) => {
+        const field = host.querySelector<HTMLInputElement>('#' + id)!;
+        field.value = value;
+        field.dispatchEvent(new Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+        fixture.detectChanges();
+      };
+      const save = () => {
+        [...host.querySelectorAll<HTMLElement>('#assist-hook .gw-btn--primary')].at(-1)!.click();
+        fixture.detectChanges();
+      };
+      expect(words(section())).toBe('Hooks Add hook A script of yours can ask for a look, for example after a deployment.');
+      press('Add hook');
+      write('hook-name', 'After deploy');
+      save();
+      expect(words(host.querySelector('#assist-hook [role="alert"]'))).toMatch(/^Use small letters/);
+      write('hook-name', 'deployed');
+      write('hook-project', 'docs');
+      write('hook-look', ' The order page on Stage. ');
+      save();
+      const one = { name: 'deployed', project: 'docs', look: 'The order page on Stage.' };
+      await settled(() => expect(sent.mock.calls.at(-1)?.[1].hooks).toEqual([one]));
+      await settled(() => expect(words(section())).toContain('deployed Docs · The order page on Stage. Copy command'));
+      expect(host.querySelector<HTMLElement>('[aria-label="Copy the command for deployed"]')!.title).toBe(
+        'curl -fsS --unix-socket "/home/.gaterook/hooks.sock" http://gaterook/deployed -d "What happened"',
+      );
+      press('Add hook');
+      write('hook-name', 'deployed');
+      save();
+      expect(words(host.querySelector('#assist-hook [role="alert"]'))).toBe('There is a hook with this name already.');
+      press('Edit deployed');
+      write('hook-name', 'staged');
+      save();
+      await settled(() => expect(sent.mock.calls.at(-1)?.[1].hooks).toEqual([{ ...one, name: 'staged' }]));
+      await settled(() => expect(words(section())).toContain('staged'));
+      press('Remove staged');
+      await settled(() => expect(sent.mock.calls.at(-1)?.[1].hooks).toEqual([]));
+    });
     it('take down how a project is tested and released', async () => {
       const { host, press, settled, fixture } = await show(AssistSettingsPage, { projects });
       press('Tests and release');
-      await settled(() => expect(host.querySelector('dialog')!.open).toBe(true));
+      await settled(() => expect(host.querySelector<HTMLDialogElement>('#assist-guide')!.open).toBe(true));
       const area = host.querySelector<HTMLTextAreaElement>('#assist-tests')!;
       area.value = ' npm test ';
       area.dispatchEvent(new Event('input'));
       host.querySelector<HTMLInputElement>('dialog input[type="checkbox"]')!.click();
       fixture.detectChanges();
       expect(host.querySelector('#assist-release')).toBeNull();
-      press('Save');
-      await settled(() => expect(host.querySelector('dialog')!.open).toBe(false));
+      host.querySelector<HTMLElement>('#assist-guide .gw-btn--primary')!.click();
+      await settled(() => expect(host.querySelector<HTMLDialogElement>('#assist-guide')!.open).toBe(false));
       expect(sent.mock.calls.at(-1)?.[1].projects).toEqual({ shop: { tests: 'npm test', release: '', unreleased: true } });
     });
   });

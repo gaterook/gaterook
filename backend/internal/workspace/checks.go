@@ -203,7 +203,12 @@ func (r *run) closeTest(now time.Time, halted, broken bool) *test {
 	// The next test replaces this one, and the conversation keeps how it ended.
 	ended := t.tested
 	ended.Checks = slices.Clone(t.Checks)
-	r.Messages = append(r.Messages, message{Role: "Status", Text: t.words(), Note: true, Time: now, Test: &ended})
+	text := t.words()
+	if r.Kind == kindRound && done > 0 {
+		// These are the findings of a look around, and no checks of a change.
+		text = fmt.Sprintf("Another agent has confirmed %d of %d findings.", good, len(t.Checks))
+	}
+	r.Messages = append(r.Messages, message{Role: "Status", Text: text, Note: true, Time: now, Test: &ended})
 	return t
 }
 

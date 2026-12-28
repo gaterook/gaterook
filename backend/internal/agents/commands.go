@@ -54,7 +54,7 @@ var (
 // does by itself. It is no boundary for hostile code, and the native question says so.
 const commandPolicy = `(version 1)
 (allow default)
-(deny file-read* file-write* (regex #"^/private/(tmp|var/folders/[^/]+/[^/]+/T)/gaterook-"))
+(deny file-read* file-write* network-outbound (regex #"^/private/(tmp|var/folders/[^/]+/[^/]+/T)/gaterook-"))
 (deny appleevent-send)
 (deny mach-lookup (global-name "com.apple.windowserver.active") (global-name "com.apple.replayd") (local-name "com.apple.axserver"))
 (deny iokit-open (iokit-user-client-class "IOHIDParamUserClient"))

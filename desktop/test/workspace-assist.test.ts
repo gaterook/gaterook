@@ -71,7 +71,7 @@ test('less for Assist counts at once, also without a click', async () => {
     { level: 'merge', guards: ['payments'] },
     { level: 'autopilot', guards: all },
     { level: 'autopilot', guards: ['payments'], projects: { shop: { level: 'ideas', tests: 'npm test' } } },
-    { level: 'autopilot', guards: ['payments'], slots: 1, keep: 40, kinds: [], times: 'daily', hour: 7 },
+    { level: 'autopilot', guards: ['payments'], slots: 1, keep: 40, kinds: [], times: 'daily', hour: 7, hooks: [{ name: 'deployed', project: 'shop', look: '' }] },
   ]) {
     const asked = setup(0);
     await confirmAssist(asked.confirm, () => false, before, input(next));
