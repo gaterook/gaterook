@@ -105,31 +105,31 @@ type WebLink struct {
 }
 
 type Issue struct {
-	ID          string        `json:"id"`
-	Revision    string        `json:"revision"`
-	Source      string        `json:"source"`
-	Scope       string        `json:"scope"`
-	Project     string        `json:"project,omitempty"`
-	Due         string        `json:"due,omitempty"`
-	Points      string        `json:"points,omitempty"`
-	Components  []string      `json:"components,omitempty"`
-	FixVersions []string      `json:"fixVersions,omitempty"`
-	Milestone   string        `json:"milestone,omitempty"`
-	Key         string        `json:"key"`
-	Title       string        `json:"title"`
-	Description string        `json:"description,omitempty"`
-	Editable    string        `json:"editable,omitempty"`
-	Status      string        `json:"status"`
-	Phase       string        `json:"phase"`
-	Priority    string        `json:"priority,omitempty"`
-	Type        string        `json:"type"`
-	Assignees   []string      `json:"assignees,omitempty"`
-	Reporter    string        `json:"reporter,omitempty"`
-	Labels      []string      `json:"labels,omitempty"`
-	Sprints     []Sprint      `json:"sprints,omitempty"`
-	Comments    []Comment     `json:"comments,omitempty"`
-	Transitions []Transition  `json:"transitions,omitempty"`
-	Incomplete  bool          `json:"incomplete,omitempty"`
+	ID          string       `json:"id"`
+	Revision    string       `json:"revision"`
+	Source      string       `json:"source"`
+	Scope       string       `json:"scope"`
+	Project     string       `json:"project,omitempty"`
+	Due         string       `json:"due,omitempty"`
+	Points      string       `json:"points,omitempty"`
+	Components  []string     `json:"components,omitempty"`
+	FixVersions []string     `json:"fixVersions,omitempty"`
+	Milestone   string       `json:"milestone,omitempty"`
+	Key         string       `json:"key"`
+	Title       string       `json:"title"`
+	Description string       `json:"description,omitempty"`
+	Editable    string       `json:"editable,omitempty"`
+	Status      string       `json:"status"`
+	Phase       string       `json:"phase"`
+	Priority    string       `json:"priority,omitempty"`
+	Type        string       `json:"type"`
+	Assignees   []string     `json:"assignees,omitempty"`
+	Reporter    string       `json:"reporter,omitempty"`
+	Labels      []string     `json:"labels,omitempty"`
+	Sprints     []Sprint     `json:"sprints,omitempty"`
+	Comments    []Comment    `json:"comments,omitempty"`
+	Transitions []Transition `json:"transitions,omitempty"`
+	Incomplete  bool         `json:"incomplete,omitempty"`
 	// Moved is when the phase changed last, where the tracker says so.
 	Moved string `json:"moved,omitempty"`
 	// Files are the attachments. Only Jira has them apart from the text.
@@ -191,6 +191,8 @@ type Fields struct {
 	Priorities []Option `json:"priorities,omitempty"`
 	Assignees  []Option `json:"assignees,omitempty"`
 	Labels     []Option `json:"labels,omitempty"`
+	// NewLabels says that a ticket also takes a label that nobody has used yet.
+	NewLabels  bool     `json:"newLabels,omitempty"`
 	Milestones []Option `json:"milestones,omitempty"`
 	Components []Option `json:"components,omitempty"`
 	Versions   []Option `json:"versions,omitempty"`
@@ -514,7 +516,7 @@ func (c *client) execute(method string, raw json.RawMessage, bindings []Binding)
 		if err = c.selectScope(cr.Scope, false); err != nil {
 			return Result{}, err
 		}
-		fields, e := c.fields()
+		fields, e := c.fields(method == "issue.fields")
 		if e != nil {
 			return Result{}, e
 		}

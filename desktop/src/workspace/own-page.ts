@@ -39,7 +39,10 @@ const reads: ReadonlySet<string> = new Set<Method>([
   'services.status',
   'workspace.snapshot',
 ]);
-/** The person decides about each of these, except for a ticket that the agent has created here. */
+/**
+ * The person decides about each of these, except for a ticket that the agent has created here. While Autopilot takes
+ * tickets, they decide about every change: a ticket then is an order to another agent.
+ */
 const changes: ReadonlySet<string> = new Set<Method>([
   'comment.create',
   'comment.edit',
@@ -111,12 +114,19 @@ export class OwnPage {
 
   private async change(tab: AgentTab, method: Method, input: Input): Promise<unknown> {
     const { core, allowed } = this.options;
-    if (method === 'issue.create' || !this.created.has(String(input['id']))) await this.consent(tab, method, input);
+    const own = method !== 'issue.create' && this.created.has(String(input['id']));
+    if (!own || (await this.taken())) await this.consent(tab, method, input);
     if (!allowed()) throw new Error('DENIED');
     // Exactly what the person was asked about.
     const value = await core.call(method, input);
     if (method === 'issue.create') this.created.add(String((value as { id?: unknown }).id));
     return value;
+  }
+
+  /** Autopilot begins a ticket by itself, with whatever it says by then. */
+  private async taken(): Promise<boolean> {
+    const { on, level } = (await this.options.core.call('assist.get', {})) as { on?: boolean; level?: string };
+    return !!on && level === 'autopilot';
   }
 
   /** Returns once the person has agreed to this change in the conversation. */

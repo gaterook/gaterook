@@ -679,7 +679,12 @@
                   />
                 }
                 @case ('assist') {
-                  <gw-assist-settings [projects]="s.projects" [apps]="available" />
+                  <gw-assist-settings
+                    [projects]="s.projects"
+                    [apps]="available"
+                    [modelsLoading]="ticketModelsLoading"
+                    (needsModels)="refreshModels($event)"
+                  />
                 }
                 @case ('apps') {
                   <section id="ai-apps" class="gw-stack" aria-labelledby="apps-title">
@@ -1433,7 +1438,7 @@
       [known]="state?.memories?.[projectID] ?? 0"
       [project]="projectName"
       [repositories]="repositories"
-      [mode]="modeLabel"
+      [tester]="thread?.tests?.['Branch']?.agent ?? ''"
       [body]="pullBody"
       (dismiss)="showDetails(false)"
       (manage)="manageRepos()"

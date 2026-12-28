@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 func has(values []Option, id string) bool {
@@ -23,17 +25,33 @@ func allowed(values []Option, ids []string) bool {
 	return true
 }
 
+// labelled reports whether a ticket can get these labels. GitHub has a list of them for each
+// repository. Jira takes any word without a space.
+func (f Fields) labelled(names []string) bool {
+	if !f.NewLabels {
+		return allowed(f.Labels, names)
+	}
+	unfit := func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }
+	for i, name := range names {
+		if name == "" || utf8.RuneCountInString(name) > 255 || strings.ContainsFunc(name, unfit) || slices.Contains(names[:i], name) {
+			return false
+		}
+	}
+	return len(names) <= 100
+}
+
 func (f Fields) valid(in create) bool {
 	return (in.Type == "" && len(f.Types) == 0 || has(f.Types, in.Type)) &&
 		(in.Priority == "" || has(f.Priorities, in.Priority)) &&
 		(in.Milestone == "" || has(f.Milestones, in.Milestone)) &&
 		(in.Sprint == "" || slices.Contains(sprintIDs(f.Sprints), in.Sprint)) &&
 		allowed(f.Components, in.Components) && allowed(f.Versions, in.Versions) &&
-		allowed(f.Labels, in.Labels) && allowed(f.Assignees, in.Assignees)
+		f.labelled(in.Labels) && allowed(f.Assignees, in.Assignees)
 }
 
-// Metadata is read again at dispatch. A stale picker cannot expand the selected scope.
-func (c *client) fields() (Fields, error) {
+// Metadata is read again at dispatch. A stale picker cannot expand the selected scope. Only a form
+// needs the labels of Jira, because a ticket takes any other one as well.
+func (c *client) fields(form bool) (Fields, error) {
 	var f Fields
 	if c.Provider == "github" {
 		path := "/repos/" + c.scope
@@ -89,6 +107,11 @@ func (c *client) fields() (Fields, error) {
 		},
 		func() { f.Assignees = c.people() },
 		func() { f.Sprints = c.sprints() },
+		func() {
+			if form {
+				f.Labels = c.labels()
+			}
+		},
 	)
 	if err != nil {
 		return Fields{}, err
@@ -101,8 +124,26 @@ func (c *client) fields() (Fields, error) {
 	if len(f.Types) == 0 {
 		return f, denied
 	}
-	f.Components, f.Versions, f.Me = project.Components, project.Versions, c.Principal
+	f.Components, f.Versions, f.Me, f.NewLabels = project.Components, project.Versions, c.Principal, true
 	return f, nil
+}
+
+// labels lists what the tickets of the Jira site are labelled with. Whoever misses one can type it.
+func (c *client) labels() []Option {
+	var page struct{ Values []string }
+	if c.call("GET", "/rest/api/3/label?maxResults=1000", nil, &page) != nil {
+		return nil
+	}
+	return named(page.Values)
+}
+
+// named turns names that are their own ids into options.
+func named(names []string) []Option {
+	list := make([]Option, 0, len(names))
+	for _, name := range names {
+		list = append(list, Option{name, name})
+	}
+	return list
 }
 
 // newSprint finds the field that takes the sprint of a new ticket. Jira refuses the whole
@@ -174,6 +215,9 @@ func (c *client) create(in create) (Issue, error) {
 		}
 		fields["assignee"] = person
 	}
+	if len(in.Labels) > 0 {
+		fields["labels"] = in.Labels
+	}
 	if len(in.Components) > 0 {
 		fields["components"] = refs(in.Components)
 	}
@@ -198,5 +242,5 @@ func (c *client) create(in create) (Issue, error) {
 	}
 	// Jira confirms the immutable id on creation. Reopen it by id rather than
 	// resending the create if subsequent detail retrieval fails.
-	return Issue{ID: strings.Join([]string{c.ID, c.container, j.ID, j.ID}, "."), Key: j.Key, Source: "jira", Scope: c.scope, Title: strings.TrimSpace(in.Title)}, nil
+	return Issue{ID: strings.Join([]string{c.ID, c.container, j.ID, j.ID}, "."), Key: j.Key, Source: "jira", Scope: c.scope, Title: strings.TrimSpace(in.Title), Labels: in.Labels}, nil
 }

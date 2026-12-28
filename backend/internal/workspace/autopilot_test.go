@@ -79,6 +79,8 @@ func TestWhatTheDeveloperDecidesAboutAssist(t *testing.T) {
 		"an unknown guard":             func(a *assistance) { a.Guards = []string{"payments", "nothing"} },
 		"a kind twice":                 func(a *assistance) { a.Kinds = []string{assist.Slow, assist.Slow} },
 		"an unknown app":               func(a *assistance) { a.Tester.Agent = "sh" },
+		"an unknown app for tasks":     func(a *assistance) { a.Worker.Agent = "sh" },
+		"a model of no app":            func(a *assistance) { a.Worker.Model = "gpt" },
 		"the whole plan":               func(a *assistance) { a.Keep = 100 },
 	} {
 		a, _, _ := s.assistance()
@@ -366,6 +368,34 @@ func TestAutopilotTakesTwoTicketsAtATime(t *testing.T) {
 	}
 	close(ends)
 	d.s.jobs.Wait()
+}
+
+// A label that the developer has just given a ticket must not wait for the next look at all of them.
+func TestAutopilotLooksSoonAfterAChange(t *testing.T) {
+	d := newPilotDesk(t)
+	allowed(t, d.s, func(a *assistance) { a.Level = assist.Autopilot })
+	looks := func() time.Duration {
+		t.Helper()
+		return time.Until(d.s.takeTasks(t.Context(), accountOf, nil))
+	}
+	d.s.pilot.read = time.Time{}
+	if in := looks(); in < queuePause/2 || in > queuePause {
+		t.Fatal("the next look is in", in)
+	}
+	for _, method := range []string{"issue.get", "comment.create"} {
+		d.s.heard(method, "j.1.1.1", trackers.Issue{ID: "j.1.1.1"}, nil)
+	}
+	d.s.heard("issue.edit", "j.1.1.1", nil, denied)
+	if in := looks(); in < queuePause/2 {
+		t.Error("nothing has changed, and the next look is in", in)
+	}
+	for _, method := range []string{"issue.create", "issue.edit", "issue.transition"} {
+		d.s.pilot.read = time.Now()
+		d.s.heard(method, "j.1.1.1", trackers.Issue{ID: "j.1.1.1"}, nil)
+		if in := looks(); in < 0 || in > searchPause {
+			t.Error(method, "the next look is in", in)
+		}
+	}
 }
 
 func TestATaskFollowsItsTicket(t *testing.T) {

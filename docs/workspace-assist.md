@@ -21,17 +21,22 @@ Whatever lets Assist do more needs your answer to a question of the system. Less
 
 **Assist** is a mode under **Permissions**, after **Bypass**. The agent has the rights of [Bypass](workspace-ai-apps.md#let-an-agent-run-any-command), and after each of its turns GateRook decides what comes next:
 
-1. Another connected AI app tests the work. It reads the instructions of the repository, runs its checks, starts the application, tries every acceptance criterion and reads the whole change. If no other app can work, the app of the task does it in a new session.
+1. Another connected AI app tests the work, and the message to it names both apps. It reads the instructions of the repository, runs its checks, starts the application, tries every acceptance criterion and reads the whole change. If no other app can work, the app of the task does it in a new session. An app that you [choose for tests](#choose-the-apps-and-models) does them alone.
 2. If the test finds something, the agent of the task gets it and fixes it. Then the work is tested again.
 3. Work that passed is [merged](workspace.md#merge-on-this-computer) into the branch that the task started from, at the levels **Merge** and **Autopilot**. Assist merges one task at a time into each branch and pushes nothing. The level that you have chosen also counts for a single task in this mode while Assist is off.
 
+The details beside the conversation show this way: who builds and who tests, the branch that the work goes into, and what waits for you.
+
 A message from Assist carries its name in the conversation. A question of an agent and a request in GRAI still wait for you. So does the [use of an app](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac), except for one that the task has built in its own folders: its agents open it and use its window without asking, and the conversation says so. An app that is signed by a known developer never counts as built here, and **Stop access** has them ask again. When you write to the agent or choose **Stop**, the task is yours again until its next turn ends.
 
-Some work is always left to you, with the reason in the bar above the message box:
+Some work is left to you, with the reason in the bar above the message box:
 
-- Changes to payments, to sign-in and permissions, to the database schema and to the way the project is built and released, whatever deletes data, and more than 800 lines. GateRook tells them by the names of the files and the added lines, without a model. In **Settings → Assist**, under **You merge yourself**, you choose which of them count.
+- Whatever goes into a branch that is called `main`, `master`, `production` or `prod`. Give a project another [default branch](workspace.md#organize-projects), such as `develop`, and Autopilot collects its work there.
+- At the levels **Review** and **Merge** also changes to payments, to sign-in and permissions, to the database schema and to the way the project is built and released, whatever deletes data, and more than 800 lines. GateRook tells them by the names of the files and the added lines, without a model. **Autopilot** merges them, and the page of the release names the tasks that contain such changes first.
 - Work whose test still finds a problem after three fixes, whose last two steps changed nothing, or that could not be tested.
 - A task after 12 steps without a word from you.
+
+In **Settings → Assist**, under **You merge yourself**, you choose which kinds of changes count. Whoever has chosen some keeps them when the level changes.
 
 **Test again** and **Rerun test** have the same work tested once more, however the last test ended.
 
@@ -42,6 +47,8 @@ The ticket goes along: **In Progress** at the start, **In Review** once only you
 ## Let Autopilot take tasks
 
 On **Autopilot**, GateRook takes tickets from **To do**: those that are assigned to you, those of the current sprint, or those with the label `autopilot`. The most urgent one comes first, then the oldest. It works on two at a time, and you can choose one to three. A ticket needs a project whose [task sources](workspace.md#organize-projects) have it.
+
+To hand over a ticket by its label, mark `autopilot` under **Labels** in **New ticket** or **Edit ticket**. As long as Autopilot goes by the label, it is the first one in the list there. Work can begin a few seconds after you have saved the ticket. While Autopilot is on, an agent that [uses the page of GateRook](workspace.md#test-gaterook-in-gaterook) needs your yes for every change of a ticket, because the change could start work.
 
 **Home** shows the way from the next ticket to the release. The page of a ticket that waits says when its turn comes. **Take it first** moves it to the front, and **Keep it for me** leaves it to you. If a ticket leaves open what changes the result, the agent asks one question before it changes anything, and Autopilot goes on with the next ticket meanwhile. The same holds for what only you can know, such as a legal text or a price. A ticket that somebody closes, takes over or moves back stops its task. The branch stays.
 
@@ -54,9 +61,18 @@ Autopilot takes nothing new
 
 What has begun goes on. The panel says why nothing new begins.
 
+## Choose the apps and models
+
+**Settings → Assist → AI apps** has a choice for each kind of work, with the model and its effort:
+
+- **New tasks** is for the tasks that Assist begins by itself: tickets, its own ideas and repairs. Without a choice it is the app that you used last. A task that you start keeps the app from its message box.
+- **Tests and releases** is for the tests, the releases and the look around. Without a choice, a test goes to another app than the work was written with.
+
+An app that you have chosen has no stand-in. While it is not connected, the work waits and says so.
+
 ## Release
 
-Once merged work rests, Assist checks it as a whole in a clean checkout and prepares the release. Its page is under **Waiting for you**. It lists what only you can do, the changes with those first that deserve a look, the checks, and the commands that release the project. If nobody has written down how the project is released, the page asks you.
+Once merged work rests, Assist checks it as a whole in a clean checkout and prepares the release. Its page is under **Waiting for you**. It lists what only you can do, the changes with those first that deserve a look, for example because they touch payments or the database, the checks, and the commands that release the project. If nobody has written down how the project is released, the page asks you.
 
 A check of the merged work that fails keeps the release back. Autopilot then takes nothing new and repairs it, once the tasks at work have ended. What was wrong before these changes as well keeps no release back. It becomes an [idea](#ideas).
 

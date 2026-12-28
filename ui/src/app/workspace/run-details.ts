@@ -1,10 +1,11 @@
 import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { GwCopy } from '../kit/copy';
 import { GwIcon } from '../kit/icons';
+import { RunWay } from './assist/run-way';
 import { folderIcon } from './folders';
 import { MemoryNotes } from './memory/memory-notes';
 import { memoryPath } from './memory/memory-store';
 import type { PlanStep, Run, Subagent } from './model';
-import { modeIcon } from './parts';
 import { RepoInstructions, type InstructionTarget } from './repo-instructions';
 import { RemedyButton, hasRemedy } from './remedy';
 import { RunChanges, type ReviewStep } from './run-review';
@@ -26,7 +27,7 @@ export interface RunRepository {
 /** What a run plans, what it changed, who helps it and where it works. */
 @Component({
   selector: 'aside[gwRunDetails]',
-  imports: [GwIcon, MemoryNotes, RemedyButton, RepoInstructions, RunChanges, RunPlan, RunSubagents],
+  imports: [GwCopy, GwIcon, MemoryNotes, RemedyButton, RepoInstructions, RunChanges, RunPlan, RunSubagents, RunWay],
   templateUrl: './run-details.html',
   host: { class: 'studio-details', id: 'details', 'aria-label': 'Run details' },
 })
@@ -47,8 +48,8 @@ export class RunDetails {
   /** How many entries the memory of the project has. */
   readonly known = input(0);
   readonly repositories = input<readonly RunRepository[]>([]);
-  readonly mode = input('');
-  protected readonly modeIcon = modeIcon;
+  /** The app that tests the work for Assist, or did so last. */
+  readonly tester = input('');
   /** The description of a new pull request. */
   readonly body = input<() => string>(() => '');
 
@@ -70,6 +71,17 @@ export class RunDetails {
   }
 
   private readonly reviews = inject(RunReviews);
+  /** The repositories by the branch that the work is on. Most tasks have one name for it everywhere. */
+  protected readonly places = computed(() => {
+    const places = new Map<string, { readonly key: string; readonly branch: string; readonly direct: boolean; readonly repos: RunRepository[] }>();
+    for (const repo of this.repositories()) {
+      const { branch, direct } = repo;
+      const key = `${direct} ${branch}`;
+      if (!places.has(key)) places.set(key, { key, branch, direct, repos: [] });
+      places.get(key)!.repos.push(repo);
+    }
+    return [...places.values()];
+  });
   protected readonly runPath = runPath;
   protected readonly folderIcon = folderIcon;
   protected readonly memoryPath = memoryPath;

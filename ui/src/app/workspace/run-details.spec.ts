@@ -103,14 +103,67 @@ describe('Run details', () => {
       project: 'Payments',
       repositories: [checkout('api'), notes],
     });
-    const lines = Array.from(host.querySelectorAll('.gw-card__heading'), (line) => [
+    const lines = Array.from(host.querySelectorAll('.studio-plan-step'), (line) => [
       line.textContent!.replace(/\s+/g, ' ').trim(),
       !!line.querySelector('.lucide-folder-git-2'),
     ]);
     expect(lines).toEqual([
-      ['apiWorktree main → update/r1', true],
-      ['notesLocal No branch', false],
+      ['apifrom main', true],
+      ['notesNo branch', false],
     ]);
+  });
+
+  it('names each branch once and copies it', async () => {
+    const copied = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText: copied } });
+    const { host } = show({
+      run: run(),
+      project: 'Payments',
+      repositories: [checkout('api'), checkout('web'), checkout('site', { base: 'v3', branch: 'v3', direct: true }), notes],
+    });
+    const words = (at: Element | null) => at?.textContent?.replace(/\s+/g, ' ').trim();
+    const places = Array.from(host.querySelectorAll('[aria-labelledby="place-title"] > .gw-stack'), (place) => [
+      words(place.querySelector('button')),
+      Array.from(place.querySelectorAll('li'), words),
+    ]);
+    // Several repositories of a task have the same branch. A folder of the person has its own.
+    expect(places).toEqual([
+      ['update/r1Worktree', ['apifrom main', 'webfrom main']],
+      ['v3Local', ['site']],
+      [undefined, ['notesNo branch']],
+    ]);
+    const copy = host.querySelector<HTMLButtonElement>('button[title="Copy update/r1"]')!;
+    expect(copy.getAttribute('aria-label')).toBe('Copy branch name update/r1');
+    copy.click();
+    await vi.waitFor(() => expect(copied).toHaveBeenCalledExactlyOnceWith('update/r1'));
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps memory and instructions apart from the place of the work', () => {
+    const headings = (host: HTMLElement) => Array.from(host.querySelectorAll('h2'), (h) => h.textContent!.trim());
+    const { fixture, host } = show({ run: run(), project: 'Payments', projectID: 'pay', known: 4, repositories: [checkout('api')] });
+    const rows = () =>
+      Array.from(host.querySelectorAll('[aria-labelledby="knowledge-title"] .studio-file'), (row) => row.textContent!.replace(/\s+/g, ' ').trim());
+    expect(headings(host)).toEqual(['Environment', 'Memory and instructions']);
+    expect(rows()).toEqual(['Memory of Payments4', 'Instructions']);
+    fixture.componentRef.setInput('repositories', [checkout('api'), checkout('web')]);
+    fixture.componentRef.setInput('known', 0);
+    fixture.detectChanges();
+    expect(rows()).toEqual(['Instructions for api', 'Instructions for web']);
+    fixture.componentRef.setInput('repositories', []);
+    fixture.detectChanges();
+    expect(headings(host)).toEqual(['Environment']);
+  });
+
+  it('shows the way of a task only while Assist finishes it', () => {
+    const { fixture, host } = show({ run: run({ mode: 'assist', status: 'Running', checkouts: [checkout('api')] }) });
+    const way = () => host.querySelector('section[aria-labelledby="way-title"]');
+    expect(way()).not.toBeNull();
+    for (const over of [{ mode: 'bypass' }, { mode: 'assist', kind: 'release' }]) {
+      fixture.componentRef.setInput('run', run({ status: 'Running', checkouts: [checkout('api')], ...over }));
+      fixture.detectChanges();
+      expect(way()).toBeNull();
+    }
   });
 
   it('leads from where the agent works to what is known about it', () => {
