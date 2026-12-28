@@ -1438,7 +1438,7 @@
       [known]="state?.memories?.[projectID] ?? 0"
       [project]="projectName"
       [repositories]="repositories"
-      [mode]="modeLabel"
+      [tester]="thread?.tests?.['Branch']?.agent ?? ''"
       [body]="pullBody"
       (dismiss)="showDetails(false)"
       (manage)="manageRepos()"

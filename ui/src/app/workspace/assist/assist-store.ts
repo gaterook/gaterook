@@ -48,6 +48,8 @@ export const guards: Readonly<Record<Guard, string>> = {
 export const guardNames = Object.keys(guards) as readonly Guard[];
 /** Autopilot is there to do everything, so only what users get stays with the person until they choose otherwise. */
 export const usualGuards = (level: Level): readonly Guard[] => (level === 'autopilot' ? ['main'] : guardNames);
+/** Users get what is in such a branch. The core knows the same names. */
+export const leads = (branch: string) => ['main', 'master', 'production', 'prod'].includes(branch.toLowerCase());
 const same = (one: readonly unknown[], other: readonly unknown[]) => one.length === other.length && one.every((v) => other.includes(v));
 
 /** When Assist looks around by itself. */
