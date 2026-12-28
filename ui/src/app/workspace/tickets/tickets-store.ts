@@ -905,6 +905,18 @@ export class TicketsStore {
     this.versions.set(issue.id, (this.versions.get(issue.id) ?? 0) + 1);
     this.list(issue);
     this.keep(issue);
+    this.learn(issue);
+  }
+  /** The next new ticket can have a label that this one was the first to get. */
+  private learn({ id, labels = [] }: Issue) {
+    const [account] = id.split('.');
+    for (const [place, offer] of this.offers) {
+      const { metadata } = offer;
+      if (!metadata?.newLabels || !place.startsWith(account + ' ')) continue;
+      const known = metadata.labels ?? [];
+      const fresh = labels.filter((name) => !known.some((label) => label.id === name)).map((name) => ({ id: name, name }));
+      if (fresh.length) this.offers.set(place, { ...offer, metadata: { ...metadata, labels: [...known, ...fresh] } });
+    }
   }
   change(id: string) {
     return this.changes().get(id) ?? settled;

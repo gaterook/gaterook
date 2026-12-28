@@ -1,0 +1,77 @@
+<button
+  type="button"
+  class="gw-btn"
+  aria-haspopup="dialog"
+  aria-labelledby="prop-labels value-labels"
+  [gwMenuTrigger]="menu"
+  [disabled]="disabled()"
+>
+  <span class="studio-meta" data-marker=""><svg class="gw-icon gw-icon--sm" lucideIcon="tags"></svg></span
+  ><span id="value-labels" class="gw-truncate" [title]="text()">{{ text() }}</span
+  ><svg class="gw-icon gw-icon--sm" lucideIcon="chevron-down"></svg>
+</button>
+<div
+  class="gw-menu gw-menu--wide studio-finder"
+  id="ticket-labels"
+  role="dialog"
+  aria-label="Labels"
+  gwMenu
+  #menu="gwMenu"
+  hidden
+>
+  <div class="gw-search gw-search--sm">
+    <svg class="gw-icon gw-search__icon" lucideIcon="search"></svg
+    ><input
+      #field
+      type="search"
+      class="gw-search__input"
+      role="combobox"
+      autocomplete="off"
+      spellcheck="false"
+      aria-expanded="true"
+      aria-autocomplete="list"
+      aria-controls="ticket-labels-found"
+      [attr.aria-label]="open() ? 'Find or add a label' : 'Find a label'"
+      [placeholder]="open() ? 'Find or add a label…' : 'Find a label…'"
+      [attr.aria-activedescendant]="cursor() < 0 ? null : 'ticket-label-' + cursor()"
+      [value]="query()"
+      (input)="search(field.value)"
+      (keydown)="walk($event)"
+    /><button type="button" class="gw-search__clear" aria-label="Clear label search">
+      <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg>
+    </button>
+  </div>
+  <!-- The search keeps the keyboard while the mouse marks labels. -->
+  <div
+    role="listbox"
+    id="ticket-labels-found"
+    aria-label="Labels"
+    aria-multiselectable="true"
+    (mousedown)="$event.preventDefault()"
+  >
+    @for (row of rows(); track row.id) {
+      <button
+        type="button"
+        class="gw-menu__item"
+        role="option"
+        tabindex="-1"
+        [id]="'ticket-label-' + $index"
+        [attr.data-value]="row.id"
+        [attr.data-cursor]="$index === cursor() ? '' : null"
+        [attr.aria-selected]="chosen().includes(row.id)"
+        (click)="$event.stopPropagation(); toggle(row.id)"
+      >
+        @if (row.fresh) {
+          <svg class="gw-icon gw-icon--sm" lucideIcon="plus"></svg>
+        } @else {
+          <svg class="gw-icon gw-menu__check" lucideIcon="check"></svg>
+        }
+        <span class="gw-menu__label">{{ row.fresh ? 'Add “' + row.name + '”' : row.name }}</span>
+        @if (row.hint) {
+          <span class="gw-menu__hint">{{ row.hint }}</span>
+        }
+      </button>
+    }
+  </div>
+  <p class="gw-menu__note" role="status" [hidden]="!note()">{{ note() }}</p>
+</div>

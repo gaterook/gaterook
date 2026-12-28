@@ -22,6 +22,8 @@ export const sources: Readonly<Record<Source, readonly [name: string, hint: stri
   sprint: ['The current sprint', 'Everything in To do there, in Jira'],
   label: ['With the label autopilot', 'You mark each ticket yourself'],
 };
+/** The label that marks a ticket for Autopilot. The core looks for the same one. */
+export const AUTOPILOT_LABEL = 'autopilot';
 
 /** What Assist looks for. */
 export type Kind = 'broken' | 'slow' | 'unfinished' | 'coming' | 'better';
@@ -295,6 +297,11 @@ export class AssistStore {
   readonly on = computed(() => !!this.view()?.on);
   /** Autopilot takes new tasks. */
   readonly takes = computed(() => this.on() && this.view()?.level === 'autopilot');
+  /** The person marks the tickets for Autopilot, also while Assist is off for a moment. */
+  readonly marks = computed(() => {
+    const { ready, level, source } = this.view() ?? {};
+    return !!ready && level === 'autopilot' && source === 'label';
+  });
 
   /** How far Assist goes in a project, or in general. */
   levelOf(project = ''): Level {

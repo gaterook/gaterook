@@ -370,6 +370,34 @@ func TestAutopilotTakesTwoTicketsAtATime(t *testing.T) {
 	d.s.jobs.Wait()
 }
 
+// A label that the developer has just given a ticket must not wait for the next look at all of them.
+func TestAutopilotLooksSoonAfterAChange(t *testing.T) {
+	d := newPilotDesk(t)
+	allowed(t, d.s, func(a *assistance) { a.Level = assist.Autopilot })
+	looks := func() time.Duration {
+		t.Helper()
+		return time.Until(d.s.takeTasks(t.Context(), accountOf, nil))
+	}
+	d.s.pilot.read = time.Time{}
+	if in := looks(); in < queuePause/2 || in > queuePause {
+		t.Fatal("the next look is in", in)
+	}
+	for _, method := range []string{"issue.get", "comment.create"} {
+		d.s.heard(method, "j.1.1.1", trackers.Issue{ID: "j.1.1.1"}, nil)
+	}
+	d.s.heard("issue.edit", "j.1.1.1", nil, denied)
+	if in := looks(); in < queuePause/2 {
+		t.Error("nothing has changed, and the next look is in", in)
+	}
+	for _, method := range []string{"issue.create", "issue.edit", "issue.transition"} {
+		d.s.pilot.read = time.Now()
+		d.s.heard(method, "j.1.1.1", trackers.Issue{ID: "j.1.1.1"}, nil)
+		if in := looks(); in < 0 || in > searchPause {
+			t.Error(method, "the next look is in", in)
+		}
+	}
+}
+
 func TestATaskFollowsItsTicket(t *testing.T) {
 	gittest.Full(t)
 	for name, c := range map[string]struct {

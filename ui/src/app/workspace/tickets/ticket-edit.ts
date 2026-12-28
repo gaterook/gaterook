@@ -10,6 +10,8 @@ export interface Metadata {
   priorities?: Option[];
   assignees?: Option[];
   labels?: Option[];
+  /** A ticket also takes a label that nobody has used yet. */
+  newLabels?: boolean;
   milestones?: Option[];
   versions?: Option[];
   components?: Option[];
@@ -210,7 +212,7 @@ export class TicketEdit {
       ...(picks.priority === undefined ? {} : { priority: one(priorities, picks.priority) }),
       ...(picks.milestone === undefined ? {} : { milestone: one(milestones, picks.milestone) }),
       ...(picks.sprint === undefined ? {} : { sprints: sprint }),
-      ...(picks.labels ? { labels: names(labels, picks.labels) } : {}),
+      ...(picks.labels ? { labels: picks.labels.map((id) => one(labels, id) ?? id) } : {}),
       ...(picks.assignees ? { assignees: names(assignees, picks.assignees) } : {}),
       ...(picks.components ? { components: names(components, picks.components) } : {}),
       ...(picks.versions ? { fixVersions: names(versions, picks.versions) } : {}),

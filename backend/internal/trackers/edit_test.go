@@ -307,6 +307,8 @@ func (f *jiraSiteFake) RoundTrip(r *http.Request) (*http.Response, error) {
 		return reply(map[string]any{"fields": f.meta})
 	case "GET /rest/api/3/priority":
 		return ok(`[{"id":"3","name":"Medium"}]`)
+	case "GET /rest/api/3/label":
+		return ok(`{"maxResults":1000,"startAt":0,"total":2,"isLast":true,"values":["backend","mobile"]}`)
 	case "GET /rest/api/3/user/assignable/search":
 		return ok(`[{"accountId":"sam","displayName":"Sam Lee"},{"accountId":"self","displayName":"Demo"}]`)
 	case "GET /rest/agile/1.0/board":
@@ -361,13 +363,13 @@ func jiraFixture(t *testing.T) (*jiraSiteFake, []Binding) {
 		fields: map[string]any{
 			"project": map[string]string{"id": "12", "key": "APP", "name": "Application"}, "updated": "today", "summary": "Refund once",
 			"issuetype": map[string]string{"id": "5", "name": "Task"}, "priority": map[string]string{"id": "3", "name": "Medium"},
-			"assignee": map[string]string{"accountId": "gone", "displayName": "Left Team"}, "components": []any{map[string]string{"id": "21", "name": "Web"}},
+			"assignee": map[string]string{"accountId": "gone", "displayName": "Left Team"}, "labels": []string{"checkout", "backend"}, "components": []any{map[string]string{"id": "21", "name": "Web"}},
 			"fixVersions":    []any{map[string]string{"id": "30", "name": "1.0 archived"}},
 			"customfield_42": []any{map[string]any{"id": 7, "name": "Sprint 7", "state": "closed"}, map[string]any{"id": 8, "name": "Sprint 8", "state": "active"}},
 		},
 		meta: map[string]any{
 			"issuetype": allowed("5", "Task", "6", "Bug"), "priority": allowed("2", "High", "3", "Medium"), "components": allowed("21", "Web", "22", "API"),
-			"fixVersions": allowed("31", "1.1"), "assignee": map[string]any{},
+			"fixVersions": allowed("31", "1.1"), "assignee": map[string]any{}, "labels": map[string]any{},
 			"customfield_42": map[string]any{"schema": map[string]string{"custom": "com.pyxis.greenhopper.jira:gh-sprint"}},
 			"customfield_50": map[string]any{"allowedValues": "not a list"},
 		}}
@@ -384,30 +386,31 @@ func TestJiraEditOffersAndSetsWhatTheTicketTakes(t *testing.T) {
 	data, _ := json.Marshal(res.View)
 	want := `{"types":[{"id":"5","name":"Task"},{"id":"6","name":"Bug"}],"priorities":[{"id":"2","name":"High"},{"id":"3","name":"Medium"}],` +
 		`"assignees":[{"id":"self","name":"Demo"},{"id":"unassigned","name":"Unassigned"},{"id":"sam","name":"Sam Lee"},{"id":"gone","name":"Left Team"}],` +
+		`"labels":[{"id":"backend","name":"backend"},{"id":"mobile","name":"mobile"},{"id":"checkout","name":"checkout"}],"newLabels":true,` +
 		`"components":[{"id":"21","name":"Web"},{"id":"22","name":"API"}],"versions":[{"id":"31","name":"1.1"},{"id":"30","name":"1.0 archived"}],` +
 		`"sprints":[{"id":8,"name":"Sprint 8","state":"active","startDate":"","endDate":""},{"id":9,"name":"Sprint 9","state":"future","startDate":"","endDate":""}],"me":"self",` +
-		`"current":{"type":"5","priority":"3","milestone":"","sprint":"8","labels":[],"assignees":["gone"],"components":["21"],"versions":["30"]},"revision":"today"}`
+		`"current":{"type":"5","priority":"3","milestone":"","sprint":"8","labels":["checkout","backend"],"assignees":["gone"],"components":["21"],"versions":["30"]},"revision":"today"}`
 	if string(data) != want {
 		t.Fatalf("got %s", data)
 	}
 	edit := args{"id": "j.12.67.67", "revision": "today", "title": "Refund once", "type": "6", "priority": "2", "assignees": []string{"self"},
-		"components": []string{"22", "21"}, "versions": []string{}, "sprint": "9"}
+		"labels": []string{"backend", AutopilotLabel}, "components": []string{"22", "21"}, "versions": []string{}, "sprint": "9"}
 	if res, err = run("issue.edit", edit); err != nil {
 		t.Fatal(err)
 	}
 	data, _ = json.Marshal(site.edits)
-	if string(data) != `[{"assignee":{"accountId":"self"},"components":[{"id":"22"},{"id":"21"}],"customfield_42":9,"fixVersions":[],"issuetype":{"id":"6"},"priority":{"id":"2"},"summary":"Refund once"}]` {
+	if string(data) != `[{"assignee":{"accountId":"self"},"components":[{"id":"22"},{"id":"21"}],"customfield_42":9,"fixVersions":[],"issuetype":{"id":"6"},"labels":["backend","autopilot"],"priority":{"id":"2"},"summary":"Refund once"}]` {
 		t.Fatalf("sent %s", data)
 	}
 	if issue := res.View.(Issue); issue.Revision != "later 1" || issue.Assignees != nil && issue.Assignees[0] != "You" {
 		t.Fatal("the reply is not the changed ticket")
 	}
 	// Nobody and the backlog are values too. Other fields stay out of the request.
-	if _, err = run("issue.edit", args{"id": "j.12.67.67", "revision": "later 1", "title": "Refund once", "assignees": []string{"unassigned"}, "sprint": ""}); err != nil {
+	if _, err = run("issue.edit", args{"id": "j.12.67.67", "revision": "later 1", "title": "Refund once", "assignees": []string{"unassigned"}, "labels": []string{}, "sprint": ""}); err != nil {
 		t.Fatal(err)
 	}
 	data, _ = json.Marshal(site.edits[1])
-	if string(data) != `{"assignee":null,"customfield_42":null,"summary":"Refund once"}` {
+	if string(data) != `{"assignee":null,"customfield_42":null,"labels":[],"summary":"Refund once"}` {
 		t.Fatalf("sent %s", data)
 	}
 	// A plain change of the text asks Jira for no options.
@@ -416,7 +419,7 @@ func TestJiraEditOffersAndSetsWhatTheTicketTakes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if slices.ContainsFunc(site.calls, func(c string) bool {
-		return strings.Contains(c, "editmeta") || strings.Contains(c, "agile") || strings.Contains(c, "user")
+		return strings.Contains(c, "editmeta") || strings.Contains(c, "agile") || strings.Contains(c, "user") || strings.Contains(c, "label")
 	}) {
 		t.Fatalf("needless reads %v", site.calls)
 	}
@@ -483,12 +486,19 @@ func TestJiraEditRefusesOtherValues(t *testing.T) {
 		"closed sprint":           {"sprint": "7"},
 		"sprint of another shape": {"sprint": "8 OR 1=1"},
 		"field of GitHub":         {"milestone": "1"},
-		"labels":                  {"labels": []string{"bug"}},
+		"label of two words":      {"labels": []string{"on hold"}},
+		"label without a word":    {"labels": []string{""}},
+		"endless label":           {"labels": []string{strings.Repeat("a", 256)}},
+		"repeated label":          {"labels": []string{"backend", "backend"}},
 		"unknown field":           {"reporter": "self"},
 	} {
 		if err := edit("today", change); err != invalid {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	delete(site.meta, "labels")
+	if err := edit("today", args{"labels": []string{"backend"}}); err != invalid {
+		t.Errorf("labels that are not on the edit screen: %v", err)
 	}
 	if err := edit("yesterday", args{"type": "6"}); err != stale {
 		t.Errorf("an old revision was accepted: %v", err)
@@ -524,17 +534,32 @@ func TestJiraWithoutSprints(t *testing.T) {
 	}
 }
 
-func TestNewTicketInSprint(t *testing.T) {
+func TestNewTicketTakesASprintAndLabels(t *testing.T) {
 	site, bindings := jiraFixture(t)
-	in := args{"id": "j", "scope": "APP", "type": "5", "title": "Refund", "sprint": "9", "assignees": []string{"unassigned"}, "components": []string{"21"}}
+	res, err := execute(t, site.RoundTrip, bindings, "issue.fields", args{"id": "j", "scope": "APP"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := res.View.(Fields); !f.NewLabels || !slices.Equal(ids(f.Labels), []string{"backend", "mobile"}) {
+		t.Fatalf("offered %+v", f)
+	}
+	site.calls = nil
+	in := args{"id": "j", "scope": "APP", "type": "5", "title": "Refund", "sprint": "9", "assignees": []string{"unassigned"}, "components": []string{"21"}, "labels": []string{"mobile", AutopilotLabel}}
 	if _, err := execute(t, site.RoundTrip, bindings, "issue.create", in); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := json.Marshal(site.created)
-	if string(data) != `[{"assignee":null,"components":[{"id":"21"}],"customfield_42":9,"issuetype":{"id":"5"},"project":{"id":"12"},"summary":"Refund"}]` {
+	if string(data) != `[{"assignee":null,"components":[{"id":"21"}],"customfield_42":9,"issuetype":{"id":"5"},"labels":["mobile","autopilot"],"project":{"id":"12"},"summary":"Refund"}]` {
 		t.Fatalf("sent %s", data)
 	}
-	in["sprint"] = "7"
+	if slices.Contains(site.calls, "GET /rest/api/3/label") {
+		t.Error("a new ticket waits for a list that it does not need")
+	}
+	in["labels"] = []string{"on hold"}
+	if _, err := execute(t, site.RoundTrip, bindings, "issue.create", in); err != invalid {
+		t.Fatalf("a label of two words: %v", err)
+	}
+	in["labels"], in["sprint"] = []string{}, "7"
 	if _, err := execute(t, site.RoundTrip, bindings, "issue.create", in); err != invalid {
 		t.Fatalf("closed sprint: %v", err)
 	}

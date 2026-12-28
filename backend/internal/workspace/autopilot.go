@@ -76,6 +76,8 @@ type queuedTicket struct {
 const (
 	// The ticket systems are asked again after so long, like by the window.
 	queuePause = 2 * time.Minute
+	// The search of a ticket system knows a change after so long.
+	searchPause = 5 * time.Second
 	// A ticket that could not begin gets another chance after so long.
 	skipPause = 30 * time.Minute
 
@@ -326,6 +328,14 @@ func (s *Service) line(st *state) (l assist.Line, working int) {
 	return l, working
 }
 
+// askSoon has Autopilot look at the tickets once more, because one was just made or changed in GateRook.
+func (s *Service) askSoon() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pilot.read = time.Now().Add(searchPause - queuePause)
+	s.wakeAssist()
+}
+
 // takeTasks lets Autopilot take the next tickets. It returns when it has to look again.
 func (s *Service) takeTasks(ctx context.Context, inspect inspectApp, begin runTurn) time.Time {
 	a, _, err := s.assistance()
@@ -384,6 +394,11 @@ func (s *Service) takeTasks(ctx context.Context, inspect inspectApp, begin runTu
 		}
 		s.brake(held)
 		break
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if next := s.pilot.read.Add(queuePause); next.After(time.Now()) {
+		return next
 	}
 	return time.Now().Add(queuePause)
 }

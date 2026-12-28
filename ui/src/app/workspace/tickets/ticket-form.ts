@@ -69,6 +69,7 @@ export class TicketForm {
         sprints: sprint ? [sprint] : [],
         assignees: options(people),
         labels: options(labels),
+        newLabels: i.source === 'jira',
         components: options(components),
         versions: options(versions),
       },
