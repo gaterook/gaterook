@@ -532,6 +532,44 @@ func TestTheDeveloperStartsFromAnIdea(t *testing.T) {
 	}
 }
 
+// The project can go while the work on its idea goes on. The picture then belongs to that run.
+func TestTheRunOfAnIdeaKeepsItsPicture(t *testing.T) {
+	s := runWorkspace(t)
+	change(t, s, func(st *state) {
+		st.Projects = []Project{{ID: "shop", Name: "Shop", Revision: 1}}
+		st.Connected["codex"], st.Bindings["codex"] = true, "codex account"
+	})
+	if err := s.jot(func(b *notebook) error {
+		b.Open = []idea{{ID: "a", Project: "shop", Kind: assist.Slow, Title: "Speed it up", Picture: true, Found: time.Now()}, {ID: "b", Project: "shop", Kind: assist.Slow, Title: "Shorten it", Picture: true, Found: time.Now()}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b"} {
+		s.keepPicture(id, agents.Picture{Type: "image/jpeg", Data: []byte("a picture")})
+	}
+	v, err := s.direct(t.Context(), "run.start", encodeRun(t, map[string]any{"agent": "codex", "mode": "bypass", "idea": "a"}), oneModel("codex account"), func(context.Context, agents.Request, func(agents.Event)) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.jobs.Wait()
+	if _, err := s.Handle(t.Context(), "project.delete", encodeRun(t, map[string]any{"id": "shop", "revision": 1})); err != nil {
+		t.Fatal(err)
+	}
+	s.tidy(t.Context())
+	if parts := pictureParts(t, s); !slices.Equal(parts, []string{pictureRecord("a", 0)}) {
+		t.Errorf("the run lost its picture, or an idea of a project that is gone left one: %q", parts)
+	}
+	id := v.(summary).ID
+	if _, err := s.Handle(t.Context(), "run.delete", encodeRun(t, map[string]any{"id": id, "revision": stored(t, s, id).Revision})); err != nil {
+		t.Fatal(err)
+	}
+	s.Wait()
+	if parts := pictureParts(t, s); len(parts) != 0 {
+		t.Errorf("the deleted run left its picture: %q", parts)
+	}
+}
+
 func TestWhatOneAgentAloneHasSeenBeginsNothing(t *testing.T) {
 	gittest.Full(t)
 	d := newRoundDesk(t, func(a *assistance) { a.Level, a.Times = assist.Merging, assist.Asked })

@@ -250,7 +250,10 @@ func partOf(kind string, data []byte, from int) (pictureView, error) {
 	return pictureView{kind, len(data), data[from:min(len(data), from+picturePart)]}, nil
 }
 
-func pictureRecord(id string, from int) string { return fmt.Sprintf("picture/%s/%d", id, from) }
+// The records of all pictures begin like this. The ID follows, and where the part begins.
+const pictureRecords = "picture/"
+
+func pictureRecord(id string, from int) string { return fmt.Sprintf(pictureRecords+"%s/%d", id, from) }
 
 // keepPicture stores a sent picture for the conversation, as the page will ask for it.
 // Without it the page shows the name alone, so a failure does not undo the message.
@@ -261,6 +264,44 @@ func (s *Service) keepPicture(id string, p agents.Picture) {
 			return
 		}
 	}
+}
+
+// dropPicture deletes all parts of a picture for good.
+func (s *Service) dropPicture(id string) error {
+	parts, err := s.DB.Names(pictureRecords + id + "/")
+	for _, part := range parts {
+		err = cmp.Or(err, s.DB.Drop(part))
+	}
+	return err
+}
+
+// pictures lists those of the conversation.
+func (r *run) pictures() []string {
+	var ids []string
+	for _, m := range r.Messages {
+		ids = append(ids, m.Pictures...)
+	}
+	return slices.DeleteFunc(ids, func(id string) bool { return id == "" })
+}
+
+// unseen lists those of the pictures that nobody can look at any more. A conversation shows its own,
+// and an idea shows the one under its ID while it waits or can come back. Nothing else leads to a
+// stored picture: a draft and a queued message are text alone, and the files of an unsent message
+// are only in the memory.
+func (st *state) unseen(ids []string, b notebook) []string {
+	seen := map[string]bool{}
+	for i := range st.Runs {
+		for _, id := range st.Runs[i].pictures() {
+			seen[id] = true
+		}
+	}
+	for _, i := range b.Open {
+		seen[i.ID] = seen[i.ID] || i.Picture
+	}
+	for _, p := range b.Past {
+		seen[p.ID] = seen[p.ID] || p.Picture && p.How == goneAway
+	}
+	return slices.DeleteFunc(ids, func(id string) bool { return seen[id] })
 }
 
 // showPicture lets the page show a picture of a message as the agent gets it, or got it.

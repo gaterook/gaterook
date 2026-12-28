@@ -159,3 +159,22 @@ func (s *Store) Drop(name string) error {
 	_, err := s.db.Exec("DELETE FROM records WHERE name=?", name)
 	return err
 }
+
+// Names lists the records whose names begin like this. The index of the names tells them, so it
+// opens no record, however large they are.
+func (s *Store) Names(prefix string) ([]string, error) {
+	rows, err := s.db.Query("SELECT name FROM records WHERE name>=? AND name<? ORDER BY name", prefix, prefix+"\U0010FFFF")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
+}

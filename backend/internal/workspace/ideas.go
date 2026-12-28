@@ -466,15 +466,8 @@ func (s *Service) notice(own *run, t *turn, i agents.Idea) (string, error) {
 // dropPictures deletes the pictures of ideas that are gone for good.
 func (s *Service) dropPictures(list []pastIdea) {
 	for _, p := range list {
-		if !p.Picture {
-			continue
-		}
-		for from := 0; ; from += picturePart {
-			var part pictureView
-			if n, err := s.DB.Get(pictureRecord(p.ID, from), &part); err != nil || n == 0 {
-				break
-			}
-			_ = s.DB.Drop(pictureRecord(p.ID, from))
+		if p.Picture {
+			_ = s.dropPicture(p.ID)
 		}
 	}
 }
@@ -848,7 +841,8 @@ func (s *Service) tidy(ctx context.Context) {
 				}
 			}
 			for _, p := range b.Past {
-				if past(p) {
+				// What a run has begun with is in its conversation, and the picture goes with that.
+				if past(p) && p.How != goneBegun {
 					lost = append(lost, p)
 				}
 			}
