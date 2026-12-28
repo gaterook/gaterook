@@ -123,7 +123,7 @@ export function workOf(
   for (const [id, group] of tasksOf(runs)) {
     let run = present(group, opened.get(id));
     if (above.some((r) => (r.ticket || r.id) === id))
-      run = group.find((r) => !stuck(r) && (atWork(r) || r.status === 'In review'));
+      run = group.find((r) => !above.some(({ id }) => id === r.id) && !stuck(r) && (atWork(r) || r.status === 'In review'));
     if (!run) continue;
     const updated = latest(group.map((r) => r.updated));
     list.push({ id, run, updated, asked: latest(group.map((r) => r.asked || r.updated)) });

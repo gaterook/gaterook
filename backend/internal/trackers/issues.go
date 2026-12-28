@@ -189,7 +189,7 @@ func (c *client) jira(j jiraIssue, summary bool, sprint string) (Issue, error) {
 	i := Issue{ID: strings.Join([]string{c.ID, c.container, j.ID, j.ID}, "."), Source: "jira", Scope: c.scope, Key: j.Key, Title: f.Summary, Revision: f.Updated, Phase: f.Status.phase(), Status: f.Status.Name, Type: f.IssueType.Name, Priority: f.Priority.Name, Reporter: f.Reporter.name(c.Principal), Labels: f.Labels}
 	i.Project = f.Project.Name
 	i.Moved = moment(jiraTime, f.StatusCategoryChangeDate)
-	i.now = Fields{Types: known(f.IssueType), Priorities: known(f.Priority), Assignees: []Option{{unassigned, "Unassigned"}}, Components: f.Components, Versions: f.FixVersions}
+	i.now = Fields{Types: known(f.IssueType), Priorities: known(f.Priority), Assignees: []Option{{unassigned, "Unassigned"}}, Labels: named(f.Labels), Components: f.Components, Versions: f.FixVersions}
 	if f.Assignee.identity() != "" {
 		i.Assignees = []string{f.Assignee.name(c.Principal)}
 		i.now.Assignees = []Option{{f.Assignee.AccountID, f.Assignee.DisplayName}}

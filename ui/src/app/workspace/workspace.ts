@@ -33,13 +33,14 @@ import type { TicketName } from './tickets/ticket-name';
 import type { UsualProject } from './tickets/ticket-start';
 import { initials } from './tickets/ticket-icons';
 import { Tasks, Ticket, TicketSettings, TicketsStore, beginning, systemName, type Issue } from './tickets/tickets';
+import { failure } from './tickets/tickets-store';
 import { AccessBanner, WorkspaceBrowser, BrowserSettings } from './browser/browser';
 import { WebPeek } from './browser/web-peek';
 import { AppRequest } from './computer/app-request';
 import { AppPane, AppWindow } from './computer/app-window';
 import { Computer } from './computer/computer';
 import { AssistControl } from './assist/assist-control';
-import { AssistFlow } from './assist/assist-flow';
+import { AssistNow, inHand } from './assist/assist-now';
 import { AssistSettingsPage } from './assist/assist-settings';
 import { AssistStore, releaseName, releasePath, requestOf, type Idea } from './assist/assist-store';
 import { AssistWindow } from './assist/assist-window';
@@ -262,7 +263,7 @@ interface Setup {
     GraiConsole,
     ApprovalRequestCard,
     AssistControl,
-    AssistFlow,
+    AssistNow,
     AssistSettingsPage,
     AssistWindow,
     IdeaContext,
@@ -465,6 +466,7 @@ export class Workspace {
   /** A project created from a picker is chosen there. */
   private picker: '' | 'workspace' | 'repo' = '';
   private readonly waitingOnce = remembered<readonly Run[]>();
+  private readonly aboveOnce = remembered<readonly Run[]>();
   private readonly substituteOnce = remembered<{ readonly id: string; readonly name: string } | undefined>();
   private readonly followingOnce = remembered<Following | undefined>();
   private readonly ticketRunsOnce = remembered<Run[]>();
@@ -1628,6 +1630,16 @@ export class Workspace {
   /** How much waits for the person: work of theirs, and releases. */
   get waits() {
     return this.waiting.length + this.assist.waiting().length;
+  }
+  /** Beside Autopilot the card has half of the row, and three rows are enough there with the releases. */
+  get mostWaiting() {
+    return this.assist.takes() ? Math.max(1, 3 - this.assist.waiting().length) : 5;
+  }
+  /** The runs that Home shows above the recent work. */
+  get above() {
+    const { waiting } = this;
+    const runs = this.assist.takes() ? this.state?.runs : undefined;
+    return this.aboveOnce([waiting, runs], () => [...waiting, ...inHand(runs ?? [])]);
   }
   /** Old work can still turn out to wait for the person, because nobody knows its ticket yet. */
   get unsure() {
@@ -2807,8 +2819,71 @@ export class Workspace {
     this.idea = idea;
     if (this.state?.projects.some(({ id }) => id === idea.project)) this.selectProject(idea.project);
     else this.edited();
-    this.announcer.announce(`${idea.title} selected. Press Enter to start with the idea or add instructions.`);
+    const does = this.canTrack ? 'create its ticket and start' : 'start with the idea';
+    this.announcer.announce(`${idea.title} selected. Press Enter to ${does} or add instructions.`);
     this.focus();
+  }
+  /** The app that writes a ticket: the one that the person has picked for that, or else the one that works on it. */
+  private writerOf(app: Agent) {
+    return this.available.find(({ id }) => id === this.tickets.drafter()) ?? app;
+  }
+  /**
+   * The press on an idea in the message box. An AI app writes its ticket with what the person has added, and the work
+   * starts on the ticket. The page of the run is there from the press on.
+   */
+  private async startIdea(idea: Idea, d: Draft) {
+    const { app, visits } = this;
+    if (!app) return;
+    const rows = this.branches ?? Promise.resolve(this.selections);
+    const page = STARTING + ++this.departed;
+    const away = { title: idea.title, visits, notice: 0, page };
+    const words = { ...this.outbox.words(page), text: [requestOf(idea), d.text.trim()].filter(Boolean).join('\n\n') };
+    this.error = '';
+    this.idea = undefined;
+    this.useDraft(page);
+    this.setOff = this.departing(words, { agent: app.id, project: d.project, title: idea.title }, 'Creating the ticket…');
+    this.change.markForCheck();
+    try {
+      const issue = await this.assist.file(idea, this.writerOf(app).id, d.text.trim());
+      this.tickets.saved(issue);
+      const setup = { project: d.project, rows: await rows, files: [], agent: app.id, model: d.model, accountId: this.modelAccount(app) };
+      const typed = this.landAgain(away);
+      const here = visits === this.visits && !document.querySelector('dialog[open]');
+      if (!here) this.toasts.report('Created ' + issue.key, issue.title, 'success', { href: '#' + TASK + encodeURIComponent(issue.id), label: 'Open' });
+      // What the person has added is in the ticket, and the agent hears it from them as well.
+      const text = d.text;
+      d.text = '';
+      this.save('launch', d);
+      await this.startOn(issue.id, setup, { here, attached: true, typed, text });
+    } catch (e) {
+      this.landAgain(away);
+      this.notFiled(idea, e, visits === this.visits);
+    }
+  }
+  /** Says yes to an idea in its list. The person stays there, and the ticket and the run come by themselves. */
+  async approveIdea(idea: Idea) {
+    const { agent, model = '' } = this.settingsOf(this.lastOwn);
+    const app = this.available.find(({ id }) => id === agent) ?? this.app ?? this.available.at(0);
+    if (!app || !this.canTrack) return this.takeIdea(idea);
+    const { visits } = this;
+    const notice = this.toasts.work('Creating the ticket…', idea.title);
+    try {
+      const issue = await this.assist.file(idea, this.writerOf(app).id);
+      this.tickets.saved(issue);
+      this.toasts.finish(notice, 'Started ' + issue.key, issue.title, 'success', { href: '#' + TASK + encodeURIComponent(issue.id), label: 'Open' });
+      const setup = { project: idea.project, rows: [], files: [], agent: app.id, model: app.id === agent ? model : '', accountId: this.modelAccount(app) };
+      await this.startOn(issue.id, setup, { here: false, attached: false, typed: '' });
+    } catch (e) {
+      this.toasts.dismiss(notice);
+      this.notFiled(idea, e, visits === this.visits);
+    }
+  }
+  /** There is no ticket. The idea is back, and the person can say where the ticket goes. */
+  private notFiled(idea: Idea, e: unknown, here: boolean) {
+    if (!here) return this.toasts.report(`“${idea.title}” did not start`, failure(e), 'warning');
+    this.takeIdea(idea);
+    if (codeOf(e) === 'NO_PLACE') return this.askForTicket();
+    this.report(e, 'home', true);
   }
   removeIdea() {
     this.idea = undefined;
@@ -2987,14 +3062,14 @@ export class Workspace {
   private async startOn(
     ticket: string,
     { project, rows, files, agent, model, accountId }: NonNullable<CreatedTicket['start']> & Pick<CreatedTicket, 'files'>,
-    { here, attached, typed }: { readonly here: boolean; readonly attached: boolean; readonly typed: string },
+    { here, attached, typed, text = '' }: { readonly here: boolean; readonly attached: boolean; readonly typed: string; readonly text?: string },
   ) {
     const id = TASK + ticket;
     const chat = this.drafts.get('launch');
     // The files of the message go along, and so does how the agent of the message box was set up.
     const own = attached ? (this.attachments.get('launch')?.splice(0) ?? []) : [];
     const settings = attached && chat ? { mode: chat.mode, effort: chat.effort, fast: chat.fast, ultra: chat.ultra } : {};
-    const draft = Object.assign(this.draftOf(id), settings, { project });
+    const draft = Object.assign(this.draftOf(id), settings, { project }, text ? { text } : {});
     if (draft.agent !== agent || draft.model !== model) {
       Object.assign(draft, { agent, model, effort: '', fast: false, ultra: false });
       this.inherited.delete(id);
@@ -3182,7 +3257,8 @@ export class Workspace {
       return;
     }
     if (!r && !d.ticket && !this.choosing && this.canTrack) {
-      this.askForTicket();
+      if (idea) await this.startIdea(idea, d);
+      else this.askForTicket();
       return;
     }
     if (r) await this.sendTo(r, d);
@@ -3745,11 +3821,13 @@ export class Workspace {
     if (this.answering) return this.question ? 'Send answer' : 'Go to the question';
     if (this.run) return this.continues ? 'Continue' : 'Send message';
     if (this.draft.project === UNDECIDED) return 'Choose project';
+    if (this.aboutIdea && this.canTrack && !this.choosing) return 'Create ticket and start';
     if (this.draft.ticket || this.aboutIdea) return 'Start agent';
     return this.canTrack && !this.choosing ? 'Choose how to start' : 'Send message';
   }
   get sendHint() {
     if (this.draft.project === UNDECIDED) return 'Choose a project before starting the agent.';
+    if (this.aboutIdea && this.canTrack && !this.choosing) return 'Enter creates the ticket and starts the agent. Additional instructions are optional.';
     if (this.starting) return 'Enter starts the agent with this task. Additional instructions are optional.';
     if (this.choosing) return 'Enter continues without a ticket. Escape returns to your draft.';
     return this.canTrack

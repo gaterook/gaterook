@@ -1,8 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runTests } from './test.mjs';
+import { runTests, sandboxMode } from './test.mjs';
 
 const node = (code) => `node -e "${code}"`;
+
+test('only an independent macOS sandbox_apply refusal selects the nested checks', () => {
+  const refused = { status: 71, stdout: '', stderr: 'sandbox-exec: sandbox_apply: Operation not permitted\n' };
+  assert.equal(sandboxMode('linux', () => assert.fail('no probe on Linux')), 'native');
+  assert.equal(sandboxMode('darwin', (file, args) => {
+    assert.equal(file, '/usr/bin/sandbox-exec');
+    assert.deepEqual(args, ['-p', '(version 1)(allow default)', '/usr/bin/true']);
+    return refused;
+  }), 'nested');
+  assert.equal(sandboxMode('darwin', () => ({ status: 0, stdout: '', stderr: '' })), 'native');
+  for (const change of [{ status: 1 }, { stdout: 'started' }, { stderr: 'invalid profile' }, { error: new Error() }]) {
+    assert.throws(() => sandboxMode('darwin', () => ({ ...refused, ...change })));
+  }
+});
 
 /** Runs the groups and keeps what they print. */
 async function outcome(groups) {

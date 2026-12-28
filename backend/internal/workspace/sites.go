@@ -380,6 +380,13 @@ func (s *Service) admitSite(ctx context.Context, address string) error {
 func (s *Service) useSites(job context.Context, r run, t *turn, ask asker) func(context.Context, agents.SiteAction) (agents.BrowserResult, error) {
 	asking := make(chan struct{}, 1)
 	s.mu.Lock()
+	// A test must use the actual build, even if the previous turn had the host's page open.
+	if r.Kind != "" || r.testing() != nil {
+		ask = nil
+		if g := s.sites.runs[r.ID]; g != nil && g.page {
+			s.sites.drop(r.ID)
+		}
+	}
 	t.job, t.ask = job, ask
 	s.mu.Unlock()
 	return func(ctx context.Context, action agents.SiteAction) (agents.BrowserResult, error) {
@@ -455,11 +462,8 @@ func (s *Service) useSites(job context.Context, r run, t *turn, ask asker) func(
 		if result.JPEG != "" {
 			t.seen = result.JPEG
 		}
-		switch {
-		case page:
+		if page {
 			result.Text = pageWords + "\n" + result.Text
-		case action.Action == "tabs" && ask != nil && !g.page && s.sites.offers():
-			result.Text += "\n" + pageHint
 		}
 		return result.BrowserResult, nil
 	}

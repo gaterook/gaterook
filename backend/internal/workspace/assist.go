@@ -33,9 +33,11 @@ type driven struct {
 	// Broken is true when that turn ended with an error.
 	Broken bool `json:",omitempty"`
 	// The step that began last, and the work before it.
-	Step                        assist.Step `json:",omitempty"`
-	Work                        string      `json:",omitempty"`
-	Turns, Fixes, Idle, Retries int         `json:",omitempty"`
+	Step assist.Step `json:",omitempty"`
+	Work string      `json:",omitempty"`
+	// Asked is true while the agent merges because the developer has asked for it.
+	Asked                       bool `json:",omitempty"`
+	Turns, Fixes, Idle, Retries int  `json:",omitempty"`
 	// After is when it goes on, and Waits what it waits for until then.
 	After time.Time `json:",omitzero"`
 	Waits string    `json:",omitempty"`
@@ -55,14 +57,19 @@ type assistLine struct {
 	Waits string    `json:"waits,omitempty"`
 	Held  string    `json:"held,omitempty"`
 	Yours bool      `json:"yours,omitempty"`
+	// The agent merges, or did so last.
+	Merging bool `json:"merging,omitempty"`
 }
 
 func (r *run) assisted() *assistLine {
 	if r.Mode != assistMode {
 		return nil
 	}
-	return &assistLine{Going: r.Driven.Going, After: r.Driven.After, Waits: r.Driven.Waits, Held: r.Driven.Held, Yours: r.Driven.Yours}
+	return &assistLine{Going: r.Driven.Going, After: r.Driven.After, Waits: r.Driven.Waits, Held: r.Driven.Held, Yours: r.Driven.Yours, Merging: r.Driven.merging()}
 }
+
+// merging tells whether the latest turn is a merge, for Assist or for the developer.
+func (d driven) merging() bool { return d.Asked || d.Step == assist.Merge }
 
 // shown is what the window sees of a run. It is at work while Assist decides what comes next,
 // and it belongs to its own agent while another one sits in.
@@ -156,6 +163,8 @@ const (
 	// long each time.
 	assistPause = 20 * time.Second
 	maxLooks    = 8
+	// An app that the developer has chosen and that is away is looked for again after so long.
+	awayPause = time.Minute
 	// So many places stay free for the turns that the developer starts.
 	keptTurns = 2
 	// What was asked for goes to the agent that tests, up to this length.
@@ -176,7 +185,7 @@ func (s *Service) wakeAssist() {
 func (r *run) goesOn(stopped, broken bool, now time.Time) {
 	d := &r.Driven
 	rests := d.Rests
-	d.Going, d.Broken, d.After, d.Waits, d.Held, d.Yours, d.Rests = false, false, time.Time{}, "", "", false, false
+	d.Going, d.Broken, d.After, d.Waits, d.Held, d.Yours, d.Rests, d.Asked = false, false, time.Time{}, "", "", false, false, false
 	if r.Mode != assistMode || stopped || len(r.Checkouts) == 0 || r.Status == "Needs you" || r.Status == "Merged" {
 		return
 	}
@@ -401,15 +410,16 @@ func (s *Service) facts(ctx context.Context, st *state, r *run) (assist.Facts, r
 		if !v.Direct {
 			f.Placed = false
 		}
-		lines += assist.Lines(v.diff.Patch)
-		for _, name := range assist.Touched(v.diff.Patch, v.diff.Truncated, guards) {
-			if !slices.Contains(f.Touches, name) {
-				f.Touches = append(f.Touches, name)
-			}
+		if !v.Direct && assist.Leads(v.Base) && slices.Contains(guards, assist.Main) {
+			f.Into = v.Base
 		}
+		lines += assist.Lines(v.diff.Patch)
+		f.Touches = append(f.Touches, assist.Touched(v.diff.Patch, v.diff.Truncated, guards)...)
+		f.Kinds = append(f.Kinds, assist.Touched(v.diff.Patch, v.diff.Truncated, assist.Known())...)
 	}
-	if r.Small && lines > assist.SmallLines {
-		f.Touches = append(f.Touches, fmt.Sprintf("%d lines, although nobody has asked for it", lines))
+	for _, list := range []*[]string{&f.Touches, &f.Kinds} {
+		slices.Sort(*list)
+		*list = slices.Compact(*list)
 	}
 	return f, set, nil
 }
@@ -441,7 +451,11 @@ func (s *Service) begin(ctx context.Context, st *state, r *run, set reviewSet, f
 		}
 		words = mergeWork(ctx, set.targets())
 	case assist.Test:
-		words, sits = r.branchTest(set, s.guide(r.Project)), s.testers(st, r)
+		words = r.branchTest(set, s.guide(r.Project))
+		var err error
+		if sits, err = s.testers(st, r); err != nil {
+			return err
+		}
 		if r.Driven.Step == assist.Test {
 			// Another agent takes over from the one that failed.
 			now.Retries++
@@ -458,7 +472,9 @@ func (s *Service) begin(ctx context.Context, st *state, r *run, set reviewSet, f
 		for i := range said {
 			said[i].Assist = true
 		}
-		r.Driven = now
+		if r.Driven = now; step == assist.Merge {
+			r.Kinds = f.Kinds
+		}
 		return prompt, said, err
 	}
 	var rest error
@@ -483,13 +499,13 @@ func (s *Service) begin(ctx context.Context, st *state, r *run, set reviewSet, f
 	return rest
 }
 
-// merging tells whether another agent of Assist brings its work into one of these branches at this
+// merging tells whether another agent brings its work into one of these branches at this
 // moment. The branch would move on under this one, and it would have to begin again.
 func (s *Service) merging(st *state, r *run, targets map[string]string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.ContainsFunc(st.Runs, func(other run) bool {
-		return other.ID != r.ID && s.turns[other.ID] != nil && other.Driven.Step == assist.Merge &&
+		return other.ID != r.ID && s.turns[other.ID] != nil && other.Driven.merging() &&
 			slices.ContainsFunc(other.Checkouts, func(c checkout) bool { return c.Base != "" && targets[c.ID] == c.Base })
 	})
 }
@@ -572,23 +588,30 @@ type lending struct {
 }
 
 // testers lists who can test the work of a run, the best first. Whoever wrote it comes last and
-// begins a new session, because nobody finds their own mistakes well.
-func (s *Service) testers(st *state, r *run) (list []lending) {
-	own := s.tester()
-	for _, id := range agents.All() {
-		if id == r.Agent && id != own.Agent || !st.Connected[id] || st.Bindings[id] == "" {
-			continue
+// begins a new session, because nobody finds their own mistakes well. An app that the developer
+// has chosen for tests is the only one, and the test waits while it is away.
+func (s *Service) testers(st *state, r *run) (list []lending, err error) {
+	if own := s.tester(); own.Agent != "" {
+		if err := st.away(own, "tests"); err != nil {
+			return nil, err
 		}
-		if id == own.Agent {
-			list = slices.Insert(list, 0, lending{own, st.Bindings[id]})
-		} else {
+		return []lending{{own, st.Bindings[own.Agent]}}, nil
+	}
+	for _, id := range agents.All() {
+		if id != r.Agent && st.Connected[id] && st.Bindings[id] != "" {
 			list = append(list, lending{st.lastChoice(id), st.Bindings[id]})
 		}
 	}
-	if own.Agent == r.Agent {
-		return list
+	return append(list, lending{choice{Agent: r.Agent, Model: r.Model, Effort: r.Effort}, r.Binding}), nil
+}
+
+// away is why an app that the developer has chosen cannot work at the moment. Another one never
+// takes its place without a word.
+func (st *state) away(c choice, what string) error {
+	if st.Connected[c.Agent] && st.Bindings[c.Agent] != "" {
+		return nil
 	}
-	return append(list, lending{choice{Agent: r.Agent, Model: r.Model, Effort: r.Effort}, r.Binding})
+	return postponed{time.Now().Add(awayPause), agents.Name(c.Agent) + " is not connected, and you chose it for " + what + " in Settings."}
 }
 
 // lastChoice is the model that the developer used last in an app. Work in the background needs
@@ -634,7 +657,12 @@ func (r *run) branchTest(set reviewSet, guide string) errand {
 			r.Tests = map[string]*test{}
 		}
 		r.Tests[onBranch] = t
-		return t.look(r, set, guide), r.aside([]message{{Role: "You", Text: "Test these changes.", Time: now}}), nil
+		request := "Test these changes."
+		if r.Lent != nil && r.Lent.Choice.Agent != r.Agent {
+			// The conversation goes on with another app here, so it says which one, and why.
+			request = agents.Name(r.Agent) + ", test what " + agents.Name(r.Lent.Choice.Agent) + " has changed."
+		}
+		return t.look(r, set, guide), r.aside([]message{{Role: "You", Text: request, Time: now}}), nil
 	}
 }
 
@@ -689,7 +717,7 @@ func (t *test) look(r *run, set reviewSet, guide string) string {
 	}
 	last := t.id(len(t.Checks) - 1)
 	return text + guide + "1. Read the instructions of the repository, such as AGENTS.md and README.md. Run the checks that they want after such a change: the build, the tests of what changed, the linter. Report " + t.id(0) + ".\n" +
-		"2. Try what the checks between the first and the last one say. If the work has a page or an API, start its application with " + agents.ServeTool + " and use it like a person, in the browser where there is one. There look at console and requests as well. If it is an app of this Mac, build it and use it with " + agents.ComputerTool + " where the developer allows that. Otherwise run it, or ask it with a small command. Look at the edges too: nothing, too much, twice.\n" +
+		"2. Try what the checks between the first and the last one say. If the work has a page or an API, start its application with " + agents.ServeTool + " and use it like a person, in the browser where there is one. There look at console and requests as well. If it is an app of this Mac, build it and use it with " + agents.ComputerTool + " where the developer allows that. Otherwise run it, or ask it with a small command. Look at the edges too: nothing, too much, twice. " + testCopyGuide + "\n" +
 		"3. Read the whole change against what was asked for: wrong results, forgotten cases, callers that break, missing tests, things left behind. Report " + last + " as failed only for a defect that a careful reviewer would not let through, and name the file.\n" +
 		"4. Call " + agents.ReportTool + " for each check as soon as you know its result, with what you saw in one line. Never report a check that you did not carry out. If you cannot find out how to run something, leave its check without a report and say at the end what is missing.\n" +
 		"5. Change no files of the repository, commit nothing and do not fix what fails. Stop what you started.\n" +
@@ -700,7 +728,7 @@ func (t *test) look(r *run, set reviewSet, guide string) string {
 
 // expects tells the agent of a run that others go on after it.
 func (r *run) expects() string {
-	if r.Mode != assistMode || r.testing() != nil || r.Driven.Step == assist.Merge {
+	if r.Mode != assistMode || r.testing() != nil || r.Driven.merging() {
 		return ""
 	}
 	return "\nThe developer lets GateRook finish this task. After your turn another agent tests your work and reads the change, you get what it finds, and tested work is merged then. " +

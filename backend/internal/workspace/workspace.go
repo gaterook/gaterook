@@ -593,6 +593,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.actOnRelease(ctx, b)
 	case "assist.idea":
 		return s.actOnIdea(b)
+	case "assist.file":
+		return s.fileFor(ctx, b, agents.Run)
 	case "run.configure":
 		return s.configure(ctx, b, s.inspectAccount)
 	case "run.checkouts.set":

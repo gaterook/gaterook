@@ -1,6 +1,7 @@
 import { Component, booleanAttribute, computed, input, output } from '@angular/core';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
+import { LabelMenu } from './label-menu';
 import type { Metadata, Picks } from './ticket-edit';
 import { typeIcons } from './ticket-icons';
 import type { Option, Provider } from './tickets-store';
@@ -26,7 +27,7 @@ export interface Property {
 /** The menus beside the text of a ticket. A new ticket and an edit of one share them. */
 @Component({
   selector: 'section[gwTicketFields]',
-  imports: [GwIcon, GwMenu, GwMenuTrigger],
+  imports: [GwIcon, GwMenu, GwMenuTrigger, LabelMenu],
   templateUrl: './ticket-fields.html',
   host: { id: 'ticket-properties', 'aria-label': 'Ticket details' },
 })
@@ -52,7 +53,7 @@ export class TicketFields {
       values: Property['options'] | undefined,
       { none = '', multi = false, icons }: { none?: string } & Partial<Property> = {},
     ) => {
-      if (values?.length || key === 'sprint')
+      if (values?.length || key === 'sprint' || (key === 'labels' && m.newLabels))
         list.push({
           key,
           label,
@@ -88,6 +89,7 @@ export class TicketFields {
       none: creating && !usual ? 'Default' : '',
       icons: priorities,
     });
+    add('labels', 'Labels', 'tags', m.labels, { multi: true });
     add('components', 'Components', 'component', m.components, { multi: true });
     add('versions', 'Fix versions', 'tag', m.versions, { multi: true });
     return list;
@@ -102,12 +104,10 @@ export class TicketFields {
         : (value[0] ?? '') === id;
   }
   label(p: Property, from = this.values() as Partial<Picks>) {
-    return (
-      p.options
-        .filter((o) => this.chosen(p, o.id, from))
-        .map((o) => o.name)
-        .join(', ') || 'None'
-    );
+    const names = p.options.filter((o) => this.chosen(p, o.id, from)).map((o) => o.name);
+    // The list does not have a label that is new.
+    if (p.key === 'labels') names.push(...(from.labels ?? []).filter((id) => !p.options.some((o) => o.id === id)));
+    return names.join(', ') || 'None';
   }
   glyph(p: Property, name = this.label(p)) {
     return p.icons?.[name] ?? p.icon;

@@ -295,6 +295,7 @@ describe('Editing a ticket', () => {
       ['Assignee', 'demo'],
       ['Sprint', 'Sprint 14'],
       ['Priority', 'High'],
+      ['Labels', 'None'],
     ]);
     expect(host.querySelector('#ticket-properties .gw-btn:enabled')).toBeNull();
     expect(get('#ticket-properties').getAttribute('aria-busy')).toBe('true');

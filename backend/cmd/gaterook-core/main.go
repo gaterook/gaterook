@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	v1 "github.com/gaterook/gaterook/backend/contracts/desktop/v1"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 	"github.com/gaterook/gaterook/backend/internal/programs"
 	"github.com/gaterook/gaterook/backend/internal/store"
 	"github.com/gaterook/gaterook/backend/internal/workspace"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -32,7 +34,7 @@ func code(e error) string {
 		return ""
 	}
 	switch e.Error() {
-	case "GRAI_UPGRADE_REQUIRED", "TRANSFER_DENIED", "SOURCE_BUSY", "LEGACY_UNLOCK_REQUIRED", "UNAVAILABLE", "BUSY", "DENIED", "INCOMPATIBLE", "INTEGRITY", "STALE", "CONFLICT", "IN_USE", "OTHER_ACCOUNT", "AUTH_REQUIRED", "ACCOUNT_UNVERIFIED", "EXPIRED", "RATE_LIMITED", "INVALID_INPUT", "OUTCOME_UNKNOWN", "CANCELLED", "AUTHOR_REQUIRED", "CHANGES_STAGED", "WORKTREE_CHANGED", "FOLDER_CHANGED", "REFUSED", "LIMIT", "FILE_CHANGED", "GIT_REQUIRED", "GITHUB_CLI_REQUIRED", "GITHUB_SIGN_IN", "FOLDER_PRIVATE",
+	case "GRAI_UPGRADE_REQUIRED", "TRANSFER_DENIED", "SOURCE_BUSY", "LEGACY_UNLOCK_REQUIRED", "UNAVAILABLE", "BUSY", "DENIED", "INCOMPATIBLE", "INTEGRITY", "STALE", "CONFLICT", "IN_USE", "OTHER_ACCOUNT", "AUTH_REQUIRED", "ACCOUNT_UNVERIFIED", "EXPIRED", "RATE_LIMITED", "INVALID_INPUT", "OUTCOME_UNKNOWN", "CANCELLED", "AUTHOR_REQUIRED", "CHANGES_STAGED", "WORKTREE_CHANGED", "FOLDER_CHANGED", "REFUSED", "LIMIT", "FILE_CHANGED", "GIT_REQUIRED", "GITHUB_CLI_REQUIRED", "GITHUB_SIGN_IN", "FOLDER_PRIVATE", "NO_PLACE",
 		"BRANCH_DIVERGED", "BASE_MISSING", "PUSH_FAILED", "PUSH_REFUSED", "PUSH_WORKFLOW", "PUSH_LFS", "PULL_MISSING",
 		"SECRET", "KNOWN", "MEMORY_FULL":
 		return e.Error()
@@ -61,6 +63,55 @@ func keepCrashes(root string) error {
 	}
 	defer f.Close()
 	return debug.SetCrashOutput(f, debug.CrashOptions{})
+}
+
+// notes says beside the crashes why a message did not go through, once for each reason.
+type notes struct {
+	path string
+	mu   sync.Mutex
+	said map[string]bool
+}
+
+// add keeps the words. They name methods and errors, and nothing of what the messages carry.
+func (n *notes) add(words string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.said[words] || len(n.said) >= 100 {
+		return
+	}
+	if n.said == nil {
+		n.said = map[string]bool{}
+	}
+	n.said[words] = true
+	f, err := os.OpenFile(n.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintln(f, time.Now().UTC().Format(time.RFC3339), words)
+}
+
+// name is the method of a request for the notes, if there is such a one.
+func name(method string) string {
+	if v1.Methods[method] == "" && method != "cancel" {
+		return "an unknown method"
+	}
+	return method
+}
+
+// answer sends what came of a request. If it cannot be written, only this answer is lost: the window
+// hears that it is not there, and a change that has gone through is not one that failed.
+func answer(c *ipc.Channel, n *notes, req ipc.Request, result any, status string) error {
+	err := c.Send(req.ID, result, status)
+	if errors.Is(err, ipc.Unfit) {
+		n.add("The answer to " + name(req.Method) + " could not be written: " + err.Error())
+		status = "UNAVAILABLE"
+		if v1.Methods[req.Method] == "write" {
+			status = "OUTCOME_UNKNOWN"
+		}
+		err = c.Send(req.ID, nil, status)
+	}
+	return err
 }
 
 // patience is how long a request waits for its turn before the core refuses it.
@@ -105,6 +156,7 @@ func main() {
 	defer db.Close()
 	// Without it everything works, and only a crash stays without a word.
 	_ = keepCrashes(root)
+	record := notes{path: filepath.Join(root, "crash.log")}
 	ctx, cancel := context.WithCancel(context.Background())
 	programs.Dir = filepath.Join(root, "tools")
 	service := workspace.Service{DB: db, Root: root, Legacy: init.Home, Ctx: ctx}
@@ -126,18 +178,29 @@ func main() {
 	seen := map[string]bool{}
 	for {
 		req, err := c.Receive()
-		if err != nil {
+		unfit := errors.Is(err, ipc.Unfit)
+		if err != nil && !unfit {
+			if !errors.Is(err, io.EOF) {
+				record.add("The core ended, because it could not read the next message: " + err.Error())
+			}
 			return
 		}
 		deadline := time.UnixMilli(req.Deadline)
 		if !opaque.MatchString(req.ID) || seen[req.ID] || len(seen) > 1000000 || time.Until(deadline) > 4*time.Minute {
+			record.add("The core ended, because the ID or the deadline of a request was wrong: " + name(req.Method))
 			return
 		}
 		seen[req.ID] = true
+		if unfit {
+			record.add("A request could not be read: " + name(req.Method))
+			c.Send(req.ID, nil, "INVALID_INPUT")
+			continue
+		}
 		if req.Method == "cancel" {
 			var p struct{ ID string }
 			if ipc.Decode(req.Input, &p) != nil {
-				return
+				record.add("A request could not be read: cancel")
+				continue
 			}
 			if stop, ok := active.Load(p.ID); ok {
 				stop.(context.CancelFunc)()
@@ -193,7 +256,8 @@ func main() {
 					status = "OUTCOME_UNKNOWN"
 				}
 			}
-			if c.Send(req.ID, result, status) != nil {
+			if err := answer(&c, &record, req, result, status); err != nil {
+				record.add("The core ended, because an answer did not reach the window: " + err.Error())
 				cancel()
 				os.Stdin.Close()
 			}

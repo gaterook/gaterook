@@ -65,21 +65,7 @@ export function prepareDevRuntime(electron, cacheDir, { platform = process.platf
   const temporary = mkdtempSync(join(cacheDir, '.prepare-'));
   try {
     const temporaryBundle = join(temporary, `${PRODUCT}.app`);
-    // APFS can clone file contents; preserve framework symlinks instead of flattening the bundle.
-    cpSync(sourceBundle, temporaryBundle, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true,
-      mode: constants.COPYFILE_FICLONE });
-    const temporaryInfo = join(temporaryBundle, 'Contents', 'Info.plist');
-    // Notification permissions belong to this development app, independently of other Electron apps and releases.
-    run('/usr/bin/plutil', ['-replace', 'CFBundleIdentifier', '-string', BUNDLE_ID, temporaryInfo]);
-    run('/usr/bin/plutil', ['-replace', 'CFBundleName', '-string', PRODUCT, temporaryInfo]);
-    run('/usr/bin/plutil', ['-replace', 'CFBundleDisplayName', '-string', PRODUCT, temporaryInfo]);
-    run('/usr/bin/plutil', ['-replace', 'CFBundleIconFile', '-string', ICON_FILE, temporaryInfo]);
-    run('/usr/bin/plutil', ['-replace', 'NSUserNotificationAlertStyle', '-string', 'alert', temporaryInfo]);
-    writeFileSync(join(temporaryBundle, 'Contents', 'Resources', ICON_FILE), icon);
-    // Only the outer bundle metadata and icon changed. Re-sign it ad hoc for local use; keep nested Electron binaries,
-    // entitlements and helper names intact. This does not create a distributable signed release.
-    run('/usr/bin/codesign', ['--force', '--sign', '-', '--identifier', BUNDLE_ID,
-      '--preserve-metadata=entitlements,flags,runtime', temporaryBundle]);
+    makeBundle(sourceBundle, temporaryBundle, PRODUCT, BUNDLE_ID, icon);
     writeFileSync(join(temporary, 'runtime.json'), JSON.stringify({ fingerprint, sourceExecutable, product: PRODUCT,
       bundleIdentifier: BUNDLE_ID }) + '\n');
     try {
@@ -92,4 +78,40 @@ export function prepareDevRuntime(electron, cacheDir, { platform = process.platf
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }
+}
+
+function makeBundle(sourceBundle, bundle, product, identifier, icon, dist) {
+  // APFS can clone file contents; preserve framework symlinks instead of flattening the bundle.
+  cpSync(sourceBundle, bundle, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true,
+    mode: constants.COPYFILE_FICLONE });
+  const info = join(bundle, 'Contents', 'Info.plist');
+  // Notification permissions belong to this development app, independently of other Electron apps and releases.
+  run('/usr/bin/plutil', ['-replace', 'CFBundleIdentifier', '-string', identifier, info]);
+  run('/usr/bin/plutil', ['-replace', 'CFBundleName', '-string', product, info]);
+  run('/usr/bin/plutil', ['-replace', 'CFBundleDisplayName', '-string', product, info]);
+  run('/usr/bin/plutil', ['-replace', 'CFBundleIconFile', '-string', ICON_FILE, info]);
+  run('/usr/bin/plutil', ['-replace', 'NSUserNotificationAlertStyle', '-string', 'alert', info]);
+  writeFileSync(join(bundle, 'Contents', 'Resources', ICON_FILE), icon);
+  if (dist) {
+    // Electron loads this entry point even when macOS starts the app with no arguments.
+    const app = join(bundle, 'Contents', 'Resources', 'app');
+    renameSync(dist, app);
+    writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'gaterook-test', main: 'workspace/main.cjs' }));
+  }
+  // Re-sign the outer bundle ad hoc for local use. Keep nested Electron binaries, entitlements and helper names intact.
+  run('/usr/bin/codesign', ['--force', '--sign', '-', '--identifier', identifier,
+    '--preserve-metadata=entitlements,flags,runtime', bundle]);
+}
+
+/** Give each build its own app identity and path. An approval for an earlier copy cannot open a new build. */
+export function prepareComputerCopy(electron, dist, id, iconPath = DEFAULT_ICON) {
+  const executable = realpathSync(electron);
+  const source = dirname(dirname(dirname(executable)));
+  if (!/^[a-f0-9]{16}$/.test(id) || basename(executable) !== 'Electron' || !source.endsWith('.app')) {
+    throw new Error('Expected a new copy ID and the original Electron.app runtime.');
+  }
+  const product = 'GateRook Test';
+  const bundle = join(dirname(dist), product + '.app');
+  makeBundle(source, bundle, product, BUNDLE_ID + '.test.' + id, readFileSync(iconPath), dist);
+  return realpathSync.native(bundle);
 }

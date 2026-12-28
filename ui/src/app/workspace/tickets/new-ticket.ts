@@ -691,7 +691,7 @@ export class NewTicket {
       priority: one(metadata.priorities, picks.priority, usual.priority),
       milestone: one(metadata.milestones, picks.milestone),
       sprint: one(metadata.sprints, picks.sprint),
-      labels: picks.labels.filter((id) => has(metadata.labels, id)),
+      labels: picks.labels.filter((id) => metadata.newLabels || has(metadata.labels, id)),
       assignees: picks.assignees.filter((id) => has(metadata.assignees, id)),
       components: picks.components.filter((id) => has(metadata.components, id)),
       versions: picks.versions.filter((id) => has(metadata.versions, id)),

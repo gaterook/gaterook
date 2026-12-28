@@ -8,11 +8,11 @@ import { AssistStore, levelNames, levels, releaseName, releasePath, type Level, 
 import { Counts, Saving } from './saving';
 
 /** What a task on Assist does at the moment. */
-export function doingOf({ status, test, standing }: Run) {
+export function doingOf({ status, test, assist }: Run) {
   if (status !== 'Running') return '';
   if (test?.fixing) return 'Fixing';
   if (test?.state === 'running') return 'Testing';
-  return test?.state === 'passed' && standing ? 'Merging' : 'Building';
+  return assist?.merging ? 'Merging' : 'Building';
 }
 /** The tasks that Assist has at work, whoever has begun them. */
 export const atWork = (runs: readonly Run[]) =>
@@ -103,13 +103,8 @@ export class AssistControl {
   protected toggle(on: boolean) {
     void this.saving.run(() => this.store.save({ on }));
   }
-  /** Full Autopilot is turned on in a window of its own, so that no arrow key here starts work by accident. */
   protected pick(level: Level) {
-    if (level === 'autopilot') {
-      this.saving.settle();
-      return this.store.asks.set('autopilot');
-    }
-    void this.saving.run(() => this.store.save({ level }));
+    this.store.reach(level, this.saving);
   }
   protected setUp() {
     this.store.asks.set('setup');

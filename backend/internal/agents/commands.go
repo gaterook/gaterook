@@ -60,6 +60,16 @@ const commandPolicy = `(version 1)
 (deny iokit-open (iokit-user-client-class "IOHIDParamUserClient"))
 `
 
+// personal are the folders in the home of the developer that no program can open before macOS has
+// asked them. An agent that searches the whole home would bring up one question after another, all
+// in the name of GateRook. So they stay closed for commands, apart from what the developer has given
+// to GateRook.
+var personal = []string{"Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Library/CloudStorage", "Library/Mobile Documents"}
+
+// ofApps have the data of other applications, which macOS protects in the same way. A socket in them
+// still answers, such as that of an agent for SSH keys.
+var ofApps = []string{"Library/Containers", "Library/Group Containers"}
+
 func commandTool(add func(name, desc string, props fields, required ...string), count int, trusted bool) {
 	text := "Run a git or gh command in a folder, for example git log -5 or gh pr view 12. A command that only reads runs at once. " +
 		"Any other one waits until the developer allows exactly this command. Write one plain command: no pipes, redirections, variables or unquoted patterns. " +
@@ -68,7 +78,8 @@ func commandTool(add func(name, desc string, props fields, required ...string), 
 	if count > 0 {
 		props["root"] = fields{"type": "integer", "minimum": 0, "maximum": count - 1}
 		text += "While the developer has set Permissions to Bypass, any shell command runs in a root without waiting. " +
-			"It has a login shell without .zshrc. A program that it does not find, such as node, can be in the folder of a version manager, for example ~/.nvm/versions. "
+			"It has a login shell without .zshrc. A program that it does not find, such as node, can be in the folder of a version manager, for example ~/.nvm/versions. " +
+			"Desktop, Documents, Downloads, Pictures, Music, Movies and the folders of cloud services are closed, except for what the developer has given to GateRook there. Never search the whole home folder. "
 	}
 	if trusted {
 		props["folder"] = fields{"type": "string"}
@@ -187,11 +198,40 @@ func (p *policy) command(ctx context.Context, words ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, "/usr/bin/sandbox-exec", slices.Concat(p.values, []string{"-p", p.text}, words)...)
 }
 
+// reach lets a program find its way to a folder whose parents are closed.
+const reach = "(allow file-read-metadata (path-ancestors (param %[1]q)))\n"
+
+// keep closes the personal folders of a home, except for the given ones.
+func (p *policy) keep(home string, given []string) {
+	var closed []string
+	shut := func(names []string, rule string) {
+		for _, name := range names {
+			dir := filepath.Join(home, name)
+			if !slices.ContainsFunc(given, func(g string) bool { return g == dir || inside(dir, g) }) {
+				closed = append(closed, dir)
+				p.rule(rule, dir)
+			}
+		}
+	}
+	shut(personal, "(deny file-read* file-write* (subpath (param %[1]q)))\n(allow file-read-metadata (literal (param %[1]q)))")
+	shut(ofApps, "(deny file-read-data file-write* (subpath (param %q)))")
+	for _, g := range given {
+		if slices.ContainsFunc(closed, func(dir string) bool { return inside(g, dir) }) {
+			p.rule(reach+"(allow file-read* file-write* network-outbound (subpath (param %[1]q)))", g)
+		}
+	}
+}
+
 // confined holds a command to what Bypass allows. The folders of the run can lie in
 // the private data of GateRook, so they are opened again after it. So are the copies
 // of git and gh that GateRook installed, when the command starts one of them.
 func confined(ctx context.Context, req Request, dir string, tools []programs.Program, words ...string) (*exec.Cmd, func(), error) {
+	who, err := user.Current()
+	if err != nil {
+		return nil, nil, err
+	}
 	rules := policy{text: commandPolicy}
+	rules.keep(who.HomeDir, slices.Concat(req.Given, req.Directories))
 	var private []string
 	for _, dir := range req.Private {
 		// A folder that does not exist yet stays closed under its own name.
@@ -206,7 +246,6 @@ func confined(ctx context.Context, req Request, dir string, tools []programs.Pro
 		private = append(private, dir)
 		rules.rule("(deny file-read* file-write* network-outbound (subpath (param %q)))", dir)
 	}
-	const reach = "(allow file-read-metadata (path-ancestors (param %[1]q)))\n"
 	for _, dir := range req.Directories {
 		if slices.ContainsFunc(private, func(p string) bool { return inside(dir, p) }) {
 			rules.rule(reach+"(allow file-read* file-write* network-outbound (subpath (param %[1]q)))", dir)

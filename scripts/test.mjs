@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -27,9 +27,27 @@ const areas = {
     { env: { GATEROOK_TEST_NATIVE: '1' } }]]],
 };
 
+/** A command in GateRook already has a macOS sandbox. Probe independently of the policies under test.
+ * Go records the mode as a test input, so a terminal run cannot reuse a nested result. */
+export function sandboxMode(platform = process.platform, run = spawnSync) {
+  if (platform !== 'darwin') return 'native';
+  const probe = run('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true'],
+    { encoding: 'utf8', timeout: 3000 });
+  if (probe.error) throw probe.error;
+  if (probe.status === 0) return 'native';
+  if (probe.status === 71 && probe.stdout === '' &&
+      probe.stderr === 'sandbox-exec: sandbox_apply: Operation not permitted\n') return 'nested';
+  throw new Error(`The macOS sandbox probe failed (${probe.signal ?? probe.status}): ${probe.stderr}`);
+}
+
 /** The usual run: only the tests of essential-tests.json. The code of the others has to compile. */
 function essential() {
   const { core, desktop, ui, scripts } = JSON.parse(readFileSync(new URL('essential-tests.json', import.meta.url), 'utf8'));
+  const sandbox = sandboxMode();
+  if (sandbox === 'nested') {
+    console.warn('Limited macOS coverage: sandbox_apply refused nesting. The three isolation tests check policy and refusal. ' +
+      'Run npm test in a regular terminal to exercise the programs inside their own sandboxes.');
+  }
   const names = files => Object.values(files).flat();
   const pattern = files => names(files).map(name => name.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')).join('|');
   const ng = createRequire(new URL('ui/package.json', root)).resolve('@angular/cli/bin/ng.js');
@@ -37,7 +55,7 @@ function essential() {
     ['core', [
       'go vet ./...',
       ['go', 'test', '-v', '-run', `^(${pattern(core)})$`, ...Object.keys(core).map(path => `./${path}`)],
-    ], { cwd: folder('backend'), env: { GATEROOK_TEST_GIT: '1' }, names: names(core) }],
+    ], { cwd: folder('backend'), env: { GATEROOK_TEST_GIT: '1', GATEROOK_TEST_SANDBOX: sandbox }, names: names(core) }],
     ['desktop', [
       'npm run typecheck',
       [node, '--disable-warning=ExperimentalWarning', '--test', '--test-reporter=spec',

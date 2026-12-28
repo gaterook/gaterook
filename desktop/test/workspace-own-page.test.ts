@@ -69,7 +69,9 @@ test('an agent only reads on the page of GateRook, and everything else is refuse
 
 test('the person agrees to each change of a ticket, but not to those of one that the agent has created', async () => {
   const { state, answer, names, tab } = setup();
-  state.reply = (method) => (method === 'issue.create' ? { id: 'j.1.2.3', key: 'GR-3' } : { id: 'changed' });
+  const assist = { on: true, level: 'merge' };
+  state.reply = (method) =>
+    method === 'assist.get' ? assist : method === 'issue.create' ? { id: 'j.1.2.3', key: 'GR-3' } : { id: 'changed' };
   const ticket = { id: 'j', scope: 'GR', title: 'Check links' };
   state.answers = ['', '', 'approved'];
   assert.deepEqual(await answer('issue.create', ticket), { value: { id: 'j.1.2.3', key: 'GR-3' } });
@@ -81,7 +83,13 @@ test('the person agrees to each change of a ticket, but not to those of one that
   for (const method of ['issue.edit', 'issue.transition', 'comment.create', 'comment.edit']) {
     state.calls.length = 0;
     assert.deepEqual(await answer(method, { id: 'j.1.2.3' }), { value: { id: 'changed' } });
-    assert.deepEqual(names(), [method], 'its own ticket');
+    assert.deepEqual(names(), ['assist.get', method], 'its own ticket');
+    // Autopilot would begin with what the agent has made of its ticket.
+    state.calls.length = 0;
+    assist.level = 'autopilot';
+    assert.deepEqual(await answer(method, { id: 'j.1.2.3' }), { error: 'CANCELLED' });
+    assert.deepEqual(names(), ['assist.get', 'private.page.ask', 'private.page.wait'], 'its own ticket, while Autopilot takes tickets');
+    assist.level = 'merge';
     state.calls.length = 0;
     assert.deepEqual(await answer(method, { id: 'j.1.2.4' }), { error: 'CANCELLED' });
     assert.deepEqual(names(), ['private.page.ask', 'private.page.wait'], 'the ticket of somebody else');

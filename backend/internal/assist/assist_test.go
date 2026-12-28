@@ -46,7 +46,7 @@ func patch(path string, lines ...string) string {
 }
 
 func TestAPatchTellsWhatTheDeveloperKeeps(t *testing.T) {
-	all := Usual()
+	all := Known()
 	for name, c := range map[string]struct {
 		patch string
 		want  []string
@@ -77,6 +77,15 @@ func TestAPatchTellsWhatTheDeveloperKeeps(t *testing.T) {
 	} {
 		if got := Touched(c.patch, false, all); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %q", name, got)
+		}
+	}
+	// Autopilot does everything but what users get.
+	if got := Usual(Autopilot); !slices.Equal(got, []string{Main}) || len(Usual(Merging)) != len(Guards) {
+		t.Error(got)
+	}
+	for branch, want := range map[string]bool{"main": true, "Master": true, "production": true, "prod": true, "develop": false, "v3": false, "release/4.2": false, "maintenance": false, "": false} {
+		if Leads(branch) != want {
+			t.Error(branch, !want)
 		}
 	}
 	if got := Touched(patch("src/refunds/a.ts", "+x"), false, []string{"access"}); got != nil {

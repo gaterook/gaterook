@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"github.com/gaterook/gaterook/backend/internal/ipc"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -107,4 +111,40 @@ func TestACrashLeavesItsWords(t *testing.T) {
 	if text := crash(); strings.Count(text, "panic: the reason") != 1 || len(text) > maxCrashes {
 		t.Error("it grows for ever", len(text))
 	}
+}
+
+// The window waits for an answer to each request, also when the one that it should get cannot be written.
+func TestAnAnswerThatCannotBeWrittenLeavesItsReason(t *testing.T) {
+	root := t.TempDir()
+	out := new(bytes.Buffer)
+	c := ipc.Channel{Key: make([]byte, 32), Out: out, Profile: "a"}
+	record := notes{path: filepath.Join(root, "crash.log")}
+	for method, want := range map[string]string{"workspace.snapshot": "UNAVAILABLE", "assist.save": "OUTCOME_UNKNOWN"} {
+		for range 2 {
+			out.Reset()
+			if err := answer(&c, &record, ipc.Request{ID: "op", Method: method}, math.Inf(1), ""); err != nil {
+				t.Fatal(err)
+			}
+			if raw, err := ipc.Read(out); err != nil || !strings.Contains(decoded(t, raw), want) {
+				t.Error(method, decoded(t, raw), err)
+			}
+		}
+	}
+	data, err := os.ReadFile(record.path)
+	if text := string(data); err != nil || strings.Count(text, "\n") != 2 || !strings.Contains(text, "The answer to assist.save could not be written: the message does not fit: json: unsupported value: +Inf") {
+		t.Error(text, err)
+	}
+	if name("Buy flowers") != "an unknown method" || name("cancel") != "cancel" {
+		t.Error("the notes take words of the window")
+	}
+}
+
+// decoded is the message inside a frame.
+func decoded(t *testing.T, raw []byte) string {
+	t.Helper()
+	var p struct{ Data []byte }
+	if err := json.Unmarshal(raw, &p); err != nil {
+		t.Fatal(err)
+	}
+	return string(p.Data)
 }

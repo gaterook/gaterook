@@ -24,8 +24,8 @@ const assignedToMe = (issue?: Issue) => issue?.assignees?.includes('You');
 })
 export class RecentWork {
   readonly runs = input.required<readonly Run[]>();
-  /** The work above the list that waits for the person. The recent work does not repeat it. */
-  readonly waiting = input<readonly Run[]>([]);
+  /** The work above the list, which waits for the person or is in the hands of Autopilot. The recent work does not repeat it. */
+  readonly above = input<readonly Run[]>([]);
   /** The run opened last for each ticket. */
   readonly opened = input<ReadonlyMap<string, string>>(new Map());
   readonly projects = input<readonly Project[]>([]);
@@ -42,7 +42,7 @@ export class RecentWork {
       return { ...entry, issue, group: stageOf(entry.run, issue) };
     });
   }
-  private readonly recent = computed(() => this.entries(this.waiting()).slice(0, RECENT));
+  private readonly recent = computed(() => this.entries(this.above()).slice(0, RECENT));
   /** A stage has all of its work, as in every other list. */
   private readonly work = computed(() => this.entries());
   /** The tickets that no run has touched. The work of the person has all others. */

@@ -1,18 +1,21 @@
 import type { Type } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { GwModelPicker } from '../../pages/task/model-picker';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Toasts } from '../../kit/toast';
 import { workspaceIcons } from '../icons';
 import type { Run } from '../model';
-import { TicketsStore, type Issue } from '../tickets/tickets-store';
+import { TicketsStore, type Binding, type Issue } from '../tickets/tickets-store';
 import { AssistControl, doingOf, stateOfRelease } from './assist-control';
-import { AssistFlow } from './assist-flow';
+import { AssistNow } from './assist-now';
 import { AssistSettingsPage } from './assist-settings';
 import { AssistStore, needOf, requestOf, type AssistView, type Idea, type Release } from './assist-store';
 import { AssistWindow } from './assist-window';
 import { IdeaContext, IdeaLine, IdeaList, LookAround } from './ideas';
 import { QueueBar } from './queue-bar';
 import { ReleasePage } from './release-page';
+import { RunWay } from './run-way';
 
 const run = (id: string, over: Partial<Run> = {}) =>
   ({ id, title: id, ticket: '', project: 'shop', agent: 'codex', mode: 'assist', status: 'Running', revision: 1, updated: '', ...over }) as Run;
@@ -48,7 +51,8 @@ const view = (over: Partial<AssistView> = {}): AssistView => ({
   source: 'mine',
   slots: 2,
   own: false,
-  guards: ['payments', 'access', 'migrations', 'deleting', 'delivery', 'large'],
+  guards: ['main', 'payments', 'access', 'migrations', 'deleting', 'delivery', 'large'],
+  worker: { agent: '', model: '', effort: '' },
   tester: { agent: '', model: '', effort: '' },
   keep: 25,
   kinds: ['broken', 'slow', 'unfinished', 'coming', 'better'],
@@ -163,7 +167,7 @@ describe('Assist in the window', () => {
       expect(sent.mock.calls.map(([method]) => method)).toEqual(['assist.get']);
       await store.save({ level: 'merge' });
       expect(Object.keys(sent.mock.calls.at(-1)![1])).toEqual([
-        'revision', 'ready', 'on', 'level', 'projects', 'source', 'slots', 'own', 'guards', 'tester', 'keep', 'kinds', 'times', 'hour', 'hooks',
+        'revision', 'ready', 'on', 'level', 'projects', 'source', 'slots', 'own', 'guards', 'worker', 'tester', 'keep', 'kinds', 'times', 'hour', 'hooks',
       ]);
       expect(store.stirs()).toBe(true);
     });
@@ -235,7 +239,7 @@ describe('Assist in the window', () => {
       const runs = [
         run('Build it'),
         run('Test it', { test: test('running') }),
-        run('Merge it', { test: test('passed'), standing: { files: 1, added: 1, removed: 0 } }),
+        run('Merge it', { test: test('passed'), assist: { merging: true } }),
         run('By hand', { mode: 'bypass' }),
         run('Over', { status: 'Merged' }),
         run('helper', { kind: 'release' }),
@@ -290,6 +294,61 @@ describe('Assist in the window', () => {
       const out = (minutes: number) => stateOfRelease(release({ state: 'out', out: new Date(Date.now() - minutes * 60_000).toISOString() }));
       expect([out(5), out(45), stateOfRelease(release({ state: '', tasks: ['r1'] })), stateOfRelease(release({ state: '' }))]).toEqual(['Watching', '', '1 change', '2 changes']);
       expect(doingOf(run('x', { test: { environment: 'Branch', state: 'failed', done: 3, total: 3, fixing: true } }))).toBe('Fixing');
+      // Work on a new message after a passed test is no merge.
+      const test = { environment: 'Branch', state: 'passed', done: 3, total: 3 } as const;
+      expect([doingOf(run('x', { test, assist: {} })), doingOf(run('x', { test, assist: { merging: true } }))]).toEqual(['Building', 'Merging']);
+    });
+  });
+
+  describe('the way of a task', () => {
+    const checked = (state: 'running' | 'passed' | 'failed', over = {}) => ({ environment: 'Branch', state, done: 3, total: 3, ...over }) as Run['test'];
+    const from = (base: string, over = {}) => ({ id: base, name: base, base, branch: 'update/x', direct: false, merged: false, ...over });
+    async function way(over: Partial<Run>, tester = '') {
+      const { host } = await show(RunWay, { run: run('x', { checkouts: [from('develop')], ...over }), tester });
+      return [words(host.querySelector('h2')), ...Array.from(host.querySelectorAll('li'), (row) => Array.from(row.querySelectorAll('.gw-toolbar > span'), words).join(' · '))];
+    }
+    it('says what is done, what goes on and what waits for the person', async () => {
+      const [built, tested] = ['Build, done · Codex', 'Test, done · Cursor'];
+      const [merge, out] = ['Merge, not done yet · Into develop', 'Release, not done yet · You'];
+      const steps: Record<string, [Partial<Run>, string[]]> = {
+        begins: [{}, ['Build, in progress · Codex', 'Test, not done yet · Cursor', merge, out]],
+        tests: [{ test: checked('running') }, [built, 'Test, in progress · Cursor', merge, out]],
+        repairs: [{ test: checked('failed', { fixing: true }) }, ['Build, in progress · Codex', 'Test, not done yet · Cursor', merge, out]],
+        merges: [{ test: checked('passed'), assist: { merging: true } }, [built, tested, 'Merge, in progress · Into develop', out]],
+        'goes on with a message': [{ test: checked('passed'), assist: {} }, ['Build, in progress · Codex', 'Test, not done yet · Cursor', merge, out]],
+        'gives up on a defect': [{ status: 'In review', test: checked('failed'), assist: { held: 'The test still finds a problem.' } }, [built, 'Test, waiting for you · Cursor', merge, out]],
+        asks: [{ status: 'Needs you' }, ['Build, waiting for you · Codex', 'Test, not done yet · Cursor', merge, out]],
+      };
+      for (const [name, [over, rows]] of Object.entries(steps)) expect(await way(over, 'cursor'), name).toEqual(['Autopilot', ...rows]);
+    });
+    it('follows merged work to its release', async () => {
+      const last = async (over: Partial<Release>) => {
+        now = view({ releases: [release({ tasks: ['x'], ...over })] });
+        return (await way({ status: 'Merged', test: checked('passed') })).slice(3);
+      };
+      const merged = 'Merge, done · Into develop';
+      expect(await last({ state: '' })).toEqual([merged, 'Release, not done yet · You']);
+      expect(await last({ state: 'ready' })).toEqual([merged, 'Release, waiting for you · You']);
+      expect(await last({ state: 'sending' })).toEqual([merged, 'Release, in progress · You']);
+      expect(await last({ state: 'out' })).toEqual([merged, 'Release, done · You']);
+      // It was merged since the last release, or long before it.
+      expect(await last({ state: 'out', tasks: ['r1'], next: ['x'] })).toEqual([merged, 'Release, not done yet · You']);
+      expect(await last({ state: 'out', tasks: ['r1'] })).toEqual([merged]);
+    });
+    it('leaves main to the person', async () => {
+      const yours = { status: 'In review', test: checked('passed'), assist: { yours: true, held: 'Tested. Only you merge into main.' } } as const;
+      expect((await way({ ...yours, checkouts: [from('main'), from('develop')] }))[3]).toBe('Merge, waiting for you · You, into main');
+      now = view({ guards: [] });
+      expect((await way({ checkouts: [from('main')] }))[3]).toBe('Merge, not done yet · Into main');
+      now = view({ level: 'review' });
+      expect((await way({ ...yours }))[3]).toBe('Merge, waiting for you · You');
+    });
+    it('shows no step that a task does not have', async () => {
+      now = view({ level: 'merge', projects: { shop: { level: 'merge' } }, tester: { agent: 'claude-desktop', model: '', effort: '' } });
+      // Work in a folder of the person is where it belongs already.
+      expect(await way({ checkouts: [from('develop', { direct: true })] })).toEqual(['Assist', 'Build, in progress · Codex', 'Test, not done yet · Claude Desktop']);
+      now = view({ projects: { shop: { unreleased: true } } });
+      expect(await way({})).toHaveLength(4);
     });
   });
 
@@ -335,20 +394,76 @@ describe('Assist in the window', () => {
     });
   });
 
-  it('shows the way of the tasks on the start page', async () => {
-    now = view({ queue: [waiting('1'), waiting('2', { kept: true })], releases: [release(), release({ project: 'docs', name: 'Docs', state: 'failing', tasks: ['r5'] })] });
-    const { host, store, fixture } = await show(AssistFlow, { runs: [run('Build it')] });
-    const stages = () => [...host.children].filter((one) => one.tagName !== 'svg').map((one) => [words(one), one.getAttribute('href')]);
-    expect(stages()).toEqual([
-      ['Next 1Ticket 1', '#task/1'],
-      ['Building 1Build it', '#chat/Build it'],
-      ['Testing 0Nothing now', null],
-      ['Ready to release 3Docs 1.1.0', '#release/docs'],
-    ]);
-    now = view({ held: 'Takes nothing new until you release. 10 changes are ready.' });
-    await store.read();
-    fixture.detectChanges();
-    expect(stages()[0]).toEqual(['Next 0Takes nothing new until you release. 10 changes are ready.', null]);
+  describe('what Autopilot does, on Home', () => {
+    const rows = (host: HTMLElement) =>
+      [...host.querySelectorAll('li')].map((li) => [
+        words(li.querySelector('.gw-text-h3')) ?? '',
+        words(li.querySelector('.gw-text-small')),
+        li.querySelector('a')?.getAttribute('href') ?? '',
+        ...(li.querySelector('.gw-spinner') ? ['busy'] : []),
+      ]);
+    const test = (over: object) => ({ environment: 'Branch', state: 'running', agent: 'claude-desktop', done: 1, total: 4, ...over }) as Run['test'];
+
+    it('says which app works on which task', async () => {
+      const checkouts = [{ base: 'develop' }, { base: 'develop' }] as Run['checkouts'];
+      const runs = [
+        run('Build it', { steps: { done: 1, total: 4, now: 'Write it' } }),
+        run('Test it', { test: test({}) }),
+        run('Fix it', { test: test({ state: 'failed', fixing: true }) }),
+        run('Merge it', { test: test({ state: 'passed' }), checkouts, assist: { going: true, merging: true } }),
+        run('Later', { status: 'In review', assist: { going: true, after: '2026-01-05T09:30:00', waits: 'The plan of Codex is used up.' } }),
+        // The person has these: one in another mode, and one that Assist has left to them.
+        run('By hand', { mode: 'manual' }),
+        run('Left', { status: 'In review', assist: { held: 'Tested. Only you merge into main.', yours: true } }),
+      ];
+      const { host } = await show(AssistNow, { runs });
+      expect(rows(host)).toEqual([
+        ['Build it', 'Codex builds it, step 2 of 4', '#chat/Build it', 'busy'],
+        ['Test it', 'Claude Desktop tests it, 1 of 4 checks', '#chat/Test it', 'busy'],
+        ['Fix it', 'Codex fixes what the test has found', '#chat/Fix it', 'busy'],
+        ['Merge it', 'Codex merges it into develop', '#chat/Merge it', 'busy'],
+        ['Later', 'Goes on at 09:30. The plan of Codex is used up.', '#chat/Later'],
+      ]);
+      expect(host.querySelector('.gw-empty')).toBeNull();
+    });
+    it('goes on with its releases, a look around and the ticket that comes next', async () => {
+      now = view({
+        queue: [waiting('1', { why: 'It waits until PAY-9 is done.' }), waiting('2'), waiting('3'), waiting('4', { kept: true })],
+        releases: [
+          release({ project: 'shop', state: 'preparing' }),
+          release({ project: 'docs', name: 'Docs', version: '', state: '', tasks: ['r5'] }),
+          // This one is with the person, and Home shows it on the other card.
+          release({ project: 'site', name: 'Site', state: 'ready' }),
+        ],
+        rounds: [{ project: 'docs', run: 'look', phase: 'looking' }],
+      });
+      const { host, store, fixture } = await show(AssistNow, { runs: [], projects: [{ id: 'docs', name: 'Docs' }] });
+      expect(rows(host)).toEqual([
+        ['Shop 1.1.0', 'Checks the merged work and prepares the release', '#release/shop', 'busy'],
+        ['Docs', 'Looks around for ideas', '#chat/look', 'busy'],
+        ['Ticket 2', 'Comes next, then 2 more from To do', '#task/2'],
+        ['Docs', '1 change merged for the next release', '#release/docs'],
+      ]);
+      now = view({ held: 'Takes nothing new until you release. 10 changes are ready.', queue: [waiting('1', { why: 'It waits until PAY-9 is done.' })] });
+      await store.read();
+      fixture.detectChanges();
+      expect(rows(host)).toEqual([
+        ['', 'Takes nothing new until you release. 10 changes are ready.', ''],
+        ['Ticket 1', 'It waits until PAY-9 is done.', '#task/1'],
+      ]);
+    });
+    it('says what it is there for while it has nothing to do', async () => {
+      const { host, store, fixture } = await show(AssistNow, { runs: [] });
+      expect(words(host.querySelector('.gw-empty'))).toBe('No tickets to take Autopilot takes them from Jira or GitHub. Connect a ticket system');
+      TestBed.inject(TicketsStore).bindings.set([{ id: 'j' } as Binding]);
+      fixture.detectChanges();
+      // The person merges into main themselves, unless they let Autopilot do it.
+      expect(words(host.querySelector('.gw-empty'))).toBe('Nothing to do Builds and tests your tickets from To do.');
+      now = view({ source: 'label', guards: [] });
+      await store.read();
+      fixture.detectChanges();
+      expect(words(host.querySelector('.gw-empty'))).toBe('Nothing to do Builds, tests and merges tickets with the label autopilot.');
+    });
   });
 
   it('says when the turn of a ticket comes, and who does it', async () => {
@@ -380,6 +495,62 @@ describe('Assist in the window', () => {
 
   describe('the settings', () => {
     const projects = [{ id: 'shop', name: 'Shop' }, { id: 'docs', name: 'Docs' }];
+    it('turn Assist on and off, and say how far it goes', async () => {
+      now = view({ level: 'merge' });
+      const { store, host, settled, free } = await show(AssistSettingsPage, { projects });
+      const power = host.querySelector<HTMLInputElement>('input[aria-label="Assist"]')!;
+      const reach = () => [...host.querySelectorAll<HTMLInputElement>('[name="assist-reach"]')];
+      const chosen = () => reach().find(({ checked }) => checked)?.value;
+      expect([power.checked, reach().map(({ value }) => value), chosen()]).toEqual([true, ['ideas', 'review', 'merge', 'autopilot'], 'merge']);
+      power.click();
+      await settled(() => expect(sent.mock.calls.at(-1)?.[1].on).toBe(false));
+      await settled(() => expect(words(host)).toContain('Nothing runs in the background.'));
+      await free();
+      reach()[1].click();
+      await settled(() => expect(sent.mock.calls.at(-1)?.[1].level).toBe('review'));
+      await free();
+      // Full Autopilot has a window of its own. Until its answer the level from before counts.
+      sent.mockReset();
+      reach()[3].click();
+      await settled(() => expect([store.asks(), chosen()]).toEqual(['autopilot', 'review']));
+      expect(sent).not.toHaveBeenCalled();
+    });
+    it('leave out what counts for nothing at the chosen level', async () => {
+      const { store, host, fixture, settled } = await show(AssistSettingsPage, { projects });
+      const groups = async (over: Partial<AssistView>) => {
+        now = view(over);
+        await store.read();
+        fixture.detectChanges();
+        return [...host.querySelectorAll('h2.gw-section__title')].map(words);
+      };
+      const has = (label: string) => !!host.querySelector(`select[aria-label="${label}"]`);
+      expect(await groups({ on: false })).toEqual(['New tasks', 'AI apps', 'You merge yourself', 'Projects', 'Ideas', 'Hooks']);
+      host.querySelector<HTMLInputElement>('[name="assist-slots"][value="3"]')!.click();
+      await settled(() => expect(sent.mock.calls.at(-1)?.[1].slots).toBe(3));
+      expect(await groups({ level: 'merge' })).toEqual(['AI apps', 'You merge yourself', 'Projects', 'Ideas', 'Hooks']);
+      expect([has('AI app for new tasks'), has('How far Assist goes in Shop')]).toEqual([false, true]);
+      expect(await groups({ level: 'review' })).toEqual(['AI apps', 'Projects', 'Ideas', 'Hooks']);
+      // An app that the person has chosen stays in sight, because the look around can need it.
+      await groups({ level: 'ideas', worker: { agent: 'codex', model: '', effort: '' } });
+      expect([has('AI app for new tasks'), has('How far Assist goes in Shop')]).toEqual([true, false]);
+      fixture.componentRef.setInput('projects', []);
+      fixture.detectChanges();
+      expect(words(host.querySelector('[aria-labelledby="assist-projects"]'))).toBe('Projects No projects Assist works in your projects. Add one first.');
+    });
+    it('say why a change did not go through beside what the person has pressed', async () => {
+      const { host, choose, settled, free } = await show(AssistSettingsPage, { projects });
+      const place = () => [...host.querySelectorAll('[role="alert"]')].map((one) => one.closest('[role="group"]')?.getAttribute('aria-labelledby'));
+      refuse = 'UNAVAILABLE';
+      host.querySelector<HTMLInputElement>('[aria-labelledby="assist-guards"] input')!.click();
+      await settled(() => expect(place()).toEqual(['assist-guards']));
+      await free();
+      choose('Part of each plan that Assist leaves to you', '40');
+      await settled(() => expect(place()).toEqual(['assist-apps']));
+      await free();
+      refuse = '';
+      choose('Part of each plan that Assist leaves to you', '40');
+      await settled(() => expect([place(), sent.mock.calls.at(-1)?.[1].keep]).toEqual([[], 40]));
+    });
     it('hold back a project, and forget a limit that is none', async () => {
       now = view({ level: 'merge', projects: { docs: { level: 'review' } } });
       const { host, choose, settled, free } = await show(AssistSettingsPage, { projects });
@@ -407,8 +578,45 @@ describe('Assist in the window', () => {
       choose('AI app that tests', 'codex');
       await settled(() => expect(sent.mock.calls.at(-1)?.[1].tester).toEqual({ agent: 'codex', model: '', effort: '' }));
       await free();
-      host.querySelector<HTMLInputElement>('section[aria-labelledby="assist-guards"] input')!.click();
-      await settled(() => expect(sent.mock.calls.at(-1)?.[1].guards).toEqual(['access', 'migrations', 'deleting', 'delivery', 'large']));
+      const boxes = host.querySelectorAll<HTMLInputElement>('[aria-labelledby="assist-guards"] input');
+      expect(words(boxes[0].closest('label')!)).toBe('Into main, master or production');
+      boxes[1].click();
+      await settled(() => expect(sent.mock.calls.at(-1)?.[1].guards).toEqual(['main', 'access', 'migrations', 'deleting', 'delivery', 'large']));
+    });
+    it('choose the app, the model and the level for the tasks that Assist begins', async () => {
+      const codex = { id: 'codex', name: 'Codex', account: 'demo', modelsCheckedAt: Date.now(), models: ['large', 'small'], defaultModel: 'large', efforts: ['low', 'high'], modelEfforts: { small: ['low'] } };
+      const { host, choose, settled, free, fixture } = await show(AssistSettingsPage, { projects, apps: [codex, { id: 'cursor', name: 'Cursor' }] });
+      const asked: string[] = [];
+      (fixture.componentInstance as AssistSettingsPage).needsModels.subscribe((app) => asked.push(app));
+      const job = host.querySelector<HTMLSelectElement>('select[aria-label="AI app for new tasks"]')!;
+      expect([job.value, words(job.options[0]), host.querySelector('gw-model-picker')]).toEqual(['', 'The app that you used last', null]);
+      choose('AI app for new tasks', 'codex');
+      await settled(() => expect(sent.mock.calls.at(-1)?.[1]).toMatchObject({ worker: { agent: 'codex', model: '', effort: '' }, tester: { agent: '' } }));
+      await free();
+      now = view({ worker: { agent: 'codex', model: 'large', effort: 'high' } });
+      await TestBed.inject(AssistStore).read();
+      await settled(() => expect(host.querySelector('#assist-worker-model')).not.toBeNull());
+      host.querySelector<HTMLElement>('#assist-worker-model')!.click();
+      await settled(() => expect(asked).toEqual(['codex']));
+      // The other model has no such level.
+      const picker: GwModelPicker = fixture.debugElement.query(By.directive(GwModelPicker)).componentInstance;
+      picker.modelPicked.emit('small');
+      await settled(() => expect(sent.mock.calls.at(-1)?.[1].worker).toEqual({ agent: 'codex', model: 'small', effort: '' }));
+    });
+    it('leave everything but main to Autopilot, unless the person has chosen otherwise', async () => {
+      const store = TestBed.inject(AssistStore);
+      const guards = async (before: Partial<AssistView>, change: object) => {
+        now = view(before);
+        await store.read();
+        await store.save(change);
+        return sent.mock.calls.at(-1)?.[1].guards;
+      };
+      const usual = view().guards;
+      expect(await guards({ level: 'merge' }, { level: 'autopilot' })).toEqual(['main']);
+      expect(await guards({ level: 'autopilot', guards: ['main'] }, { level: 'merge' })).toEqual(usual);
+      expect(await guards({ level: 'merge', guards: ['main', 'payments'] }, { level: 'autopilot' })).toEqual(['main', 'payments']);
+      expect(await guards({ level: 'autopilot', guards: usual }, { slots: 1 })).toEqual(usual);
+      expect(await guards({ level: 'merge' }, { level: 'autopilot', guards: [] })).toEqual([]);
     });
     it('say when Assist looks around, and which kinds went quiet', async () => {
       now = view({ quiet: ['better'], kinds: ['broken'] });
@@ -428,7 +636,7 @@ describe('Assist in the window', () => {
     it('give a script of the person a name and a command', async () => {
       now = view({ door: '/home/.gaterook/hooks.sock' });
       const { host, press, settled, fixture } = await show(AssistSettingsPage, { projects });
-      const section = () => host.querySelector('section[aria-labelledby="assist-hooks"]')!;
+      const section = () => host.querySelector('[aria-labelledby="assist-hooks"]')!;
       const write = (id: string, value: string) => {
         const field = host.querySelector<HTMLInputElement>('#' + id)!;
         field.value = value;
@@ -439,7 +647,7 @@ describe('Assist in the window', () => {
         [...host.querySelectorAll<HTMLElement>('#assist-hook .gw-btn--primary')].at(-1)!.click();
         fixture.detectChanges();
       };
-      expect(words(section())).toBe('Hooks Add hook A script of yours can ask for a look, for example after a deployment.');
+      expect(words(section())).toBe('Hooks Add hook No hooks A script of yours can ask for a look, for example after a deployment.');
       press('Add hook');
       write('hook-name', 'After deploy');
       save();
@@ -584,6 +792,15 @@ describe('Assist in the window', () => {
       expect(host.querySelector('a[href="#task/j.1/r1"]')).not.toBeNull();
       host.querySelector<HTMLInputElement>('#todo-0')!.click();
       await settled(() => expect(sent.mock.calls.at(-1)).toEqual(['assist.release', { project: 'shop', id: 'rel-1', action: 'tick', row: 0, done: true }]));
+    });
+    it('names every task that changes something sensitive, also one that the plan leaves out', async () => {
+      now = view({ releases: [release({ kinds: { r1: ['payments'], r2: ['payments', 'the database schema'] } })] });
+      const { host } = await show(ReleasePage, inputs);
+      expect(list(host, 'release-changes').map((row) => row!.replace(/\s+/g, ' ')).slice(0, 3)).toEqual([
+        'Retry failed jobsChanges payments PAY-1',
+        'Answer with an objectClients get another answer',
+        'PAY-2 of the ticket systemChanges payments and the database schema PAY-2',
+      ]);
     });
     it('releases only after the window with every step', async () => {
       now = view({ releases: [release()] });

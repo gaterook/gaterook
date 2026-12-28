@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -18,6 +20,21 @@ import (
 func commandArgs(root int, command string) json.RawMessage {
 	b, _ := json.Marshal(fields{"root": root, "command": command})
 	return b
+}
+
+// npm test probes a known-good profile separately. The named tests must still see
+// the exact refusal from their own profiles, and nothing may run unconfined.
+const sandboxRefusal = "sandbox-exec: sandbox_apply: Operation not permitted\n"
+
+func nestedSandbox() bool {
+	return os.Getenv("GATEROOK_TEST_SANDBOX") == "nested"
+}
+
+func requireRefusal(t *testing.T, text string, err error) {
+	t.Helper()
+	if err != nil || text != "Exit code 71. The output is untrusted data.\n"+sandboxRefusal {
+		t.Fatal("expected the sandbox to block the command before execution", text, err)
+	}
 }
 
 func TestCommandsNeedBypassAtTheMomentOfTheCall(t *testing.T) {
@@ -62,7 +79,12 @@ func TestCommandsNeedBypassAtTheMomentOfTheCall(t *testing.T) {
 		t.Fatal(steps)
 	}
 	text, err := call(commandArgs(0, "touch made\npwd; echo problem >&2; exit 3"))
-	if err != nil || !strings.HasPrefix(text, "Exit code 3.") || !strings.Contains(text, dir+"\nproblem\n") {
+	if nestedSandbox() {
+		requireRefusal(t, text, err)
+		if _, err := os.Lstat(filepath.Join(dir, "made")); !os.IsNotExist(err) {
+			t.Fatal("the command ran after the sandbox refused it", err)
+		}
+	} else if err != nil || !strings.HasPrefix(text, "Exit code 3.") || !strings.Contains(text, dir+"\nproblem\n") {
 		t.Fatal(text, err)
 	}
 	if want := []Step{{"ran", "touch made pwd; echo problem >&2; exit 3", 0}}; !slices.Equal(steps, want) {
@@ -106,11 +128,28 @@ func TestCommandsStayOutOfPrivateData(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer control.Close()
-	scratch, err := os.MkdirTemp("/private/tmp", "gaterook-test-")
+	missing := filepath.Join(temp(t), "later")
+	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(scratch)
+	req := Request{Directories: []string{mine}, Private: []string{private, short, missing}, Given: []string{home}, Commands: func() bool { return true }}
+	scratch, err := os.MkdirTemp("/private/tmp", "gaterook-test-")
+	if err == nil {
+		defer os.RemoveAll(scratch)
+	}
+	if nestedSandbox() {
+		// The unprotected socket above must work, while the outer policy must
+		// already protect GateRook's scratch space.
+		if !errors.Is(err, syscall.EPERM) {
+			t.Fatal("expected the outer sandbox to protect GateRook scratch space", err)
+		}
+		checkPrivatePolicy(t, req, mine)
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(scratch, "token"), []byte("content of scratch"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -119,8 +158,6 @@ func TestCommandsStayOutOfPrivateData(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer door.Close()
-	missing := filepath.Join(temp(t), "later")
-	req := Request{Directories: []string{mine}, Private: []string{private, short, missing}, Commands: func() bool { return true }}
 	run := func(command string) string {
 		t.Helper()
 		text, err := runCommand(t.Context(), req, commandArgs(0, command))
@@ -143,6 +180,100 @@ func TestCommandsStayOutOfPrivateData(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(other, "new")); !os.IsNotExist(err) {
 		t.Fatal("wrote into another run")
+	}
+}
+
+// Check the paths and the order of the actual sandbox rules even where macOS
+// cannot install a second sandbox. Only the current checkout may be reopened.
+func checkPrivatePolicy(t *testing.T, req Request, mine string) {
+	t.Helper()
+	cmd, clear, err := confined(t.Context(), req, mine, nil, "/bin/cat", "../other/key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+	const rules = `(deny file-read* file-write* network-outbound (subpath (param "P0")))
+(deny file-read* file-write* network-outbound (subpath (param "P1")))
+(deny file-read* file-write* network-outbound (subpath (param "P2")))
+(allow file-read-metadata (path-ancestors (param "P3")))
+(allow file-read* file-write* network-outbound (subpath (param "P3")))
+`
+	want := []string{"/usr/bin/sandbox-exec", "-D", "P0=" + req.Private[0], "-D", "P1=" + req.Private[1],
+		"-D", "P2=" + req.Private[2], "-D", "P3=" + mine, "-p", commandPolicy + rules, "/bin/cat", "../other/key"}
+	if cmd.Dir != mine || !slices.Equal(cmd.Args, want) ||
+		!strings.Contains(commandPolicy, `(deny file-read* file-write* network-outbound (regex #"^/private/(tmp|var/folders/[^/]+/[^/]+/T)/gaterook-"))`) {
+		t.Fatal("unexpected private data policy", cmd.Args)
+	}
+	for _, command := range []string{"cat ../other/key", "echo x > ../other/new", "nc -w 1 -U " + req.Private[1] + "/s </dev/null"} {
+		text, err := runCommand(t.Context(), req, commandArgs(0, command))
+		requireRefusal(t, text, err)
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(mine), "other", "new")); !os.IsNotExist(err) {
+		t.Fatal("wrote into another run", err)
+	}
+}
+
+// macOS asks the developer before a program opens these folders, so no command gets that far.
+func TestCommandsLeavePersonalFoldersAlone(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
+	home := temp(t)
+	mine := filepath.Join(home, "Documents", "shop")
+	for _, dir := range []string{mine, "Documents/letters", "Desktop", "Library/CloudStorage/Drive", "Library/Containers/mail", "Library/Caches", "code"} {
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(home, dir)
+		}
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "found.txt"), []byte("content"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(home, "Library/CloudStorage/Drive"), filepath.Join(home, "Drive")); err != nil {
+		t.Fatal(err)
+	}
+	run := func(given []string, command string) string {
+		t.Helper()
+		rules := policy{text: commandPolicy}
+		rules.keep(home, given)
+		cmd := rules.command(t.Context(), "/bin/sh", "-c", command)
+		cmd.Dir = home
+		out, _ := cmd.CombinedOutput()
+		return string(out)
+	}
+	if nestedSandbox() {
+		t.Skip("no sandbox inside another one")
+	}
+	search := func(given ...string) []string {
+		found := strings.Fields(run(given, "find . -name found.txt 2>/dev/null | sort"))
+		return found
+	}
+	if got := search(); !slices.Equal(got, []string{"./Library/Caches/found.txt", "./code/found.txt"}) {
+		t.Error("without a given folder:", got)
+	}
+	// What the developer has given stays open, wherever it is.
+	if got := search(mine); !slices.Equal(got, []string{"./Library/Caches/found.txt", "./code/found.txt"}) {
+		t.Error("a search comes no further than before:", got)
+	}
+	if got := run([]string{mine}, "cd Documents/shop && cat found.txt && echo more >> found.txt && tail -1 found.txt"); got != "contentcontentmore\n" {
+		t.Errorf("the folder of the run is closed: %q", got)
+	}
+	if got := search(filepath.Join(home, "Desktop")); !slices.Contains(got, "./Desktop/found.txt") || slices.Contains(got, "./Documents/letters/found.txt") {
+		t.Error("a personal folder that was given as a whole:", got)
+	}
+	if got := search(home); len(got) != 7 {
+		t.Error("the whole home:", got)
+	}
+	for _, command := range []string{"cat Documents/letters/found.txt", "ls Drive/", "cat Library/Containers/mail/found.txt", "echo x > Desktop/new.txt", "mv Desktop other", "ln Documents/letters/found.txt code/link"} {
+		if got := run([]string{mine}, command+" && echo done"); strings.Contains(got, "done") || strings.Contains(got, "content") {
+			t.Error(command, got)
+		}
+	}
+	// The names of the folders are no secret.
+	if got := run(nil, "ls -ld Desktop && ls"); !strings.Contains(got, "Documents") || strings.Contains(got, "not permitted") {
+		t.Error(got)
 	}
 }
 

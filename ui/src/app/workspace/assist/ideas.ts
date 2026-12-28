@@ -36,7 +36,10 @@ export class IdeaLine {
   protected readonly many = many;
 }
 
-/** All ideas, one below the other. A press takes one into the message box, and the cross sends it away. */
+/**
+ * All ideas, one below the other. A press takes one into the message box, Start says yes to it at once, and the cross
+ * sends it away.
+ */
 @Component({
   selector: 'gw-idea-list',
   imports: [GwIcon],
@@ -54,6 +57,19 @@ export class IdeaLine {
             ></span
           >
         </a>
+        @if (tracks()) {
+          <span class="studio-act" [style.inline-size]="'auto'"
+            ><button
+              type="button"
+              class="gw-btn gw-btn--sm"
+              title="Create a ticket and start"
+              [attr.aria-label]="'Create a ticket and start: ' + row.idea.title"
+              (click)="begin(row.idea)"
+            >
+              Start
+            </button></span
+          >
+        }
         <button
           type="button"
           class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm"
@@ -75,7 +91,10 @@ export class IdeaLine {
 export class IdeaList {
   readonly projects = input.required<readonly Project[]>();
   readonly query = input('');
+  /** A ticket system is connected. */
+  readonly tracks = input(false);
   readonly take = output<Idea>();
+  readonly start = output<Idea>();
   private readonly store = inject(AssistStore);
   private readonly toasts = inject(Toasts);
   private readonly injector = inject(Injector);
@@ -90,6 +109,11 @@ export class IdeaList {
       .filter(({ idea, project }) => [idea.title, idea.fact, kinds[idea.kind][0], project].join(' ').toLowerCase().includes(words));
   });
 
+  protected begin(idea: Idea) {
+    const at = this.rows().findIndex((row) => row.idea.id === idea.id);
+    this.start.emit(idea);
+    this.goOnFrom(at, '.studio-act .gw-btn');
+  }
   protected async drop({ id, kind }: Idea) {
     const at = this.rows().findIndex(({ idea }) => idea.id === id);
     try {
@@ -97,18 +121,18 @@ export class IdeaList {
     } catch {
       return this.toasts.report('This idea is gone already');
     }
-    this.goOnFrom(at);
+    this.goOnFrom(at, '.studio-entry > .gw-btn');
     const undo = () => void this.store.actOnIdea('undo', id).catch(() => undefined);
     const quiet = this.store.view()?.quiet.includes(kind);
     const title = quiet ? `No more ideas of the kind “${kinds[kind][0]}”` : 'Assist shows fewer ideas like this';
     this.toasts.report(title, '', 'success', { label: 'Undo', run: undo });
   }
   /** The keyboard goes on with the idea that has taken this place, or with the tab once none is left. */
-  private goOnFrom(at: number) {
+  private goOnFrom(at: number, button: string) {
     afterNextRender(
       () => {
         if (document.activeElement !== document.body) return;
-        const rows = this.host.querySelectorAll<HTMLElement>('.studio-entry > .gw-btn');
+        const rows = this.host.querySelectorAll<HTMLElement>(button);
         const next = rows[Math.min(at, rows.length - 1)] ?? document.querySelector<HTMLElement>('#main [role=tab][aria-selected=true]');
         next?.focus({ preventScroll: true });
       },

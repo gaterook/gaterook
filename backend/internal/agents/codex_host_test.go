@@ -83,23 +83,42 @@ func TestToolHostSandbox(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	run := func(policy string) error {
+	// Even when the kernel refuses nesting, check the list of executable
+	// grants. Nothing next to the host gets permission through its directory.
+	nested := nestedSandbox()
+	if nested {
+		var grants []string
+		for line := range strings.Lines(profile + toolHost) {
+			if strings.Contains(line, "process-exec") || strings.Contains(line, "process-fork") || strings.Contains(line, `"HOST"`) {
+				grants = append(grants, strings.TrimSpace(line))
+			}
+		}
+		want := []string{`(allow process-exec (literal (param "BINARY")))`, "(allow process-fork)",
+			`(allow process-exec (literal (param "HOST")))`, `(allow file-read* file-map-executable (literal (param "HOST")))`}
+		if !strings.Contains(profile, "(deny default)") || !slices.Equal(grants, want) {
+			t.Fatal("unexpected tool host grants", grants)
+		}
+	}
+	run := func(policy string) {
+		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "/usr/bin/sandbox-exec", "-D", "PROFILE="+work, "-D", "WORK="+work, "-D", "BINARY="+exe, "-D", "HOST="+host,
 			"-p", fmt.Sprintf(profile, 1)+policy, exe, "-test.run=^TestToolHostSandboxHelper$")
 		cmd.Dir = work
 		cmd.Env = []string{"HOME=" + work, "GATEROOK_TEST_HOST=" + host, "GORACE=atexit_sleep_ms=0"}
 		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("%w %s", err, out)
+		switch {
+		case nested:
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 71 || string(out) != sandboxRefusal {
+				t.Fatalf("expected refusal before starting the tool host: %v %s", err, out)
+			}
+		case policy == toolHost && err != nil:
+			t.Fatalf("could not start the tool host: %v %s", err, out)
+		case policy == "" && err == nil:
+			t.Fatal("another AI app can start programs")
 		}
-		return nil
 	}
-	if err := run(toolHost); err != nil {
-		t.Fatal(err)
-	}
-	if run("") == nil {
-		t.Fatal("another AI app can start programs")
-	}
+	run(toolHost)
+	run("")
 }
 
 func TestToolHostSandboxHelper(t *testing.T) {

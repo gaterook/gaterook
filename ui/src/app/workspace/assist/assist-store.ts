@@ -2,7 +2,8 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import { request } from '../client';
 import type { Attachment, Choice } from '../model';
 import { Notices } from '../notices';
-import { TicketsStore } from '../tickets/tickets-store';
+import { TicketsStore, type Issue } from '../tickets/tickets-store';
+import type { Saving } from './saving';
 
 /** How far Assist goes by itself. Each level adds to the one before, and no level releases. */
 export type Level = 'ideas' | 'review' | 'merge' | 'autopilot';
@@ -22,6 +23,8 @@ export const sources: Readonly<Record<Source, readonly [name: string, hint: stri
   sprint: ['The current sprint', 'Everything in To do there, in Jira'],
   label: ['With the label autopilot', 'You mark each ticket yourself'],
 };
+/** The label that marks a ticket for Autopilot. The core looks for the same one. */
+export const AUTOPILOT_LABEL = 'autopilot';
 
 /** What Assist looks for. */
 export type Kind = 'broken' | 'slow' | 'unfinished' | 'coming' | 'better';
@@ -35,8 +38,9 @@ export const kinds: Readonly<Record<Kind, readonly [name: string, icon: string, 
 export const kindNames = Object.keys(kinds) as readonly Kind[];
 
 /** The changes that the person merges themselves. */
-export type Guard = 'payments' | 'access' | 'migrations' | 'deleting' | 'delivery' | 'large';
+export type Guard = 'main' | 'payments' | 'access' | 'migrations' | 'deleting' | 'delivery' | 'large';
 export const guards: Readonly<Record<Guard, string>> = {
+  main: 'Into main, master or production',
   payments: 'Payments and refunds',
   access: 'Sign-in and permissions',
   migrations: 'Database migrations',
@@ -45,6 +49,11 @@ export const guards: Readonly<Record<Guard, string>> = {
   large: 'More than 800 lines',
 };
 export const guardNames = Object.keys(guards) as readonly Guard[];
+/** Autopilot is there to do everything, so only what users get stays with the person until they choose otherwise. */
+export const usualGuards = (level: Level): readonly Guard[] => (level === 'autopilot' ? ['main'] : guardNames);
+/** Users get what is in such a branch. The core knows the same names. */
+export const leads = (branch: string) => ['main', 'master', 'production', 'prod'].includes(branch.toLowerCase());
+const same = (one: readonly unknown[], other: readonly unknown[]) => one.length === other.length && one.every((v) => other.includes(v));
 
 /** When Assist looks around by itself. */
 export type Times = 'work' | 'daily' | 'asked';
@@ -76,6 +85,8 @@ export interface AssistSettings {
   /** Autopilot also takes its own ideas. */
   readonly own: boolean;
   readonly guards: readonly Guard[];
+  /** The app that does the tasks which Assist begins. Without one it is the app that the person used last. */
+  readonly worker: Choice;
   /** The app that tests. Without one it is another app than the work was written with. */
   readonly tester: Choice;
   /** The part of a plan that stays for the person, in percent. */
@@ -144,6 +155,8 @@ export interface Release {
   readonly question: string;
   /** The runs whose work goes out. */
   readonly tasks: readonly string[];
+  /** What they change that a person may want to see, by the ID of the run. GateRook tells it, whatever the plan says. */
+  readonly kinds?: Readonly<Record<string, readonly string[]>>;
   /** Their tickets, which are closed once it is out. */
   readonly tickets: readonly string[];
   /** What was merged since it left, and waits for another one. */
@@ -223,7 +236,7 @@ export interface AssistView extends AssistSettings {
 /** What the person decides. The core takes nothing else back. */
 const settingNames = [
   ...(['revision', 'ready', 'on', 'level', 'projects', 'source', 'slots', 'own', 'guards'] as const),
-  ...(['tester', 'keep', 'kinds', 'times', 'hour', 'hooks'] as const),
+  ...(['worker', 'tester', 'keep', 'kinds', 'times', 'hour', 'hooks'] as const),
 ] satisfies readonly (keyof AssistSettings)[];
 
 /** The page of a release. */
@@ -285,6 +298,11 @@ export class AssistStore {
   readonly on = computed(() => !!this.view()?.on);
   /** Autopilot takes new tasks. */
   readonly takes = computed(() => this.on() && this.view()?.level === 'autopilot');
+  /** The person marks the tickets for Autopilot, also while Assist is off for a moment. */
+  readonly marks = computed(() => {
+    const { ready, level, source } = this.view() ?? {};
+    return !!ready && level === 'autopilot' && source === 'label';
+  });
 
   /** How far Assist goes in a project, or in general. */
   levelOf(project = ''): Level {
@@ -308,7 +326,11 @@ export class AssistStore {
     });
     return rows.sort((a, b) => Number(b.failing) - Number(a.failing));
   });
-  readonly ideas = computed(() => this.view()?.ideas ?? []);
+  /** The ideas whose tickets are on their way. Nobody has to decide about them any more. */
+  private readonly filing = signal<readonly string[]>([]);
+  readonly ideas = computed(() => (this.view()?.ideas ?? []).filter(({ id }) => !this.filing().includes(id)));
+  /** What the person can decide about where work begins. Autopilot takes its own ideas once it may. */
+  readonly proposed = computed(() => (this.takes() && this.view()?.own ? [] : this.ideas()));
   readonly rounds = computed(() => this.view()?.rounds ?? []);
   /** What the test of a run has noticed beside its task. */
   besideOf(run?: { readonly id?: string }) {
@@ -357,7 +379,15 @@ export class AssistStore {
   async save(change: Partial<AssistSettings>) {
     const view = this.view()!;
     const settings = Object.fromEntries(settingNames.map((name) => [name, view[name]]));
-    this.take(await request<AssistView>('assist.save', { ...settings, ...change }));
+    const { level = view.level } = change;
+    const guards = level !== view.level && same(view.guards, usualGuards(view.level)) ? { guards: usualGuards(level) } : {};
+    this.take(await request<AssistView>('assist.save', { ...settings, ...guards, ...change }));
+  }
+  /** Full Autopilot is turned on in a window of its own, so that no arrow key starts work by accident. */
+  reach(level: Level, saving: Saving) {
+    if (level !== 'autopilot') return void saving.run(() => this.save({ level }));
+    saving.settle();
+    this.asks.set('autopilot');
   }
   /** Puts a ticket first, keeps it for the person, or gives it back to Autopilot. */
   async place(ticket: string, place: 'first' | 'keep' | 'let') {
@@ -370,6 +400,17 @@ export class AssistStore {
   /** Sends an idea away or brings it back, says that somebody works on it, or looks around now. */
   async actOnIdea(action: 'drop' | 'undo' | 'begin' | 'look', id = '') {
     this.take(await request<AssistView>('assist.idea', { action, ...(id ? { id } : {}) }));
+  }
+  /** A yes to an idea. An app writes its ticket, and the core creates it where the tickets of the project are. */
+  async file({ id }: Idea, agent: string, text = '') {
+    this.filing.update((ids) => [...ids, id]);
+    try {
+      const issue = await request<Issue>('assist.file', { id, agent, text });
+      await this.read().catch(() => undefined);
+      return issue;
+    } finally {
+      this.filing.update((ids) => ids.filter((other) => other !== id));
+    }
   }
   /** Its picture as a file, which a new ticket takes along unless the person removes it there. */
   pictureOf({ id }: Idea) {

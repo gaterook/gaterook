@@ -315,7 +315,7 @@ func (t *test) task(work []string) string {
 		text += "1. Find out which release runs on Production, and report " + first + ". If it does not contain this work, or you cannot tell, report " + first + " as failed and stop. Never deploy.\n" +
 			"2. Carry out the other checks by reading: existing records, logs and metrics. This turn cannot change anything, so do not look for a way to do it.\n"
 	} else {
-		text += "1. Find out what runs on Dev, and report " + first + ". If it is not this work, or you cannot tell, report " + first + " as failed and stop. Never commit, push or deploy for a test.\n" +
+		text += "1. " + testCopyGuide + " Find out what runs on Dev, and report " + first + ". If it is not this work, or you cannot tell, report " + first + " as failed and stop. Never commit, push or deploy for a test.\n" +
 			"2. Carry out the other checks one after the other. Use test data of your own, and leave other data alone. GRAI gives you only connections that are marked dev or stage.\n"
 	}
 	return text + "3. Call " + agents.ReportTool + " for each check as soon as you know its result, with what you saw in one line. Never report a check that you did not carry out.\n" +
@@ -473,12 +473,14 @@ func (s *Service) stopTest(raw []byte) (any, error) {
 
 // testLine is what a list and a notice say about the last test of a run.
 type testLine struct {
-	Environment string    `json:"environment"`
-	State       string    `json:"state"`
-	Fixing      bool      `json:"fixing,omitempty"`
-	Done        int       `json:"done"`
-	Total       int       `json:"total"`
-	Ended       time.Time `json:"ended,omitzero"`
+	Environment string `json:"environment"`
+	State       string `json:"state"`
+	// The app that tests, or did so.
+	Agent  string    `json:"agent,omitempty"`
+	Fixing bool      `json:"fixing,omitempty"`
+	Done   int       `json:"done"`
+	Total  int       `json:"total"`
+	Ended  time.Time `json:"ended,omitzero"`
 }
 
 func (r *run) lastTest() *testLine {
@@ -492,7 +494,7 @@ func (r *run) lastTest() *testLine {
 		return nil
 	}
 	done, _ := last.count()
-	return &testLine{last.Environment, last.State, last.Fixing, done, len(last.Checks), last.Ended}
+	return &testLine{last.Environment, last.State, last.Agent, last.Fixing, done, len(last.Checks), last.Ended}
 }
 
 // testViews is what the page of a run shows of its tests.

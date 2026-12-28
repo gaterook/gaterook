@@ -3,7 +3,7 @@ import test from 'node:test';
 import type { MessageBoxOptions } from 'electron';
 import { allowsTasks, confirmAssist, confirmRelease, consentTo, decided, type AssistSettings, type KnownRelease } from '../src/workspace/assist.ts';
 
-const all = ['payments', 'access', 'migrations', 'deleting', 'delivery', 'large'];
+const all = ['main', 'payments', 'access', 'migrations', 'deleting', 'delivery', 'large'];
 const settings = (change: object = {}) =>
   ({ ready: true, on: true, level: 'review', source: 'mine', guards: all, projects: {}, kinds: ['broken'], times: 'work', ...change }) as unknown as AssistSettings;
 function setup(answer = 1) {
@@ -48,18 +48,19 @@ test('whatever lets Assist do more by itself needs a yes to a question of the sy
 
 test('the question says what Assist takes, what it merges and what waits', async () => {
   const { dialogs, confirm } = setup();
-  await confirmAssist(confirm, () => true, settings(), input({ level: 'autopilot', source: 'label', guards: ['payments', 'migrations'] }));
+  await confirmAssist(confirm, () => true, settings(), input({ level: 'autopilot', source: 'label', guards: ['main', 'payments', 'migrations'] }));
   const { detail = '', buttons } = dialogs[0]!;
   assert.match(detail, /^From now on it also merges changes to sign-in and permissions, what deletes data, build and deployment, and more than 800 lines\.\nIt takes tickets in To do with the label autopilot/);
-  assert.match(detail, /wait for you: payments and refunds and the database schema\.\nIt prepares releases\. Only you release\.\nAfter new work, it looks around/);
+  assert.match(detail, /\nOnly you merge into main, master or production\.\nChanges to these wait for you as well: payments and refunds and the database schema\.\nIt prepares releases\. If merged work fails its checks, it creates a ticket and repairs it\. Only you release\.\nAfter new work, it looks around/);
   assert.match(detail, /reads from your services in GRAI, also on Production\. It changes nothing there\.\nThe agent can edit text and run shell commands/);
   assert.deepEqual(buttons, ['Cancel', 'Turn on']);
   await confirmAssist(confirm, () => true, settings({ level: 'merge' }), input({ level: 'merge', guards: [], kinds: [] }));
-  assert.match(dialogs[1]!.detail!, /No kind of change waits for you\.$/);
+  assert.match(dialogs[1]!.detail!, /^From now on it also merges changes to payments and refunds, .*\nFrom now on it also merges into main, master or production\.\n/);
+  assert.match(dialogs[1]!.detail!, /\nIt also merges into main, master or production\.$/);
   // Its own ideas are named only where it takes them.
   assert.doesNotMatch(detail, /its own ideas/);
   await confirmAssist(confirm, () => true, settings(), input({ level: 'autopilot', own: true }));
-  assert.match(dialogs[2]!.detail!, /Once To do is empty, it takes its own ideas\.\nIt also fixes up to two small things a day/);
+  assert.match(dialogs[2]!.detail!, /Once To do is empty, it creates tickets for its own ideas and works on them\./);
   await confirmAssist(confirm, () => true, settings({ ready: false }), input({ level: 'ideas', times: 'daily' }));
   assert.match(dialogs[3]!.detail!, /^Once a day, it looks around in your projects: it starts their applications, runs their checks and reads/);
 });
@@ -92,13 +93,13 @@ test('the core gets exactly what the question was about', async () => {
 
 test('the mode Assist does with a task what its settings say', () => {
   const said = (change: object, project = 'shop') => consentTo(settings(change), project);
-  const merges = /tested work is merged into the branch that the task started from\.\nChanges to these wait for you: payments and refunds, sign-in/;
+  const merges = /tested work is merged into the branch that the task started from\.\nOnly you merge into main, master or production\.\nChanges to these wait for you as well: payments and refunds, sign-in/;
   assert.match(said({ level: 'merge' }).detail.join('\n'), merges);
   // Nobody has chosen a level yet, so the mode speaks for itself.
   assert.match(said({ ready: false, on: false }).detail.join('\n'), merges);
   for (const less of [{}, { on: false }, { level: 'merge', projects: { shop: { level: 'review' } } }])
-    assert.match(said(less).detail.join('\n'), /fixes what it finds\. You merge\.\nNothing is pushed or released\.\nThe agent can edit/);
-  assert.match(said({ level: 'autopilot', guards: [] }).detail.join('\n'), /No kind of change waits for you\./);
+    assert.match(said(less).detail.join('\n'), /fixes what it finds\. You merge\.\nIt opens the apps that a task has built, and uses their windows without asking\.\nNothing is pushed or released\.\nThe agent can edit/);
+  assert.match(said({ level: 'autopilot', guards: [] }).detail.join('\n'), /It also merges into main, master or production\./);
   assert.deepEqual([said({}).agreed, said({ on: false }).agreed], [true, false]);
 });
 

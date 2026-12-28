@@ -68,7 +68,7 @@ func (f Fields) accepts(p picks) bool {
 	return one(f.Types, p.Type) && one(f.Priorities, p.Priority) &&
 		(p.Milestone == nil || *p.Milestone == "" || has(f.Milestones, *p.Milestone)) &&
 		(p.Sprint == nil || f.sprint != "" && (*p.Sprint == "" || slices.Contains(sprintIDs(f.Sprints), *p.Sprint))) &&
-		many(f.Labels, p.Labels) && many(f.Assignees, p.Assignees) && many(f.Components, p.Components) && many(f.Versions, p.Versions)
+		(p.Labels == nil || f.labelled(*p.Labels)) && many(f.Assignees, p.Assignees) && many(f.Components, p.Components) && many(f.Versions, p.Versions)
 }
 
 // holds reports whether a ticket has every value that an edit asked for. The order of a list has no meaning.
@@ -161,7 +161,7 @@ func (s Sprint) open() bool { return s.State == "active" || s.State == "future" 
 func (c *client) editable(issue Issue, only *picks) (Fields, error) {
 	now := issue.now
 	if c.Provider == "github" {
-		f, err := c.fields()
+		f, err := c.fields(true)
 		f.Labels, f.Assignees, f.Milestones = with(f.Labels, now.Labels), with(f.Assignees, now.Assignees), with(f.Milestones, now.Milestones)
 		return f, err
 	}
@@ -171,7 +171,7 @@ func (c *client) editable(issue Issue, only *picks) (Fields, error) {
 			AllowedValues json.RawMessage
 		}
 	}
-	var people []Option
+	var people, labels []Option
 	var sprints []Sprint
 	var err error
 	together(
@@ -184,6 +184,11 @@ func (c *client) editable(issue Issue, only *picks) (Fields, error) {
 		func() {
 			if only == nil || only.Sprint != nil {
 				sprints = c.sprints()
+			}
+		},
+		func() {
+			if only == nil {
+				labels = c.labels()
 			}
 		},
 	)
@@ -205,6 +210,9 @@ func (c *client) editable(issue Issue, only *picks) (Fields, error) {
 	}
 	if _, found := meta.Fields["assignee"]; found && people != nil {
 		f.Assignees = with(people, now.Assignees)
+	}
+	if _, f.NewLabels = meta.Fields["labels"]; f.NewLabels {
+		f.Labels = with(labels, now.Labels)
 	}
 	for key, field := range meta.Fields {
 		if strings.HasSuffix(field.Schema.Custom, sprintField) && customField(key) && sprints != nil {
@@ -291,6 +299,9 @@ func (c *client) fill(fields map[string]any, p picks, sprint string) error {
 	}
 	if p.Priority != nil {
 		fields["priority"] = ref(*p.Priority)
+	}
+	if p.Labels != nil {
+		fields["labels"] = *p.Labels
 	}
 	if p.Components != nil {
 		fields["components"] = refs(*p.Components)

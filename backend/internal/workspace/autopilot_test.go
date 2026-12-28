@@ -79,6 +79,8 @@ func TestWhatTheDeveloperDecidesAboutAssist(t *testing.T) {
 		"an unknown guard":             func(a *assistance) { a.Guards = []string{"payments", "nothing"} },
 		"a kind twice":                 func(a *assistance) { a.Kinds = []string{assist.Slow, assist.Slow} },
 		"an unknown app":               func(a *assistance) { a.Tester.Agent = "sh" },
+		"an unknown app for tasks":     func(a *assistance) { a.Worker.Agent = "sh" },
+		"a model of no app":            func(a *assistance) { a.Worker.Model = "gpt" },
 		"the whole plan":               func(a *assistance) { a.Keep = 100 },
 	} {
 		a, _, _ := s.assistance()
@@ -368,6 +370,34 @@ func TestAutopilotTakesTwoTicketsAtATime(t *testing.T) {
 	d.s.jobs.Wait()
 }
 
+// A label that the developer has just given a ticket must not wait for the next look at all of them.
+func TestAutopilotLooksSoonAfterAChange(t *testing.T) {
+	d := newPilotDesk(t)
+	allowed(t, d.s, func(a *assistance) { a.Level = assist.Autopilot })
+	looks := func() time.Duration {
+		t.Helper()
+		return time.Until(d.s.takeTasks(t.Context(), accountOf, nil))
+	}
+	d.s.pilot.read = time.Time{}
+	if in := looks(); in < queuePause/2 || in > queuePause {
+		t.Fatal("the next look is in", in)
+	}
+	for _, method := range []string{"issue.get", "comment.create"} {
+		d.s.heard(method, "j.1.1.1", trackers.Issue{ID: "j.1.1.1"}, nil)
+	}
+	d.s.heard("issue.edit", "j.1.1.1", nil, denied)
+	if in := looks(); in < queuePause/2 {
+		t.Error("nothing has changed, and the next look is in", in)
+	}
+	for _, method := range []string{"issue.create", "issue.edit", "issue.transition"} {
+		d.s.pilot.read = time.Now()
+		d.s.heard(method, "j.1.1.1", trackers.Issue{ID: "j.1.1.1"}, nil)
+		if in := looks(); in < 0 || in > searchPause {
+			t.Error(method, "the next look is in", in)
+		}
+	}
+}
+
 func TestATaskFollowsItsTicket(t *testing.T) {
 	gittest.Full(t)
 	for name, c := range map[string]struct {
@@ -497,7 +527,7 @@ func TestAssistMergesOnlyAsFarAsItsLevel(t *testing.T) {
 	if !d.next(reports(t)) || d.next(reports(t)) {
 		t.Fatal("one test and nothing else was due")
 	}
-	if r := d.run(); r.Driven.Held != "The test passed. You merge in this project." || !r.Driven.Yours {
+	if r := d.run(); r.Driven.Held != "Tested. You merge in this project." || !r.Driven.Yours {
 		t.Fatalf("%+v", r.Driven)
 	}
 }
@@ -537,7 +567,7 @@ func TestOffCountsAfterATurnOfTheDeveloper(t *testing.T) {
 	if goes(); !d.next(reports(t)) || d.next(reports(t)) {
 		t.Fatal("one test and nothing else was due")
 	}
-	if r := d.run(); r.Driven.Held != "The test passed. You merge in this project." {
+	if r := d.run(); r.Driven.Held != "Tested. You merge in this project." {
 		t.Fatalf("%+v", r.Driven)
 	}
 	allowed(t, d.s, func(a *assistance) {
@@ -568,11 +598,6 @@ func TestNothingBeginsOnceAssistIsOff(t *testing.T) {
 			allowed(t, d.s, func(a *assistance) { a.Own = true })
 			d.keeps(idea{ID: "a", Project: "shop", Kind: assist.Slow, Title: "Speed it up", Done: []string{"Fast"}, Found: time.Now()})
 			d.s.takeTasks(t.Context(), inspect, play)
-		},
-		"a small fix": func(t *testing.T, d *releaseDesk, inspect inspectApp, play runTurn) {
-			allowed(t, d.s, func(a *assistance) { a.Times = assist.Asked })
-			d.keeps(idea{ID: "a", Project: "shop", Kind: assist.Broken, Title: "Repair it", Done: []string{"It works"}, Small: true, Found: time.Now()})
-			d.s.tendRounds(t.Context(), inspect, play)
 		},
 		"a look around": func(t *testing.T, d *releaseDesk, inspect inspectApp, play runTurn) {
 			d.s.tendRounds(t.Context(), inspect, play)
