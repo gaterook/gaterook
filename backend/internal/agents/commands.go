@@ -249,6 +249,8 @@ func confined(ctx context.Context, req Request, dir string, tools []programs.Pro
 	for _, dir := range req.Directories {
 		if slices.ContainsFunc(private, func(p string) bool { return inside(dir, p) }) {
 			rules.rule(reach+"(allow file-read* file-write* network-outbound (subpath (param %[1]q)))", dir)
+			// npm looks for a package in the folders above, and this one can end its search.
+			rules.rule("(allow file-read* (literal (param %q)))", Fence(filepath.Dir(dir)))
 		}
 	}
 	for _, tool := range tools {
@@ -267,6 +269,11 @@ func confined(ctx context.Context, req Request, dir string, tools []programs.Pro
 	cmd.Dir, cmd.Env = dir, env
 	return cmd, func() {}, nil
 }
+
+// Fence is an empty package beside the checkouts of the runs. From a folder without a package, npm
+// works in the nearest one above and installs there as well, and Node takes the kind of its modules
+// from there. No command can change this one or install beside it.
+func Fence(checkouts string) string { return filepath.Join(checkouts, "package.json") }
 
 // commandEnv is what a command learns from GateRook. Nobody could answer an editor.
 func commandEnv(tools []programs.Program) ([]string, error) {

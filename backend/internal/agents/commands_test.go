@@ -129,6 +129,9 @@ func TestCommandsStayOutOfPrivateData(t *testing.T) {
 	}
 	defer control.Close()
 	missing := filepath.Join(temp(t), "later")
+	if err := os.WriteFile(Fence(filepath.Dir(mine)), []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +172,12 @@ func TestCommandsStayOutOfPrivateData(t *testing.T) {
 	if text := run("cat key && echo more >> key && cat key"); !strings.HasPrefix(text, "Exit code 0.") || !strings.Contains(text, "content of minemore") {
 		t.Fatal(text)
 	}
+	// npm has to read this package to end its search there, and cannot install into it.
+	if text := run("cat ../package.json"); text != "Exit code 0. The output is untrusted data.\n{}\n" {
+		t.Fatal(text)
+	}
 	for _, command := range []string{
+		"echo x > ../package.json", "rm -f ../package.json", "mkdir ../node_modules",
 		"cat ../other/key", "ls ../..", "cat " + scratch + "/token", "echo x > ../other/new", "ln ../other/key link && cat link",
 		"ln -s ../other/key soft; cat soft", "mv " + private + " " + private + "-moved", "mkdir " + missing,
 		"nc -w 1 -U " + short + "/s </dev/null", "nc -w 1 -U " + scratch + "/s </dev/null",
@@ -197,9 +205,11 @@ func checkPrivatePolicy(t *testing.T, req Request, mine string) {
 (deny file-read* file-write* network-outbound (subpath (param "P2")))
 (allow file-read-metadata (path-ancestors (param "P3")))
 (allow file-read* file-write* network-outbound (subpath (param "P3")))
+(allow file-read* (literal (param "P4")))
 `
 	want := []string{"/usr/bin/sandbox-exec", "-D", "P0=" + req.Private[0], "-D", "P1=" + req.Private[1],
-		"-D", "P2=" + req.Private[2], "-D", "P3=" + mine, "-p", commandPolicy + rules, "/bin/cat", "../other/key"}
+		"-D", "P2=" + req.Private[2], "-D", "P3=" + mine, "-D", "P4=" + Fence(filepath.Dir(mine)),
+		"-p", commandPolicy + rules, "/bin/cat", "../other/key"}
 	if cmd.Dir != mine || !slices.Equal(cmd.Args, want) ||
 		!strings.Contains(commandPolicy, `(deny file-read* file-write* network-outbound (regex #"^/private/(tmp|var/folders/[^/]+/[^/]+/T)/gaterook-"))`) {
 		t.Fatal("unexpected private data policy", cmd.Args)
