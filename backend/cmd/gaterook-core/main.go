@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -60,6 +61,26 @@ func keepCrashes(root string) error {
 	}
 	defer f.Close()
 	return debug.SetCrashOutput(f, debug.CrashOptions{})
+}
+
+// patience is how long a request waits for its turn before the core refuses it.
+const patience = 20 * time.Second
+
+// enter waits for a place and returns what gives it back. A window that opens asks for more in one
+// moment than the core works on at once, so the others take their turn as they came. spare is nil
+// for whatever can wait behind them. Without an answer nothing has begun: the request was
+// cancelled, or it has waited for too long.
+func enter(ctx context.Context, places, spare chan struct{}) (leave func()) {
+	ctx, stop := context.WithTimeout(ctx, patience)
+	defer stop()
+	select {
+	case places <- struct{}{}:
+		return func() { <-places }
+	case spare <- struct{}{}:
+		return func() { <-spare }
+	case <-ctx.Done():
+		return nil
+	}
 }
 func main() {
 	boot := os.NewFile(3, "bootstrap")
@@ -132,20 +153,9 @@ func main() {
 		// actions in the browser and in apps take none, because they stay open while there is
 		// nothing to do. So does the one that waits for the developer.
 		unlimited := slices.Contains([]string{"run.stop", "check.stop", "private.sites.next", "private.page.wait", "private.computer.next", "private.computer.revoke"}, req.Method)
-		pool := slots
-		if !unlimited {
-			var overflow chan struct{}
-			if req.Method == "review.diff" || req.Method == "review.commit" || req.Method == "run.merge" || req.Method == "runs.survey" {
-				overflow = reviews
-			}
-			select {
-			case slots <- struct{}{}:
-			case overflow <- struct{}{}:
-				pool = overflow
-			default:
-				c.Send(req.ID, nil, "BUSY")
-				continue
-			}
+		var spare chan struct{}
+		if req.Method == "review.diff" || req.Method == "review.commit" || req.Method == "run.merge" || req.Method == "runs.survey" {
+			spare = reviews
 		}
 		child, stop := context.WithDeadline(ctx, deadline)
 		active.Store(req.ID, stop)
@@ -155,7 +165,12 @@ func main() {
 			defer stop()
 			defer active.Delete(req.ID)
 			if !unlimited {
-				defer func() { <-pool }()
+				leave := enter(child, slots, spare)
+				if leave == nil {
+					c.Send(req.ID, nil, cmp.Or(code(child.Err()), "BUSY"))
+					return
+				}
+				defer leave()
 			}
 			if kind == "write" && db.Reserve(req.Operation, req.Method) != nil {
 				c.Send(req.ID, nil, "CONFLICT")

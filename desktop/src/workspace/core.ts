@@ -127,9 +127,10 @@ export class Core {
   }
   call(method: keyof typeof methods, input: object, signal?: AbortSignal) {
     if (signal?.aborted) throw new Error('CANCELLED');
-    // Leave room for the review and the request for a merge even when background calls fill the queue.
+    // The core works on a few requests at once and lets the others wait, so this only stops a page that
+    // asks without an end. Leave room for the review and the request for a merge even then.
     const review = method === 'review.diff' || method === 'review.commit' || method === 'run.merge';
-    if (this.closed || this.pending.size >= (review ? 36 : 32))
+    if (this.closed || this.pending.size >= (review ? 104 : 100))
       throw new Error(this.closed ? 'UNAVAILABLE' : 'BUSY');
     const id = randomUUID();
     const ms =
