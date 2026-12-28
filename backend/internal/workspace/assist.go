@@ -33,9 +33,11 @@ type driven struct {
 	// Broken is true when that turn ended with an error.
 	Broken bool `json:",omitempty"`
 	// The step that began last, and the work before it.
-	Step                        assist.Step `json:",omitempty"`
-	Work                        string      `json:",omitempty"`
-	Turns, Fixes, Idle, Retries int         `json:",omitempty"`
+	Step assist.Step `json:",omitempty"`
+	Work string      `json:",omitempty"`
+	// Asked is true while the agent merges because the developer has asked for it.
+	Asked                       bool `json:",omitempty"`
+	Turns, Fixes, Idle, Retries int  `json:",omitempty"`
 	// After is when it goes on, and Waits what it waits for until then.
 	After time.Time `json:",omitzero"`
 	Waits string    `json:",omitempty"`
@@ -55,14 +57,19 @@ type assistLine struct {
 	Waits string    `json:"waits,omitempty"`
 	Held  string    `json:"held,omitempty"`
 	Yours bool      `json:"yours,omitempty"`
+	// The agent merges, or did so last.
+	Merging bool `json:"merging,omitempty"`
 }
 
 func (r *run) assisted() *assistLine {
 	if r.Mode != assistMode {
 		return nil
 	}
-	return &assistLine{Going: r.Driven.Going, After: r.Driven.After, Waits: r.Driven.Waits, Held: r.Driven.Held, Yours: r.Driven.Yours}
+	return &assistLine{Going: r.Driven.Going, After: r.Driven.After, Waits: r.Driven.Waits, Held: r.Driven.Held, Yours: r.Driven.Yours, Merging: r.Driven.merging()}
 }
+
+// merging tells whether the latest turn is a merge, for Assist or for the developer.
+func (d driven) merging() bool { return d.Asked || d.Step == assist.Merge }
 
 // shown is what the window sees of a run. It is at work while Assist decides what comes next,
 // and it belongs to its own agent while another one sits in.
@@ -178,7 +185,7 @@ func (s *Service) wakeAssist() {
 func (r *run) goesOn(stopped, broken bool, now time.Time) {
 	d := &r.Driven
 	rests := d.Rests
-	d.Going, d.Broken, d.After, d.Waits, d.Held, d.Yours, d.Rests = false, false, time.Time{}, "", "", false, false
+	d.Going, d.Broken, d.After, d.Waits, d.Held, d.Yours, d.Rests, d.Asked = false, false, time.Time{}, "", "", false, false, false
 	if r.Mode != assistMode || stopped || len(r.Checkouts) == 0 || r.Status == "Needs you" || r.Status == "Merged" {
 		return
 	}
@@ -495,13 +502,13 @@ func (s *Service) begin(ctx context.Context, st *state, r *run, set reviewSet, f
 	return rest
 }
 
-// merging tells whether another agent of Assist brings its work into one of these branches at this
+// merging tells whether another agent brings its work into one of these branches at this
 // moment. The branch would move on under this one, and it would have to begin again.
 func (s *Service) merging(st *state, r *run, targets map[string]string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.ContainsFunc(st.Runs, func(other run) bool {
-		return other.ID != r.ID && s.turns[other.ID] != nil && other.Driven.Step == assist.Merge &&
+		return other.ID != r.ID && s.turns[other.ID] != nil && other.Driven.merging() &&
 			slices.ContainsFunc(other.Checkouts, func(c checkout) bool { return c.Base != "" && targets[c.ID] == c.Base })
 	})
 }
@@ -724,7 +731,7 @@ func (t *test) look(r *run, set reviewSet, guide string) string {
 
 // expects tells the agent of a run that others go on after it.
 func (r *run) expects() string {
-	if r.Mode != assistMode || r.testing() != nil || r.Driven.Step == assist.Merge {
+	if r.Mode != assistMode || r.testing() != nil || r.Driven.merging() {
 		return ""
 	}
 	return "\nThe developer lets GateRook finish this task. After your turn another agent tests your work and reads the change, you get what it finds, and tested work is merged then. " +

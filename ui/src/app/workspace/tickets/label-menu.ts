@@ -34,7 +34,7 @@ export class LabelMenu {
   private readonly injector = inject(Injector);
   private readonly menu = viewChild.required(GwMenu);
   protected readonly query = signal('');
-  private readonly at = signal(0);
+  protected readonly at = signal(0);
   /** The labels that stand first, as they were when the menu opened. A press moves no row. */
   private readonly first = signal<readonly string[]>([]);
 

@@ -177,7 +177,7 @@ When an account has used up its plan, the bar says when its limit renews. **Swit
 
 ## Repository instructions
 
-In the right sidebar, open **Details → Environment** and choose **Instructions** under a repository. Each folder has its own editor, even when a run uses several.
+In the right sidebar, open **Details** and choose **Instructions** under **Memory and instructions**. When a run uses several folders, each has an entry and an editor of its own.
 
 - **Everyone on this project** opens `AGENTS.md` at the root of the checkout. If the repository has only `CLAUDE.md`, GateRook uses that file. Before a run starts, Save writes to the original folder. In a run, it writes to that run’s worktree or local folder. Commit the file on the relevant branch to share it with teammates and new worktrees. A plain folder keeps it locally.
 - **Only me** keeps your preferences encrypted in this GateRook workspace, outside Git. They follow the repository across worktrees and projects on this computer. Only you can change them. Clear the text and save to remove them.

@@ -472,6 +472,48 @@ func TestOnlyTheDeveloperMergesIntoMain(t *testing.T) {
 	}
 }
 
+// The developer merges what Assist leaves to them. Nobody tells the agent to wait then, and a
+// merge shows only while there is one.
+func TestTheDeveloperMergesForAssist(t *testing.T) {
+	d := assistedDesk(t)
+	allowed(t, d.s, func(a *assistance) { a.Level, a.Guards = assist.Autopilot, assist.Usual(assist.Autopilot) })
+	if !d.next(reports(t)) || d.next(reports(t)) || !d.run().Driven.Yours {
+		t.Fatalf("%+v", d.run().Driven)
+	}
+	const waits = "do not commit, merge or push before GateRook asks for it"
+	asks := func(method string, input map[string]any, merges bool) {
+		t.Helper()
+		input["revision"] = d.run().Revision
+		if err := d.give(method, input, func(req agents.Request) {
+			if r := d.run(); strings.Contains(req.Prompt, waits) == merges || r.assisted().Merging != merges || r.Driven.Yours {
+				t.Errorf("%s: %+v\n%s", method, r.Driven, req.Prompt)
+			}
+		}); err != nil {
+			t.Fatal(method, err)
+		}
+	}
+	change(t, d.s, func(st *state) { st.Drafts["safe123"] = draft{Text: "Take a shorter pause", Revision: 3} })
+	asks("run.send", map[string]any{"text": "Take a shorter pause", "draftID": "safe123", "draftRevision": 3}, false)
+	asks("run.merge", map[string]any{"targets": map[string]string{"one": "main"}}, true)
+	// The agent has not merged, so another one tests what there is now.
+	if r := d.run(); r.Status == "Merged" || r.assisted().Merging || !r.Driven.Going {
+		t.Fatalf("%s %+v", r.Status, r.Driven)
+	}
+	// Without Assist, what the developer has asked for goes on, with nothing after it.
+	if err := d.give("run.merge", map[string]any{"targets": map[string]string{"one": "main"}, "revision": d.run().Revision}, func(agents.Request) {
+		d.s.mu.Lock()
+		defer d.s.mu.Unlock()
+		if err := d.s.restAssist(); err != nil {
+			t.Error(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if r := d.run(); r.Status != "In review" || r.Driven.Going || r.Driven.Held != turnedOff {
+		t.Errorf("%s %+v", r.Status, r.Driven)
+	}
+}
+
 // Settings from before the guard for main keep what the developer had chosen. On Autopilot nobody
 // had chosen the usual ones.
 func TestEarlierSettingsLearnAboutMain(t *testing.T) {

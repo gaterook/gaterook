@@ -3,7 +3,7 @@ import { GwIcon } from '../../kit/icons';
 import type { Run } from '../model';
 import { agentName } from '../parts';
 import { doingOf } from './assist-control';
-import { AssistStore, includes, leads } from './assist-store';
+import { AssistStore, includes, leads, needOf } from './assist-store';
 
 interface Stop {
   readonly name: string;
@@ -76,7 +76,7 @@ export class RunWay {
   protected readonly stops = computed<readonly Stop[]>(() => {
     const run = this.run();
     const { status, project, test, checkouts = [], assist: { held = '', yours = false } = {} } = run;
-    const { tester, guards = ['main'], projects = {} } = this.store.view() ?? {};
+    const { tester, guards = ['main'], projects = {}, releases = [] } = this.store.view() ?? {};
     const doing = doingOf(run);
     const failed = test?.environment === 'Branch' && ['failed', 'blocked'].includes(test.state);
     const at =
@@ -97,9 +97,13 @@ export class RunWay {
       const who = own.length ? 'You, into ' + own.join(', ') : this.store.merges(project) ? into : 'You';
       list.push({ name: 'Merge', who, state: state(2) });
     }
-    const out = this.store.releaseOf(run)?.state === 'out';
-    if (out || (includes(this.store.levelOf(project), 'autopilot') && !projects[project]?.unreleased))
-      list.push({ name: 'Release', who: 'You', state: out ? 'done' : 'next' });
+    const [next, out] = [this.store.releaseOf(run), releases.some(({ state, tasks }) => state === 'out' && tasks.includes(run.id))];
+    const due = status !== 'Merged' && includes(this.store.levelOf(project), 'autopilot') && !projects[project]?.unreleased;
+    // Nobody knows any more how work went out that was merged before the last release.
+    if (out || next || due) {
+      const waits = next && needOf(next) ? 'yours' : 'next';
+      list.push({ name: 'Release', who: 'You', state: out ? 'done' : next?.state === 'sending' ? 'now' : waits });
+    }
     return list;
   });
 }

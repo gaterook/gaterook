@@ -25,6 +25,8 @@ Whatever lets Assist do more needs your answer to a question of the system. Less
 2. If the test finds something, the agent of the task gets it and fixes it. Then the work is tested again.
 3. Work that passed is [merged](workspace.md#merge-on-this-computer) into the branch that the task started from, at the levels **Merge** and **Autopilot**. Assist merges one task at a time into each branch and pushes nothing. The level that you have chosen also counts for a single task in this mode while Assist is off.
 
+The details beside the conversation show this way: who builds and who tests, the branch that the work goes into, and what waits for you.
+
 A message from Assist carries its name in the conversation. A question of an agent and a request in GRAI still wait for you. So does the [use of an app](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac), except for one that the task has built in its own folders: its agents open it and use its window without asking, and the conversation says so. An app that is signed by a known developer never counts as built here, and **Stop access** has them ask again. When you write to the agent or choose **Stop**, the task is yours again until its next turn ends.
 
 Some work is left to you, with the reason in the bar above the message box:
@@ -45,6 +47,8 @@ The ticket goes along: **In Progress** at the start, **In Review** once only you
 ## Let Autopilot take tasks
 
 On **Autopilot**, GateRook takes tickets from **To do**: those that are assigned to you, those of the current sprint, or those with the label `autopilot`. The most urgent one comes first, then the oldest. It works on two at a time, and you can choose one to three. A ticket needs a project whose [task sources](workspace.md#organize-projects) have it.
+
+To hand over a ticket by its label, mark `autopilot` under **Labels** in **New ticket** or **Edit ticket**. As long as Autopilot goes by the label, it is the first one in the list there. Work can begin a few seconds after you have saved the ticket. While Autopilot is on, an agent that [uses the page of GateRook](workspace.md#test-gaterook-in-gaterook) needs your yes for every change of a ticket, because the change could start work.
 
 **Home** shows the way from the next ticket to the release. The page of a ticket that waits says when its turn comes. **Take it first** moves it to the front, and **Keep it for me** leaves it to you. If a ticket leaves open what changes the result, the agent asks one question before it changes anything, and Autopilot goes on with the next ticket meanwhile. The same holds for what only you can know, such as a legal text or a price. A ticket that somebody closes, takes over or moves back stops its task. The branch stays.
 

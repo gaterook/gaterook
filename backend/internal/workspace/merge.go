@@ -25,7 +25,11 @@ func startMerge(ctx context.Context, raw []byte) (command, errand, error) {
 	if ipc.Decode(raw, &p) != nil || p.ID == "" || len(p.Targets) == 0 || len(p.Targets) > maxFolders {
 		return command{}, nil, invalid
 	}
-	return command{ID: p.ID, Revision: p.Revision}, mergeWork(ctx, p.Targets), nil
+	words := mergeWork(ctx, p.Targets)
+	return command{ID: p.ID, Revision: p.Revision}, func(r *run, now time.Time) (string, []message, error) {
+		r.Driven.Asked = true
+		return words(r, now)
+	}, nil
 }
 
 // mergeWork asks for a merge into the branch that is given for each folder.

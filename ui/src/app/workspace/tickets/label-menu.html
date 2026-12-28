@@ -59,7 +59,7 @@
         [attr.data-value]="row.id"
         [attr.data-cursor]="$index === cursor() ? '' : null"
         [attr.aria-selected]="chosen().includes(row.id)"
-        (click)="$event.stopPropagation(); toggle(row.id)"
+        (click)="$event.stopPropagation(); at.set($index); toggle(row.id)"
       >
         @if (row.fresh) {
           <svg class="gw-icon gw-icon--sm" lucideIcon="plus"></svg>

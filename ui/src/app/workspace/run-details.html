@@ -94,27 +94,28 @@
           <button
             type="button"
             class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--block studio-file"
-            title="Copy branch name"
+            [title]="'Copy ' + place.branch"
             [attr.aria-label]="'Copy branch name ' + place.branch"
             [gwCopy]="place.branch"
           >
             <svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
             ><span class="gw-mono gw-truncate">{{ place.branch }}</span
-            ><span class="gw-btn__copy"><svg class="gw-icon gw-icon--sm gw-fg-muted" lucideIcon="copy"></svg></span
-            ><span class="gw-btn__copied"><svg class="gw-icon gw-icon--sm gw-fg-success" lucideIcon="check"></svg></span
+            ><svg class="gw-icon gw-icon--sm gw-fg-muted gw-btn__copy" lucideIcon="copy"></svg
+            ><svg class="gw-icon gw-icon--sm gw-fg-success gw-btn__copied" lucideIcon="check"></svg
             ><span class="studio-meta gw-text-caption" [class]="place.direct ? 'gw-fg-warning' : 'gw-fg-muted'">{{
               place.direct ? 'Local' : 'Worktree'
             }}</span>
           </button>
         }
-        <ul class="studio-plan-steps" [attr.aria-label]="place.branch ? 'Repositories on ' + place.branch : 'Repositories'">
+        <!-- In line with the branch, whose row is a button. -->
+        <ul class="studio-plan-steps" [style.padding-inline]="'var(--gw-space-1)'" [attr.aria-label]="place.branch ? 'Repositories on ' + place.branch : 'Repositories'">
           @for (repo of place.repos; track repo.id) {
             <li class="studio-plan-step">
               <svg class="gw-icon gw-icon--sm gw-fg-secondary" [lucideIcon]="folderIcon(!!repo.base)"></svg
               ><span class="gw-toolbar"
                 ><span class="gw-wrap-anywhere">{{ repo.name }}</span
                 ><span class="gw-toolbar__end gw-text-caption gw-fg-muted"
-                  >@if (!repo.base) {No branch} @else if (repo.base !== repo.branch) {from <span class="gw-mono">{{ repo.base }}</span>}</span
+                  >@if (!repo.base) {No branch} @else if (repo.base !== repo.branch) {<span>from <span class="gw-mono">{{ repo.base }}</span></span>}</span
                 ></span
               >
             </li>

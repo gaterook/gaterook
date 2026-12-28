@@ -15,6 +15,7 @@ import { AssistWindow } from './assist-window';
 import { IdeaContext, IdeaLine, IdeaList, LookAround } from './ideas';
 import { QueueBar } from './queue-bar';
 import { ReleasePage } from './release-page';
+import { RunWay } from './run-way';
 
 const run = (id: string, over: Partial<Run> = {}) =>
   ({ id, title: id, ticket: '', project: 'shop', agent: 'codex', mode: 'assist', status: 'Running', revision: 1, updated: '', ...over }) as Run;
@@ -238,7 +239,7 @@ describe('Assist in the window', () => {
       const runs = [
         run('Build it'),
         run('Test it', { test: test('running') }),
-        run('Merge it', { test: test('passed'), standing: { files: 1, added: 1, removed: 0 } }),
+        run('Merge it', { test: test('passed'), assist: { merging: true } }),
         run('By hand', { mode: 'bypass' }),
         run('Over', { status: 'Merged' }),
         run('helper', { kind: 'release' }),
@@ -293,6 +294,61 @@ describe('Assist in the window', () => {
       const out = (minutes: number) => stateOfRelease(release({ state: 'out', out: new Date(Date.now() - minutes * 60_000).toISOString() }));
       expect([out(5), out(45), stateOfRelease(release({ state: '', tasks: ['r1'] })), stateOfRelease(release({ state: '' }))]).toEqual(['Watching', '', '1 change', '2 changes']);
       expect(doingOf(run('x', { test: { environment: 'Branch', state: 'failed', done: 3, total: 3, fixing: true } }))).toBe('Fixing');
+      // Work on a new message after a passed test is no merge.
+      const test = { environment: 'Branch', state: 'passed', done: 3, total: 3 } as const;
+      expect([doingOf(run('x', { test, assist: {} })), doingOf(run('x', { test, assist: { merging: true } }))]).toEqual(['Building', 'Merging']);
+    });
+  });
+
+  describe('the way of a task', () => {
+    const checked = (state: 'running' | 'passed' | 'failed', over = {}) => ({ environment: 'Branch', state, done: 3, total: 3, ...over }) as Run['test'];
+    const from = (base: string, over = {}) => ({ id: base, name: base, base, branch: 'update/x', direct: false, merged: false, ...over });
+    async function way(over: Partial<Run>, tester = '') {
+      const { host } = await show(RunWay, { run: run('x', { checkouts: [from('develop')], ...over }), tester });
+      return [words(host.querySelector('h2')), ...Array.from(host.querySelectorAll('li'), (row) => Array.from(row.querySelectorAll('.gw-toolbar > span'), words).join(' · '))];
+    }
+    it('says what is done, what goes on and what waits for the person', async () => {
+      const [built, tested] = ['Build, done · Codex', 'Test, done · Cursor'];
+      const [merge, out] = ['Merge, not done yet · Into develop', 'Release, not done yet · You'];
+      const steps: Record<string, [Partial<Run>, string[]]> = {
+        begins: [{}, ['Build, in progress · Codex', 'Test, not done yet · Cursor', merge, out]],
+        tests: [{ test: checked('running') }, [built, 'Test, in progress · Cursor', merge, out]],
+        repairs: [{ test: checked('failed', { fixing: true }) }, ['Build, in progress · Codex', 'Test, not done yet · Cursor', merge, out]],
+        merges: [{ test: checked('passed'), assist: { merging: true } }, [built, tested, 'Merge, in progress · Into develop', out]],
+        'goes on with a message': [{ test: checked('passed'), assist: {} }, ['Build, in progress · Codex', 'Test, not done yet · Cursor', merge, out]],
+        'gives up on a defect': [{ status: 'In review', test: checked('failed'), assist: { held: 'The test still finds a problem.' } }, [built, 'Test, waiting for you · Cursor', merge, out]],
+        asks: [{ status: 'Needs you' }, ['Build, waiting for you · Codex', 'Test, not done yet · Cursor', merge, out]],
+      };
+      for (const [name, [over, rows]] of Object.entries(steps)) expect(await way(over, 'cursor'), name).toEqual(['Autopilot', ...rows]);
+    });
+    it('follows merged work to its release', async () => {
+      const last = async (over: Partial<Release>) => {
+        now = view({ releases: [release({ tasks: ['x'], ...over })] });
+        return (await way({ status: 'Merged', test: checked('passed') })).slice(3);
+      };
+      const merged = 'Merge, done · Into develop';
+      expect(await last({ state: '' })).toEqual([merged, 'Release, not done yet · You']);
+      expect(await last({ state: 'ready' })).toEqual([merged, 'Release, waiting for you · You']);
+      expect(await last({ state: 'sending' })).toEqual([merged, 'Release, in progress · You']);
+      expect(await last({ state: 'out' })).toEqual([merged, 'Release, done · You']);
+      // It was merged since the last release, or long before it.
+      expect(await last({ state: 'out', tasks: ['r1'], next: ['x'] })).toEqual([merged, 'Release, not done yet · You']);
+      expect(await last({ state: 'out', tasks: ['r1'] })).toEqual([merged]);
+    });
+    it('leaves main to the person', async () => {
+      const yours = { status: 'In review', test: checked('passed'), assist: { yours: true, held: 'The test passed. Only you merge into main.' } } as const;
+      expect((await way({ ...yours, checkouts: [from('main'), from('develop')] }))[3]).toBe('Merge, waiting for you · You, into main');
+      now = view({ guards: [] });
+      expect((await way({ checkouts: [from('main')] }))[3]).toBe('Merge, not done yet · Into main');
+      now = view({ level: 'review' });
+      expect((await way({ ...yours }))[3]).toBe('Merge, waiting for you · You');
+    });
+    it('shows no step that a task does not have', async () => {
+      now = view({ level: 'merge', projects: { shop: { level: 'merge' } }, tester: { agent: 'claude-desktop', model: '', effort: '' } });
+      // Work in a folder of the person is where it belongs already.
+      expect(await way({ checkouts: [from('develop', { direct: true })] })).toEqual(['Assist', 'Build, in progress · Codex', 'Test, not done yet · Claude Desktop']);
+      now = view({ projects: { shop: { unreleased: true } } });
+      expect(await way({})).toHaveLength(4);
     });
   });
 
