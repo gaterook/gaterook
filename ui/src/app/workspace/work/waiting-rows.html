@@ -50,12 +50,13 @@
       >
     } @else {
       @let asks = row.run.status === 'Needs you';
+      @let merges = !asks && row.run.assist?.yours;
       <a
         class="gw-btn gw-btn--sm"
         [href]="row.href"
-        [attr.aria-label]="(asks ? 'Answer: ' : 'Open: ') + row.title"
+        [attr.aria-label]="(asks ? 'Answer: ' : merges ? 'Merge: ' : 'Open: ') + row.title"
         (click)="leave.emit(); lead(row.run, asks ? 'question' : 'step')"
-        >{{ asks ? 'Answer' : 'Open' }}</a
+        >{{ asks ? 'Answer' : merges ? 'Merge…' : 'Open' }}</a
       >
     }
   </li>

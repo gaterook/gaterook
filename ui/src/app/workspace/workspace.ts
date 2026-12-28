@@ -40,7 +40,7 @@ import { AppRequest } from './computer/app-request';
 import { AppPane, AppWindow } from './computer/app-window';
 import { Computer } from './computer/computer';
 import { AssistControl } from './assist/assist-control';
-import { AssistFlow } from './assist/assist-flow';
+import { AssistNow, inHand } from './assist/assist-now';
 import { AssistSettingsPage } from './assist/assist-settings';
 import { AssistStore, releaseName, releasePath, requestOf, type Idea } from './assist/assist-store';
 import { AssistWindow } from './assist/assist-window';
@@ -263,7 +263,7 @@ interface Setup {
     GraiConsole,
     ApprovalRequestCard,
     AssistControl,
-    AssistFlow,
+    AssistNow,
     AssistSettingsPage,
     AssistWindow,
     IdeaContext,
@@ -466,6 +466,7 @@ export class Workspace {
   /** A project created from a picker is chosen there. */
   private picker: '' | 'workspace' | 'repo' = '';
   private readonly waitingOnce = remembered<readonly Run[]>();
+  private readonly aboveOnce = remembered<readonly Run[]>();
   private readonly substituteOnce = remembered<{ readonly id: string; readonly name: string } | undefined>();
   private readonly followingOnce = remembered<Following | undefined>();
   private readonly ticketRunsOnce = remembered<Run[]>();
@@ -1629,6 +1630,16 @@ export class Workspace {
   /** How much waits for the person: work of theirs, and releases. */
   get waits() {
     return this.waiting.length + this.assist.waiting().length;
+  }
+  /** Beside Autopilot the card has half of the row, and three rows are enough there with the releases. */
+  get mostWaiting() {
+    return this.assist.takes() ? Math.max(1, 3 - this.assist.waiting().length) : 5;
+  }
+  /** The runs that Home shows above the recent work. */
+  get above() {
+    const { waiting } = this;
+    const runs = this.assist.takes() ? this.state?.runs : undefined;
+    return this.aboveOnce([waiting, runs], () => [...waiting, ...inHand(runs ?? [])]);
   }
   /** Old work can still turn out to wait for the person, because nobody knows its ticket yet. */
   get unsure() {

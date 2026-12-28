@@ -44,7 +44,7 @@
       @if (loading()) {
         <p class="gw-empty__title" role="status">Loading tasks…</p>
       } @else if (tab() === 'All') {
-        <p class="gw-empty__title">{{ waiting().length ? 'No other work' : 'No recent work' }}</p>
+        <p class="gw-empty__title">{{ above().length ? 'No other work' : 'No recent work' }}</p>
         <p>Chats and tasks you start will appear here.</p>
       } @else {
         <p class="gw-empty__title">{{ nothing[tab()] }}</p>

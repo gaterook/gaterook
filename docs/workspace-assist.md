@@ -2,7 +2,7 @@
 
 With Assist, GateRook goes on by itself: it tests finished work, has problems fixed, merges what passed, takes new tasks and looks for what could be better. It uses the [AI apps](workspace-ai-apps.md) that do your tasks, with the same accounts and the same limits. Nothing in it can release your software. That needs a press of yours.
 
-Assist is off until you set it up. Select its icon in the title bar and answer the questions, one at a time: how far it goes, which new tasks it may take, and what it looks for. The system then asks you once more and says what Assist will do without asking. The switch in the same panel turns Assist off. That ends everything that it has begun, and keeps all messages and changes. A turn that you have asked for goes on, with nothing after it.
+Assist is off until you set it up. Select its icon in the title bar and answer the questions, one at a time: how far it goes, which new tasks it may take, and what it looks for. The system then asks you once more and says what Assist will do without asking. The switch in the same panel turns Assist off. That ends everything that it has begun, and keeps all messages and changes. A turn that you have asked for goes on, with nothing after it. **Settings → Assist** has the same switch, the levels and everything else that you can choose. It shows only what counts at the level that you have chosen.
 
 ## Choose how far it goes
 
@@ -15,7 +15,7 @@ Each level adds to the one before.
 | **Merge** | Merges what passed its test | Release |
 | **Autopilot** | Takes new tasks from **To do** and prepares the release | Release |
 
-Whatever lets Assist do more needs your answer to a question of the system. Less counts at once. A project can stop at a lower level than the others: choose it in **Settings → Assist**. It stays there when you raise the level for all. **Tests and release** beside it takes what Assist cannot find in the repository, for example which test account to use, what never to open, or how the project is released.
+Whatever lets Assist do more needs your answer to a question of the system. Less counts at once. A project can stop at a lower level than the others: choose it in **Settings → Assist**, under **Projects**. It stays there when you raise the level for all. **Tests and release** beside it takes what Assist cannot find in the repository, for example which test account to use, what never to open, or how the project is released.
 
 ## Follow a task to its merge
 
@@ -50,7 +50,7 @@ On **Autopilot**, GateRook takes tickets from **To do**: those that are assigned
 
 To hand over a ticket by its label, mark `autopilot` under **Labels** in **New ticket** or **Edit ticket**. As long as Autopilot goes by the label, it is the first one in the list there. Work can begin a few seconds after you have saved the ticket. While Autopilot is on, an agent that [uses the page of GateRook](workspace.md#test-gaterook-in-gaterook) needs your yes for every change of a ticket, because the change could start work.
 
-**Home** shows the way from the next ticket to the release. The page of a ticket that waits says when its turn comes. **Take it first** moves it to the front, and **Keep it for me** leaves it to you. If a ticket leaves open what changes the result, the agent asks one question before it changes anything, and Autopilot goes on with the next ticket meanwhile. The same holds for what only you can know, such as a legal text or a price. A ticket that somebody closes, takes over or moves back stops its task. The branch stays.
+**Home** has two cards for it. **Autopilot** says what goes on now: which AI app builds, tests or merges which task, whether a release is prepared, and which ticket comes next. **Waiting for you** beside it has what only you can do, such as an answer, a merge into `main` or a release. The page of a ticket that waits says when its turn comes. **Take it first** moves it to the front, and **Keep it for me** leaves it to you. If a ticket leaves open what changes the result, the agent asks one question before it changes anything, and Autopilot goes on with the next ticket meanwhile. The same holds for what only you can know, such as a legal text or a price. A ticket that somebody closes, takes over or moves back stops its task. The branch stays.
 
 Autopilot takes nothing new
 
@@ -59,7 +59,7 @@ Autopilot takes nothing new
 - while ten changes are ready to release,
 - after three tasks in a row that did not reach their end.
 
-What has begun goes on. The panel says why nothing new begins.
+What has begun goes on. The panel and the card on **Home** say why nothing new begins.
 
 ## Choose the apps and models
 
@@ -91,7 +91,7 @@ Assist looks around in your projects: after new work, at most every four hours, 
 - **Home** has up to three ideas on one line. The tab **Ideas** beside the stages of the tasks has all of them, ten at most.
 - A press puts an idea into the message box, with the reason, a picture and the acceptance criteria. There you can add your own words. **Create ticket and start** says yes to it. In the tab **Ideas**, **Start** does the same at once.
 - The browser shows a small number when there is an idea for the page that you see. The bar of a finished task shows what its test has noticed beside the work. Only one agent has seen that, so it never begins by itself.
-- The cross sends an idea away. A kind of ideas that you keep sending away goes quiet. Its switch in **Settings → Assist** brings it back.
+- The cross sends an idea away. A kind of ideas that you keep sending away goes quiet. Choose it again in **Settings → Assist**, under **Ideas**, to bring it back.
 - An idea goes after two weeks, or when its fact is no longer true.
 
 Nothing that Assist finds begins without your yes. On **Autopilot** you can let it take its own ideas once **To do** is empty. This is off until you allow it in **Settings → Assist**.

@@ -39,7 +39,7 @@ describe('Notices of the system', () => {
   it('say what an agent leaves behind', () => {
     const standing = { files: 0, added: 0, removed: 0 };
     expect(resultOf(run('In review'))).toBe('Codex has finished');
-    const held = 'The test passed. This changes payments, so you merge it.';
+    const held = 'Tested. This changes payments, so you merge it.';
     expect(resultOf(run('In review', { assist: { held } }))).toBe(held);
     expect(resultOf(run('In review', { standing: { ...standing, files: 1 } }))).toBe('Codex has finished. 1 file changed');
     expect(resultOf(run('In review', { standing: { ...standing, files: 3 } }))).toBe('Codex has finished. 3 files changed');

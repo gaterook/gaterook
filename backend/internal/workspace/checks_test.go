@@ -146,7 +146,7 @@ func TestAgentTestsFinishedWork(t *testing.T) {
 		refused("4-"+ids[0][2:], true, testOther)
 		d.report(req, ids[0], true, "Dev runs the folder.")
 		refused(ids[0], true, testTwice)
-		if v := d.line(); v == nil || *v != (testLine{Environment: onDev, State: running, Done: 1, Total: 3}) {
+		if v := d.line(); v == nil || *v != (testLine{Environment: onDev, State: running, Agent: "codex", Done: 1, Total: 3}) {
 			d.Errorf("%+v", v)
 		}
 		d.report(req, ids[1], true, "Stopped after three.")

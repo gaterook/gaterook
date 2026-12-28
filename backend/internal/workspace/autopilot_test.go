@@ -527,7 +527,7 @@ func TestAssistMergesOnlyAsFarAsItsLevel(t *testing.T) {
 	if !d.next(reports(t)) || d.next(reports(t)) {
 		t.Fatal("one test and nothing else was due")
 	}
-	if r := d.run(); r.Driven.Held != "The test passed. You merge in this project." || !r.Driven.Yours {
+	if r := d.run(); r.Driven.Held != "Tested. You merge in this project." || !r.Driven.Yours {
 		t.Fatalf("%+v", r.Driven)
 	}
 }
@@ -567,7 +567,7 @@ func TestOffCountsAfterATurnOfTheDeveloper(t *testing.T) {
 	if goes(); !d.next(reports(t)) || d.next(reports(t)) {
 		t.Fatal("one test and nothing else was due")
 	}
-	if r := d.run(); r.Driven.Held != "The test passed. You merge in this project." {
+	if r := d.run(); r.Driven.Held != "Tested. You merge in this project." {
 		t.Fatalf("%+v", r.Driven)
 	}
 	allowed(t, d.s, func(a *assistance) {

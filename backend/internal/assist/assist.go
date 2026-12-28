@@ -122,11 +122,11 @@ func Next(f Facts) Decision {
 	case f.Placed:
 		return Decision{}
 	case f.Into != "":
-		return Decision{Why: "The test passed. Only you merge into " + f.Into + ".", Yours: true}
+		return Decision{Why: "Tested. Only you merge into " + f.Into + ".", Yours: true}
 	case len(f.Touches) > 0:
-		return Decision{Why: "The test passed. This changes " + list(f.Touches) + ", so you merge it.", Yours: true}
+		return Decision{Why: "Tested. This changes " + list(f.Touches) + ", so you merge it.", Yours: true}
 	case !f.Merges:
-		return Decision{Why: "The test passed. You merge in this project.", Yours: true}
+		return Decision{Why: "Tested. You merge in this project.", Yours: true}
 	case f.Tried:
 		return hold("The test passed, but the merge did not go through. The last answer says why.")
 	}
