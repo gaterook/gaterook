@@ -195,6 +195,14 @@ test('a mode needs consent once, and an original folder each time', async () => 
   const [finish] = await start('assist');
   assert.match(finish!.detail!, /tested work is merged[^]*wait for you\. Nothing is pushed or released\.[^]*run shell commands without asking/);
   assert.deepEqual(finish!.buttons, ['Cancel', 'Let it finish']);
+  // Whoever has turned Assist on has agreed to the same already. An original folder is another matter.
+  const known = new Map([['run-1', { ...run, id: 'run-1', mode: 'manual' }]]);
+  const agreed = setup();
+  await confirmEdits(agreed.confirm, [], 'assist', path, known, true);
+  await confirmSettings(agreed.confirm, { id: 'run-1', revision: 4, mode: 'assist' }, known, true);
+  assert.equal(agreed.dialogs.length, 0);
+  await confirmEdits(agreed.confirm, [folder], 'assist', path, known, true);
+  assert.deepEqual(agreed.dialogs.map((d) => d.message), ['Allow direct edits in the original folders?']);
 
   const [first] = await start('bypass', [], true);
   assert.equal(first!.message, 'Allow commands without approval?');

@@ -1139,6 +1139,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 					return s.contact(call, peer, target, text)
 				}}
 			}
+			req.Finishes = r.Mode == assistMode
 			req.Suggest = func(next agents.Next) error {
 				edit(func(entry *run) {
 					entry.Offered = offered{Round: entry.rounds(), Steps: next.Steps, Actions: next.Actions}
@@ -1154,7 +1155,9 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		if r.Kind != "" {
 			s.confine(&req, &r, services, test == nil)
 		}
-		if r.Kind == kindRound && test == nil || test != nil && test.Environment == onBranch && r.Kind == "" && s.collects(r.Project) {
+		// Whoever tests a task or a release can see more than that.
+		beside := r.Kind == kindRelease && test == nil || r.Kind == "" && test != nil && test.Environment == onBranch
+		if r.Kind == kindRound && test == nil || beside && s.collects(r.Project) {
 			sees := r
 			req.Notice = func(i agents.Idea) (string, error) { return s.notice(&sees, t, i) }
 		}

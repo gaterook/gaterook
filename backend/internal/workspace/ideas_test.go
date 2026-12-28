@@ -515,7 +515,7 @@ func TestTheDeveloperStartsFromAnIdea(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := stored(t, s, v.(summary).ID)
-	want := "Speed up the order page\n\nOpens in 2.8 s. Everybody waits.\nhttp://localhost:4317/orders\n\nAcceptance criteria\n- It opens within a second.\n\nOnly for customers with many orders"
+	want := "Speed up the order page\n\nOpens in 2.8 s. Everybody waits.\n/orders\n\nAcceptance criteria\n- It opens within a second.\n\nOnly for customers with many orders"
 	if first := r.Messages[0]; r.Title != one.Title || first.Text != want || first.Assist || !slices.Equal(first.Pictures, []string{"a"}) || !slices.Equal(first.Files, []string{"Screenshot.jpg"}) {
 		t.Fatalf("%q %+v", r.Title, first)
 	}

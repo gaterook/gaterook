@@ -259,6 +259,8 @@ type Request struct {
 	Found func(Finding) (string, error)
 	// Suggest takes what the agent finds fitting for the developer to do next.
 	Suggest func(Next) error
+	// Finishes is true when GateRook goes on by itself after the turn, with a test and a merge.
+	Finishes bool
 	// Release takes the plan of the next release. It is nil unless Assist prepares one.
 	Release func(ReleasePlan) error
 	// Notice takes what could be better in the project. It is nil unless Assist looks around or

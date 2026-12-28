@@ -186,9 +186,14 @@ export interface Idea {
   readonly beside?: string;
   readonly found: string;
 }
+/** A page of this computer had the port of an application that is gone, so only its path says where to look. */
+export function placeOf({ url = '' }: Idea) {
+  const page = URL.parse(url);
+  return page && isLocal(page) ? page.pathname + page.search : url;
+}
 /** An idea in words, the way the core gives it to an agent. */
-export const requestOf = ({ title, fact, why, url, done }: Idea) =>
-  `${title}\n\n${fact}. ${why}${url ? '\n' + url : ''}\n\nAcceptance criteria\n${done.map((line) => '- ' + line).join('\n')}`;
+export const requestOf = (idea: Idea, { title, fact, why, url, done } = idea) =>
+  `${title}\n\n${fact}. ${why}${url ? '\n' + placeOf(idea) : ''}\n\nAcceptance criteria\n${done.map((line) => '- ' + line).join('\n')}`;
 /** A look around that is at work. */
 export interface Round {
   readonly project: string;
@@ -249,12 +254,12 @@ export function needOf(release: Release): { readonly title: string; readonly tex
   return undefined;
 }
 
+const isLocal = ({ hostname }: URL) => ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
 /** The same page on this computer can have another port with each start. */
 function pageOf(address = '') {
   const url = URL.parse(address);
   if (!url || !/^https?:$/.test(url.protocol)) return '';
-  const host = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ? 'here' : url.host;
-  return host + url.pathname.replace(/\/$/, '');
+  return (isLocal(url) ? 'here' : url.host) + url.pathname.replace(/\/$/, '');
 }
 /** So long the window looks more often after the person has changed something. */
 const SETTLES = 20_000;

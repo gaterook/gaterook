@@ -69,6 +69,18 @@ const NextGuide = " At the end of each turn that changed, tested or merged the w
 	"in the language of the conversation. Leave out commits, merges, pushes and pull requests there, because they are actions. " +
 	"If " + NextTool + " takes no actions, give it only steps. If you have no " + NextTool + ", go on without it."
 
+// FinishGuide takes the place of NextGuide where GateRook goes on by itself after the turn.
+const FinishGuide = " GateRook goes on with your work by itself after your turn: another agent tests it on your branch, you get what that finds, and tested work goes on to its merge. " +
+	"So call " + NextTool + " only when you stop before the work is done, with an empty list of actions, and say in steps what is left for you to do. " +
+	"Never name a check there that somebody else makes, a test on Dev, a review or a merge. A question to the developer is a question and no step."
+
+func (r Request) nextGuide() string {
+	if r.Finishes {
+		return FinishGuide
+	}
+	return NextGuide
+}
+
 // guided tells whether the turn is work on files, which has a plan and next steps.
 func (r Request) guided() bool {
 	return r.Suggest != nil && !r.ReadOnly && !r.Once && len(r.Directories) > 0

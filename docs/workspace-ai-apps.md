@@ -114,7 +114,7 @@ If the account of a conversation is no longer in use, switch back to it or choos
 
 In the mode **Assist** GateRook also goes on by itself after each turn: another app tests the work, the agent fixes what it finds, and work that passed can be merged. [Assist](workspace-assist.md) says how far it goes and what stays with you.
 
-The confirmation comes with your first run in a mode. Later runs in this mode start without it, and one for **Bypass** covers **Auto** as well. A run that works in an original folder instead of a worktree asks each time.
+The confirmation comes with your first run in a mode. Later runs in this mode start without it, and one for **Bypass** covers **Auto** as well. Turning [Assist](workspace-assist.md) on at **Review** or more covers its mode. A run that works in an original folder instead of a worktree asks each time.
 
 The modes count for the folders of the run. A change in a [trusted folder](workspace.md#trust-folders) outside the run waits for your answer in each of them, also a change with `git` or `gh`.
 
@@ -352,7 +352,7 @@ While an agent works on a page or in an app of your Mac, the conversation shows 
 - **Show beside the chat** opens the page in the browser of the run, or shows the window larger. A press anywhere else on the card does the same.
 - **Open in your browser** opens the address of the page there, with your own sign-ins. **Show window** brings the window of an app to the front.
 
-The card of a page keeps its last picture after the agent has finished, and stays until you close the browser. The card of a window goes when the turn is over. If somebody closes the window before that, the card says **Window closed**.
+The card of a page keeps its last picture after the agent has finished, and stays until you close the browser. If the agent has served the page itself, the application ends with the turn, and so does the card. The card of a window goes when the turn is over. If somebody closes the window before that, the card says **Window closed**.
 
 GateRook takes pictures of this one page or window only, and only while the card is in sight and GateRook is visible. They end at once with the access and with the turn of the agent. A page that you leave yourself keeps the picture of that moment. There is at most one picture a second of a page and two a second of a window, or four beside the conversation. If your system asks for reduced motion, there is at most one in two seconds. The pictures stay in memory on this computer. GateRook writes them to no file or log, puts none into a notification and gives none to the agent.
 

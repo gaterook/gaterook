@@ -117,7 +117,7 @@ func TestAReleaseLeavesWithAPressOnly(t *testing.T) {
 	}
 	// The conversation of Assist asks nobody, writes nothing and calls no service of Production.
 	req := d.asked[0]
-	if req.Confirm != nil || req.Suggest != nil || req.Computer != nil || !strings.Contains(req.Prompt, "You release nothing") || !strings.Contains(req.Prompt, `"PAY-1 · Retry"`) {
+	if req.Confirm != nil || req.Suggest != nil || req.Computer != nil || req.Notice == nil || !strings.Contains(req.Prompt, "You release nothing") || !strings.Contains(req.Prompt, `"PAY-1 · Retry"`) {
 		t.Fatal("wrong rights")
 	}
 	if _, err := req.Ask(t.Context(), []agents.Question{{ID: "a"}}); err == nil {
@@ -295,15 +295,27 @@ func TestWhatKeepsAReleaseBack(t *testing.T) {
 		t.Error("a release with a failed check can leave", err)
 	}
 	repairs := 0
+	// A task that is at work can repair it as well, so nobody else begins meanwhile.
+	change(t, d.s, func(st *state) {
+		st.Runs = append(st.Runs, run{summary: summary{ID: "at work", Project: "shop", Mode: assistMode, Status: "Running", Taken: true}})
+	})
+	d.s.tendReleases(t.Context(), accountOf, func(context.Context, agents.Request, func(agents.Event)) error {
+		t.Error("two repairs of the same")
+		return nil
+	})
+	d.s.jobs.Wait()
+	change(t, d.s, func(st *state) {
+		st.Runs = slices.DeleteFunc(st.Runs, func(r run) bool { return r.ID == "at work" })
+	})
 	d.s.tendReleases(t.Context(), accountOf, func(_ context.Context, req agents.Request, _ func(agents.Event)) error {
-		if repairs++; !strings.Contains(req.Prompt, "Fix what fails on the merged branch: The tests pass: 2 of 12 failed") {
+		if repairs++; !strings.Contains(req.Prompt, "Fix what fails on the merged branch: The tests pass: 2 of 12 failed") || !strings.Contains(req.Prompt, "GateRook begins with this by itself, so nobody has looked at it yet.") || !req.Finishes {
 			t.Error(req.Prompt)
 		}
 		return os.WriteFile(filepath.Join(req.Directories[0], "fix"), []byte("fix"), 0600)
 	})
 	d.s.jobs.Wait()
 	st, _, _ = d.s.read()
-	if fix := st.find(d.view().Fix); repairs != 1 || fix == nil || !fix.Taken || fix.Mode != assistMode {
+	if fix := st.find(d.view().Fix); repairs != 1 || fix == nil || !fix.Taken || fix.Mode != assistMode || fix.Title != "Repair Shop: The tests pass" {
 		t.Fatal("no repair", repairs, d.view().Fix)
 	}
 	if d.tend(); len(d.asked) != 3 {

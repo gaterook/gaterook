@@ -17,7 +17,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFile
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { APP_URL, isAppPage, routeAppUrl, serveUi } from '../main/app-protocol.ts';
-import { confirmAssist, confirmRelease, type AssistSettings, type KnownRelease } from './assist.ts';
+import { allowsTasks, confirmAssist, confirmRelease, type AssistSettings, type KnownRelease } from './assist.ts';
 import { installBackground } from './background-window.ts';
 import { rendererMethods } from './renderer-methods.ts';
 import { installBrowser } from './browser.ts';
@@ -234,6 +234,8 @@ async function launch() {
     }
     return value;
   };
+  /** Turning Assist on asks for the same rights as its mode, so nobody gets the question twice. */
+  const agreed = async (mode: unknown) => mode === 'assist' && allowsTasks((await core.call('assist.get', {})) as AssistSettings);
   const learns = async (id: string) => {
     if (!known.has(id)) await snapshot({});
     return known.has(id);
@@ -491,7 +493,7 @@ async function launch() {
             throw new Error('INVALID_INPUT');
           const checkouts = selections(input['checkouts'] ?? []);
           const direct = checkouts.filter((c) => c.direct);
-          await confirmEdits(confirm, direct, input['mode'], path, known);
+          await confirmEdits(confirm, direct, input['mode'], path, known, await agreed(input['mode']));
           data = { ...input, checkouts, directConfirmed: direct.length > 0 };
         }
         if (method === 'assist.save')
@@ -501,7 +503,7 @@ async function launch() {
           data = await confirmRelease(confirm, attended, releases, input);
         }
         if (method === 'run.checkouts.set') data = await confirmRepositories(confirm, input, known, path);
-        if (method === 'run.configure') await confirmSettings(confirm, input, known);
+        if (method === 'run.configure') await confirmSettings(confirm, input, known, await agreed(input['mode']));
         if (method === 'run.delete')
           data = await confirmDeletion(confirm, input, known, pressed === true && used());
         if (method === 'pull.create') {

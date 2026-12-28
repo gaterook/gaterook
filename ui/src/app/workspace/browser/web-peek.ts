@@ -29,7 +29,7 @@ interface Desktop {
   selector: 'gw-web-peek',
   imports: [GwIcon, PreviewCard],
   host: { id: 'web-peek', '[style.display]': '"contents"', '(window:focus)': 'read()' },
-  template: `@if (page(); as p) {
+  template: `@if (shown(); as p) {
     <section
       gwPreview="web-preview"
       [name]="p.host || 'GateRook'"
@@ -87,6 +87,12 @@ export class WebPeek {
   readonly ready = output<void>();
   readonly show = output<void>();
   protected readonly page = signal<PageCard | null>(null);
+  /** What an agent has started ends with its turn. A page of it that is gone then is nothing to go back to. */
+  protected readonly shown = computed(() => {
+    const page = this.page();
+    const gone = page?.failed && !this.live() && /^(localhost|127\.0\.0\.1|\[::1\])(:|$)/.test(page.host);
+    return gone ? null : page;
+  });
   protected readonly picture = signal('');
   protected readonly problem = signal('');
   protected readonly place = computed(() => {

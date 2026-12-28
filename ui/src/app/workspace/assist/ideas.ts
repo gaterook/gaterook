@@ -4,7 +4,7 @@ import { Toasts } from '../../kit/toast';
 import type { Project } from '../model';
 import { BusyButton } from '../parts';
 import { PictureTile, Pictures } from '../pictures';
-import { AssistStore, kinds, type Idea } from './assist-store';
+import { AssistStore, kinds, placeOf, type Idea } from './assist-store';
 import { Saving } from './saving';
 
 /** The page with all of them. */
@@ -16,7 +16,7 @@ const many = (count: number) => `${count} ${count === 1 ? 'idea' : 'ideas'}`;
   selector: 'section[gwIdeaLine]',
   imports: [GwIcon],
   template: `@for (idea of first(); track idea.id) {
-      <button type="button" class="gw-btn gw-btn--sm" [title]="idea.fact" (click)="take.emit(idea)">
+      <button type="button" class="gw-btn gw-btn--sm" [title]="idea.title + '. ' + idea.fact" (click)="take.emit(idea)">
         <svg class="gw-icon gw-icon--sm" [lucideIcon]="kinds[idea.kind][1]"></svg
         ><span class="gw-truncate">{{ idea.title }}</span>
       </button>
@@ -144,7 +144,7 @@ export class LookAround {
       <div class="gw-stack gw-stack--sm">
         <p class="gw-text-body-read">{{ one.why }}</p>
         @if (one.url) {
-          <p class="gw-text-caption gw-mono gw-fg-muted gw-wrap-anywhere">{{ one.url }}</p>
+          <p class="gw-text-caption gw-mono gw-fg-muted gw-wrap-anywhere">{{ placeOf(one) }}</p>
         }
         @if (one.picture) {
           <gw-picture inline name="Screenshot" [file]="pictures.of(one.id)" />
@@ -162,6 +162,7 @@ export class LookAround {
 export class IdeaContext {
   readonly idea = input.required<Idea>();
   readonly remove = output<void>();
+  protected readonly placeOf = placeOf;
   protected readonly kinds = kinds;
   protected readonly pictures = inject(Pictures);
 }

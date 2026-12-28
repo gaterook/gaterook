@@ -447,15 +447,15 @@ describe('Assist in the window', () => {
 
   describe('the ideas', () => {
     it('are the same words for the person, the ticket and the agent', () => {
-      expect(requestOf(idea('1', { url: 'http://localhost:4317/orders' }))).toBe(
-        'Speed up page 1\n\nOpens in 2.8 s. Everybody waits.\nhttp://localhost:4317/orders\n\nAcceptance criteria\n- It opens within a second.\n- It shows the same.',
+      expect(requestOf(idea('1', { url: 'http://localhost:4317/orders?page=2' }))).toBe(
+        'Speed up page 1\n\nOpens in 2.8 s. Everybody waits.\n/orders?page=2\n\nAcceptance criteria\n- It opens within a second.\n- It shows the same.',
       );
     });
     it('take one line on Home, and lead to the rest', async () => {
       const take = vi.fn();
       const { host, fixture, press } = await show(IdeaLine, { ideas: [1, 2, 3, 4, 5].map((n) => idea(String(n))) });
       fixture.componentInstance.take.subscribe(take);
-      expect([...host.querySelectorAll('button')].map((b) => [words(b), b.title])).toEqual([1, 2, 3].map((n) => ['Speed up page ' + n, 'Opens in 2.8 s']));
+      expect([...host.querySelectorAll('button')].map((b) => [words(b), b.title])).toEqual([1, 2, 3].map((n) => ['Speed up page ' + n, `Speed up page ${n}. Opens in 2.8 s`]));
       expect([words(host.querySelector('a')), host.querySelector('a')!.getAttribute('href')]).toEqual(['5 ideas', '#tasks/ideas']);
       press('Speed up page 2');
       expect(take).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: '2' }));

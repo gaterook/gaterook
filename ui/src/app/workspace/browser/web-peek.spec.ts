@@ -115,6 +115,23 @@ describe('Card of a page', () => {
     expect(labels()).toEqual(['Show beside the chat']);
   });
 
+  it('has no card for a page that ended together with the agent that served it', async () => {
+    const { f, draw, find, text } = await open();
+    tell({ run: 'run', card: { ...orders, host: 'localhost:5391', failed: true } });
+    await draw();
+    // The application can still come back while the agent works.
+    expect(text()).toBe('localhost:5391 Page unavailable');
+    f.componentRef.setInput('live', false);
+    await draw();
+    expect(find('section')).toBeNull();
+    tell({ run: 'run', card: { ...orders, host: 'localhost:5391' } });
+    await draw();
+    expect(text()).toBe('localhost:5391 Built-in browser');
+    tell({ run: 'run', card: { ...orders, failed: true } });
+    await draw();
+    expect(text()).toBe('shop.example Page unavailable');
+  });
+
   it('names the browser of the person for a shared tab, which has no picture and nothing to press', async () => {
     const { draw, text, find, labels } = await open();
     see(true);

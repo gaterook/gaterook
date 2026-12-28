@@ -631,13 +631,18 @@ func branchOf(i trackers.Issue, taken []string) string {
 	return branch
 }
 
-// firstLook tells an agent that nobody has looked at its ticket yet.
+// firstLook tells an agent that nobody has looked at its task yet.
 func (r *run) firstLook() string {
 	if !r.Taken || len(r.Messages) > 0 {
 		return ""
 	}
-	return "\nGateRook has taken this ticket from To do by itself, so nobody has looked at it yet. Read it first, and the code that it is about. " +
+	from := "GateRook begins with this by itself"
+	if r.Ticket != "" {
+		from = "GateRook has taken this ticket from To do by itself"
+	}
+	return "\n" + from + ", so nobody has looked at it yet. Read it first, and the code that it is about. " +
 		"If two readings of it lead to different results, if it contradicts the code, or if it is far more than one change, ask the developer one question before you change anything. " +
+		"Never make up what only they can know, such as a legal text, a price or a promise to customers. Ask for it. " +
 		"Say which answer you recommend and why. Otherwise begin at once.\n"
 }
 
@@ -648,7 +653,8 @@ func (s *Service) pilots(ctx context.Context, inspect inspectApp, begin runTurn)
 		var later <-chan time.Time
 		s.tendHooks()
 		next := s.takeTasks(ctx, inspect, begin)
-		for _, at := range []time.Time{s.tendReleases(ctx, inspect, begin), s.tellReviews(ctx), s.tendRounds(ctx, inspect, begin)} {
+		// A small fix comes before the look at a release, so that one look has all of it.
+		for _, at := range []time.Time{s.tendRounds(ctx, inspect, begin), s.tendReleases(ctx, inspect, begin), s.tellReviews(ctx)} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
 			}

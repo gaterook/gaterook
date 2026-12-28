@@ -1908,8 +1908,12 @@ export class Workspace {
   private adoptAssist(now: boolean) {
     const mode = this.modeAfter(this.lastOwn);
     for (const [id, draft] of this.drafts) {
-      const fresh = this.inherited.has(id) || (now && !draft.text.trim());
-      if (mode && fresh && !this.toldOf(id)) draft.mode = mode;
+      const saved = this.state?.drafts[id];
+      const fresh = this.inherited.has(id) || ((now || !saved) && !draft.text.trim());
+      if (!mode || mode === draft.mode || !fresh || this.toldOf(id)) continue;
+      draft.mode = mode;
+      // The next start of the window reads what is saved.
+      if (saved) this.save(id, draft);
     }
     this.change.markForCheck();
   }

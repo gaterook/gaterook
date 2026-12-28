@@ -114,6 +114,9 @@ function waits({ guards: kept }: AssistSettings) {
   return names.length ? [`Changes to these wait for you: ${list(names)}.`] : ['No kind of change waits for you.'];
 }
 
+/** Whoever has turned Assist on at this level has agreed to all that it does with a task. */
+export const allowsTasks = ({ ready, on, level }: Pick<AssistSettings, 'ready' | 'on' | 'level'>) => ready && on && above(level, 'ideas');
+
 /** What Assist may do from now on that it could not do before. */
 function more(before: AssistSettings, next: AssistSettings) {
   const own = (settings: AssistSettings, id: string) => {

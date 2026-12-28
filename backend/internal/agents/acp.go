@@ -588,7 +588,7 @@ func (p providerSpec) run(ctx context.Context, req Request, emit func(Event)) er
 		guide += PictureGuide
 	}
 	if req.guided() {
-		guide += PlanGuide + NextGuide + req.threadGuide()
+		guide += PlanGuide + req.nextGuide() + req.threadGuide()
 	}
 	if req.Memory != nil {
 		guide += MemoryGuide

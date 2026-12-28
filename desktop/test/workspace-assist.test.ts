@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { MessageBoxOptions } from 'electron';
-import { confirmAssist, confirmRelease, decided, type AssistSettings, type KnownRelease } from '../src/workspace/assist.ts';
+import { allowsTasks, confirmAssist, confirmRelease, decided, type AssistSettings, type KnownRelease } from '../src/workspace/assist.ts';
 
 const all = ['payments', 'access', 'migrations', 'deleting', 'delivery', 'large'];
 const settings = (change: object = {}) =>
@@ -62,6 +62,13 @@ test('the question says what Assist takes, what it merges and what waits', async
 test('turning Assist off sends back only what the person has decided', () => {
   const view = { ...settings(), revision: 4, times: 'daily', hour: 7, held: 'plan', queue: [], releases: [], moved: [], ideas: [], quiet: [], rounds: [], since: '', raised: false };
   assert.deepEqual(decided(view), { ...settings(), revision: 4, times: 'daily', hour: 7 });
+});
+
+test('the consent to Assist counts for its mode only as long as it is on and tests tasks', () => {
+  assert.deepEqual(
+    [settings(), settings({ level: 'autopilot' }), settings({ on: false }), settings({ ready: false }), settings({ level: 'ideas' })].map(allowsTasks),
+    [true, true, false, false, false],
+  );
 });
 
 test('less for Assist counts at once, also without a click', async () => {

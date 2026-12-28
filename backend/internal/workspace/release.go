@@ -378,7 +378,7 @@ func (a assistance) prepares(st *state, p *Project, all releases, asked bool) ti
 		return time.Time{}
 	}
 	for i := range st.Runs {
-		if r := &st.Runs[i]; r.Project == p.ID && r.Kind == "" && r.shown().Status == "Running" && len(fresh) < releaseBatch && (rel == nil || rel.State != relBroken) {
+		if r := &st.Runs[i]; r.Project == p.ID && r.Kind == "" && r.shown().Status == "Running" && len(fresh) < releaseBatch {
 			// More is on its way, and one look at all of it is enough.
 			return time.Time{}
 		}
@@ -424,7 +424,7 @@ func (a assistance) releaseWords(st *state, p *Project, commits map[string]strin
 	}
 	return text + "1. Find out how the project is versioned and released: its instructions, the workflows, the scripts, the tags and the changelog. Find the last release and all commits since, whoever made them.\n" +
 		"2. Run all checks that the repository has for a release: the build, all tests, the linter. Start the application with " + agents.ServeTool + " where there is one, and go through its main paths like a person, in the browser where it has pages.\n" +
-		"3. Look at each change for what the users or other systems could notice: other answers of an API, a migration, a new setting, a removed function. What Production needs before the release and only a person can give it is for todo. Read Production and its connections only.\n" +
+		"3. Look at each change for what the users or other systems could notice: other answers of an API, a migration, a new setting, a removed function. What Production needs before the release and only a person can give it is for todo. Read Production and its connections only. What was wrong before these changes as well does not keep the release back: it goes into " + agents.IdeaTool + " where you have that tool.\n" +
 		"4. Call " + agents.ReleaseTool + " once with all of it. Never run a command that releases, deploys, tags or pushes, not even as a trial.\n" +
 		"What you learn about the checks and the releases of this project, and what the next one would need again, can go into the memory of the project.\n"
 }
@@ -595,6 +595,10 @@ func (s *Service) tendRelease(ctx context.Context, st *state, p *Project, rel *r
 		if a, _, err := s.assistance(); err != nil || rel.Fix != "" || !a.reaches(p.ID, assist.Autopilot) {
 			return time.Time{}
 		}
+		if st.busy(p.ID) {
+			// A task that is at work can repair it as well, and its merge brings another look.
+			return now.Add(queuePause)
+		}
 		if err := s.repairMain(ctx, st, p, rel, "Fix what fails on the merged branch: "+rel.Why, inspect, begin); err != nil {
 			return now.Add(queuePause)
 		}
@@ -611,7 +615,9 @@ func (s *Service) repairMain(ctx context.Context, st *state, p *Project, rel *re
 	if err != nil {
 		return err
 	}
-	v, err := s.carry(ctx, "assist.start", command{Project: p.ID, ProjectRevision: p.Revision, Agent: worker.Agent, Model: worker.Model, Effort: worker.Effort, Mode: assistMode, Text: text, Checkouts: places}, nil, nil, inspect, begin)
+	what, _, _ := strings.Cut(rel.Why, ": ")
+	v, err := s.carry(ctx, "assist.start", command{Project: p.ID, ProjectRevision: p.Revision, Agent: worker.Agent, Model: worker.Model, Effort: worker.Effort, Mode: assistMode, Text: text, Checkouts: places,
+		title: agents.OneLine("Repair "+p.Name+": "+what, maxTitle)}, nil, nil, inspect, begin)
 	if err != nil {
 		return err
 	}

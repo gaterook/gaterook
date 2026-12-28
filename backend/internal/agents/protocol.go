@@ -239,7 +239,7 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 		instructions += PictureGuide
 	}
 	if req.guided() {
-		instructions += PlanGuide + NextGuide + req.threadGuide()
+		instructions += PlanGuide + req.nextGuide() + req.threadGuide()
 	}
 	if req.Memory != nil {
 		instructions += MemoryGuide

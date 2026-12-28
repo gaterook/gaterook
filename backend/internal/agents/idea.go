@@ -55,7 +55,7 @@ func ideaTool(add func(name, desc string, props fields, required ...string)) {
 		"Another agent checks it, and only then the developer sees its title in one line.",
 		fields{
 			"kind":    fields{"type": "string", "enum": assist.Kinds(), "description": "broken: errors, failing requests, dead links, wrong results. slow: a page or a query that takes long or got slower. unfinished: missing tests, empty states, old flags. coming: certificates, known holes, versions near their end. better: accessibility, search previews, a feature that users would miss."},
-			"title":   text(maxIdeaTitle, "What to do, as a short instruction, such as: Show the amount of a partial refund"),
+			"title":   text(maxIdeaTitle, "What to do, in up to six words, such as: Show the amount of a partial refund"),
 			"fact":    text(maxIdeaFact, "What you saw or measured, with a number or a name, such as: The page opens in 2.8 s, last week in 0.9 s"),
 			"why":     text(maxIdeaText, "One or two sentences: who notices it, and what it costs them."),
 			"done":    fields{"type": "array", "minItems": 1, "maxItems": maxIdeaDone, "items": fields{"type": "string"}, "description": "What will be true at the end, as acceptance criteria."},

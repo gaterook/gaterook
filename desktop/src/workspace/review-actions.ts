@@ -132,8 +132,10 @@ export async function confirmEdits(
   mode: unknown,
   path: (id: string) => Promise<unknown>,
   known: ReadonlyMap<string, KnownRun>,
+  /** The person has agreed to this mode in another place. */
+  agreed = false,
 ) {
-  const first = mode !== 'manual' && !allowedBefore(mode, known);
+  const first = mode !== 'manual' && !agreed && !allowedBefore(mode, known);
   if (!direct.length && !first) return;
   const folders = await Promise.all(direct.map(async (c) => directFolder(await path(c.id), c.base)));
   if (first && runsCommands(mode)) {
@@ -214,6 +216,7 @@ export async function confirmSettings(
   confirm: Confirm,
   input: Record<string, unknown>,
   known: ReadonlyMap<string, KnownRun>,
+  agreed = false,
 ) {
   const run = described(input, known, settings);
   const mode = input['mode'];
@@ -221,7 +224,7 @@ export async function confirmSettings(
   if (mode === undefined || mode === 'manual') return;
   const consent = runsCommands(mode) ? consents[mode] : undefined;
   const originals = (run.checkouts ?? []).filter((c) => c.direct);
-  const first = !allowedBefore(mode, known);
+  const first = !agreed && !allowedBefore(mode, known);
   if (!originals.length && !first) return;
   await ask(
     confirm,

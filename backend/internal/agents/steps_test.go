@@ -141,3 +141,14 @@ func TestStepsAreOfferedForWorkOnFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestAnAgentKnowsWhoGoesOnAfterItsTurn(t *testing.T) {
+	r := Request{Agent: "codex", Directories: []string{t.TempDir()}, Suggest: func(Next) error { return nil }}
+	if r.nextGuide() != NextGuide {
+		t.Error("the developer chooses what comes next, and the agent does not offer it")
+	}
+	// Nobody presses a button there, so an offer would only cost another turn.
+	if r.Finishes = true; r.nextGuide() != FinishGuide || !strings.Contains(FinishGuide, NextTool) || strings.Contains(FinishGuide, "test_on_dev") {
+		t.Error("an agent offers what comes by itself")
+	}
+}

@@ -41,7 +41,7 @@ The ticket goes along: **In Progress** at the start, **In Review** once only you
 
 On **Autopilot**, GateRook takes tickets from **To do**: those that are assigned to you, those of the current sprint, or those with the label `autopilot`. The most urgent one comes first, then the oldest. It works on two at a time, and you can choose one to three. A ticket needs a project whose [task sources](workspace.md#organize-projects) have it.
 
-**Home** shows the way from the next ticket to the release. The page of a ticket that waits says when its turn comes. **Take it first** moves it to the front, and **Keep it for me** leaves it to you. If a ticket leaves open what changes the result, the agent asks one question before it changes anything, and Autopilot goes on with the next ticket meanwhile. A ticket that somebody closes, takes over or moves back stops its task. The branch stays.
+**Home** shows the way from the next ticket to the release. The page of a ticket that waits says when its turn comes. **Take it first** moves it to the front, and **Keep it for me** leaves it to you. If a ticket leaves open what changes the result, the agent asks one question before it changes anything, and Autopilot goes on with the next ticket meanwhile. The same holds for what only you can know, such as a legal text or a price. A ticket that somebody closes, takes over or moves back stops its task. The branch stays.
 
 Autopilot takes nothing new
 
@@ -55,6 +55,8 @@ What has begun goes on. The panel says why nothing new begins.
 ## Release
 
 Once merged work rests, Assist checks it as a whole in a clean checkout and prepares the release. Its page is under **Waiting for you**. It lists what only you can do, the changes with those first that deserve a look, the checks, and the commands that release the project. If nobody has written down how the project is released, the page asks you.
+
+A check of the merged work that fails keeps the release back. Autopilot then takes nothing new and repairs it, once the tasks at work have ended. What was wrong before these changes as well keeps no release back. It becomes an [idea](#ideas).
 
 **Release** opens a question of the system with the exact commands. After your yes, GateRook runs them one after the other with your user rights, on the commits that were checked. If the base branch has moved since, the release is prepared again first. A command that fails stops the rest, and the page shows what it said.
 

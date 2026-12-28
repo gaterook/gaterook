@@ -194,4 +194,30 @@ describe('The window while Assist works', () => {
     TestBed.tick();
     expect(root.draft.mode).toBe('manual');
   });
+
+  it('begins with Assist in a workspace without any run', async () => {
+    snapshot.runs = [];
+    assist = view({ level: 'review', raised: at(25) });
+    const { root } = await open();
+    await vi.waitFor(() => expect(root.draft.mode).toBe('assist'));
+  });
+
+  it('keeps the mode of an empty message for the next start', async () => {
+    const saves = vi.fn(async (_input: object) => ({ value: 2 }));
+    window.workspace!['draft.save'] = saves;
+    const empty = { text: '', ticket: '', project: 'shop', agent: 'cursor', model: '', effort: '', mode: 'manual', revision: 1 };
+    snapshot.drafts = { launch: empty } as unknown as Snapshot['drafts'];
+    assist = view({ level: 'ideas' });
+    const { root } = await open();
+    await vi.waitFor(() => expect(root.draft.project).toBe('shop'));
+    const store = TestBed.inject(AssistStore);
+    await vi.waitFor(() => expect(store.view()).toBeTruthy());
+    TestBed.tick();
+    // It was saved before Assist was on.
+    expect(root.draft.mode).toBe('manual');
+    store.view.set(view({ level: 'review', raised: at(55) }));
+    TestBed.tick();
+    expect(root.draft.mode).toBe('assist');
+    await vi.waitFor(() => expect(JSON.stringify(saves.mock.calls.at(-1))).toContain('"mode":"assist"'), { timeout: 3000 });
+  });
 });
