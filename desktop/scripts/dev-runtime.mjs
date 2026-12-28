@@ -113,5 +113,5 @@ export function prepareComputerCopy(electron, dist, id, iconPath = DEFAULT_ICON)
   const product = 'GateRook Test';
   const bundle = join(dirname(dist), product + '.app');
   makeBundle(source, bundle, product, BUNDLE_ID + '.test.' + id, readFileSync(iconPath), dist);
-  return bundle;
+  return realpathSync.native(bundle);
 }

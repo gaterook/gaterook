@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -46,10 +46,14 @@ test('the helper keeps to the levels of apps and speaks the format of the deskto
 
     // A standalone copy opens without command line arguments. It has its own identity even beside other builds.
     const { default: electron } = await import('electron');
-    const dist = join(realpathSync(dir), 'dist');
+    const alias = join(dir, 'checkout');
+    mkdirSync(join(dir, 'build'));
+    symlinkSync('build', alias, 'dir');
+    const dist = join(alias, 'dist');
     mkdirSync(join(dist, 'workspace'), { recursive: true });
     writeFileSync(join(dist, 'workspace/main.cjs'), 'require("electron").app.quit();');
     const bundle = prepareComputerCopy(electron, dist, 'abcdef0123456789');
+    assert.equal(bundle, realpathSync.native(join(dir, 'build', 'GateRook Test.app')));
     const resources = join(bundle, 'Contents/Resources/app');
     assert.equal(JSON.parse(readFileSync(join(resources, 'package.json'))).main, 'workspace/main.cjs');
     const resolveBuild = async () => (await helper.call('resolve', { names: [bundle], copy })).found[0].app;

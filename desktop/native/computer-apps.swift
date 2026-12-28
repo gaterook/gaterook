@@ -222,7 +222,20 @@ final class Apps {
         return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
     }
 
+    // Foundation can shorten /private/tmp to /tmp. Use the same physical path as the build command
+    // for both the stored bundle and its running process. The core matches that path exactly.
+    private static func buildPath(_ url: URL, id: String) -> String? {
+        guard testBuild(id) else { return url.path }
+        guard let path = realpath(url.path, nil) else { return nil }
+        defer { free(path) }
+        return String(validatingUTF8: path)
+    }
+
     private static func place(_ app: NSRunningApplication) -> URL? { (app.bundleURL ?? app.executableURL)?.resolvingSymlinksInPath() }
+
+    private static func path(_ app: NSRunningApplication) -> String? {
+        place(app).flatMap { buildPath($0, id: app.bundleIdentifier ?? "") }
+    }
 
     /// Whether the app that runs this helper is in this place. Another copy of it can run from there too.
     func own(_ url: URL) -> Bool {
@@ -240,7 +253,8 @@ final class Apps {
         lock.unlock()
         if let kept { return kept }
         let bundleId = app.bundleIdentifier ?? ""
-        let record = AppRecord(name: app.localizedName ?? url.deletingPathExtension().lastPathComponent, bundleId: bundleId, path: url.path,
+        guard let path = Self.buildPath(url, id: bundleId) else { return nil }
+        let record = AppRecord(name: app.localizedName ?? url.deletingPathExtension().lastPathComponent, bundleId: bundleId, path: path,
                                signer: bundleId.isEmpty ? nil : runningSigner(pid, bundleId: bundleId), running: true, copy: own(url), pid: pid)
         lock.lock()
         known = known.filter { kill($0.key.pid, 0) == 0 }
@@ -272,7 +286,7 @@ final class Apps {
     func names() -> [String] {
         Self.labels(NSWorkspace.shared.runningApplications.compactMap { app in
             let own = app.processIdentifier == parent
-            guard own || app.activationPolicy == .regular, let path = Self.place(app)?.path, access(bundleId: app.bundleIdentifier ?? "", path: path) != nil,
+            guard own || app.activationPolicy == .regular, let path = Self.path(app), access(bundleId: app.bundleIdentifier ?? "", path: path) != nil,
                   let name = app.localizedName.map({ plainLine($0, limit: 60) }), !name.isEmpty else { return nil }
             return (name, path, own)
         })
@@ -314,10 +328,11 @@ final class Apps {
 
     private func record(at url: URL) -> AppRecord? {
         let url = url.resolvingSymlinksInPath()
-        guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, bundle.executableURL != nil else { return nil }
+        guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier, bundle.executableURL != nil,
+              let path = Self.buildPath(url, id: id) else { return nil }
         let running = NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier == id ? record($0) : nil }
-        return running.first { $0.path == url.path }
-            ?? AppRecord(name: Self.name(url), bundleId: id, path: url.path, signer: storedSigner(url, bundleId: id), running: false, copy: own(url))
+        return running.first { $0.path == path }
+            ?? AppRecord(name: Self.name(url), bundleId: id, path: path, signer: storedSigner(url, bundleId: id), running: false, copy: own(url))
     }
 
     /// Where this app is while no second copy of it runs. An agent asks for one with this place.
@@ -334,7 +349,7 @@ final class Apps {
         if let app = match.app {
             match.twin = running.contains {
                 $0.localizedName.map { plainLine($0, limit: 80) } == app.name
-                    && ($0.processIdentifier == parent || $0.activationPolicy == .regular && Self.place($0)?.path != app.path)
+                    && ($0.processIdentifier == parent || $0.activationPolicy == .regular && Self.path($0) != app.path)
             }
         }
         return match
