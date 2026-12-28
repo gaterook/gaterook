@@ -292,6 +292,21 @@ func (s *Service) private() []string {
 	return dirs
 }
 
+// fence keeps npm with the checkouts of the runs where the data of GateRook lies inside another
+// project. A development build has it in its source checkout, and npm would install there.
+func (s *Service) fence() {
+	for dir := filepath.Dir(s.Root); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		for _, name := range []string{"package.json", "node_modules"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+				if checkouts := filepath.Join(s.Root, "checkouts"); os.MkdirAll(checkouts, 0700) == nil {
+					_ = os.WriteFile(agents.Fence(checkouts), []byte("{}\n"), 0600)
+				}
+				return
+			}
+		}
+	}
+}
+
 // given lists the folders that the developer has added to a project, a run or their trusted ones.
 func (s *Service) given() []string {
 	st, _, err := s.read()

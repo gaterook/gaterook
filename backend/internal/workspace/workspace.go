@@ -157,6 +157,7 @@ func (s *Service) Recover() error {
 	if s.step == nil {
 		s.step = agents.RunStep
 	}
+	s.fence()
 	if err := s.recoverReleases(); err != nil {
 		return err
 	}

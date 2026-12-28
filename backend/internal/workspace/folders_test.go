@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gaterook/gaterook/backend/internal/agents"
 	"github.com/gaterook/gaterook/backend/internal/git"
 	"github.com/gaterook/gaterook/backend/internal/git/gittest"
 	"github.com/gaterook/gaterook/backend/internal/programs"
@@ -421,5 +422,24 @@ func TestAStoredFolderOfAnEarlierVersion(t *testing.T) {
 	old := &run{summary: summary{Checkouts: []checkout{{ID: "one", Base: "main", Branch: "main", Direct: true}}}}
 	if old.Checkouts[0].plain() {
 		t.Fatal("an earlier direct run turned into one without branches")
+	}
+}
+
+// From a folder without a package, npm works in the nearest one above that has some. A development
+// build has its data in the source checkout, so an agent would install into the checkout itself.
+func TestNpmStaysWithTheCheckoutsOfRuns(t *testing.T) {
+	for around, want := range map[string]bool{"README.md": false, "package.json": true, "node_modules": true} {
+		project := realTemp(t)
+		if err := os.WriteFile(filepath.Join(project, around), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		s := runWorkspace(t)
+		s.Root = folderAt(t, project, "desktop", ".dev", "workspace-dev", "workspace", "v1")
+		if err := s.Recover(); err != nil {
+			t.Fatal(err)
+		}
+		if text, err := os.ReadFile(agents.Fence(filepath.Join(s.Root, "checkouts"))); (string(text) == "{}\n") != want {
+			t.Fatal("with", around, "around the data:", string(text), err)
+		}
 	}
 }
