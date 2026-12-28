@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,12 @@ func assistedDesk(t *testing.T) *assistedRun {
 		r.Messages = []message{{Role: "You", Text: "Retry failed jobs", Context: "PAY-1 · Retry\n## Acceptance criteria\n- A failed job runs again.\n- It stops after three times."}, {Role: "codex", Text: "Done."}}
 		r.Driven.Going = true
 	})
+	// The work of these tests starts from main, and only the developer merges there.
+	a := newAssistance()
+	a.Led, a.Guards = true, a.Guards[1:]
+	if err := w.s.DB.Put(assistKey, 0, a); err != nil {
+		t.Fatal(err)
+	}
 	return &assistedRun{worked: w}
 }
 
@@ -384,13 +391,112 @@ func TestTheLoopFinishesATask(t *testing.T) {
 func TestWhoTestsTheWorkOfAnother(t *testing.T) {
 	s := twoApps(t, run{summary: summary{ID: "run", Agent: "codex", Model: "gpt"}, Binding: "codex account"})
 	st, _, _ := s.read()
-	list := s.testers(st, st.find("run"))
-	if len(list) != 2 || list[0].Agent != "cursor" || list[1].Agent != "codex" || list[1].Model != "gpt" {
-		t.Fatalf("%+v", list)
+	names := func() string {
+		t.Helper()
+		list, err := s.testers(st, st.find("run"))
+		var away postponed
+		if errors.As(err, &away) {
+			return away.why
+		}
+		text := ""
+		for _, l := range list {
+			text += l.Agent + " " + l.Model + " " + l.binding + ";"
+		}
+		return text
+	}
+	if got := names(); got != "cursor  cursor account;codex gpt codex account;" {
+		t.Error(got)
 	}
 	st.Connected["cursor"] = false
-	if list = s.testers(st, st.find("run")); len(list) != 1 || list[0].Agent != "codex" {
-		t.Fatalf("%+v", list)
+	if got := names(); got != "codex gpt codex account;" {
+		t.Error(got)
+	}
+	// Whoever the developer has chosen tests alone, and nobody takes the place without a word.
+	allowed(t, s, func(a *assistance) { a.Tester = choice{Agent: "cursor", Model: "large"} })
+	if got := names(); got != "Cursor is not connected, and you chose it for tests in Settings." {
+		t.Error(got)
+	}
+	st.Connected["cursor"] = true
+	if got := names(); got != "cursor large cursor account;" {
+		t.Error(got)
+	}
+	allowed(t, s, func(a *assistance) { a.Tester = choice{Agent: "codex", Model: "small"} })
+	if got := names(); got != "codex small codex account;" {
+		t.Error(got)
+	}
+}
+
+// Without a choice, Assist goes on with the app that the developer used last.
+func TestWhoDoesTheTasksOfAssist(t *testing.T) {
+	s := twoApps(t, run{summary: summary{ID: "run", Agent: "codex", Model: "gpt", Effort: "high"}, Binding: "codex account"})
+	st, _, _ := s.read()
+	works := func() string {
+		c, binding, err := s.worker(st)
+		var away postponed
+		if errors.As(err, &away) {
+			return away.why
+		}
+		return c.Agent + " " + c.Model + " " + c.Effort + " " + binding
+	}
+	if got := works(); got != "codex gpt high codex account" {
+		t.Error(got)
+	}
+	allowed(t, s, func(a *assistance) { a.Worker = choice{Agent: "cursor", Model: "large", Effort: "low"} })
+	if got := works(); got != "cursor large low cursor account" {
+		t.Error(got)
+	}
+	st.Connected["cursor"] = false
+	if got := works(); got != "Cursor is not connected, and you chose it for new tasks in Settings." {
+		t.Error(got)
+	}
+	// The one who works in its own conversations is the tester, or else the same one.
+	a, _, _ := s.assistance()
+	if _, _, err := s.helper(st, a); err == nil {
+		t.Error("another app looks around")
+	}
+	a.Tester = choice{Agent: "codex"}
+	if c, _, err := s.helper(st, a); err != nil || c.Agent != "codex" {
+		t.Error(c, err)
+	}
+}
+
+// What users get belongs to the developer, whatever the work changes.
+func TestOnlyTheDeveloperMergesIntoMain(t *testing.T) {
+	d := assistedDesk(t)
+	allowed(t, d.s, func(a *assistance) { a.Level, a.Guards = assist.Autopilot, assist.Usual(assist.Autopilot) })
+	if !d.next(reports(t)) || d.next(reports(t)) {
+		t.Fatal("one test and nothing else was due")
+	}
+	if r := d.run(); r.Checkouts[0].Base != "main" || r.Driven.Going || !r.Driven.Yours || r.Driven.Held != "The test passed. Only you merge into main." {
+		t.Fatalf("%+v", r.Driven)
+	}
+}
+
+// Settings from before the guard for main keep what the developer had chosen. On Autopilot nobody
+// had chosen the usual ones.
+func TestEarlierSettingsLearnAboutMain(t *testing.T) {
+	old := assist.Known()[1:]
+	for name, c := range map[string]struct {
+		level       assist.Level
+		guards, now []string
+	}{
+		"untouched on Autopilot": {assist.Autopilot, old, []string{assist.Main}},
+		"chosen on Autopilot":    {assist.Autopilot, []string{"payments"}, []string{assist.Main, "payments"}},
+		"none on Autopilot":      {assist.Autopilot, []string{}, []string{assist.Main}},
+		"at another level":       {assist.Merging, old, assist.Known()},
+	} {
+		s := runWorkspace(t)
+		if err := s.DB.Put(assistKey, 0, map[string]any{"ready": true, "on": true, "level": c.level, "guards": c.guards}); err != nil {
+			t.Fatal(err)
+		}
+		if a, _, err := s.assistance(); err != nil || !slices.Equal(a.Guards, c.now) {
+			t.Error(name, a.Guards, err)
+		}
+		// Once they have decided about it, that counts.
+		allowed(t, s, func(a *assistance) { a.Guards = []string{"access"} })
+		if a, _, err := s.assistance(); err != nil || !slices.Equal(a.Guards, []string{"access"}) {
+			t.Error(name, a.Guards, err)
+		}
 	}
 }
 
@@ -434,7 +540,7 @@ func TestAssistDecidesNothingForOtherModes(t *testing.T) {
 			t.Error("a stop does not count", status)
 		}
 	}
-	if got := assist.Usual(); len(got) != len(assist.Guards) {
+	if got := assist.Known(); len(got) != len(assist.Guards) {
 		t.Error(got)
 	}
 }

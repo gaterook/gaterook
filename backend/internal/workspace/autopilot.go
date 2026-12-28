@@ -464,9 +464,9 @@ func (s *Service) startTicket(ctx context.Context, st *state, q queuedTicket, in
 	if pr == nil {
 		return notWaiting
 	}
-	worker, binding := st.worker()
-	if worker.Agent == "" {
-		return denied
+	worker, binding, err := s.worker(st)
+	if err != nil {
+		return err
 	}
 	if err := s.rested(worker.Agent, binding, false); err != nil {
 		return err
@@ -545,8 +545,7 @@ func tellTicket(issue trackers.Issue) errand {
 	}
 }
 
-// worker is who does the work that Assist starts: the app and model of the last run of the
-// developer, or else the first connected app.
+// worker is the app and model of the last run of the developer, or else the first connected app.
 func (st *state) worker() (choice, string) {
 	if last := st.lately(func(c choice) bool { return st.Connected[c.Agent] && st.Bindings[c.Agent] != "" }); last != nil {
 		c := last.own()

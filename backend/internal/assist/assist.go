@@ -53,8 +53,11 @@ type Facts struct {
 	Placed bool
 	// Tried is true when a merge of exactly this work has begun before.
 	Tried bool
-	// Touches names what the developer keeps to themselves and this work changes.
-	Touches []string
+	// Touches names what the developer keeps to themselves and this work changes, and Kinds what
+	// it changes of all that a person may want to see. Into is the branch of the work when only
+	// they merge there.
+	Touches, Kinds []string
+	Into           string
 	// How often each has happened since the developer wrote last. Idle counts the steps in a
 	// row that left the work as it was.
 	Turns, Fixes, Idle, Retries int
@@ -118,6 +121,8 @@ func Next(f Facts) Decision {
 	switch {
 	case f.Placed:
 		return Decision{}
+	case f.Into != "":
+		return Decision{Why: "The test passed. Only you merge into " + f.Into + ".", Yours: true}
 	case len(f.Touches) > 0:
 		return Decision{Why: "The test passed. This changes " + list(f.Touches) + ", so you merge it.", Yours: true}
 	case !f.Merges:

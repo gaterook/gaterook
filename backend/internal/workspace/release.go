@@ -123,6 +123,9 @@ type releaseView struct {
 	Roots []string `json:"roots"`
 	// Next are the tasks that were merged since this one left. They wait for another release.
 	Next []string `json:"next"`
+	// Kinds are what its tasks change of all that a person may want to see, by the ID of the task.
+	// GateRook tells them from the changes themselves, whatever the plan says.
+	Kinds map[string][]string `json:"kinds"`
 	release
 }
 
@@ -247,7 +250,12 @@ func (s *Service) releaseViews(st *state, a assistance) ([]releaseView, error) {
 	for i := range list {
 		// The window goes through every list.
 		v := &list[i]
-		v.Tickets, v.Roots, v.Next = st.ticketsOf(v.Tasks), []string{}, append([]string{}, v.Next...)
+		v.Tickets, v.Roots, v.Next, v.Kinds = st.ticketsOf(v.Tasks), []string{}, append([]string{}, v.Next...), map[string][]string{}
+		for _, id := range v.Tasks {
+			if r := st.find(id); r != nil && len(r.Kinds) > 0 {
+				v.Kinds[id] = r.Kinds
+			}
+		}
 		for _, id := range v.Places {
 			v.Roots = append(v.Roots, st.Roots[id].Name)
 		}
@@ -487,9 +495,9 @@ func (s *Service) prepareRelease(ctx context.Context, st *state, p *Project, tas
 	if err != nil {
 		return err
 	}
-	worker, binding := s.helper(st, a)
-	if worker.Agent == "" {
-		return denied
+	worker, binding, err := s.helper(st, a)
+	if err != nil {
+		return err
 	}
 	if err := s.rested(worker.Agent, binding, false); err != nil {
 		return err
@@ -697,7 +705,10 @@ func (s *Service) tendRelease(ctx context.Context, st *state, p *Project, rel *r
 
 // repairMain starts a task for something that no ticket knows yet.
 func (s *Service) repairMain(ctx context.Context, st *state, p *Project, rel *release, text string, inspect inspectApp, begin runTurn) error {
-	worker, _ := st.worker()
+	worker, _, err := s.worker(st)
+	if err != nil {
+		return err
+	}
 	places, _, err := s.places(ctx, st, p)
 	if err != nil {
 		return err

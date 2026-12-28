@@ -156,6 +156,8 @@ const (
 	// long each time.
 	assistPause = 20 * time.Second
 	maxLooks    = 8
+	// An app that the developer has chosen and that is away is looked for again after so long.
+	awayPause = time.Minute
 	// So many places stay free for the turns that the developer starts.
 	keptTurns = 2
 	// What was asked for goes to the agent that tests, up to this length.
@@ -401,12 +403,16 @@ func (s *Service) facts(ctx context.Context, st *state, r *run) (assist.Facts, r
 		if !v.Direct {
 			f.Placed = false
 		}
-		lines += assist.Lines(v.diff.Patch)
-		for _, name := range assist.Touched(v.diff.Patch, v.diff.Truncated, guards) {
-			if !slices.Contains(f.Touches, name) {
-				f.Touches = append(f.Touches, name)
-			}
+		if !v.Direct && assist.Leads(v.Base) && slices.Contains(guards, assist.Main) {
+			f.Into = v.Base
 		}
+		lines += assist.Lines(v.diff.Patch)
+		f.Touches = append(f.Touches, assist.Touched(v.diff.Patch, v.diff.Truncated, guards)...)
+		f.Kinds = append(f.Kinds, assist.Touched(v.diff.Patch, v.diff.Truncated, assist.Known())...)
+	}
+	for _, list := range []*[]string{&f.Touches, &f.Kinds} {
+		slices.Sort(*list)
+		*list = slices.Compact(*list)
 	}
 	if r.Small && lines > assist.SmallLines {
 		f.Touches = append(f.Touches, fmt.Sprintf("%d lines, although nobody has asked for it", lines))
@@ -441,7 +447,11 @@ func (s *Service) begin(ctx context.Context, st *state, r *run, set reviewSet, f
 		}
 		words = mergeWork(ctx, set.targets())
 	case assist.Test:
-		words, sits = r.branchTest(set, s.guide(r.Project)), s.testers(st, r)
+		words = r.branchTest(set, s.guide(r.Project))
+		var err error
+		if sits, err = s.testers(st, r); err != nil {
+			return err
+		}
 		if r.Driven.Step == assist.Test {
 			// Another agent takes over from the one that failed.
 			now.Retries++
@@ -458,7 +468,9 @@ func (s *Service) begin(ctx context.Context, st *state, r *run, set reviewSet, f
 		for i := range said {
 			said[i].Assist = true
 		}
-		r.Driven = now
+		if r.Driven = now; step == assist.Merge {
+			r.Kinds = f.Kinds
+		}
 		return prompt, said, err
 	}
 	var rest error
@@ -572,23 +584,30 @@ type lending struct {
 }
 
 // testers lists who can test the work of a run, the best first. Whoever wrote it comes last and
-// begins a new session, because nobody finds their own mistakes well.
-func (s *Service) testers(st *state, r *run) (list []lending) {
-	own := s.tester()
-	for _, id := range agents.All() {
-		if id == r.Agent && id != own.Agent || !st.Connected[id] || st.Bindings[id] == "" {
-			continue
+// begins a new session, because nobody finds their own mistakes well. An app that the developer
+// has chosen for tests is the only one, and the test waits while it is away.
+func (s *Service) testers(st *state, r *run) (list []lending, err error) {
+	if own := s.tester(); own.Agent != "" {
+		if err := st.away(own, "tests"); err != nil {
+			return nil, err
 		}
-		if id == own.Agent {
-			list = slices.Insert(list, 0, lending{own, st.Bindings[id]})
-		} else {
+		return []lending{{own, st.Bindings[own.Agent]}}, nil
+	}
+	for _, id := range agents.All() {
+		if id != r.Agent && st.Connected[id] && st.Bindings[id] != "" {
 			list = append(list, lending{st.lastChoice(id), st.Bindings[id]})
 		}
 	}
-	if own.Agent == r.Agent {
-		return list
+	return append(list, lending{choice{Agent: r.Agent, Model: r.Model, Effort: r.Effort}, r.Binding}), nil
+}
+
+// away is why an app that the developer has chosen cannot work at the moment. Another one never
+// takes its place without a word.
+func (st *state) away(c choice, what string) error {
+	if st.Connected[c.Agent] && st.Bindings[c.Agent] != "" {
+		return nil
 	}
-	return append(list, lending{choice{Agent: r.Agent, Model: r.Model, Effort: r.Effort}, r.Binding})
+	return postponed{time.Now().Add(awayPause), agents.Name(c.Agent) + " is not connected, and you chose it for " + what + " in Settings."}
 }
 
 // lastChoice is the model that the developer used last in an app. Work in the background needs
@@ -634,7 +653,12 @@ func (r *run) branchTest(set reviewSet, guide string) errand {
 			r.Tests = map[string]*test{}
 		}
 		r.Tests[onBranch] = t
-		return t.look(r, set, guide), r.aside([]message{{Role: "You", Text: "Test these changes.", Time: now}}), nil
+		request := "Test these changes."
+		if r.Lent != nil && r.Lent.Choice.Agent != r.Agent {
+			// The conversation goes on with another app here, so it says which one, and why.
+			request = agents.Name(r.Agent) + ", test what " + agents.Name(r.Lent.Choice.Agent) + " has changed."
+		}
+		return t.look(r, set, guide), r.aside([]message{{Role: "You", Text: request, Time: now}}), nil
 	}
 }
 

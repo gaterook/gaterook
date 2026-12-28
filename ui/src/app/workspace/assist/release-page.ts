@@ -90,7 +90,16 @@ export class ReleasePage {
     const rows = release.changes.length
       ? release.changes
       : this.tasks().map((run) => ({ title: this.nameOf(run), ref: this.tickets.known(run.ticket)?.key, look: undefined }));
-    const linked = rows.map(({ title, ref = '', look }) => ({ title, ref, look, href: this.pathOf(ref) }));
+    const linked = rows.map(({ title, ref = '', look }) => {
+      const run = this.runOf(ref);
+      return { title, ref, look: look || this.kindsOf(run), href: run && '#' + runPath(run) };
+    });
+    // Nothing that a person may want to see goes out without a word, even if the plan leaves it out.
+    const named = new Set(linked.map(({ href }) => href));
+    for (const run of this.tasks()) {
+      const [look, href] = [this.kindsOf(run), '#' + runPath(run)];
+      if (look && !named.has(href)) linked.push({ title: this.nameOf(run), ref: this.tickets.known(run.ticket)?.key ?? '', look, href });
+    }
     // What deserves a look comes first.
     return [...linked.filter(({ look }) => look), ...linked.filter(({ look }) => !look)];
   });
@@ -147,9 +156,12 @@ export class ReleasePage {
   private nameOf(run: Run) {
     return this.tickets.known(run.ticket)?.title ?? workTitle(run);
   }
-  private pathOf(ref: string) {
-    const run = this.tasks().find(({ ticket }) => ref && this.tickets.known(ticket)?.key === ref);
-    return run && '#' + runPath(run);
+  private runOf(ref: string) {
+    return this.tasks().find(({ ticket }) => ref && this.tickets.known(ticket)?.key === ref);
+  }
+  private kindsOf(run?: Run) {
+    const kinds = (run && this.release()?.kinds?.[run.id]) ?? [];
+    return kinds.length ? 'Changes ' + new Intl.ListFormat('en').format(kinds) : undefined;
   }
 
   protected act(action: 'prepare' | 'tick' | 'answer', more: object = {}) {

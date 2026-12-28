@@ -733,9 +733,9 @@ func (s *Service) beginRound(ctx context.Context, st *state, a assistance, b not
 	if !wanted && len(heard) == 0 && last != nil && maps.Equal(last.Commits, commits) {
 		return false, nil
 	}
-	worker, binding := s.helper(st, a)
-	if worker.Agent == "" {
-		return false, denied
+	worker, binding, err := s.helper(st, a)
+	if err != nil {
+		return false, err
 	}
 	if err := s.rested(worker.Agent, binding, false); err != nil {
 		return false, err
@@ -860,12 +860,12 @@ func (s *Service) tidy(ctx context.Context) {
 	}
 }
 
-// helper is who works in Assist's own conversations.
-func (s *Service) helper(st *state, a assistance) (choice, string) {
-	if own := a.Tester; own.Agent != "" && st.Connected[own.Agent] && st.Bindings[own.Agent] != "" {
-		return own, st.Bindings[own.Agent]
+// helper is who works in Assist's own conversations: the app for tests, or else the one for tasks.
+func (s *Service) helper(st *state, a assistance) (choice, string, error) {
+	if own := a.Tester; own.Agent != "" {
+		return own, st.Bindings[own.Agent], st.away(own, "tests")
 	}
-	return st.worker()
+	return s.worker(st)
 }
 
 // furtherRound goes on with a look whose turn is over: another agent checks what was found, and
@@ -919,7 +919,8 @@ func (s *Service) furtherRound(ctx context.Context, a assistance, project string
 		return t2.doubt(raw, a.Projects[project].Tests), r.aside([]message{{Role: "You", Text: "Check these findings.", Time: now, Assist: true}}), nil
 	}
 	var rest postponed
-	for _, sat := range s.testers(st, entry) {
+	sits, err := s.testers(st, entry)
+	for _, sat := range sits {
 		if err = s.rested(sat.Agent, sat.binding, false); err == nil {
 			_, err = s.carry(ctx, "assist.doubt", command{ID: entry.ID, Revision: entry.Revision, still: func(_ *state, a assistance) error { return a.wants(project, assist.Ideas) }}, words, &sat, inspect, begin)
 		}
@@ -1046,9 +1047,12 @@ func (s *Service) beginSmall(ctx context.Context, st *state, a assistance, b not
 // beginIdea starts a task for an idea, in the way of any other task of Assist.
 func (s *Service) beginIdea(ctx context.Context, st *state, i idea, small bool, inspect inspectApp, begin runTurn) error {
 	p := st.project(i.Project)
-	worker, binding := st.worker()
-	if p == nil || worker.Agent == "" {
+	if p == nil {
 		return denied
+	}
+	worker, binding, err := s.worker(st)
+	if err != nil {
+		return err
 	}
 	if err := s.rested(worker.Agent, binding, false); err != nil {
 		return err

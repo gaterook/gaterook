@@ -138,7 +138,9 @@ type run struct {
 	Read  string `json:",omitempty"`
 	Begun bool   `json:",omitempty"`
 	// Small is a fix that nobody has asked for, so it has to stay small.
-	Small    bool `json:",omitempty"`
+	Small bool `json:",omitempty"`
+	// Kinds are what the work that Assist has merged changes of all that a person may want to see.
+	Kinds    []string `json:",omitempty"`
 	Messages []message
 	Plan     []agents.PlanStep
 	// What the agent said last about what the developer can do next.

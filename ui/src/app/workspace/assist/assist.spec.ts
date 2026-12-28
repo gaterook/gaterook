@@ -1,5 +1,7 @@
 import type { Type } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { GwModelPicker } from '../../pages/task/model-picker';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Toasts } from '../../kit/toast';
 import { workspaceIcons } from '../icons';
@@ -48,7 +50,8 @@ const view = (over: Partial<AssistView> = {}): AssistView => ({
   source: 'mine',
   slots: 2,
   own: false,
-  guards: ['payments', 'access', 'migrations', 'deleting', 'delivery', 'large'],
+  guards: ['main', 'payments', 'access', 'migrations', 'deleting', 'delivery', 'large'],
+  worker: { agent: '', model: '', effort: '' },
   tester: { agent: '', model: '', effort: '' },
   keep: 25,
   kinds: ['broken', 'slow', 'unfinished', 'coming', 'better'],
@@ -163,7 +166,7 @@ describe('Assist in the window', () => {
       expect(sent.mock.calls.map(([method]) => method)).toEqual(['assist.get']);
       await store.save({ level: 'merge' });
       expect(Object.keys(sent.mock.calls.at(-1)![1])).toEqual([
-        'revision', 'ready', 'on', 'level', 'projects', 'source', 'slots', 'own', 'guards', 'tester', 'keep', 'kinds', 'times', 'hour', 'hooks',
+        'revision', 'ready', 'on', 'level', 'projects', 'source', 'slots', 'own', 'guards', 'worker', 'tester', 'keep', 'kinds', 'times', 'hour', 'hooks',
       ]);
       expect(store.stirs()).toBe(true);
     });
@@ -407,8 +410,45 @@ describe('Assist in the window', () => {
       choose('AI app that tests', 'codex');
       await settled(() => expect(sent.mock.calls.at(-1)?.[1].tester).toEqual({ agent: 'codex', model: '', effort: '' }));
       await free();
-      host.querySelector<HTMLInputElement>('section[aria-labelledby="assist-guards"] input')!.click();
-      await settled(() => expect(sent.mock.calls.at(-1)?.[1].guards).toEqual(['access', 'migrations', 'deleting', 'delivery', 'large']));
+      const boxes = host.querySelectorAll<HTMLInputElement>('section[aria-labelledby="assist-guards"] input');
+      expect(words(boxes[0].closest('label')!)).toBe('Into main, master or production');
+      boxes[1].click();
+      await settled(() => expect(sent.mock.calls.at(-1)?.[1].guards).toEqual(['main', 'access', 'migrations', 'deleting', 'delivery', 'large']));
+    });
+    it('choose the app, the model and the level for the tasks that Assist begins', async () => {
+      const codex = { id: 'codex', name: 'Codex', account: 'demo', modelsCheckedAt: Date.now(), models: ['large', 'small'], defaultModel: 'large', efforts: ['low', 'high'], modelEfforts: { small: ['low'] } };
+      const { host, choose, settled, free, fixture } = await show(AssistSettingsPage, { projects, apps: [codex, { id: 'cursor', name: 'Cursor' }] });
+      const asked: string[] = [];
+      (fixture.componentInstance as AssistSettingsPage).needsModels.subscribe((app) => asked.push(app));
+      const job = host.querySelector<HTMLSelectElement>('select[aria-label="AI app for new tasks"]')!;
+      expect([job.value, words(job.options[0]), host.querySelector('gw-model-picker')]).toEqual(['', 'The app that you used last', null]);
+      choose('AI app for new tasks', 'codex');
+      await settled(() => expect(sent.mock.calls.at(-1)?.[1]).toMatchObject({ worker: { agent: 'codex', model: '', effort: '' }, tester: { agent: '' } }));
+      await free();
+      now = view({ worker: { agent: 'codex', model: 'large', effort: 'high' } });
+      await TestBed.inject(AssistStore).read();
+      await settled(() => expect(host.querySelector('#assist-worker-model')).not.toBeNull());
+      host.querySelector<HTMLElement>('#assist-worker-model')!.click();
+      await settled(() => expect(asked).toEqual(['codex']));
+      // The other model has no such level.
+      const picker: GwModelPicker = fixture.debugElement.query(By.directive(GwModelPicker)).componentInstance;
+      picker.modelPicked.emit('small');
+      await settled(() => expect(sent.mock.calls.at(-1)?.[1].worker).toEqual({ agent: 'codex', model: 'small', effort: '' }));
+    });
+    it('leave everything but main to Autopilot, unless the person has chosen otherwise', async () => {
+      const store = TestBed.inject(AssistStore);
+      const guards = async (before: Partial<AssistView>, change: object) => {
+        now = view(before);
+        await store.read();
+        await store.save(change);
+        return sent.mock.calls.at(-1)?.[1].guards;
+      };
+      const usual = view().guards;
+      expect(await guards({ level: 'merge' }, { level: 'autopilot' })).toEqual(['main']);
+      expect(await guards({ level: 'autopilot', guards: ['main'] }, { level: 'merge' })).toEqual(usual);
+      expect(await guards({ level: 'merge', guards: ['main', 'payments'] }, { level: 'autopilot' })).toEqual(['main', 'payments']);
+      expect(await guards({ level: 'autopilot', guards: usual }, { slots: 1 })).toEqual(usual);
+      expect(await guards({ level: 'merge' }, { level: 'autopilot', guards: [] })).toEqual([]);
     });
     it('say when Assist looks around, and which kinds went quiet', async () => {
       now = view({ quiet: ['better'], kinds: ['broken'] });
@@ -584,6 +624,15 @@ describe('Assist in the window', () => {
       expect(host.querySelector('a[href="#task/j.1/r1"]')).not.toBeNull();
       host.querySelector<HTMLInputElement>('#todo-0')!.click();
       await settled(() => expect(sent.mock.calls.at(-1)).toEqual(['assist.release', { project: 'shop', id: 'rel-1', action: 'tick', row: 0, done: true }]));
+    });
+    it('names every task that changes something sensitive, also one that the plan leaves out', async () => {
+      now = view({ releases: [release({ kinds: { r1: ['payments'], r2: ['payments', 'the database schema'] } })] });
+      const { host } = await show(ReleasePage, inputs);
+      expect(list(host, 'release-changes').map((row) => row!.replace(/\s+/g, ' ')).slice(0, 3)).toEqual([
+        'Retry failed jobsChanges payments PAY-1',
+        'Answer with an objectClients get another answer',
+        'PAY-2 of the ticket systemChanges payments and the database schema PAY-2',
+      ]);
     });
     it('releases only after the window with every step', async () => {
       now = view({ releases: [release()] });

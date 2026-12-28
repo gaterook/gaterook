@@ -79,6 +79,8 @@ func TestWhatTheDeveloperDecidesAboutAssist(t *testing.T) {
 		"an unknown guard":             func(a *assistance) { a.Guards = []string{"payments", "nothing"} },
 		"a kind twice":                 func(a *assistance) { a.Kinds = []string{assist.Slow, assist.Slow} },
 		"an unknown app":               func(a *assistance) { a.Tester.Agent = "sh" },
+		"an unknown app for tasks":     func(a *assistance) { a.Worker.Agent = "sh" },
+		"a model of no app":            func(a *assistance) { a.Worker.Model = "gpt" },
 		"the whole plan":               func(a *assistance) { a.Keep = 100 },
 	} {
 		a, _, _ := s.assistance()

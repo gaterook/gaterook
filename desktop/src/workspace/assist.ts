@@ -56,6 +56,7 @@ const fields: ReadonlySet<string> = new Set([
   'slots',
   'own',
   'guards',
+  'worker',
   'tester',
   'keep',
   'kinds',
@@ -72,6 +73,7 @@ const sources: Readonly<Record<string, string>> = {
   sprint: 'every ticket in To do of the current sprint',
   label: 'tickets in To do with the label autopilot',
 };
+const main = 'main, master or production';
 const guards: Readonly<Record<string, string>> = {
   payments: 'payments and refunds',
   access: 'sign-in and permissions',
@@ -90,17 +92,19 @@ const looks = ({ kinds, times: when }: AssistSettings) =>
         `${times[when] ?? times['work']}, it looks around in your projects: it starts their applications, runs their checks and reads from your services in GRAI, also on Production. It changes nothing there.`,
       ]
     : [];
+const builds = 'It opens the apps that a task has built, and uses their windows without asking.';
 const small = 'It also fixes up to two small things a day that it has found itself, such as a dead link.';
 const works: Readonly<Record<Level, readonly [question: string, detail: (next: AssistSettings) => readonly string[]]>> = {
   ideas: ['Let Assist look around by itself?', () => []],
   review: [
     'Let Assist test by itself?',
-    () => ['It tests every task in the mode Assist with another connected AI app and has problems fixed. You merge.'],
+    () => ['It tests every task in the mode Assist with another connected AI app and has problems fixed. You merge.', builds],
   ],
   merge: [
     'Let Assist merge by itself?',
     (next) => [
       'It tests every task in the mode Assist and has problems fixed. What passed is merged into the branch that the task started from.',
+      builds,
       small,
       ...waits(next),
     ],
@@ -109,6 +113,7 @@ const works: Readonly<Record<Level, readonly [question: string, detail: (next: A
     'Let Assist take new tasks by itself?',
     (next) => [
       `It takes ${sources[next.source] ?? 'tickets in To do'} and moves them to In Progress. It builds and tests them, and what passed is merged into the base branch of the project.`,
+      builds,
       ...(next.own ? ['Once To do is empty, it takes its own ideas.'] : []),
       small,
       ...waits(next),
@@ -118,7 +123,10 @@ const works: Readonly<Record<Level, readonly [question: string, detail: (next: A
 };
 function waits({ guards: kept }: AssistSettings) {
   const names = kept.flatMap((name) => guards[name] ?? []);
-  return names.length ? [`Changes to these wait for you: ${list(names)}.`] : ['No kind of change waits for you.'];
+  return [
+    kept.includes('main') ? `Only you merge into ${main}.` : `It also merges into ${main}.`,
+    ...(names.length ? [`Changes to these wait for you as well: ${list(names)}.`] : []),
+  ];
 }
 
 /** Whoever has turned Assist on at this level has agreed to all that it does with a task. */
@@ -138,6 +146,7 @@ export function consentTo(settings: AssistSettings, project: unknown): Consent {
     detail: [
       `After each turn another connected AI app tests the work. The agent fixes what it finds${merges ? ', and tested work is merged into the branch that the task started from.' : '. You merge.'}`,
       ...(merges ? waits(settings) : []),
+      builds,
       'Nothing is pushed or released.',
       ...bypassDetail,
     ],
@@ -199,7 +208,9 @@ export async function confirmAssist(
   const news = asks || takes || sees || less.length > 0;
   if ((news || (next.on && !before.on)) && !attended()) throw new Error('DENIED');
   if (!news) return input;
-  const detail: string[] = less.length ? [`From now on it also merges changes to ${list(less.map((name) => guards[name] ?? name))}.`] : [];
+  const kinds = less.filter((name) => name !== 'main').map((name) => guards[name] ?? name);
+  const detail: string[] = kinds.length ? [`From now on it also merges changes to ${list(kinds)}.`] : [];
+  if (less.includes('main')) detail.push(`From now on it also merges into ${main}.`);
   if (raised.length) {
     const known = await names();
     const those = list(raised.map((id) => JSON.stringify(known.get(id) ?? id)));
