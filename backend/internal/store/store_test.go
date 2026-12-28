@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -53,5 +54,35 @@ func TestWriter(t *testing.T) {
 	s.db.Exec("UPDATE records SET revision=2 WHERE name='draft'")
 	if _, e = s.Get("draft", &v); e == nil {
 		t.Fatal("tampering")
+	}
+}
+
+func TestNamesOfRecords(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	s, e := Open(root, "alice", make([]byte, 32))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	for _, name := range []string{"picture/b/0", "picture/a/522240", "picture/ab/0", "picture/a/0", "picture", "pictures/a", "state"} {
+		if e := s.Put(name, 0, "sealed"); e != nil {
+			t.Fatal(e)
+		}
+	}
+	for prefix, want := range map[string][]string{
+		"picture/":   {"picture/a/0", "picture/a/522240", "picture/ab/0", "picture/b/0"},
+		"picture/a/": {"picture/a/0", "picture/a/522240"},
+		"picture/%":  nil,
+		"none":       nil,
+	} {
+		if names, e := s.Names(prefix); e != nil || !slices.Equal(names, want) {
+			t.Error(prefix, names, e)
+		}
+	}
+	if e := s.Drop("picture/a/0"); e != nil {
+		t.Fatal(e)
+	}
+	if names, e := s.Names("picture/a/"); e != nil || !slices.Equal(names, []string{"picture/a/522240"}) {
+		t.Error("lists a dropped record", names, e)
 	}
 }

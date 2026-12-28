@@ -458,7 +458,7 @@ func (s *Service) notice(own *run, t *turn, i agents.Idea) (string, error) {
 func (s *Service) dropPictures(list []pastIdea) {
 	for _, p := range list {
 		if p.Picture {
-			s.dropPicture(p.ID)
+			_ = s.dropPicture(p.ID)
 		}
 	}
 }
@@ -825,16 +825,16 @@ func (s *Service) tidy(ctx context.Context) {
 	ours := func(i idea) bool { return gone(i.Project) }
 	past := func(p pastIdea) bool { return gone(p.Project) }
 	if slices.ContainsFunc(b.Open, ours) || slices.ContainsFunc(b.Past, past) || slices.ContainsFunc(slices.Collect(maps.Keys(b.Rounds)), gone) {
-		var lost []pastIdea
+		var lost []string
 		if s.jotLocked(func(b *notebook) error {
 			for _, i := range b.Open {
-				if ours(i) {
-					lost = append(lost, pastIdea{idea: i})
+				if ours(i) && i.Picture {
+					lost = append(lost, i.ID)
 				}
 			}
 			for _, p := range b.Past {
-				if past(p) {
-					lost = append(lost, p)
+				if past(p) && p.Picture {
+					lost = append(lost, p.ID)
 				}
 			}
 			b.Open, b.Past = slices.DeleteFunc(b.Open, ours), slices.DeleteFunc(b.Past, past)
@@ -843,7 +843,10 @@ func (s *Service) tidy(ctx context.Context) {
 		}) != nil {
 			return
 		}
-		s.dropPictures(lost)
+		// A run that has begun with one of them shows its picture, which goes with that run.
+		for _, id := range st.unseen(lost, notebook{}) {
+			_ = s.dropPicture(id)
+		}
 	}
 	if size := len(all.Now) + len(all.Last) + len(all.Earlier); size > 0 {
 		maps.DeleteFunc(all.Now, func(project string, _ *release) bool { return gone(project) })

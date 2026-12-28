@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -364,4 +365,170 @@ func TestRecordsWithoutARunGoOnce(t *testing.T) {
 	start(2, others[:]...)
 	s.Ctx = life
 	start(0)
+}
+
+// pictureParts lists what the store has of pictures.
+func pictureParts(t *testing.T, s *Service) []string {
+	t.Helper()
+	parts, err := s.DB.Names("picture/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parts
+}
+
+func TestDeletedRunTakesItsPicturesAlong(t *testing.T) {
+	s := runWorkspace(t)
+	change(t, s, func(st *state) { st.Connected["codex"], st.Bindings["codex"] = true, "codex account" })
+	say := func(method string, input map[string]any, picture string) string {
+		t.Helper()
+		input["text"], input["files"] = "What is wrong here?", []string{picture}
+		v, err := s.direct(t.Context(), method, encodeRun(t, input), oneModel("codex account"), func(context.Context, agents.Request, func(agents.Event)) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.jobs.Wait()
+		return v.(summary).ID
+	}
+	// The store keeps a large picture in parts.
+	large := padded(t, picturePart+1)
+	first, second, foreign := pasted(t, s, large), pasted(t, s, pngOf(t, 3, 3)), pasted(t, s, large)
+	id := say("run.start", map[string]any{"agent": "codex", "mode": "manual"}, first)
+	say("run.send", map[string]any{"id": id, "revision": stored(t, s, id).Revision}, second)
+	say("run.start", map[string]any{"agent": "codex", "mode": "manual"}, foreign)
+	remove := func(revision int64) error {
+		_, err := s.Handle(t.Context(), "run.delete", encodeRun(t, map[string]any{"id": id, "revision": revision}))
+		s.Wait()
+		return err
+	}
+	if err := remove(99); !errors.Is(err, stale) {
+		t.Fatal(err)
+	}
+	if parts := pictureParts(t, s); len(parts) != 5 {
+		t.Fatal("the conversations did not keep their pictures, or a refusal deleted one", parts)
+	}
+	if err := remove(stored(t, s, id).Revision); err != nil {
+		t.Fatal(err)
+	}
+	if parts := pictureParts(t, s); !slices.Equal(parts, []string{pictureRecord(foreign, 0), pictureRecord(foreign, picturePart)}) {
+		t.Error("kept a picture of the deleted chat, or deleted that of another one", parts)
+	}
+	if _, _, err := showPicture(t, s, first); !errors.Is(err, fileChanged) {
+		t.Error("shows a picture of a deleted chat", err)
+	}
+	if _, data, err := showPicture(t, s, foreign); err != nil || !bytes.Equal(data, large) {
+		t.Error("the other chat lost its picture", err)
+	}
+}
+
+// A run that began from an idea shows the picture under the ID of the idea.
+func TestDeletedRunLeavesPicturesThatSomethingElseShows(t *testing.T) {
+	s := runWorkspace(t)
+	for _, id := range []string{"own", "shared", "waiting", "away", "begun"} {
+		s.keepPicture(id, agents.Picture{Type: "image/png", Data: padded(t, picturePart+1)})
+	}
+	change(t, s, func(st *state) {
+		st.Runs = []run{
+			{summary: summary{ID: "one", Status: "Stopped", Revision: 1}, Messages: []message{
+				{Role: "You", Files: []string{"a.png", "notes.md", "b.png"}, Pictures: []string{"own", "", "shared"}}, {Role: "codex", Text: "Done."},
+				{Role: "You", Files: []string{"c.png", "d.png", "e.png"}, Pictures: []string{"waiting", "away", "begun"}}}},
+			{summary: summary{ID: "two", Status: "Stopped", Revision: 1}, Messages: []message{{Role: "You", Files: []string{"b.png"}, Pictures: []string{"shared"}}}},
+		}
+	})
+	if err := s.jot(func(b *notebook) error {
+		b.Open = []idea{{ID: "waiting", Picture: true}}
+		b.Past = []pastIdea{{idea: idea{ID: "away", Picture: true}, How: goneAway}, {idea: idea{ID: "begun", Picture: true}, How: goneBegun}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	remove := func(id string, stay ...string) {
+		t.Helper()
+		if _, err := s.Handle(t.Context(), "run.delete", encodeRun(t, map[string]any{"id": id, "revision": 1})); err != nil {
+			t.Fatal(err)
+		}
+		s.Wait()
+		var want []string
+		for _, id := range stay {
+			want = append(want, pictureRecord(id, 0), pictureRecord(id, picturePart))
+		}
+		if parts := pictureParts(t, s); !slices.Equal(parts, want) {
+			t.Errorf("after the deletion of %s: %q", id, parts)
+		}
+	}
+	remove("one", "away", "shared", "waiting")
+	remove("two", "away", "waiting")
+}
+
+// Earlier builds left the pictures of deleted runs. They go at one start, and what somebody can
+// still look at stays.
+func TestPicturesOfRunsThatAreGoneGoOnce(t *testing.T) {
+	s := runWorkspace(t)
+	keep := func(ids ...string) {
+		for _, id := range ids {
+			if err := s.keepPicture(id, agents.Picture{Type: "image/png", Data: padded(t, picturePart+1)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	start := func(cleared bool, stay ...string) {
+		t.Helper()
+		if err := s.Recover(); err != nil {
+			t.Fatal(err)
+		}
+		s.Wait()
+		var want []string
+		for _, id := range stay {
+			want = append(want, pictureRecord(id, 0), pictureRecord(id, picturePart))
+		}
+		if parts := pictureParts(t, s); !slices.Equal(parts, want) {
+			t.Errorf("%q", parts)
+		}
+		if st, _, err := s.read(); err != nil || st.PicturesCleared != cleared {
+			t.Error("looks again, or not any more", st.PicturesCleared, err)
+		}
+	}
+	keep("away", "begun", "left", "queued", "sent", "waiting")
+	change(t, s, func(st *state) {
+		st.PicturesCleared = false
+		st.Runs = []run{{
+			// This message goes to an agent once the developer lets it.
+			summary:  summary{ID: "one", Status: "Stopped", Revision: 1, Queued: []queued{{ID: "next", Text: "It looks like this", Files: []string{"notes.md", "b.png"}, Pictures: []string{"", "queued"}}}},
+			Messages: []message{{Role: "You", Files: []string{"a.png"}, Pictures: []string{"sent"}}},
+		}}
+	})
+	ideas := notebook{Open: []idea{{ID: "waiting", Picture: true}}, Past: []pastIdea{{idea: idea{ID: "away", Picture: true}, How: goneAway}, {idea: idea{ID: "begun", Picture: true}, How: goneBegun}}}
+
+	// Without the ideas nobody can tell which pictures are theirs.
+	if err := s.DB.Put(ideasKey, 0, "damaged"); err != nil {
+		t.Fatal(err)
+	}
+	start(false, "away", "begun", "left", "queued", "sent", "waiting")
+	if err := s.DB.Put(ideasKey, 1, ideas); err != nil {
+		t.Fatal(err)
+	}
+	// GateRook ends before they are gone.
+	present := s.Ctx
+	ended, end := context.WithCancel(present)
+	end()
+	s.Ctx = ended
+	start(false, "away", "begun", "left", "queued", "sent", "waiting")
+	s.Ctx = present
+	// It can also end between the parts of one.
+	if err := s.DB.Drop(pictureRecord("left", 0)); err != nil {
+		t.Fatal(err)
+	}
+	start(true, "away", "queued", "sent", "waiting")
+	// From now on pictures go with their run, so nobody looks for them again.
+	keep("later")
+	start(true, "away", "later", "queued", "sent", "waiting")
+
+	// Ideas that nobody can read keep no chat from its deletion.
+	if err := s.DB.Put(ideasKey, 2, "damaged"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Handle(t.Context(), "run.delete", encodeRun(t, map[string]any{"id": "one", "revision": 1})); err != nil {
+		t.Fatal(err)
+	}
+	start(true, "away", "later", "waiting")
 }

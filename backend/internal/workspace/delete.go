@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"os"
@@ -108,10 +109,10 @@ func (s *Service) previewDelete(ctx context.Context, raw json.RawMessage) (any, 
 	return losses(ctx, s.worktrees(r)), nil
 }
 
-// deleteRun takes a run and its conversation out of GateRook for good. Its worktrees and
-// the records of the AI apps go with it, and branches with commits stay. Work that is on
-// none of them goes only when the developer has seen that it does, which is what Unsaved
-// says.
+// deleteRun takes a run and its conversation out of GateRook for good. The files of its messages,
+// its worktrees and the records of the AI apps go with it, and branches with commits stay. Work
+// that is on none of them goes only when the developer has seen that it does, which is what
+// Unsaved says.
 func (s *Service) deleteRun(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
 		ID       string
@@ -143,13 +144,24 @@ func (s *Service) deleteRun(ctx context.Context, raw json.RawMessage) (any, erro
 		return slices.ContainsFunc(st.Runs, func(other run) bool { return slices.Contains(other.records(), v) })
 	})
 	st.Recorded = append(st.Recorded, recorded...)
+	// The files go before the run does. An interrupted deletion can be repeated then, while nothing
+	// would lead to the files of a run that is gone already. Ideas that cannot be read show no
+	// picture.
+	b, _, _ := s.ideas()
+	for _, id := range st.unseen(r.pictures(), b) {
+		if err := s.dropPicture(id); err != nil {
+			return nil, err
+		}
+	}
+	for _, q := range r.Queued {
+		if err := s.DB.Drop(queuedRecord(q.ID)); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.DB.Put("state", n, st); err != nil {
 		return nil, err
 	}
 	s.burn(st.orphaned(r)...)
-	for _, q := range r.Queued {
-		s.dropFiles(q)
-	}
 	s.sites.drop(p.ID)
 	s.computer.drop(p.ID)
 	s.jobs.Go(func() { s.sweep(made) })
@@ -214,6 +226,31 @@ func (s *Service) forgetOthers(st *state) {
 		if s.edit(func(st *state) { st.Recorded, st.Cleared = append(st.Recorded, list...), cleared }) == nil {
 			s.forget(list)
 		}
+	})
+}
+
+// clearPictures deletes the pictures that nobody needs any more. Earlier builds left those of
+// deleted runs. It lists them before any run starts, so none of them is too new to be in the
+// state. What is still there when GateRook ends goes at the next start.
+func (s *Service) clearPictures(st *state) {
+	parts, err := s.DB.Names(pictureRecords)
+	b, _, e := s.ideas()
+	if cmp.Or(err, e) != nil {
+		return
+	}
+	ids := make([]string, len(parts))
+	for i, part := range parts {
+		ids[i], _, _ = strings.Cut(strings.TrimPrefix(part, pictureRecords), "/")
+	}
+	// The parts of a picture follow each other.
+	lost := st.unseen(slices.Compact(ids), b)
+	s.jobs.Go(func() {
+		for _, id := range lost {
+			if s.Ctx.Err() != nil || s.dropPicture(id) != nil {
+				return
+			}
+		}
+		s.edit(func(st *state) { st.PicturesCleared = true })
 	})
 }
 
