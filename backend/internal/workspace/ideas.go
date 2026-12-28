@@ -234,24 +234,6 @@ func (s *Service) fromIdea(p command, start bool) (*idea, error) {
 	return &b.Open[i], nil
 }
 
-// ideaPicture reads the picture of an idea, as an agent gets it.
-func (s *Service) ideaPicture(id string) (agents.Picture, bool) {
-	var whole agents.Picture
-	for from := 0; ; from += picturePart {
-		var part pictureView
-		n, err := s.DB.Get(pictureRecord(id, from), &part)
-		if err != nil {
-			return agents.Picture{}, false
-		}
-		if n > 0 {
-			whole.Type, whole.Data = part.Type, append(whole.Data, part.Data...)
-		}
-		if n == 0 || len(whole.Data) >= part.Size {
-			return whole, len(whole.Data) > 0
-		}
-	}
-}
-
 // actOnIdea is what the developer does with an idea in the window.
 func (s *Service) actOnIdea(raw json.RawMessage) (any, error) {
 	var p struct{ Action, ID, Project string }
@@ -272,7 +254,7 @@ func (s *Service) actOnIdea(raw json.RawMessage) (any, error) {
 		err = s.undoDrop(p.ID)
 	case "picture":
 		// The window adds it to a new ticket like a picture that the developer has pasted there.
-		shown, ok := s.ideaPicture(p.ID)
+		shown, ok := s.keptPicture(p.ID)
 		if !ok {
 			return nil, stale
 		}
@@ -466,15 +448,8 @@ func (s *Service) notice(own *run, t *turn, i agents.Idea) (string, error) {
 // dropPictures deletes the pictures of ideas that are gone for good.
 func (s *Service) dropPictures(list []pastIdea) {
 	for _, p := range list {
-		if !p.Picture {
-			continue
-		}
-		for from := 0; ; from += picturePart {
-			var part pictureView
-			if n, err := s.DB.Get(pictureRecord(p.ID, from), &part); err != nil || n == 0 {
-				break
-			}
-			_ = s.DB.Drop(pictureRecord(p.ID, from))
+		if p.Picture {
+			s.dropPicture(p.ID)
 		}
 	}
 }

@@ -555,14 +555,14 @@ describe('A started chat', () => {
       );
       expect(answer).not.toHaveBeenCalled();
       await settled(() => expect(host.querySelector('#agent-request')).not.toBeNull());
-      // A turn that waits takes no files, as any other turn.
-      root.files = [{ id: 'f1', name: 'notes.md' }] as typeof root.files;
+      // A file goes along, and the message says so while it waits.
+      root.files.push({ id: 'f1', name: 'notes.md' } as (typeof root.files)[number]);
       root.draft.text = 'See this file';
       await root.poll();
-      await settled(() => expect(get('#send').disabled).toBe(true));
+      await settled(() => expect(get('#send').disabled).toBe(false));
       await root.send();
-      expect(root.error).toBe('Wait for this turn to finish before sending files.');
-      expect(send).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'See this file', files: ['f1'], queue: true }));
+      expect([root.error, root.files]).toEqual(['', []]);
     });
 
     it('asks its own question first', async () => {
@@ -768,8 +768,8 @@ describe('A started chat', () => {
       expect(stop).not.toHaveBeenCalled();
     });
 
-    it('offers Stop beside files, which wait for the end of the turn', async () => {
-      const { root, settled, get } = await open();
+    it('offers Stop beside files, which go along with the next message', async () => {
+      const { root, host, settled, get } = await open();
       root.files = [{ id: 'f1', name: 'notes.md' }] as typeof root.files;
       await root.poll();
       await settled(() => expect(get('#send').getAttribute('aria-label')).toBe('Stop'));
@@ -777,7 +777,14 @@ describe('A started chat', () => {
       root.draft.text = 'See this file';
       await root.poll();
       await settled(() => expect(get('#send').getAttribute('aria-label')).toBe('Queue message'));
-      expect(get('#send').disabled).toBe(true);
+      expect(get('#send').disabled).toBe(false);
+      press(get('#send'));
+      await settled(() => expect(send).toHaveBeenCalledOnce());
+      expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'See this file', files: ['f1'], queue: true }));
+      // While it waits, the message says that it has a file.
+      report({ queued: [{ id: 'q1', text: 'See these', files: ['notes.md', 'Screenshot.png'] }] });
+      await root.poll();
+      await settled(() => expect(host.querySelector('.gw-toolbar [title^="notes.md"]')?.textContent?.trim()).toBe('2 files'));
     });
 
     it('offers Stop also when the AI app cannot take a message', async () => {

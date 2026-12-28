@@ -9,6 +9,14 @@ import (
 	"sync"
 )
 
+// remark is what the developer says into a turn, with the pictures that belong to it.
+type remark struct {
+	text     string
+	pictures []Picture
+}
+
+func (m remark) input() []fields { return codexInput(Request{Prompt: m.text, Pictures: m.pictures}) }
+
 // replies takes what the developer says while a turn of Codex goes on: answers to the
 // questions that Codex asks without waiting, and queued messages. Each
 // goes into the turn. The turn can end at that moment, so nothing counts as delivered
@@ -24,13 +32,13 @@ type replies struct {
 	over bool
 	// What Codex has not confirmed, by the ID of its request, and what the turn did not take.
 	queued string
-	sent   map[string]string
-	late   []string
+	sent   map[string]remark
+	late   []remark
 }
 
 func newReplies(ctx context.Context, s *session, thread, turn string, req Request) *replies {
 	ctx, cancel := context.WithCancel(ctx)
-	r := &replies{s: s, thread: thread, turn: turn, ctx: ctx, cancel: cancel, sent: map[string]string{}}
+	r := &replies{s: s, thread: thread, turn: turn, ctx: ctx, cancel: cancel, sent: map[string]remark{}}
 	r.listen(req)
 	if req.hasThreads() && req.current != nil {
 		r.work.Go(func() { r.listenNotes(req) })
@@ -49,7 +57,7 @@ func (r *replies) listenNotes(req Request) {
 			if !ok || r.ctx.Err() != nil || !req.current() {
 				return
 			}
-			r.steer("note-"+rand.Text(), text)
+			r.steer("note-"+rand.Text(), remark{text: text})
 		}
 	}
 }
@@ -79,7 +87,7 @@ func (r *replies) ask(req Request, text string, list []Question) bool {
 		for i, q := range list {
 			said[i] = q.Title + "\n" + answers[q.ID]
 		}
-		r.deliver(strings.Join(said, "\n\n"), false)
+		r.deliver(remark{text: strings.Join(said, "\n\n")}, false)
 	})
 	return true
 }
@@ -91,32 +99,32 @@ func (r *replies) listen(req Request) {
 		return
 	}
 	r.work.Go(func() {
-		if text, err := req.Next(r.ctx); err == nil && (req.current == nil || req.current()) {
-			r.deliver(text, true)
+		if text, pictures, err := req.Next(r.ctx); err == nil && (req.current == nil || req.current()) {
+			r.deliver(remark{text, pictures}, true)
 		}
 	})
 }
 
-func (r *replies) deliver(text string, queued bool) {
+func (r *replies) deliver(m remark, queued bool) {
 	id := "steer-" + rand.Text()
 	r.mu.Lock()
 	over := r.over
 	if over {
-		r.late = append(r.late, text)
+		r.late = append(r.late, m)
 	} else {
-		r.sent[id] = text
+		r.sent[id] = m
 		if queued {
 			r.queued = id
 		}
 	}
 	r.mu.Unlock()
 	if !over {
-		r.steer(id, text)
+		r.steer(id, m)
 	}
 }
 
-func (r *replies) steer(id, text string) {
-	r.s.send(fields{"id": id, "method": "turn/steer", "params": fields{"threadId": r.thread, "expectedTurnId": r.turn, "input": []fields{{"type": "text", "text": text}}}})
+func (r *replies) steer(id string, m remark) {
+	r.s.send(fields{"id": id, "method": "turn/steer", "params": fields{"threadId": r.thread, "expectedTurnId": r.turn, "input": m.input()}})
 }
 
 // confirmed reports whether Codex accepted a queued message and can take another.
@@ -125,8 +133,8 @@ func (r *replies) confirmed(f frame) bool {
 	json.Unmarshal(f.ID, &id)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if text, ok := r.sent[id]; ok && f.Error != nil {
-		r.late = append(r.late, text)
+	if m, ok := r.sent[id]; ok && f.Error != nil {
+		r.late = append(r.late, m)
 	}
 	delete(r.sent, id)
 	if id == "" || id != r.queued {
@@ -146,11 +154,19 @@ func (r *replies) settle() bool {
 }
 
 // close takes the open questions back. It returns what the turn did not take.
-func (r *replies) close() string {
+func (r *replies) close() remark {
 	r.mu.Lock()
 	r.over = true
 	r.mu.Unlock()
 	r.cancel()
 	r.work.Wait()
-	return strings.Join(r.late, "\n\n")
+	var all remark
+	for i, m := range r.late {
+		if i > 0 {
+			all.text += "\n\n"
+		}
+		all.text += m.text
+		all.pictures = append(all.pictures, m.pictures...)
+	}
+	return all
 }
