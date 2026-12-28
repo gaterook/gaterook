@@ -1164,7 +1164,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 		req := agents.Request{Binding: r.Binding, Directories: r.directories(), Profile: agents.ProfileForBinding(s.agentProfile(), r.Binding), Agent: r.Agent, Directory: r.Directory, Session: r.Session, Model: r.Model, Effort: r.Effort, Fast: r.Fast, Ultra: r.Ultra, Prompt: prompt + s.repositoryGuidance(&r), Ask: func(call context.Context, questions []agents.Question) (map[string]string, error) {
 			return ask(call, questions, "")
-		}, Next: nextMessage, Confirm: confirm, Commands: func() bool { return free(s.mode(r.ID, t)) }, Private: s.private(), Services: services, Pictures: t.pictures}
+		}, Next: nextMessage, Confirm: confirm, Commands: func() bool { return free(s.mode(r.ID, t)) }, Private: s.private(), Given: s.given(), Services: services, Pictures: t.pictures}
 		t.pictures = nil
 		if r.Agent == "codex" {
 			req.Browser = s.browser(ctx, r.ID, t)

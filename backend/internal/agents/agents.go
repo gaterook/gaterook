@@ -249,6 +249,9 @@ type Request struct {
 	// except for those of the run in them.
 	Commands func() bool
 	Private  []string
+	// Given are the folders that the developer has given to GateRook. In the personal folders of
+	// their home, a command opens no other ones.
+	Given []string
 	// Trusted lists the folders outside the run that the developer trusts at
 	// this moment. It lists none once the turn is over.
 	Trusted  func() []TrustedFolder

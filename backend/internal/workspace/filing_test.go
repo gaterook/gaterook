@@ -163,6 +163,9 @@ func TestAYesToAnIdeaCreatesItsTicket(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.s.jobs.Wait()
+	if !slices.Contains(asked.Given, d.root) {
+		t.Error("a command does not know the folder of the project", asked.Given)
+	}
 	b, _, _ := d.s.ideas()
 	if len(asked.Pictures) != 1 || strings.Count(asked.Prompt, "It opens within a second") != 1 || len(b.Open) != 0 || b.Past[0].How != goneBegun {
 		t.Errorf("%d pictures, %+v\n%s", len(asked.Pictures), b, asked.Prompt)
