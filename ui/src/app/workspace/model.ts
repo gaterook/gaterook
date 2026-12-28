@@ -163,6 +163,8 @@ export interface Assisted {
   readonly held?: string;
   /** The work is ready, and only its merge is left to them. */
   readonly yours?: boolean;
+  /** The agent merges, or did so last. */
+  readonly merging?: boolean;
 }
 /** What GateRook can do with finished work, by the names that an agent uses. A name grants nothing. */
 export type Fitting = 'test_on_dev' | 'merge' | 'pull_request' | 'code_review' | 'push' | 'check_production';

@@ -6,11 +6,13 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/gaterook/gaterook/backend/internal/agents"
+	"github.com/gaterook/gaterook/backend/internal/assist"
 	"github.com/gaterook/gaterook/backend/internal/ipc"
 	"github.com/gaterook/gaterook/backend/internal/trackers"
 )
@@ -201,7 +203,7 @@ type ticketChange struct {
 	ID, Scope, Title, Body, Status, Comment string
 	Description                             *string
 	// others are the names of further fields. Their values are identifiers of the ticket system,
-	// which say nothing to a person.
+	// which say nothing to a person. Only labels are words.
 	others []string
 }
 
@@ -217,6 +219,13 @@ func parseChange(method string, input json.RawMessage) (c ticketChange, ok bool)
 		list, several := value.([]any)
 		if slices.Contains([]string{"type", "priority", "milestone", "sprint", "labels", "assignees", "components", "versions"}, name) &&
 			(method == "issue.edit" || value != nil && value != "" && (!several || len(list) > 0)) {
+			if name == "labels" && len(list) > 0 {
+				words := make([]string, len(list))
+				for i, label := range list {
+					words[i] = fmt.Sprintf("%q", fmt.Sprint(label))
+				}
+				name += " (" + agents.OneLine(strings.Join(words, ", "), 300) + ")"
+			}
 			c.others = append(c.others, name)
 		}
 	}
@@ -240,7 +249,10 @@ func (s *Service) changeQuestion(ctx context.Context, method string, input json.
 	q := agents.Question{ID: "change", Options: []string{"Deny", "Approve"}}
 	title, text, kept := c.words(issue)
 	q.Title = strings.TrimSpace(title + "\n" + text)
-	if method == "issue.create" {
+	switch a, _, err := s.assistance(); {
+	case err == nil && a.On && a.Level == assist.Autopilot && strings.HasPrefix(method, "issue."):
+		q.Note = "Autopilot can begin this ticket by itself."
+	case method == "issue.create":
 		q.Note = "The agent can change this ticket later in this run without asking again."
 	}
 	return q, cmp.Or(kept, title), nil

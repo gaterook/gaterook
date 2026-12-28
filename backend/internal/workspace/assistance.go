@@ -33,7 +33,10 @@ type assistance struct {
 	Own bool `json:"own"`
 	// Guards are the kinds of changes that the developer merges themselves.
 	Guards []string `json:"guards"`
-	// Tester is the app that tests, or empty for another one than the work was written with.
+	// Worker is the app that does the tasks which Assist begins, or empty for the one that the
+	// developer used last. Tester is the app that tests, or empty for another one than the work was
+	// written with.
+	Worker choice `json:"worker"`
 	Tester choice `json:"tester"`
 	// Keep is the part of a plan, in percent, that Assist leaves to the developer.
 	Keep int `json:"keep"`
@@ -50,6 +53,8 @@ type assistance struct {
 	Since  time.Time `json:"since,omitzero"`
 	Raised time.Time `json:"raised,omitzero"`
 	Rested time.Time `json:"rested,omitzero"`
+	// Led is true once the guard for the branch that users get is among the others.
+	Led bool `json:"led,omitempty"`
 }
 
 type assistedProject struct {
@@ -66,7 +71,7 @@ type assistedProject struct {
 const maxGuide = 4000
 
 func newAssistance() assistance {
-	return assistance{Level: assist.Review, Projects: map[string]assistedProject{}, Source: trackers.QueueMine, Slots: 2, Guards: assist.Usual(), Keep: 25, Kinds: assist.Kinds(), Times: assist.AfterWork, Hour: 9, Hooks: []assistHook{}}
+	return assistance{Level: assist.Review, Projects: map[string]assistedProject{}, Source: trackers.QueueMine, Slots: 2, Guards: assist.Usual(assist.Review), Keep: 25, Kinds: assist.Kinds(), Times: assist.AfterWork, Hour: 9, Hooks: []assistHook{}}
 }
 
 // assistance reads what the developer has decided. Without a record nothing is on.
@@ -82,6 +87,14 @@ func (s *Service) assistance() (assistance, int64, error) {
 	if a.Hooks == nil {
 		a.Hooks = []assistHook{}
 	}
+	if n > 0 && !a.Led {
+		// An earlier build had no guard for the branch that users get, and Autopilot held back every
+		// other kind of change unless the developer said otherwise.
+		if a.Guards = append([]string{assist.Main}, a.Guards...); a.Level == assist.Autopilot && len(a.Guards) == len(assist.Known()) {
+			a.Guards = assist.Usual(a.Level)
+		}
+		a.Led = true
+	}
 	a.Revision = n
 	return a, n, nil
 }
@@ -96,10 +109,15 @@ func (a assistance) reaches(project string, level assist.Level) bool {
 	return a.On && a.levelOf(project).Reaches(level)
 }
 
+// valid tells whether an app can work with this choice. Without an app there is nothing to choose.
+func (c choice) valid() bool {
+	return (c.Agent == "" && c == choice{} || agents.Supported(c.Agent)) && len(c.Model) <= 128 && len(c.Effort) <= 24
+}
+
 func (a assistance) valid(st *state) bool {
 	if !a.Level.Valid() || a.Slots < 1 || a.Slots > 3 || a.Keep < 0 || a.Keep > 90 || a.On && !a.Ready || !slices.Contains(assist.Times(), a.Times) || a.Hour < 0 || a.Hour > 23 ||
 		!slices.Contains([]string{trackers.QueueMine, trackers.QueueSprint, trackers.QueueLabel}, a.Source) ||
-		a.Tester.Agent != "" && !agents.Supported(a.Tester.Agent) || len(a.Tester.Model) > 128 || len(a.Tester.Effort) > 24 {
+		!a.Worker.valid() || !a.Tester.valid() {
 		return false
 	}
 	known := func(list, of []string) bool {
@@ -115,7 +133,7 @@ func (a assistance) valid(st *state) bool {
 			return false
 		}
 	}
-	return known(a.Guards, assist.Usual()) && known(a.Kinds, assist.Kinds()) && validHooks(a.Hooks, st)
+	return known(a.Guards, assist.Known()) && known(a.Kinds, assist.Kinds()) && validHooks(a.Hooks, st)
 }
 
 // saveAssistance takes over what the developer has decided. The desktop has asked them before
@@ -144,7 +162,7 @@ func (s *Service) saveAssistance(raw json.RawMessage) (any, error) {
 	if next.Revision != before.Revision {
 		return nil, stale
 	}
-	next.Revision = 0
+	next.Revision, next.Led = 0, true
 	if next.Since = before.Since; next.On && next.Since.IsZero() {
 		next.Since = time.Now().UTC()
 	}
@@ -163,7 +181,7 @@ func (s *Service) saveAssistance(raw json.RawMessage) (any, error) {
 	}
 	if before.On && !next.On {
 		err = s.restAssist()
-	} else if !before.On && next.On || next.Keep < before.Keep {
+	} else if !before.On && next.On || next.Keep < before.Keep || next.Worker != before.Worker || next.Tester != before.Tester {
 		err = s.rouseAssist()
 	}
 	if err != nil {
@@ -311,7 +329,7 @@ func (s *Service) merges(r *run) bool {
 func (s *Service) guards() []string {
 	a, _, err := s.assistance()
 	if err != nil {
-		return assist.Usual()
+		return assist.Known()
 	}
 	return a.Guards
 }
@@ -326,6 +344,19 @@ func (s *Service) collects(project string) bool {
 func (s *Service) tester() choice {
 	a, _, _ := s.assistance()
 	return a.Tester
+}
+
+// worker is who does a task that Assist begins: the app that the developer has chosen for that, or
+// else the one that they used last.
+func (s *Service) worker(st *state) (choice, string, error) {
+	if a, _, err := s.assistance(); err == nil && a.Worker.Agent != "" {
+		return a.Worker, st.Bindings[a.Worker.Agent], st.away(a.Worker, "new tasks")
+	}
+	c, binding := st.worker()
+	if c.Agent == "" {
+		return c, "", denied
+	}
+	return c, binding, nil
 }
 
 // kept is the part of a plan, in percent, that Assist leaves to the developer.

@@ -115,27 +115,52 @@
     </section>
     <section class="gw-section" aria-labelledby="assist-apps">
       <h2 class="gw-section__title" id="assist-apps">AI apps</h2>
-        <div class="gw-toolbar">
-          <div class="gw-card__heading">
-            <span class="gw-text-h3">Tests and releases</span>
-            <span class="gw-text-small gw-fg-secondary">Tasks use the app that you used last</span>
-          </div>
-          <div class="gw-toolbar__end">
-            <select
-              #tester
-              class="gw-select"
-              aria-label="AI app that tests"
-              [gwCounts]="view.tester.agent"
-              [saving]="saving"
-              (change)="test(tester.value)"
-            >
-              <option value="">Another app than wrote it</option>
-              @for (app of testers(); track app.id) {
-                <option [value]="app.id">{{ app.name }}</option>
+        @for (job of jobs; track job.key) {
+          @let chosen = view[job.key];
+          <div class="gw-toolbar">
+            <div class="gw-card__heading">
+              <span class="gw-text-h3">{{ job.title }}</span>
+              <span class="gw-text-small gw-fg-secondary">{{ job.hint }}</span>
+            </div>
+            <div class="gw-toolbar__end">
+              <select
+                #hired
+                class="gw-select"
+                [style.width]="'calc(4.5 * var(--gw-space-12))'"
+                [attr.aria-label]="job.label"
+                [gwCounts]="chosen.agent"
+                [saving]="saving"
+                (change)="hire(job.key, { agent: hired.value, model: '', effort: '' })"
+              >
+                <option value="">{{ job.usual }}</option>
+                @for (app of offered(chosen.agent); track app.id) {
+                  <option [value]="app.id">{{ app.name }}</option>
+                }
+              </select>
+              @if (appOf(chosen.agent); as app) {
+                @let models = modelsOf(app);
+                <gw-model-picker
+                  [controlId]="'assist-' + job.key + '-model'"
+                  [agent]="app.id === 'claude-desktop' ? 'claude-code' : app.id"
+                  [accountId]="app.account ?? ''"
+                  [options]="models"
+                  [strictCatalog]="true"
+                  [value]="chosen.model"
+                  [defaultModel]="app.defaultModel ?? ''"
+                  [effort]="chosen.effort"
+                  [effortLevels]="app.efforts ?? []"
+                  [modelEfforts]="app.modelEfforts"
+                  [disabled]="saving.busy()"
+                  [loading]="!models.length && modelsLoading()(app.id)"
+                  [note]="models.length ? null : 'Models unavailable. Reopen the picker to refresh.'"
+                  (opened)="needsModels.emit(app.id)"
+                  (modelPicked)="hire(job.key, withModel(app, chosen, $event))"
+                  (effortPicked)="hire(job.key, { agent: app.id, model: chosen.model, effort: $event })"
+                />
               }
-            </select>
+            </div>
           </div>
-        </div>
+        }
         <div class="gw-toolbar">
           <div class="gw-card__heading">
             <span class="gw-text-h3">Kept for you</span>

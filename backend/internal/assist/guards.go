@@ -29,8 +29,12 @@ func apart(path string) string {
 	return upperWord.ReplaceAllString(lowerUpper.ReplaceAllString(path, "$1-$2"), "$1-$2")
 }
 
-// Large is the guard for big changes, which nobody can tell by a file.
-const Large = "large"
+// Large is the guard for big changes, which nobody can tell by a file. Main is the one for what
+// goes into a branch that users get, whatever it changes.
+const (
+	Large = "large"
+	Main  = "main"
+)
 
 // MaxLines is where a change is large. Added and removed lines count.
 const MaxLines = 800
@@ -38,6 +42,7 @@ const MaxLines = 800
 // Guards are all kinds that GateRook can tell from a patch without a model. The order is that
 // of Settings.
 var Guards = []Guard{
+	{ID: Main},
 	{ID: "payments", Name: "payments", paths: part(`payment|refund|billing|invoice|checkout|stripe|paypal|payout|subscription`)},
 	{ID: "access", Name: "sign-in or permissions", paths: part(`auth|authn|authz|oauth|login|signin|sign-in|session|permission|credential|password|secret|token|acl|rbac|iam|policy|policies`)},
 	{ID: "migrations", Name: "the database schema", paths: regexp.MustCompile(`(?i)(^|/)(migrations?|migrate|flyway|liquibase|alembic|schema)(/|\.)|(^|/)V\d+(_\d+)*__[^/]*\.sql$`),
@@ -47,13 +52,28 @@ var Guards = []Guard{
 	{ID: Large, Name: "more than 800 lines"},
 }
 
-// Usual are the guards that are on until the developer changes them.
-func Usual() []string {
+// Usual are the guards that are on until the developer changes them. Autopilot is there to do
+// everything, so only the branch that users get and the release stay with them. The page of a
+// release names the tasks that change something of the other kinds.
+func Usual(level Level) []string {
+	if level == Autopilot {
+		return []string{Main}
+	}
+	return Known()
+}
+
+// Known are the IDs of all guards.
+func Known() []string {
 	ids := make([]string, 0, len(Guards))
 	for _, g := range Guards {
 		ids = append(ids, g.ID)
 	}
 	return ids
+}
+
+// Leads tells whether users get what is in a branch. Such a branch has one of a few names.
+func Leads(branch string) bool {
+	return slices.Contains([]string{"main", "master", "production", "prod"}, strings.ToLower(branch))
 }
 
 // changes reads a patch: the files that it names, the text that it adds and how many lines it
@@ -95,7 +115,7 @@ func changes(patch string) (paths []string, added string, lines int) {
 func Touched(patch string, cut bool, chosen []string) (names []string) {
 	paths, added, lines := changes(patch)
 	for _, g := range Guards {
-		if !slices.Contains(chosen, g.ID) {
+		if g.ID == Main || !slices.Contains(chosen, g.ID) {
 			continue
 		}
 		hit := cut || g.ID == Large && lines > MaxLines ||

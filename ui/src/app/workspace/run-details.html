@@ -14,6 +14,9 @@
   @if (plan()?.length || awaitsPlan(r)) {
     <section gwRunPlan [run]="r" [steps]="plan() ?? []"></section>
   }
+  @if (r.mode === 'assist' && !r.kind) {
+    <section gwRunWay [run]="r" [tester]="tester()"></section>
+  }
   @if (hasChanges()) {
     <section
       gwRunChanges
@@ -73,79 +76,90 @@
     }
   </section>
 }
-<section class="gw-section">
-  <h2 class="gw-text-h3">Environment</h2>
-  @if (project()) {
-    <div class="gw-toolbar">
-      <span class="gw-text-h3 gw-wrap-anywhere">{{ project() }}</span>
-      @if (repositories().length) {
-        <div class="gw-toolbar__end">
-          <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="manage.emit()">
-            <svg class="gw-icon gw-icon--sm" lucideIcon="folder-plus"></svg>Manage repos
-          </button>
-        </div>
-      }
-    </div>
-    @for (repo of repositories(); track repo.id) {
-      <div class="gw-card__heading">
-        <div class="gw-toolbar">
-          <svg class="gw-icon gw-icon--sm" [lucideIcon]="folderIcon(!!repo.base)"></svg
-          ><span class="gw-text-small gw-wrap-anywhere">{{ repo.name }}</span
-          ><span
-            class="gw-toolbar__end gw-text-caption"
-            [class.gw-fg-muted]="!repo.direct"
-            [class.gw-fg-warning]="repo.direct"
-            >{{ repo.direct ? 'Local' : 'Worktree' }}</span
-          >
-        </div>
-        @if (repo.base) {
-          <span class="studio-meta gw-text-code-sm gw-fg-secondary gw-wrap-anywhere"
-            ><svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg>{{ repo.base
-            }}{{ repo.branch && repo.branch !== repo.base ? ' → ' + repo.branch : '' }}</span
-          >
-        } @else {
-          <span class="gw-text-caption gw-fg-muted">No branch</span>
-        }
-      </div>
-      <div class="gw-toolbar">
-        <button
-          #opener
-          type="button"
-          class="gw-btn gw-btn--ghost gw-btn--sm"
-          aria-haspopup="dialog"
-          [attr.aria-label]="'Instructions for ' + repo.name"
-          (click)="instructions(repo, opener)"
-        >
-          <svg class="gw-icon gw-icon--sm" lucideIcon="file-text"></svg>Instructions
+<section class="gw-section" aria-labelledby="place-title">
+  <div class="gw-toolbar">
+    <h2 class="gw-text-h3" id="place-title">Environment</h2>
+    @if (project() && repositories().length) {
+      <div class="gw-toolbar__end">
+        <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="manage.emit()">
+          <svg class="gw-icon gw-icon--sm" lucideIcon="folder-plus"></svg>Manage repos
         </button>
       </div>
-      @if (editing(); as target) {
-        @if (target.id === repo.id && target.run === (run()?.id ?? '')) {
-          <gw-repo-instructions
-            [target]="target"
-            (closed)="editing.set(undefined)"
-            (edited)="edited()"
-            (draftRequested)="draftInstructions.emit($index)"
-          />
+    }
+  </div>
+  @if (project()) {
+    @for (place of places(); track place.key) {
+      <div class="gw-stack gw-stack--sm" [attr.data-branch]="place.branch">
+        @if (place.branch) {
+          <button
+            type="button"
+            class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--block studio-file"
+            [title]="'Copy ' + place.branch"
+            [attr.aria-label]="'Copy branch name ' + place.branch"
+            [gwCopy]="place.branch"
+          >
+            <svg class="gw-icon gw-icon--sm" lucideIcon="git-branch"></svg
+            ><span class="gw-mono gw-truncate">{{ place.branch }}</span
+            ><svg class="gw-icon gw-icon--sm gw-fg-muted gw-btn__copy" lucideIcon="copy"></svg
+            ><svg class="gw-icon gw-icon--sm gw-fg-success gw-btn__copied" lucideIcon="check"></svg
+            ><span class="studio-meta gw-text-caption" [class]="place.direct ? 'gw-fg-warning' : 'gw-fg-muted'">{{
+              place.direct ? 'Local' : 'Worktree'
+            }}</span>
+          </button>
         }
-      }
+        <!-- In line with the branch, whose row is a button. -->
+        <ul class="studio-plan-steps" [style.padding-inline]="'var(--gw-space-1)'" [attr.aria-label]="place.branch ? 'Repositories on ' + place.branch : 'Repositories'">
+          @for (repo of place.repos; track repo.id) {
+            <li class="studio-plan-step">
+              <svg class="gw-icon gw-icon--sm gw-fg-secondary" [lucideIcon]="folderIcon(!!repo.base)"></svg
+              ><span class="gw-toolbar"
+                ><span class="gw-wrap-anywhere">{{ repo.name }}</span
+                ><span class="gw-toolbar__end gw-text-caption gw-fg-muted"
+                  >@if (!repo.base) {No branch} @else if (repo.base !== repo.branch) {<span>from <span class="gw-mono">{{ repo.base }}</span></span>}</span
+                ></span
+              >
+            </li>
+          }
+        </ul>
+      </div>
     }
   } @else {
     <p class="gw-text-small gw-fg-muted">No project</p>
   }
-  @if (known() && projectID()) {
-    <a class="studio-meta gw-text-small gw-fg-secondary" [href]="memoryPath(projectID())"
-      ><svg class="gw-icon gw-icon--sm" lucideIcon="brain"></svg><span class="gw-truncate">Memory of {{ project() }}</span
-      ><span class="gw-counter">{{ known() }}</span></a
-    >
-  }
-  @if (mode()) {
-    <span class="studio-meta gw-text-small gw-fg-secondary"
-      ><svg
-        class="gw-icon gw-icon--sm"
-        [lucideIcon]="modeIcon(mode())"
-      ></svg
-      >{{ mode() }}</span
-    >
-  }
 </section>
+@if (project() && ((known() && projectID()) || repositories().length)) {
+  <section class="gw-section" aria-labelledby="knowledge-title">
+    <h2 class="gw-text-h3" id="knowledge-title">Memory and instructions</h2>
+    <div>
+      @if (known() && projectID()) {
+        <a class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--block studio-file" [href]="memoryPath(projectID())"
+          ><svg class="gw-icon gw-icon--sm" lucideIcon="brain"></svg><span class="gw-truncate">Memory of {{ project() }}</span
+          ><span class="studio-meta"><span class="gw-counter">{{ known() }}</span></span></a
+        >
+      }
+      @for (repo of repositories(); track repo.id) {
+        <button
+          #opener
+          type="button"
+          class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--block studio-file"
+          aria-haspopup="dialog"
+          [attr.aria-label]="'Instructions for ' + repo.name"
+          (click)="instructions(repo, opener)"
+        >
+          <svg class="gw-icon gw-icon--sm" lucideIcon="file-text"></svg
+          ><span class="gw-truncate">{{ repositories().length > 1 ? 'Instructions for ' + repo.name : 'Instructions' }}</span>
+        </button>
+        @if (editing(); as target) {
+          @if (target.id === repo.id && target.run === (run()?.id ?? '')) {
+            <gw-repo-instructions
+              [target]="target"
+              (closed)="editing.set(undefined)"
+              (edited)="edited()"
+              (draftRequested)="draftInstructions.emit($index)"
+            />
+          }
+        }
+      }
+    </div>
+  </section>
+}

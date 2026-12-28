@@ -79,6 +79,9 @@ func (s *Service) hear(method string, raw json.RawMessage, view any, err error) 
 		}
 		return
 	}
+	if strings.HasPrefix(method, "issue.") && trackers.Mutates(method) {
+		s.askSoon()
+	}
 	var told []trackers.Issue
 	switch answer := view.(type) {
 	case trackers.Page:
