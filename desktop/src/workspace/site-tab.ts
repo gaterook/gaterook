@@ -73,7 +73,9 @@ export function shown(address: string): string {
       value.length > 24 || (value.length > 3 && SECRET.test(name)) ? name + '=…' : pair,
     )
     .replace(/[^/?#&=]+/g, (part) => (random(part) ? '…' : part));
-  return (url.origin + rest).slice(0, 2000);
+  // Only the web has origins. A script can also come from an address of its bundler.
+  const from = url.origin !== 'null' ? url.origin : address.includes('://') ? `${url.protocol}//${url.host}` : url.protocol;
+  return (from + rest).slice(0, 2000);
 }
 
 /** Paints over parts of a picture of four bytes a pixel. A box is in pixels and can end outside. */
@@ -139,6 +141,56 @@ const ACTIVE = `(() => {
 })()`;
 /** Whether a field shows what it holds. A password field shows dots. */
 const READABLE = `function() { return this.type !== 'password' && !!this.value; }`;
+/** What the page has loaded: address, kind, status, milliseconds and bytes. Another site can keep its status to itself. */
+const LOADED = `[...performance.getEntriesByType('navigation'), ...performance.getEntriesByType('resource')].map((r) =>
+  [r.name, r.initiatorType, r.responseStatus || 0, Math.round(r.duration), r.transferSize || r.encodedBodySize || 0])`;
+type Timing = Record<'answered' | 'first' | 'largest' | 'loaded' | 'blocked' | 'long' | 'moved', number>;
+/** How the page loaded, in milliseconds. A page that nobody has drawn has no paint. */
+const TIMING = `(async () => {
+  const seen = (type) => new Promise((done) => {
+    const list = [];
+    try {
+      const watch = new PerformanceObserver((news) => list.push(...news.getEntries()));
+      watch.observe({ type, buffered: true });
+      setTimeout(() => { list.push(...watch.takeRecords()); watch.disconnect(); done(list); }, 150);
+    } catch { done(list); }
+  });
+  const [largest, shifts, long] = await Promise.all(['largest-contentful-paint', 'layout-shift', 'longtask'].map(seen));
+  const [nav] = performance.getEntriesByType('navigation');
+  const sum = (list, one) => list.reduce((all, entry) => all + one(entry), 0);
+  return {
+    answered: nav?.responseStart ?? 0,
+    first: performance.getEntriesByName('first-contentful-paint')[0]?.startTime ?? 0,
+    largest: largest.at(-1)?.startTime ?? 0,
+    loaded: nav?.loadEventEnd ?? 0,
+    blocked: sum(long, (entry) => Math.max(0, entry.duration - 50)),
+    long: long.length,
+    moved: sum(shifts.filter((entry) => !entry.hadRecentInput), (entry) => entry.value),
+  };
+})()`;
+/** The sizes at which an agent can look at a page. A page that is too wide for one keeps its scale, so the agent sees that. */
+const SIZES: Readonly<Record<string, Size>> = {
+  phone: { width: 390, height: 844 },
+  tablet: { width: 820, height: 1180 },
+  desktop: { width: 1440, height: 900 },
+};
+const [CONSOLE_LINES, REQUEST_LINES] = [60, 40];
+const seconds = (ms: number) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
+const size = (bytes: number) => (bytes < 1e6 ? `${Math.ceil(bytes / 1000)} kB` : `${(bytes / 1e6).toFixed(1)} MB`);
+/** One line of the console. An address in it can carry the key to a session, and so can a header that a page writes out. */
+const said = (text: string) =>
+  text
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 1000)
+    .replace(/[a-z][a-z\d+.-]*:\/\/[^\s"'<>)\]]+/gi, (address) => shown(address) || '…')
+    .replace(/\b(bearer|basic)\s+[\w.~+/=-]{8,}/gi, '$1 …')
+    .replace(/\bey[\w-]{8,}\.[\w-]+(?:\.[\w-]*)?/g, '…')
+    .slice(0, 500);
+/** Where a line of the console comes from, as the browser tells it. */
+interface Trace {
+  readonly callFrames?: readonly { readonly url?: string }[];
+}
 const FIELDS = ['input', 'select', 'textarea'];
 /** Page objects that an action uses. They go when it ends. */
 const objectGroup = 'gaterook-site';
@@ -155,6 +207,8 @@ export class SiteTab extends CdpTab {
   private readonly passwords = new Set<number>();
   private signal?: AbortSignal;
   private resting = false;
+  /** The size that the agent has given the page. The person sees that of the window again while the agent rests. */
+  private sized?: string;
 
   constructor(contents: WebContents, site: SiteTabOptions) {
     super(contents, {
@@ -207,10 +261,12 @@ export class SiteTab extends CdpTab {
     if (this.resting || this.contents.isDestroyed()) return;
     this.resting = true;
     void super.send('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => undefined);
+    if (this.sized) void super.send('Emulation.clearDeviceMetricsOverride').catch(() => undefined);
   }
   async wake(): Promise<void> {
     if (!this.resting) return;
     await super.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    if (this.sized) await this.resizeTo(this.sized);
     this.resting = false;
   }
 
@@ -571,6 +627,126 @@ export class SiteTab extends CdpTab {
       : await this.evaluate<{ total: number; part: string }>(`(${TEXT}).call(null, 0, ${TEXT_PAGE}, true)`);
     const rest = total - part.length;
     return part + (rest > 0 ? `\n… ${rest} more characters. Use a ref to read one part of the page.` : '');
+  }
+
+  /** Errors and messages since the page loaded. The browser keeps them, so nothing has to listen all the time. */
+  async console(words = ''): Promise<string> {
+    const { open } = await this.reach();
+    const frames = new Map<number, string>();
+    const lines: { at: number; level: string; text: string }[] = [];
+    const add = (at: unknown, level: string, text: string) => {
+      const line = said(text);
+      // Electron writes a warning of its own into every page of a development build.
+      if (line && !line.startsWith('Electron Security Warning')) lines.push({ at: Number(at) || 0, level, text: line });
+    };
+    const here = originOf(super.url());
+    // A frame of another site stays out here as well. Of one that is gone, only its scripts tell the site.
+    const own = (context: unknown, trace?: Trace) => {
+      const frame = frames.get(Number(context));
+      return frame ? open.has(frame) : !!here && originOf(trace?.callFrames?.[0]?.url ?? '') === here;
+    };
+    // The browser does not say which frame it means, so a site that is closed to agents stays out altogether.
+    const free = (address: string) => {
+      const site = originOf(address.replace(/^ws/i, 'http'));
+      return !site || this.site.allowed(site);
+    };
+    const listen = (_event: unknown, method: string, params: Record<string, unknown>, session?: string) => {
+      if (session) return;
+      if (method === 'Runtime.executionContextCreated') {
+        const { id, auxData } = params['context'] as { id: number; auxData?: { frameId?: string } };
+        frames.set(id, auxData?.frameId ?? '');
+      } else if (method === 'Runtime.consoleAPICalled' && own(params['executionContextId'], params['stackTrace'] as Trace)) {
+        const args = params['args'] as { value?: unknown; description?: string }[];
+        const level = { error: 'error', assert: 'error', warning: 'warning' }[String(params['type'])] ?? 'info';
+        const text = args.map(({ value, description }) => (typeof value === 'string' ? value : (description ?? JSON.stringify(value) ?? '')));
+        add(params['timestamp'], level, text.join(' '));
+      } else if (method === 'Runtime.exceptionThrown') {
+        const { text, url, exception, executionContextId, stackTrace } = params['exceptionDetails'] as {
+          text: string;
+          url?: string;
+          exception?: { description?: string };
+          executionContextId?: number;
+          stackTrace?: Trace;
+        };
+        const trace = stackTrace?.callFrames?.length ? stackTrace : { callFrames: [{ url }] };
+        if (own(executionContextId, trace as Trace)) add(params['timestamp'], 'error', exception?.description ?? text);
+      } else if (method === 'Log.entryAdded') {
+        const { level, text, url = '', timestamp } = params['entry'] as { level: string; text: string; url?: string; timestamp: number };
+        const named = text.match(/[a-z][a-z\d+.-]*:\/\/[^\s"'<>)\]]+/gi) ?? [];
+        if ([url, ...named].every(free)) add(timestamp, level === 'verbose' ? 'info' : level, url && !text.includes(url) ? `${text} ${url}` : text);
+      }
+    };
+    this.contents.debugger.on('message', listen);
+    try {
+      await Promise.all([this.send('Runtime.enable'), this.send('Log.enable')]);
+    } finally {
+      this.contents.debugger.off('message', listen);
+      await Promise.allSettled([super.send('Runtime.disable'), super.send('Log.disable')]);
+    }
+    const seen = new Map<string, number>();
+    for (const { level, text } of lines.sort((a, b) => a.at - b.at)) {
+      const line = `[${level}] ${text}`;
+      if (line.toLowerCase().includes(words.toLowerCase())) seen.set(line, (seen.get(line) ?? 0) + 1);
+    }
+    if (!seen.size) return words ? 'No line of the console has these words.' : 'The console is empty since the page loaded.';
+    const all = [...seen].map(([line, times]) => (times > 1 ? `${line} (${times} times)` : line));
+    const left = all.length - CONSOLE_LINES;
+    return [...(left > 0 ? [`${left} earlier lines are left out. Narrow them with text.`] : []), ...all.slice(-CONSOLE_LINES)].join('\n');
+  }
+
+  /** What the page has loaded. What failed comes first, then what took longest. */
+  async loaded(words = ''): Promise<string> {
+    const [origin, rows] = await Promise.all([
+      this.evaluate<string>('self.origin'),
+      this.evaluate<[string, string, number, number, number][]>(LOADED),
+    ]);
+    const all = rows.map(([address, kind, status, ms, bytes]) => ({
+      address: shown(address) || address.slice(0, 40),
+      kind,
+      // Another site need not tell. Without an answer from the own one, the request failed.
+      status: status ? String(status) : originOf(address) === origin ? 'failed' : '?',
+      ms,
+      bytes,
+    }));
+    const failed = all.filter(({ status }) => status === 'failed' || Number(status) >= 400);
+    const wanted = all.filter(({ address }) => address.toLowerCase().includes(words.toLowerCase()));
+    if (words && !wanted.length) return 'No request of the page has these words in its address.';
+    const bytes = all.reduce((sum, row) => sum + row.bytes, 0);
+    const listed = wanted
+      .sort((a, b) => Number(failed.includes(b)) - Number(failed.includes(a)) || b.ms - a.ms)
+      .slice(0, REQUEST_LINES)
+      .map((row) => `${row.status} ${row.kind} ${seconds(row.ms)} ${size(row.bytes)} ${row.address}`);
+    return [`${all.length} requests, ${failed.length} failed, ${size(bytes)} in all. Status, kind, time, size and address:`, ...listed].join('\n');
+  }
+
+  async timing(): Promise<string> {
+    const { result } = await this.send<{ result: { value: Timing } }>('Runtime.evaluate', {
+      expression: TIMING,
+      contextId: await this.world(this.mainFrame),
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const { answered, first, largest, loaded, blocked, long, moved } = result.value;
+    const facts = [
+      `The server answered after ${seconds(answered)}.`,
+      first ? `The page showed something after ${seconds(first)}` + (largest ? ` and its largest part after ${seconds(largest)}.` : '.') : 'Nobody has drawn the page, so it has no time for its first content.',
+      loaded ? `It was loaded after ${seconds(loaded)}.` : 'It is still loading.',
+      long ? `Scripts blocked it for ${seconds(blocked)} in ${long} long ${long === 1 ? 'task' : 'tasks'}.` : 'No script blocked it for long.',
+      moved >= 0.01 ? `Its layout moved by ${moved.toFixed(2)}.` : '',
+    ];
+    return [facts.filter(Boolean).join(' '), await this.loaded()].join('\n');
+  }
+
+  async resizeTo(name: string): Promise<string> {
+    const target = SIZES[name];
+    if (!target) {
+      this.sized = undefined;
+      await super.send('Emulation.clearDeviceMetricsOverride');
+      return 'The page has the size of the window again.';
+    }
+    await super.send('Emulation.setDeviceMetricsOverride', { ...target, deviceScaleFactor: 0, mobile: false });
+    this.sized = name;
+    return `The page is ${target.width} by ${target.height} pixels now, as on a ${name}. Use size window when you are done.`;
   }
 
   /** Where an element is drawn, with its border. Chromium has no box for one that is not displayed. */

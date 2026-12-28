@@ -17,6 +17,8 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFile
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { APP_URL, isAppPage, routeAppUrl, serveUi } from '../main/app-protocol.ts';
+import { confirmAssist, confirmRelease, consentTo, type AssistSettings, type KnownRelease } from './assist.ts';
+import { installBackground } from './background-window.ts';
 import { rendererMethods } from './renderer-methods.ts';
 import { installBrowser } from './browser.ts';
 import { installComputer } from './computer-window.ts';
@@ -219,10 +221,36 @@ async function launch() {
   let publication: { preview: string; pull: NewPull } | undefined;
   // An agent can test a development build in a page of its own, which has only the rights that OwnPage names.
   const pages = app.isPackaged ? undefined : { build: BUILD, preload: join(__dirname, 'preload.cjs'), serve };
-  const controls = installBrowser(win, home, (id) => known.has(id), core, pages);
+  let [asked, answered] = [0, 0];
+  /** Reads the state, and keeps the runs in it. */
+  const snapshot = async (input: object) => {
+    const turn = ++asked;
+    const value = (await core.call('workspace.snapshot', input)) as { runs: KnownRun[] };
+    // An answer that a newer one has overtaken would take back what that one has brought.
+    if (turn > answered) {
+      answered = turn;
+      known = latest(known, value.runs);
+      background?.follow([...known.values()]);
+    }
+    return value;
+  };
+  const assistance = async () => (await core.call('assist.get', {})) as AssistSettings & { releases: KnownRelease[] };
+  /** Turning Assist on asks for the same rights as its mode, so nobody gets the question twice. */
+  const consent = async (mode: unknown, project: unknown) => (mode === 'assist' ? consentTo(await assistance(), project) : undefined);
+  const projectNames = async () => {
+    const { projects } = (await core.call('workspace.snapshot', {})) as { projects: { id: string; name: string }[] };
+    return new Map(projects.map(({ id, name }) => [id, name]));
+  };
+  const learns = async (id: string) => {
+    if (!known.has(id)) await snapshot({});
+    return known.has(id);
+  };
+  const controls = installBrowser(win, home, (id) => known.has(id), core, pages, learns);
   installGrai(win, core);
   // The person works in another window than a copy for agents, whose icon says what it is.
   if (!forAgents) installNotices(win, (id) => known.has(id), forTests ? 'Test' : '');
+  // Assist goes on while the window is closed. A copy for agents ends with its host.
+  const background = forAgents ? undefined : installBackground(win, core, __dirname);
   installComputer(win, core, (id) => known.has(id), {
     off: !!forAgents,
     copy: app.isPackaged ? undefined : secondCopy(join(__dirname, 'main.cjs'), home),
@@ -458,6 +486,7 @@ async function launch() {
             'project',
             'projectRevision',
             'ticket',
+            'idea',
             'text',
             'files',
             'base',
@@ -469,11 +498,16 @@ async function launch() {
             throw new Error('INVALID_INPUT');
           const checkouts = selections(input['checkouts'] ?? []);
           const direct = checkouts.filter((c) => c.direct);
-          await confirmEdits(confirm, direct, input['mode'], path, known);
+          await confirmEdits(confirm, direct, input['mode'], path, known, await consent(input['mode'], input['project']));
           data = { ...input, checkouts, directConfirmed: direct.length > 0 };
         }
+        if (method === 'assist.save')
+          data = await confirmAssist(confirm, attended, await assistance(), input, projectNames);
+        if (method === 'assist.release')
+          data = await confirmRelease(confirm, attended, async () => (await assistance()).releases, input);
         if (method === 'run.checkouts.set') data = await confirmRepositories(confirm, input, known, path);
-        if (method === 'run.configure') await confirmSettings(confirm, input, known);
+        if (method === 'run.configure')
+          await confirmSettings(confirm, input, known, await consent(input['mode'], known.get(String(input['id']))?.project));
         if (method === 'run.delete')
           data = await confirmDeletion(confirm, input, known, pressed === true && used());
         if (method === 'pull.create') {
@@ -485,9 +519,9 @@ async function launch() {
         if (method === 'pull.merge' || method === 'pull.draft')
           data = await confirmPull(confirm, method, input, core);
         if (!valid()) throw new Error('DENIED');
-        const value = await core.call(method, data);
+        const value = method === 'workspace.snapshot' ? await snapshot(data) : await core.call(method, data);
         if (method === 'pull.preview') publication = value as typeof publication;
-        if (method === 'workspace.snapshot') known = latest(known, (value as { runs: KnownRun[] }).runs);
+        if (method.startsWith('assist.')) background?.settle(value);
         if (method === 'run.delete') {
           known.delete(String(input['id']));
           controls.end(String(input['id']));

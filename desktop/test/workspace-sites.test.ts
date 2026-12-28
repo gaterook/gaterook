@@ -367,6 +367,8 @@ test('an address for the agent leaves out what could open a session', () => {
   assert.equal(shown(A + '/cb?code=verysecret&state=1#access_token=abcdefgh'), A + '/cb?code=…&state=1#access_token=…');
   assert.equal(shown(A + '/x?q=' + 'a'.repeat(25)), A + '/x?q=…');
   assert.equal(shown('http://user:word@localhost:4200/'), A + '/');
+  assert.equal(shown('wss://user:word@live.example/feed?token=verysecret'), 'wss://live.example/feed?token=…');
+  assert.equal(shown('about:blank'), 'about:blank');
   assert.equal(shown('nonsense'), '');
   const [hex, web, jwt] = ['9f8e7d6c5b4a39281706f5e4d3c2b1a0', 'q3-Zk_9aLw1Tn4-Vb7xR2', 'eyJhbGciOiJIUzI1NiJ9'];
   for (const [address, wanted] of [
@@ -434,6 +436,8 @@ function fakePage(first = A + '/orders') {
     waiting: false,
     other: B,
     inner: undefined as string | undefined,
+    /** What the browser has kept of the console, by the event that tells it. */
+    kept: [] as [method: string, params: Input][],
   };
   const frames: Record<string, { origin: () => string; url: () => string }> = {
     main: { origin: () => originOf(page.url), url: () => page.url },
@@ -527,6 +531,9 @@ function fakePage(first = A + '/orders') {
         target.emit('message', {}, 'Runtime.executionContextCreated', {
           context: { id: 'main', auxData: { type: 'isolated', frameId: 'main' } },
         });
+        for (const [id, frameId] of [[1, 'main'], [2, 'own'], [3, 'other']])
+          target.emit('message', {}, 'Runtime.executionContextCreated', { context: { id, auxData: { type: 'default', frameId } } });
+        for (const [method, params] of page.kept) target.emit('message', {}, method, params);
         return {};
       case 'Accessibility.getFullAXTree':
         return { nodes: nodes[String(p['frameId'])]!() };
@@ -635,6 +642,50 @@ function browser() {
   add('one');
   return { agent, act, ref, add, run, tabs, pages, frames, allowed, drawn, closed, steps, loads, stop, gone };
 }
+
+test('the console tells nothing of a closed site, and no key to a session', async () => {
+  const { act, pages, allowed } = browser();
+  allowed.add('https://live.example');
+  const [jwt, secret] = ['eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0NzExIn0.c2lnbmF0dXJl', 'abcdefghijklmnop'];
+  const says = (executionContextId: number, value: string, url?: string): [string, Input] => [
+    'Runtime.consoleAPICalled',
+    { type: 'log', timestamp: 1, executionContextId, args: [{ type: 'string', value }], ...(url ? { stackTrace: { callFrames: [{ url }] } } : {}) },
+  ];
+  const log = (text: string, url?: string): [string, Input] => ['Log.entryAdded', { entry: { level: 'error', timestamp: 2, text, url } }];
+  pages['one']!.kept = [
+    says(1, `loads https://api.example/x?access_token=${secret}`),
+    says(2, 'a frame of the same site'),
+    says(3, 'CLOSED frame'),
+    // The frame is gone, and V8 knows only the script.
+    says(0, 'CLOSED frame that is gone', B + '/app.js'),
+    says(0, 'CLOSED frame of nobody knows whom'),
+    says(9, 'an earlier frame of this site', A + '/app.js'),
+    says(1, `sends Authorization: Bearer ${secret}`),
+    says(1, `has ${jwt} in its hand`),
+    says(1, 'webpack-internal:///./src/orders.ts:12 is slow'),
+    ['Runtime.exceptionThrown', { timestamp: 1, exceptionDetails: { text: 'CLOSED error', executionContextId: 3 } }],
+    ['Runtime.exceptionThrown', { timestamp: 1, exceptionDetails: { text: 'CLOSED error', url: B + '/app.js' } }],
+    ['Runtime.exceptionThrown', { timestamp: 1, exceptionDetails: { text: 'an error of the page', executionContextId: 1 } }],
+    log(`WebSocket connection to 'wss://live.example/feed?token=${secret}' failed`, A + '/app.js'),
+    log('Failed to load resource: 500', B + '/CLOSED/customers/4711'),
+    log(`WebSocket connection to 'ws://${new URL(B).host}/CLOSED' failed`, A + '/app.js'),
+    log('Failed to load resource: 404', A + '/logo.png'),
+  ];
+  const { text = '' } = await act('console');
+  assert.doesNotMatch(text, new RegExp(`CLOSED|${secret}|${jwt}`));
+  for (const line of [
+    'loads https://api.example/x?access_token=…',
+    'a frame of the same site',
+    'an earlier frame of this site',
+    'sends Authorization: Bearer …',
+    'has … in its hand',
+    'webpack-internal:///src/orders.ts:12 is slow',
+    'an error of the page',
+    "WebSocket connection to 'wss://live.example/feed?token=…' failed",
+    `Failed to load resource: 404 ${A}/logo.png`,
+  ])
+    assert.ok(text.includes(line), line + ' is missing in\n' + text);
+});
 
 test('the agent sees the tabs that it can use and only learns that there are others', async () => {
   const { act, add, gone } = browser();

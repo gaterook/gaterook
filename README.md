@@ -8,7 +8,7 @@ GateRook is a desktop app for working with coding agents. Pick up Jira and GitHu
 
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17310/badge)](https://www.bestpractices.dev/en/projects/17310)
 
-[Website](https://gaterook.com) · [Workspace guide](docs/workspace.md) · [AI apps](docs/workspace-ai-apps.md) · [Build from source](#build-and-run-locally) · [Support](mailto:support@gaterook.com)
+[Website](https://gaterook.com) · [Workspace guide](docs/workspace.md) · [AI apps](docs/workspace-ai-apps.md) · [Assist](docs/workspace-assist.md) · [Build from source](#build-and-run-locally) · [Support](mailto:support@gaterook.com)
 
 Version 3 is in development. [GateRook 2](#gaterook-2) is the released application.
 
@@ -67,6 +67,7 @@ Its source, connector guides and security model are at the [`v2.1.1`](https://gi
 | --- | --- |
 | [Workspace guide](docs/workspace.md) | Running the app, tasks, reviews, GRAI, migration checks and the local macOS package. |
 | [AI apps](docs/workspace-ai-apps.md) | Supported apps and their runners, accounts, models and what agents can use: Git, sites and apps of the Mac. |
+| [Assist](docs/workspace-assist.md) | How GateRook tests, merges and takes tasks by itself, prepares releases and looks for what could be better, and what stays with you. |
 | [Repository layout](docs/repository-layout.md) / [Contributor rules](AGENTS.md) | Where code belongs and how to contribute. |
 | [Governance](GOVERNANCE.md) / [Code of conduct](CODE_OF_CONDUCT.md) | Who makes project decisions, how to participate, and where to raise conduct concerns. |
 | [Research](docs/research/README.md) | Curated technical investigations behind GateRook 2. |

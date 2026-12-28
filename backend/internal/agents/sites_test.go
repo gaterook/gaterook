@@ -18,6 +18,7 @@ func TestSiteActionsHaveExactArguments(t *testing.T) {
 		`{"action":"type","ref":"e4","text":""}`, `{"action":"type","ref":"e4","text":"Two\nlines 🌐"}`, `{"action":"press","key":"Shift+Tab"}`,
 		`{"action":"select","ref":"e4","option":"Paid back"}`, `{"action":"scroll","direction":"down"}`, `{"action":"wait","text":"Saved"}`,
 		`{"action":"back"}`, `{"action":"forward","tab":"t1"}`, `{"action":"reload"}`,
+		`{"action":"console"}`, `{"action":"console","text":"TypeError","tab":"t1"}`, `{"action":"requests","text":"/api/"}`, `{"action":"measure"}`, `{"action":"size","size":"phone"}`,
 	} {
 		if _, ok := ParseSiteAction([]byte(raw)); !ok {
 			t.Fatal("refused", raw)
@@ -36,6 +37,7 @@ func TestSiteActionsHaveExactArguments(t *testing.T) {
 		`{"action":"type","ref":"e4","text":"` + strings.Repeat("x", 4001) + `"}`, `{"action":"press","key":"Control+V"}`, `{"action":"press","key":"a"}`,
 		`{"action":"press","key":"Meta+C"}`, `{"action":"scroll","direction":"sideways"}`, `{"action":"wait","text":" "}`, `{"action":"find","text":"a\nb"}`,
 		`{"action":"select","ref":"e4","option":""}`,
+		`{"action":"console","text":" "}`, `{"action":"requests","url":"https://example.com"}`, `{"action":"measure","text":"x"}`, `{"action":"size"}`, `{"action":"size","size":"390"}`,
 	} {
 		if a, ok := ParseSiteAction([]byte(raw)); ok || a != (SiteAction{}) {
 			t.Fatal("accepted", raw)

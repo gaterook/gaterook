@@ -233,6 +233,7 @@ type Request struct {
 	planned                                                   func([]PlanStep) error
 	team                                                      *team
 	opened                                                    *openedFolders
+	serving                                                   *servers
 	Agent, Model, Effort, Directory, Session, Prompt, Profile string
 	Directories                                               []string
 	Ask                                                       func(context.Context, []Question) (map[string]string, error)
@@ -258,6 +259,13 @@ type Request struct {
 	Found func(Finding) (string, error)
 	// Suggest takes what the agent finds fitting for the developer to do next.
 	Suggest func(Next) error
+	// Finishes is true when GateRook goes on by itself after the turn, with a test and a merge.
+	Finishes bool
+	// Release takes the plan of the next release. It is nil unless Assist prepares one.
+	Release func(ReleasePlan) error
+	// Notice takes what could be better in the project. It is nil unless Assist looks around or
+	// tests in this turn.
+	Notice func(Idea) (string, error)
 	// Memory searches and writes what is known from earlier work, for the task and the project
 	// of the run.
 	Memory func(context.Context, MemoryAction) (string, error)
@@ -284,7 +292,7 @@ func (r Request) offered(folders int) []fields {
 	}
 	list := tools(folders, offer{personal: r.Browser != nil, sites: r.Sites != nil, computer: r.Computer != nil,
 		commands: r.commands(folders), trusted: r.Trusted != nil, reports: r.Found != nil || r.Agent == "codex",
-		plan: r.guided(), next: r.guided(), threads: r.hasThreads(), memory: r.Memory != nil})
+		plan: r.guided(), next: r.guided(), threads: r.hasThreads(), memory: r.Memory != nil, release: r.Release != nil, ideas: r.Notice != nil})
 	if r.asks() {
 		list = append(list, askTool())
 	}
@@ -390,13 +398,22 @@ func privateProfile(id string, selected ...string) string {
 	return filepath.Join(path, id)
 }
 
+// All lists the apps in the order of the window.
+func All() []string { return []string{"codex", claudeID, "cursor", "copilot", "antigravity"} }
+
+// Name is what the window calls an app.
+func Name(id string) string {
+	names := map[string]string{"codex": "Codex", claudeID: "Claude Desktop", "cursor": "Cursor", "copilot": "GitHub Copilot", "antigravity": "Antigravity"}
+	return cmp.Or(names[id], id)
+}
+
 func Supported(id string) bool {
 	_, acp := providers[id]
 	return acp || id == "codex" || id == claudeID
 }
 
 func Discover(ctx context.Context, bindings map[string]string, cache map[string]CachedModels, selected ...string) []App {
-	ids := []string{"codex", "claude-desktop", "cursor", "copilot", "antigravity"}
+	ids := All()
 	apps := make([]App, len(ids))
 	var work sync.WaitGroup
 	for i, id := range ids {
@@ -667,6 +684,8 @@ func Run(ctx context.Context, req Request, emit func(Event)) error {
 	req.team = newTeam(emit)
 	req.opened = new(openedFolders)
 	defer req.opened.close()
+	req.serving = new(servers)
+	defer req.serving.close()
 	if len(req.Directories) == 0 && req.Directory != "" {
 		req.Directories = []string{req.Directory}
 	}

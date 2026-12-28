@@ -19,7 +19,7 @@ import type { Check, Run } from './model';
 import { BusyButton, agentName, meantFor } from './parts';
 import { RunReviews } from './run-reviews';
 import { workTitle } from './run-view';
-import { checksOf, environments, type Shown, type TestNow } from './test-state';
+import { checksOf, environments, looksAround, wordsFor, type Shown, type TestNow } from './test-state';
 
 type Action = 'start' | 'stop';
 interface Button {
@@ -100,6 +100,7 @@ export class RunCheck {
     const running = this.test().state === 'running';
     const next = this.checks().findIndex((c) => !c.result);
     return this.checks().map(({ title, result, finding }, i) => {
+      if (result === 'failed' && looksAround(this.run())) return { title, finding, label: 'Not confirmed', icon: 'circle-x', tone: 'muted' };
       if (result === 'failed')
         return { title, finding, label: 'Failed', icon: 'circle-x', tone: 'danger' };
       if (result) return { title, finding, label: 'Passed', icon: 'circle-check', tone: 'success' };
@@ -109,7 +110,7 @@ export class RunCheck {
   });
   protected readonly view = computed<View>(() => {
     const { environment, state, last } = this.test();
-    const { name, noun, icon, tone, busy, blocked } = environments[environment];
+    const { name, noun, icon, tone, busy, blocked } = wordsFor(this.run(), environment);
     const worker = agentName(last?.agent ?? this.run().agent);
     const checks = this.checks();
     const reported = checks.filter((c) => c.result);
@@ -120,9 +121,13 @@ export class RunCheck {
     const told = `${worker} reported ${of(good)} passed${when}.`;
     const again: Button = {
       action: 'start',
-      label: environment === 'Dev' ? 'Test again' : 'Check again',
+      label: environment === 'Production' ? 'Check again' : 'Test again',
       icon: 'rotate-cw',
     };
+    // Only Assist tests a branch, so it is asked again, as long as the run is in its mode.
+    const asks = environment === 'Branch' && this.run().mode !== 'assist' ? [] : [again];
+    if (looksAround(this.run()) && ['passed', 'failed'].includes(state))
+      return { tone: 'success', icon: 'check', title: 'Findings checked', text: `${worker} confirmed ${good} of ${checks.length}${when}.`, buttons: [], rows: true };
     const views: Readonly<Record<Shown, View>> = {
       running: {
         tone,
@@ -137,7 +142,7 @@ export class RunCheck {
         icon: 'check',
         title: name + ' passed',
         text: told,
-        buttons: [again],
+        buttons: asks,
         rows: true,
       },
       failed: {
@@ -161,7 +166,7 @@ export class RunCheck {
         icon: 'triangle-alert',
         title: blocked,
         text: last?.why ?? '',
-        buttons: [{ ...again, label: 'Try again' }],
+        buttons: asks.map((button) => ({ ...button, label: 'Try again' })),
         // Without a result there is nothing to list.
         rows: good > 0,
       },
@@ -170,7 +175,7 @@ export class RunCheck {
         icon: 'circle-stop',
         title: name + ' stopped',
         text: of(reported.length) + ' finished. The rest did not run.',
-        buttons: [again],
+        buttons: asks,
         rows: true,
       },
     };
@@ -192,7 +197,8 @@ export class RunCheck {
     let stops = false;
     let refused = '';
     try {
-      if (action === 'start') {
+      if (action === 'start' && environment === 'Branch') await this.reviews.letAssist(run, true);
+      else if (action === 'start') {
         const [first, ...checks] = this.plan();
         await this.reviews.test(run, environment, checks, first);
         if (this.run().id === run.id && !this.destroyRef.destroyed)

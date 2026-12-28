@@ -1,3 +1,20 @@
+<ng-template #release let-row>
+  <li>
+    <span class="studio-meta" [class]="row.failing ? 'gw-fg-danger' : 'gw-fg-brand'"
+      ><svg class="gw-icon" [lucideIcon]="row.failing ? 'triangle-alert' : 'rocket'"></svg
+    ></span>
+    <a class="studio-subject" [href]="row.href" (click)="leave.emit()">
+      <span class="gw-text-h3 gw-truncate">{{ row.title }}</span>
+      <span class="gw-text-small gw-fg-secondary">{{ row.text }}</span>
+    </a>
+    <a class="gw-btn gw-btn--sm" [href]="row.href" [attr.aria-label]="'Open: ' + row.title" (click)="leave.emit()">Open</a>
+  </li>
+</ng-template>
+@for (row of releases(); track row.release.project) {
+  @if (row.failing) {
+    <ng-container *ngTemplateOutlet="release; context: { $implicit: row }" />
+  }
+}
 @for (row of rows(); track row.run.ticket || row.run.id) {
   @let request = row.run.waits?.request;
   <li>
@@ -42,4 +59,9 @@
       >
     }
   </li>
+}
+@for (row of releases(); track row.release.project) {
+  @if (!row.failing) {
+    <ng-container *ngTemplateOutlet="release; context: { $implicit: row }" />
+  }
 }

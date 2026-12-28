@@ -91,7 +91,10 @@
       "TestARefusedMessageIsNotTaken",
       "TestDraftOwnershipAndRestart",
       "TestKnownTicketsGoWithTheirAccess",
-      "TestTranscriptKeepsTheDevelopersWords"
+      "TestTranscriptKeepsTheDevelopersWords",
+      "TestAssistTakesATaskToItsMerge",
+      "TestAssistLeavesToTheDeveloperWhatTheyKeep",
+      "TestAReleaseLeavesWithAPressOnly"
     ]
   },
   "desktop": {
@@ -115,6 +118,10 @@
     ],
     "test/workspace-access.test.ts": [
       "the pairing secret never reaches the renderer and only the approved origin can attach once"
+    ],
+    "test/workspace-assist.test.ts": [
+      "whatever lets Assist do more by itself needs a yes to a question of the system",
+      "a release leaves only after the exact commands were confirmed"
     ],
     "test/workspace-computer.test.ts": [
       "what ends in the core ends here at once: the action, the window and its picture",

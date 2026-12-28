@@ -319,6 +319,8 @@ export interface Entry {
   readonly activity?: { readonly label: string; readonly lines: readonly string[] };
   /** What the note is about: an entry that the agent has made for later tasks. */
   readonly kept?: Kept;
+  /** Assist wrote it in the place of the person. */
+  readonly assist?: boolean;
 }
 
 /** The core keeps this many steps of one message. */
@@ -342,7 +344,7 @@ function findings({ environment, checks }: Tested): Entry['activity'] {
   const reported = checks.filter((c) => c.result);
   if (!reported.length) return undefined;
   const good = reported.filter((c) => c.result === 'passed').length;
-  const what = environment === 'Dev' ? 'Tested on Dev' : 'Checked Production';
+  const what = { Branch: 'Tested the changes', Dev: 'Tested on Dev', Production: 'Checked Production' }[environment];
   return {
     label: `${what} · ${good} of ${checks.length} checks passed`,
     lines: reported.map((c) => `${c.title}: ${c.finding}`),
@@ -410,7 +412,7 @@ export function conversation(messages: readonly Message[], agent: string): Entry
         const pictures = files.map((name, i) => ({ name, id: m.pictures?.[i] ?? '' }));
         const others = files.filter((_, i) => !pictures[i].id);
         const shown = pictures.filter(({ id }) => id);
-        say({ by: 'you', agent: '', text, time, files: others, pictures: shown });
+        say({ by: 'you', agent: '', text, time, files: others, pictures: shown, assist: m.assist });
       }
     } else if (m.kept) {
       // Nobody has to read about an entry that is not there any more.

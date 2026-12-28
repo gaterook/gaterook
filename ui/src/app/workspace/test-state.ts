@@ -3,7 +3,7 @@ import type { Check, Environment, Run, Tested, Thread } from './model';
 import type { RunReviews } from './run-reviews';
 
 /** What has to be true when no ticket says it. Production is only read, so its list is always this one. */
-const general: Readonly<Record<Environment, readonly string[]>> = {
+const general: Readonly<Record<Exclude<Environment, 'Branch'>, readonly string[]>> = {
   Dev: [
     'The changed behavior works as expected',
     'Edge cases work without duplicate effects or regressions',
@@ -44,6 +44,16 @@ interface Words {
 }
 /** The words for a test, which is a check on Production because it only reads there. */
 export const environments: Readonly<Record<Environment, Words>> = {
+  Branch: {
+    title: 'Test the changes',
+    name: 'Test',
+    noun: 'test',
+    icon: 'flask-conical',
+    tone: 'dev',
+    plan: 'where the work is',
+    busy: 'is testing the changes',
+    blocked: 'Couldn’t test the changes',
+  },
   Dev: {
     title: 'Test on Dev',
     name: 'Dev test',
@@ -65,6 +75,18 @@ export const environments: Readonly<Record<Environment, Words>> = {
     blocked: 'Couldn’t check Production',
   },
 };
+
+/** After a look around another agent checks what was found, in place of changes. */
+const findings: Words = {
+  ...environments.Branch,
+  title: 'Check the findings',
+  name: 'Check',
+  noun: 'check',
+  busy: 'is checking the findings',
+  blocked: 'Couldn’t check the findings',
+};
+export const looksAround = ({ kind }: Pick<Run, 'kind'>) => kind === 'round';
+export const wordsFor = (run: Pick<Run, 'kind'>, environment: Environment) => (looksAround(run) ? findings : environments[environment]);
 
 /** How a test ended, for a notice. */
 export function testEnd({ environment, state }: Pick<Tested, 'environment' | 'state'>) {
@@ -111,7 +133,7 @@ export function testOf(
     const { environment, fixing } = working;
     return { environment, state: fixing ? 'fixing' : 'running', last: working };
   }
-  const environment = run.status === 'Merged' ? 'Production' : 'Dev';
+  const environment = run.status === 'Merged' ? 'Production' : latest(tests);
   const last = tests[environment];
   if (!last) return environment === 'Production' && run.standing?.unpushed ? null : { environment, state: 'idle' };
   const covers = reviews.covers(run, environment);
@@ -121,6 +143,11 @@ export function testOf(
   if (!reviews.failure(run)) return undefined;
   // Merged work stays as it is, also when its folder is gone by now.
   return environment === 'Production' ? result : { ...result, state: 'outdated', unread: true };
+}
+
+/** Work can be tested on its branch and on Dev. The later result counts. */
+function latest({ Branch, Dev }: NonNullable<Thread['tests']>): 'Branch' | 'Dev' {
+  return Branch && (Branch.ended ?? '') > (Dev?.ended ?? '') ? 'Branch' : 'Dev';
 }
 
 /** The same for a page. While something is being read again the test stays as it was, and a new page waits for it. */

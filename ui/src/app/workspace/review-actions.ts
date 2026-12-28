@@ -18,6 +18,7 @@ import { Announcer } from '../kit/announcer';
 import { GwIcon } from '../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../kit/menu';
 import { Toasts } from '../kit/toast';
+import { AssistStore, kinds, type Idea } from './assist/assist-store';
 import { fitting, unpushed } from './fitting';
 import type { Environment, Fitting, Run, Thread } from './model';
 import { NextBar } from './next-bar';
@@ -61,7 +62,7 @@ export interface Following {
   readonly path: string;
   readonly name: string;
 }
-type Action = 'main' | 'rerun' | 'move' | 'close' | Fitting;
+type Action = 'main' | 'rerun' | 'move' | 'close' | 'assist' | Fitting;
 interface Main {
   readonly label: string;
   readonly icon: string;
@@ -115,6 +116,12 @@ export class ReviewActions {
   readonly closing = input<Closing>();
   readonly moving = input<Moving>();
   readonly closedTicket = input<ClosedTicket>();
+  /** The release that takes the merged work to Production. It closes the ticket as well. */
+  readonly release = input<{ readonly name: string; readonly path: string }>();
+  /** What the test of Assist has noticed beside this work. */
+  readonly noticed = input<readonly Idea[]>([]);
+  /** The person wants one of them done as well. */
+  readonly also = output<Idea>();
   /** The acceptance criteria of the ticket, which a test checks. */
   readonly criteria = input<readonly string[]>();
   /** Whether the AI app of the run can work. The page shows what it lacks. */
@@ -140,6 +147,8 @@ export class ReviewActions {
   /** An action failed after the person had gone to another run. */
   readonly failed = output<string>();
   protected readonly reviews = inject(RunReviews);
+  private readonly assist = inject(AssistStore);
+  protected readonly kinds = kinds;
   private readonly announcer = inject(Announcer);
   private readonly toasts = inject(Toasts);
   private readonly injector = inject(Injector);
@@ -191,9 +200,10 @@ export class ReviewActions {
     const broken = this.broken();
     // Merged work is finished. Its fix needs a branch and a pull request of its own.
     if (broken)
-      return broken.environment === 'Dev'
+      return broken.environment !== 'Production'
         ? { label: `Ask ${this.agent()} to fix it`, icon: 'wrench' }
         : { label: 'Fix in a new ' + (this.run().ticket ? 'run' : 'chat'), icon: 'git-branch-plus' };
+    if (this.leaves()) return { label: 'Open release', icon: 'rocket' };
     const { first } = this.fits();
     if (first) return this.acts()[first];
     if (this.ends()) {
@@ -207,6 +217,8 @@ export class ReviewActions {
     const label = text + (work ? ' #' + work.number : '') + (stage === 'reading' ? '…' : '');
     return { label, icon, opens: stage !== 'several' };
   });
+  /** The work is merged, and the next step is its release. */
+  private readonly leaves = computed(() => (this.lead() === 'merged' ? this.release() : undefined));
   /** Nothing is left but the ticket. */
   private readonly ends = computed(
     () => this.lead() === 'merged' || (this.lead() === 'none' && !this.files().length),
@@ -245,9 +257,14 @@ export class ReviewActions {
    */
   protected readonly quick = computed<readonly Quick[]>(() => {
     // A failed test comes before everything else.
-    if (this.broken() || this.followed()) return [];
+    if (this.broken()) return [];
+    // Assist has left the work to the person, who can send it on.
+    const on: Quick[] = this.held() && !this.run().assist?.yours
+      ? [{ name: 'assist', label: 'Let Assist go on', icon: 'radar', hint: this.assist.merges(this.run().project) ? 'Tests the work again and merges it' : 'Tests the work again' }]
+      : [];
+    if (this.followed()) return on;
     const { first, others } = this.fits();
-    const [closing, moving] = [first && this.ends() ? this.closing() : undefined, this.moving()];
+    const [closing, moving] = [first && !this.leaves() && this.ends() ? this.closing() : undefined, this.moving()];
     const ticket: Quick[] = [];
     if (closing)
       ticket.push({ name: 'close', label: closing.label, icon: 'ticket-check', hint: closing.still, waits: closing.busy });
@@ -259,13 +276,13 @@ export class ReviewActions {
         hint: moving.says,
         waits: moving.busy,
       });
-    return [...ticket, ...others.map(this.named)].slice(0, MOST);
+    return [...on, ...ticket, ...others.map(this.named)].slice(0, MOST);
   });
   /** What is possible and does not fit now. The menu has it, so nothing is out of reach. */
   protected readonly rest = computed(() => {
     const { possible, first } = this.fits();
     const shown = new Set<Action | undefined>(this.quick().map(({ name }) => name));
-    if (!this.broken()) shown.add(first);
+    if (!this.broken() && !this.leaves()) shown.add(first);
     const list = possible.filter((name) => !shown.has(name)).map(this.named);
     const asks = (name: Action) => name === 'code_review' || name === 'push';
     return { ways: list.filter(({ name }) => !asks(name)), asks: list.filter(({ name }) => asks(name)) };
@@ -289,7 +306,9 @@ export class ReviewActions {
       // The title says already that the work is merged and where.
       const pulls = note.replace(/ (is|are) merged.*$/, '');
       const open = this.opened().map(({ pull }) => stateOfPull(pull));
-      facts.push(
+      const release = this.leaves();
+      if (release) facts.push('Goes out with ' + release.name, ...open);
+      else facts.push(
         ...open,
         this.fits().possible.includes('push') ? 'GitHub does not have it yet' : open.length ? '' : pulls,
         this.closing()?.still ?? '',
@@ -310,7 +329,7 @@ export class ReviewActions {
       facts.push(committed ? `Committed, but not in ${this.targets()}` : '', over ? '' : this.tested());
     // A part of the work is merged, or all of it into another branch.
     if (into.length && stage !== 'several') facts.push('in ' + joined(into));
-    facts.push(note, says);
+    facts.push(note, says, this.held());
     const headings: Readonly<Partial<Record<Stage, string>>> = {
       away: 'A repository is missing',
       several: 'Pull requests are open',
@@ -326,6 +345,11 @@ export class ReviewActions {
       headings[stage] ?? (over ? 'Not merged' : committed && !left ? 'Not merged yet' : this.ready()),
     );
   });
+  /** Why Assist has left the work to the person. */
+  private readonly held = computed(() => {
+    const run = this.run();
+    return run.status === 'Merged' ? '' : (run.assist?.held ?? '');
+  });
   /** Work waits for its test first, and again after each change, unless the agent finds that this needs none. */
   private ready() {
     const { chosen, unfinished, tests } = this.fits();
@@ -334,11 +358,14 @@ export class ReviewActions {
     return waits ? 'Ready to test' : 'Ready for review';
   }
   private tested() {
-    const { state, unread } = this.test() ?? {};
-    if (state === 'passed') return 'Dev test passed';
+    const { state, unread, environment } = this.test() ?? {};
+    // Assist says itself what came of its test.
+    if (!environment || this.held()) return '';
+    const { name } = environments[environment];
+    if (state === 'passed') return name + ' passed';
     // That matters only as long as another test fits.
     if (state !== 'outdated' || !this.fits().tests) return '';
-    return unread ? 'Dev test may be out of date' : 'Dev test is out of date';
+    return name + (unread ? ' may be out of date' : ' is out of date');
   }
   private readonly meant = meantFor(computed(() => this.run().id + '/' + this.main()?.label));
   private readonly quickMeant = meantFor(
@@ -425,7 +452,9 @@ export class ReviewActions {
     const stage = this.lead();
     if (this.busy() || !this.meant()) return;
     const broken = this.broken();
-    if (broken) return broken.environment === 'Dev' ? void this.repair() : this.startOver.emit(repairOf(broken.found));
+    if (broken) return broken.environment !== 'Production' ? void this.repair() : this.startOver.emit(repairOf(broken.found));
+    const release = this.leaves();
+    if (release) return void (location.hash = release.path);
     const { first } = this.fits();
     if (first) return this.begin(first, 'main');
     if (this.ends()) return void this.act(run, () => this.closing()?.run());
@@ -452,6 +481,7 @@ export class ReviewActions {
     if (this.busy() || !this.quickMeant()) return;
     if (name === 'move') return void this.changeTicket('move', this.moving());
     if (name === 'close') return void this.changeTicket('close', this.closing());
+    if (name === 'assist') return void this.ask(this.run(), (run) => this.reviews.letAssist(run), name);
     this.begin(name as Fitting, name);
   }
   /** Carries out an action of GateRook. Whoever has named it, the person pressed it. */
@@ -474,8 +504,8 @@ export class ReviewActions {
   /** Gives the work to the agent for its test. A card shows it from then on. */
   private async check(action: Action) {
     const [run, test] = [this.run(), this.test()];
-    if (!test || !['idle', 'outdated'].includes(test.state)) return;
-    const { environment } = test;
+    if (!test || (test.environment !== 'Branch' && !['idle', 'outdated'].includes(test.state))) return;
+    const environment = test.environment === 'Branch' ? 'Dev' : test.environment;
     const checks = checksOf(run, environment, this.criteria(), this.reviews);
     await this.ask(run, () => this.start(run, environment, checks), action);
   }
@@ -483,6 +513,7 @@ export class ReviewActions {
     const run = this.run();
     const test = testOf(run, this.thread(), this.reviews);
     if (!this.meant() || test?.state !== 'failed' || !test.last) return;
+    if (test.environment === 'Branch') return void (await this.ask(run, () => this.reviews.letAssist(run, true), 'rerun'));
     // The core adds the build check. Repeat the other checks even if the ticket has changed.
     const checks = test.last.checks.map((check) => check.title);
     await this.ask(run, () => this.start(run, test.environment, checks), 'rerun');

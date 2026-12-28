@@ -70,7 +70,7 @@ func reads(tool string, args json.RawMessage) bool {
 	case SiteTool:
 		// The browser refuses an action with other arguments than its own.
 		a, ok := ParseSiteAction(args)
-		return !ok || slices.Contains([]string{"tabs", "open", "snapshot", "find", "text", "screenshot", "scroll", "wait", "back", "forward", "reload"}, a.Action)
+		return !ok || slices.Contains([]string{"tabs", "open", "snapshot", "find", "text", "screenshot", "console", "requests", "measure", "size", "scroll", "wait", "back", "forward", "reload"}, a.Action)
 	}
 	return false
 }

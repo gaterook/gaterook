@@ -1,0 +1,360 @@
+@if (view(); as view) {
+  @if (!view.ready) {
+    <section class="gw-section" aria-labelledby="assist-about">
+      <h2 class="gw-section__title" id="assist-about">Assist</h2>
+      <p class="gw-text-small gw-fg-secondary">Takes tasks, builds, tests and merges them in the background. You release.</p>
+      <div class="gw-toolbar">
+        <button type="button" class="gw-btn gw-btn--primary" aria-haspopup="dialog" (click)="setUp()">Set up</button>
+      </div>
+    </section>
+  } @else {
+    @if (saving.error()) {
+      <p class="gw-field__error" role="alert">{{ saving.error() }}</p>
+    }
+    <section class="gw-section" aria-labelledby="assist-levels">
+      <h2 class="gw-section__title" id="assist-levels">Works by itself up to</h2>
+      @for (project of projects(); track project.id) {
+        <div class="gw-toolbar">
+          <div class="gw-card__heading"><span class="gw-text-h3">{{ project.name }}</span></div>
+          <div class="gw-toolbar__end">
+            <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" aria-haspopup="dialog" (click)="guide(project)">
+              <svg class="gw-icon gw-icon--sm" lucideIcon="flask-conical"></svg>Tests and release
+            </button>
+            <select
+              #level
+              class="gw-select"
+              [attr.aria-label]="'How far Assist goes in ' + project.name"
+              [gwCounts]="levelOf(project.id)"
+              [saving]="saving"
+              (change)="limit(project.id, level.value)"
+            >
+              @for (name of possible(); track name) {
+                <option [value]="name">{{ levels[name][0] }}</option>
+              }
+            </select>
+          </div>
+        </div>
+      } @empty {
+        <p class="gw-text-small gw-fg-secondary">Add a project first.</p>
+      }
+    </section>
+    @if (takes()) {
+      <section class="gw-section" aria-labelledby="assist-new">
+        <h2 class="gw-section__title" id="assist-new">New tasks</h2>
+          <div class="gw-toolbar">
+            <div class="gw-card__heading"><span class="gw-text-h3">Autopilot takes</span></div>
+            <div class="gw-toolbar__end">
+              <select
+                #source
+                class="gw-select"
+                aria-label="Which tasks Autopilot takes"
+                [gwCounts]="view.source"
+                [saving]="saving"
+                (change)="save({ source: $any(source.value) })"
+              >
+                @for (name of sourceNames; track name) {
+                  <option [value]="name">{{ sources[name][0] }}</option>
+                }
+              </select>
+            </div>
+          </div>
+          <div class="gw-toolbar">
+            <div class="gw-card__heading"><span class="gw-text-h3">At the same time</span></div>
+            <div class="gw-toolbar__end">
+              <select
+                #slots
+                class="gw-select"
+                aria-label="Tasks at the same time"
+                [gwCounts]="view.slots"
+                [saving]="saving"
+                (change)="save({ slots: +slots.value })"
+              >
+                @for (n of [1, 2, 3]; track n) {
+                  <option [value]="n">{{ n }}</option>
+                }
+              </select>
+            </div>
+          </div>
+          <div class="gw-toolbar">
+            <div class="gw-card__heading"><span class="gw-text-h3">Its own ideas once To do is empty</span></div>
+            <div class="gw-toolbar__end">
+              <label class="gw-switch"
+                ><input
+                  #ideas
+                  type="checkbox"
+                  role="switch"
+                  class="gw-switch__input"
+                  aria-label="Its own ideas once To do is empty"
+                  [gwCounts]="view.own"
+                  [saving]="saving"
+                  (change)="save({ own: ideas.checked })" /><span class="gw-switch__control" aria-hidden="true"></span
+              ></label>
+            </div>
+          </div>
+      </section>
+    }
+    <section class="gw-section" aria-labelledby="assist-guards">
+      <h2 class="gw-section__title" id="assist-guards">You merge yourself</h2>
+      <div class="gw-stack gw-stack--sm">
+        @for (name of guardNames; track name) {
+          <label class="gw-checkbox"
+            ><input
+              #own
+              type="checkbox"
+              class="gw-checkbox__input"
+              [gwCounts]="view.guards.includes(name)"
+              [saving]="saving"
+              (change)="guard(name, own.checked)" /><span class="gw-checkbox__control" aria-hidden="true"></span
+            ><span class="gw-checkbox__label">{{ guards[name] }}</span></label
+          >
+        }
+        <p class="studio-meta gw-text-small gw-fg-secondary">
+          <svg class="gw-icon gw-icon--sm" lucideIcon="lock"></svg>Releases are always yours
+        </p>
+      </div>
+    </section>
+    <section class="gw-section" aria-labelledby="assist-apps">
+      <h2 class="gw-section__title" id="assist-apps">AI apps</h2>
+        <div class="gw-toolbar">
+          <div class="gw-card__heading">
+            <span class="gw-text-h3">Tests and releases</span>
+            <span class="gw-text-small gw-fg-secondary">Tasks use the app that you used last</span>
+          </div>
+          <div class="gw-toolbar__end">
+            <select
+              #tester
+              class="gw-select"
+              aria-label="AI app that tests"
+              [gwCounts]="view.tester.agent"
+              [saving]="saving"
+              (change)="test(tester.value)"
+            >
+              <option value="">Another app than wrote it</option>
+              @for (app of testers(); track app.id) {
+                <option [value]="app.id">{{ app.name }}</option>
+              }
+            </select>
+          </div>
+        </div>
+        <div class="gw-toolbar">
+          <div class="gw-card__heading">
+            <span class="gw-text-h3">Kept for you</span>
+            <span class="gw-text-small gw-fg-secondary">Assist waits when less of a plan is left</span>
+          </div>
+          <div class="gw-toolbar__end">
+            <select
+              #keep
+              class="gw-select"
+              aria-label="Part of each plan that Assist leaves to you"
+              [gwCounts]="view.keep"
+              [saving]="saving"
+              (change)="save({ keep: +keep.value })"
+            >
+              @for (part of parts; track part) {
+                <option [value]="part">{{ part ? part + '% of each plan' : 'Nothing' }}</option>
+              }
+            </select>
+          </div>
+        </div>
+    </section>
+    <section class="gw-section" aria-labelledby="assist-kinds">
+      <h2 class="gw-section__title" id="assist-kinds">Looks for</h2>
+      <div class="gw-toolbar">
+        <div class="gw-card__heading"><span class="gw-text-h3">Looks around</span></div>
+        <div class="gw-toolbar__end">
+          @if (view.times === 'daily') {
+            <select #hour class="gw-select" aria-label="Time of the look around" [gwCounts]="view.hour" [saving]="saving" (change)="save({ hour: +hour.value })">
+              @for (one of hours; track one.hour) {
+                <option [value]="one.hour">{{ one.name }}</option>
+              }
+            </select>
+          }
+          <select #when class="gw-select" aria-label="When Assist looks around" [gwCounts]="view.times" [saving]="saving" (change)="save({ times: $any(when.value) })">
+            @for (name of timeNames; track name) {
+              <option [value]="name">{{ times[name] }}</option>
+            }
+          </select>
+        </div>
+      </div>
+      @for (name of kindNames; track name) {
+        <div class="gw-toolbar">
+          <div class="gw-card__heading">
+            <span class="gw-text-h3"
+              ><span class="studio-meta"><svg class="gw-icon gw-icon--sm" [lucideIcon]="kinds[name][1]"></svg>{{ kinds[name][0] }}</span></span
+            >
+            <span class="gw-text-small gw-fg-secondary">{{
+              view.quiet.includes(name) ? 'Quiet, because you sent its ideas away' : kinds[name][2]
+            }}</span>
+          </div>
+          <div class="gw-toolbar__end">
+            <label class="gw-switch"
+              ><input
+                #looks
+                type="checkbox"
+                role="switch"
+                class="gw-switch__input"
+                [attr.aria-label]="kinds[name][0]"
+                [gwCounts]="view.kinds.includes(name)"
+                [saving]="saving"
+                (change)="look(name, looks.checked)" /><span class="gw-switch__control" aria-hidden="true"></span
+            ></label>
+          </div>
+        </div>
+      }
+    </section>
+    <section class="gw-section" aria-labelledby="assist-hooks">
+      <div class="gw-toolbar">
+        <h2 class="gw-section__title" id="assist-hooks">Hooks</h2>
+        @if (projects().length && view.hooks.length < 10) {
+          <div class="gw-toolbar__end">
+            <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" aria-haspopup="dialog" (click)="editHook()">
+              <svg class="gw-icon gw-icon--sm" lucideIcon="plus"></svg>Add hook
+            </button>
+          </div>
+        }
+      </div>
+      @for (one of view.hooks; track one.name) {
+        <div class="gw-toolbar">
+          <div class="gw-card__heading">
+            <span class="gw-text-h3 gw-mono">{{ one.name }}</span>
+            <span class="gw-text-small gw-fg-secondary gw-truncate">{{ nameOf(one.project) }}{{ one.look ? ' · ' + one.look : '' }}</span>
+          </div>
+          <div class="gw-toolbar__end">
+            <button
+              type="button"
+              class="gw-btn gw-btn--sm gw-btn--ghost"
+              [title]="commandFor(one.name)"
+              [attr.aria-label]="'Copy the command for ' + one.name"
+              [disabled]="!view.door"
+              [gwCopy]="commandFor(one.name)"
+            >
+              <svg class="gw-icon gw-icon--sm" lucideIcon="copy"></svg>Copy command
+            </button>
+            <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" title="Edit" [attr.aria-label]="'Edit ' + one.name" aria-haspopup="dialog" (click)="editHook(one)">
+              <svg class="gw-icon gw-icon--sm" lucideIcon="pencil"></svg>
+            </button>
+            <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost gw-btn--icon" title="Remove" [attr.aria-label]="'Remove ' + one.name" (click)="removeHook(one)">
+              <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg>
+            </button>
+          </div>
+        </div>
+      } @empty {
+        <p class="gw-text-small gw-fg-secondary">A script of yours can ask for a look, for example after a deployment.</p>
+      }
+    </section>
+  }
+}
+<dialog class="gw-dialog gw-dialog--md" id="assist-hook" #script="gwDialog" gwDialog gwDialogStatic gwDialogInShell aria-labelledby="assist-hook-title">
+  <header class="gw-dialog__header">
+    <h2 class="gw-dialog__title" id="assist-hook-title">{{ renamed() ? 'Edit hook' : 'Add hook' }}</h2>
+    <button type="button" class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close" aria-label="Close" (click)="script.close()">
+      <svg class="gw-icon" lucideIcon="x"></svg>
+    </button>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      <div class="gw-field">
+        <label class="gw-field__label" for="hook-name">Name</label>
+        <input
+          #called
+          class="gw-input"
+          id="hook-name"
+          autofocus
+          autocomplete="off"
+          spellcheck="false"
+          maxlength="40"
+          placeholder="deployed"
+          [value]="hook().name"
+          (input)="change({ name: called.value })"
+          (keydown.enter)="writeHook()"
+        />
+      </div>
+      <div class="gw-field">
+        <label class="gw-field__label" for="hook-project">Project</label>
+        <select #where class="gw-select" id="hook-project" [value]="hook().project" (change)="change({ project: where.value })">
+          @for (project of projects(); track project.id) {
+            <option [value]="project.id" [selected]="project.id === hook().project">{{ project.name }}</option>
+          }
+        </select>
+      </div>
+      <div class="gw-field">
+        <label class="gw-field__label" for="hook-look">What to look at</label>
+        <textarea
+          #what
+          class="gw-textarea"
+          id="hook-look"
+          rows="3"
+          maxlength="4000"
+          placeholder="For example: the order page on Stage and its log of the last 10 minutes."
+          [value]="hook().look ?? ''"
+          (input)="change({ look: what.value })"
+        ></textarea>
+      </div>
+      @if (scripting.error()) {
+        <p class="gw-field__error" role="alert">{{ scripting.error() }}</p>
+      }
+    </div>
+  </div>
+  <footer class="gw-dialog__footer">
+    <button type="button" class="gw-btn" (click)="script.close()">Cancel</button>
+    <button type="button" class="gw-btn gw-btn--primary" [gwBusy]="scripting.busy()" (click)="writeHook()">Save</button>
+  </footer>
+</dialog>
+<dialog class="gw-dialog gw-dialog--md" id="assist-guide" #guides="gwDialog" gwDialog gwDialogStatic gwDialogInShell aria-labelledby="assist-guide-title">
+  <header class="gw-dialog__header">
+    <h2 class="gw-dialog__title" id="assist-guide-title">How {{ open()?.name }} is tested and released</h2>
+    <button type="button" class="gw-btn gw-btn--ghost gw-btn--icon gw-dialog__close" aria-label="Close" (click)="close()">
+      <svg class="gw-icon" lucideIcon="x"></svg>
+    </button>
+  </header>
+  <div class="gw-dialog__body">
+    <div class="studio-form">
+      <p class="gw-text-small gw-fg-secondary">Assist reads this from the repository. Write down only what stands nowhere there.</p>
+      <div class="gw-field">
+        <label class="gw-field__label" for="assist-tests">Tests</label>
+        <textarea
+          #how
+          class="gw-textarea"
+          id="assist-tests"
+          rows="4"
+          maxlength="4000"
+          autofocus
+          placeholder="For example: sign in with the test account of the seed data. Never open /admin/billing."
+          [value]="tests()"
+          (input)="tests.set(how.value)"
+        ></textarea>
+      </div>
+      <label class="gw-checkbox"
+        ><input
+          #out
+          type="checkbox"
+          class="gw-checkbox__input"
+          [checked]="released()"
+          (change)="released.set(out.checked)" /><span class="gw-checkbox__control" aria-hidden="true"></span
+        ><span class="gw-checkbox__label">Prepare its releases</span></label
+      >
+      @if (released()) {
+        <div class="gw-field">
+          <label class="gw-field__label" for="assist-release">Release</label>
+          <textarea
+            #way
+            class="gw-textarea"
+            id="assist-release"
+            rows="4"
+            maxlength="4000"
+            placeholder="For example: a tag starts the deployment."
+            [value]="release()"
+            (input)="release.set(way.value)"
+          ></textarea>
+        </div>
+      }
+      @if (writing.error()) {
+        <p class="gw-field__error" role="alert">{{ writing.error() }}</p>
+      }
+    </div>
+  </div>
+  <footer class="gw-dialog__footer">
+    <button type="button" class="gw-btn" (click)="close()">Cancel</button>
+    <button type="button" class="gw-btn gw-btn--primary" [gwBusy]="writing.busy()" (click)="write()">Save</button>
+  </footer>
+</dialog>

@@ -1,4 +1,7 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { Component, ElementRef, Injector, afterNextRender, computed, inject, input, output, signal } from '@angular/core';
+import { GwIcon } from '../../kit/icons';
+import { AssistStore, releasePath } from '../assist/assist-store';
 import type { Run } from '../model';
 import { SourceMark } from '../parts';
 import { requestPath, runPath, splitTitle } from '../run-view';
@@ -14,7 +17,7 @@ import { sourceOf } from './work';
  */
 @Component({
   selector: 'ul[gwWaitingRows]',
-  imports: [SourceMark, TimeLeft],
+  imports: [GwIcon, NgTemplateOutlet, SourceMark, TimeLeft],
   templateUrl: './waiting-rows.html',
   host: { class: 'studio-waiting' },
 })
@@ -26,6 +29,7 @@ export class WaitingRows {
   readonly leave = output<void>();
 
   private readonly store = inject(TicketsStore);
+  private readonly assist = inject(AssistStore);
   private readonly arrival = inject(Arrival);
   private readonly injector = inject(Injector);
   private readonly host: HTMLElement = inject(ElementRef).nativeElement;
@@ -34,6 +38,8 @@ export class WaitingRows {
   /** How many more there are. */
   readonly left = computed(() => this.runs().length - this.shown().length);
   protected readonly requestPath = requestPath;
+  /** The releases that need the person. One that went wrong comes before everything else, and the others come last. */
+  protected readonly releases = computed(() => this.assist.waiting().map((row) => ({ ...row, href: '#' + releasePath(row.release) })));
   protected readonly rows = computed(() =>
     this.shown().map((run) => {
       const { ticket } = run;

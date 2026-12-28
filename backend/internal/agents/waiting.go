@@ -19,7 +19,7 @@ import (
 // lasting are the tools that can take long. Any other one gets its permission at once,
 // because Antigravity asks for the next only after that and could not run them side by side.
 // The browser waits for the developer only on the page of GateRook, but does one action at a time.
-var lasting = []string{"workspace_write", CommandTool, TrustedTool, ComputerTool, SiteTool, AskTool}
+var lasting = []string{"workspace_write", CommandTool, ServeTool, TrustedTool, ComputerTool, SiteTool, AskTool}
 
 // additions are what Antigravity makes its model say with a call. They never reach the tool.
 var additions = []string{"toolSummary", "toolAction", "explanation", "waitForPreviousTools"}

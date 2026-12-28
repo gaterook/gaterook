@@ -1,11 +1,12 @@
-import { Component, computed, input } from '@angular/core';
+import { Component, computed, inject, input } from '@angular/core';
 import { GwIcon } from '../../kit/icons';
+import { AssistStore } from '../assist/assist-store';
 import type { Run } from '../model';
 import { agentName } from '../parts';
 import { DiffStats } from '../run-review';
 import { typeIcons } from '../tickets/ticket-icons';
 import { systemName, type Issue } from '../tickets/tickets-store';
-import { atWork, reasonOf } from './stages';
+import { atWork, reasonOf, type Reason } from './stages';
 
 const phases = { todo: 'neutral', active: 'info', done: 'success' } as const;
 const types: Readonly<Record<string, string>> = { Bug: 'danger', Story: 'success' };
@@ -28,7 +29,13 @@ export class TaskCard {
   /** The ticket, once it is loaded. */
   readonly issue = input<Issue>();
 
-  protected readonly reason = computed(() => reasonOf(this.run(), this.issue()));
+  private readonly assist = inject(AssistStore);
+  protected readonly reason = computed<Reason | undefined>(() => {
+    const [run, issue] = [this.run(), this.issue()];
+    const turn = run || !issue ? undefined : this.assist.turnOf(issue.id);
+    if (turn === undefined) return reasonOf(run, issue);
+    return { text: turn ? `Autopilot, after ${turn} ${turn === 1 ? 'other' : 'others'}` : 'Next for Autopilot' };
+  });
   /** The agent at work, and what it does. */
   protected readonly working = computed(() => {
     const run = this.run();

@@ -69,6 +69,11 @@ export interface TicketOrigin {
   readonly preferred: string;
   /** It begins at once with the words that are there already, unless files would go along. */
   readonly drafted?: boolean;
+  /** The words are a whole ticket already, so no app has to write it. */
+  readonly written?: boolean;
+  /** The idea that it is about, and its picture. The ticket gets it, and the person can remove it. */
+  readonly idea?: string;
+  readonly picture?: Promise<Attachment | undefined>;
   /** Where the project in front takes its tickets from, as `tracker:scope`. */
   readonly sources: readonly string[];
   readonly setup?: StartSetup;
@@ -194,8 +199,8 @@ export class NewTicket {
 
   /** The form is on screen. Until then the person tells an app what the ticket is about. */
   readonly form = linkedSignal(() => {
-    const { apps, text, like } = this.origin();
-    return !apps.length || !!like?.manual || text.trim().length > REQUEST_LIMIT;
+    const { apps, text, like, written } = this.origin();
+    return !apps.length || !!written || !!like?.manual || text.trim().length > REQUEST_LIMIT;
   });
   /** A key that comes right after this change was meant for what was there before. */
   private readonly meant = meantFor(this.form);
@@ -310,6 +315,8 @@ export class NewTicket {
   });
   private revision = 0;
   another = false;
+  /** Ends once the picture of an idea is among the files. */
+  private pictured?: Promise<void>;
 
   /** The fields of the project can still be on their way, because a press waits for them. */
   protected readonly ready = computed(
@@ -350,6 +357,11 @@ export class NewTicket {
     afterNextRender(() => {
       this.dialog().open();
       if (!this.store.ready()) void this.store.refresh();
+      const { picture } = this.origin();
+      if (picture)
+        this.pictured = picture.then((file) => {
+          if (file && !this.owner.destroyed) this.files.update((files) => [...files, file].slice(0, MOST_FILES));
+        });
     });
     this.owner.onDestroy(() => this.stop());
   }
@@ -378,7 +390,7 @@ export class NewTicket {
     this.held.set(false);
     // A late preference cannot redirect the files to another app.
     if (!added || this.app()?.id !== agent) return;
-    this.fill(wordsOf(this.request()));
+    this.fill(this.split());
     this.write();
   }
   private stop() {
@@ -402,8 +414,14 @@ export class NewTicket {
     this.manual = true;
     this.fillIn();
   }
+  /** A ticket that is written already has its title on the first line, and the description goes on from there. */
+  private split(): Words {
+    const text = this.request().trim();
+    const [title, ...rest] = text.split('\n');
+    return this.origin().written ? { title, body: rest.join('\n').trim() } : wordsOf(text);
+  }
   private fillIn() {
-    this.fill(wordsOf(this.request()));
+    this.fill(this.split());
     this.aim();
     this.openForm();
   }
@@ -691,6 +709,8 @@ export class NewTicket {
     this.draft.cancel();
     this.saving.set(how);
     this.error.set('');
+    // It is read from this computer, which takes no time that anybody notices.
+    if (this.pictured) await this.pictured;
     const [title, files, another] = [this.summary().trim(), this.files(), this.another && !start];
     const begin = start &&
       choice && { start: { project: start.project(), rows: start.rows(), ...choice } };
@@ -734,7 +754,7 @@ export class NewTicket {
     const fields = { ...this.fields(), ...(this.typed ? {} : { type: '' }) };
     return {
       ...origin(),
-      ...{ text: '', files: [], drafted: false },
+      ...{ text: '', files: [], drafted: false, written: false, idea: undefined, picture: undefined },
       ...(place ? { setup: { project: place.project(), picked: true, rows: place.rows() } } : {}),
       ...(app
         ? { worker: { agent: app.id, model: this.runModel(), mode: origin().worker?.mode ?? '' } }

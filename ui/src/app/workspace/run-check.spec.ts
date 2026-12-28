@@ -50,6 +50,7 @@ class Reviews {
   readonly test = vi.fn(async (..._args: unknown[]) => undefined);
   readonly repair = vi.fn(async (..._args: unknown[]) => undefined);
   readonly stopTest = vi.fn(async (..._args: unknown[]) => true);
+  readonly letAssist = vi.fn(async (..._args: unknown[]) => undefined);
 }
 
 describe('Test of the finished work', () => {
@@ -114,6 +115,30 @@ describe('Test of the finished work', () => {
     };
   }
 
+  it('names the app that tests for Assist, and asks Assist for another test', async () => {
+    const branch = (state: TestNow['state'], over: Partial<Tested> = {}) =>
+      now(state, { environment: 'Branch', agent: 'cursor', ...over });
+    const card = show(branch('running'), { mode: 'assist' });
+    expect([card.title(), card.offered()]).toEqual(['Cursor is testing the changes', ['Stop test']]);
+    card.set(branch('blocked', { why: 'No port was free.' }), { mode: 'assist' });
+    expect([card.title(), card.text(), card.offered()]).toEqual(['Couldn’t test the changes', 'No port was free.', ['Try again']]);
+    await card.press();
+    // The same work is tested once more, however the last test ended.
+    expect(reviews.letAssist).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'r1' }), true);
+    expect(reviews.test).not.toHaveBeenCalled();
+    // Without its mode nobody tests the branch again.
+    card.set(branch('passed'), { mode: 'bypass' });
+    expect([card.title(), card.offered()]).toEqual(['Test passed', []]);
+  });
+
+  it('speaks of findings after a look around, where a wrong one is no problem of the work', () => {
+    const look = { kind: 'round', mode: 'bypass' } as Partial<Run>;
+    const card = show(now('running', { environment: 'Branch', agent: 'cursor' }), look);
+    expect([card.title(), card.offered()]).toEqual(['Cursor is checking the findings', ['Stop check']]);
+    const done = show(now('failed', { environment: 'Branch', agent: 'cursor', checks: [second, broken] }), look);
+    expect([done.title(), done.text(), done.offered()]).toEqual(['Findings checked', expect.stringContaining('Cursor confirmed 1 of 2.'), []]);
+    expect(done.rows().at(-1)).toContain('Not confirmed');
+  });
   it('starts the test again with all that has to be true now, once', async () => {
     const card = show(now('passed', { checks: [first, second] }), {}, ['Support sees the reason.', 'Old refunds stay']);
     expect(card.host.getAttribute('role')).toBe('region');

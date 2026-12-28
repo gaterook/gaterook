@@ -228,6 +228,8 @@ export function installBrowser(
   hasRun: (id: string) => boolean,
   core?: Pick<Core, 'call'>,
   pages?: OwnPages,
+  /** Asks the core about a run that the window has not told yet. */
+  learns: (id: string) => Promise<boolean> = async (id) => hasRun(id),
 ) {
   const workspace = win.webContents;
   const dir = join(home, 'workspace', 'browser');
@@ -437,8 +439,9 @@ export function installBrowser(
     off: () => !enabled,
     run: (id) => (hasRun(id) ? runs.get(id) : undefined),
     async start(id) {
-      if (!hasRun(id) || !hasRoom()) return;
-      const run = create(id, false);
+      // The core begins runs by itself, and their agents can be faster than the window.
+      if (!(await learns(id)) || !hasRoom()) return;
+      const run = runs.get(id) ?? create(id, false);
       try {
         await run.ready;
       } catch {

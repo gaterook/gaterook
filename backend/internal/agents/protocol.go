@@ -239,7 +239,7 @@ func (s *session) run(ctx context.Context, req Request, files roots, key string,
 		instructions += PictureGuide
 	}
 	if req.guided() {
-		instructions += PlanGuide + NextGuide + req.threadGuide()
+		instructions += PlanGuide + req.nextGuide() + req.threadGuide()
 	}
 	if req.Memory != nil {
 		instructions += MemoryGuide
@@ -687,7 +687,7 @@ func (s *session) answer(ctx context.Context, req Request, files roots, f frame,
 
 // offer names the tools beside those of GRAI and of the folders that a turn has.
 type offer struct {
-	personal, sites, computer, commands, trusted, reports, plan, next, threads, memory bool
+	personal, sites, computer, commands, trusted, reports, plan, next, threads, memory, release, ideas bool
 }
 
 func tools(count int, has offer) []fields {
@@ -737,6 +737,12 @@ func tools(count int, has offer) []fields {
 	if has.memory {
 		memoryTool(add)
 	}
+	if has.release {
+		releaseTool(add, count)
+	}
+	if has.ideas {
+		ideaTool(add)
+	}
 	if has.personal {
 		add("workspace_user_tab", "Use only a personal tab the developer shared with this run. For open_link supply a ref from links.", fields{"action": fields{"type": "string", "enum": tabActions}, "ref": text}, "action")
 	}
@@ -748,6 +754,9 @@ func tools(count int, has offer) []fields {
 	}
 	if has.commands {
 		commandTool(add, count, has.trusted)
+		if count > 0 {
+			serveTool(add, count)
+		}
 	}
 	return result
 }
@@ -821,6 +830,12 @@ func invokeTool(ctx context.Context, req Request, files roots, tool string, args
 		}
 	} else if tool == CommandTool {
 		text, err = runCommand(ctx, req, args)
+	} else if tool == ServeTool {
+		text, err = serve(ctx, req, args)
+	} else if tool == ReleaseTool {
+		text, err = passRelease(req, args)
+	} else if tool == IdeaTool {
+		text, err = passIdea(req, args)
 	} else if tool == TrustedTool {
 		text, step, err = useTrusted(ctx, req, args)
 		shown = step.Kind != ""
@@ -869,6 +884,10 @@ func stepOf(tool string, args json.RawMessage) (Step, bool) {
 		return Step{"listed", p.Path, p.Root}, true
 	case CommandTool:
 		p, ok := parseCommand(args)
+		return Step{Kind: "ran", Name: commandName(p.Command)}, ok
+	case ServeTool:
+		var p struct{ Action, Command string }
+		ok := json.Unmarshal(args, &p) == nil && p.Action == "start" && p.Command != ""
 		return Step{Kind: "ran", Name: commandName(p.Command)}, ok
 	case "call_read_tool", "call_tool":
 		return Step{Kind: "used", Name: p.Tool}, serviceTool.MatchString(p.Tool)

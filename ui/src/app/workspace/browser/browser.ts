@@ -19,6 +19,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { NgTemplateOutlet } from '@angular/common';
+import { AssistStore, kinds, type Idea } from '../assist/assist-store';
 import { workspaceIcons } from '../icons';
 import { ComputerSettings } from '../computer/computer-settings';
 import { agentName } from '../parts';
@@ -288,7 +289,12 @@ export class WorkspaceBrowser {
   readonly off = output<void>();
   readonly settings = output<void>();
   readonly mention = output<string>();
+  /** The person wants to work on an idea about this page. */
+  readonly take = output<Idea>();
   readonly state = signal<Page | undefined>(undefined);
+  private readonly assist = inject(AssistStore);
+  readonly kinds = kinds;
+  readonly ideas = computed(() => (this.state()?.own ? [] : this.assist.ideasAbout(this.state()?.address)));
   readonly error = signal('');
   private readonly layout = inject(PaneLayout);
   readonly phone = computed(() => this.layout.phones().has(this.runId()));

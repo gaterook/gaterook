@@ -34,19 +34,25 @@ var (
 )
 
 type Service struct {
-	hub          serviceMonitor
-	indexMu      sync.Mutex
-	indexing     map[string]*indexJob
-	modelProbes  sync.Map
-	models       modelCache
-	usageRead    map[string]time.Time
-	publishing   map[string]bool
-	surveyed     time.Time
-	released     chan struct{}
-	trackersMu   sync.Mutex
-	tickets      knownTickets
-	pending      publication
-	drafts       drafting
+	hub         serviceMonitor
+	indexMu     sync.Mutex
+	indexing    map[string]*indexJob
+	modelProbes sync.Map
+	models      modelCache
+	usageRead   map[string]time.Time
+	publishing  map[string]bool
+	surveyed    time.Time
+	released    chan struct{}
+	trackersMu  sync.Mutex
+	tickets     knownTickets
+	pending     publication
+	drafts      drafting
+	driver      driver
+	driving     sync.Once
+	pilot       pilot
+	desk        ticketDesk
+	// step runs one command of a release. A test has its own.
+	step         func(ctx context.Context, private []string, dir, command string) (string, error)
 	mapping      *draftJob
 	DB           *store.Store
 	Root, Legacy string
@@ -147,6 +153,13 @@ func (s *Service) Recover() error {
 	s.turns = make(map[string]*turn)
 	s.files = make(map[string]attachment)
 	s.sites, s.computer = newSiteDesk(), newComputerDesk()
+	s.driver, s.pilot = newDriver(), newPilot()
+	if s.step == nil {
+		s.step = agents.RunStep
+	}
+	if err := s.recoverReleases(); err != nil {
+		return err
+	}
 	st, n, e := s.read()
 	if e != nil {
 		return e
@@ -177,6 +190,7 @@ func (s *Service) Recover() error {
 			r.passOver(now)
 			r.letGo(now)
 			s.change(r)
+			r.goesOn(false, false, now)
 			r.Revision++
 			dirty = true
 		}
@@ -244,11 +258,13 @@ type runView struct {
 	Steps *progress `json:"steps,omitempty"`
 	// The actions of GateRook that fit the finished work, as its agent sees it.
 	Fits []string `json:"fits,omitzero"`
+	// What Assist does with the run.
+	Assist *assistLine `json:"assist,omitempty"`
 }
 
 func (st *state) view(r *run, accounts map[string]string) runView {
 	answers, binding := r.next()
-	v := runView{summary: r.summary, Account: accounts[r.Binding], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(), Waits: r.waits(), Test: r.lastTest(), Steps: r.progress(), Fits: r.fitting(),
+	v := runView{summary: r.shown(), Account: accounts[r.owner()], NextAccount: accounts[r.NextBinding], Shares: r.shares(accounts), Messages: r.said(), Asked: r.asked(), Waits: r.waits(), Test: r.lastTest(), Steps: r.progress(), Fits: r.fitting(), Assist: r.assisted(),
 		AccountMismatch: st.Connected[answers.Agent] && binding != "" && binding != st.Bindings[answers.Agent],
 		Unmeasured:      r.Next != nil || r.Previous != nil || len(r.Parts) > 0 && r.Tokens == 0 && r.Cost == nil && r.Usage == nil}
 	for _, away := range r.Removed {
@@ -359,6 +375,9 @@ func (s *Service) binding(ctx context.Context, method string, raw json.RawMessag
 
 // issue reads a ticket, which also proves that its account can still see it.
 func (s *Service) issue(ctx context.Context, id string) (trackers.Issue, error) {
+	if s.desk.read != nil {
+		return s.desk.read(ctx, id)
+	}
 	list, err := s.trackerAccounts(ctx, id)
 	if err != nil {
 		return trackers.Issue{}, err
@@ -543,6 +562,10 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			})
 			s.watchLeft()
 			s.jobs.Go(s.refreshAgents)
+			s.driving.Do(func() {
+				s.jobs.Go(func() { s.drive(s.Ctx, s.inspectAccount, agents.Run) })
+				s.jobs.Go(func() { s.pilots(s.Ctx, s.inspectAccount, agents.Run) })
+			})
 			return true, nil
 		case "migration.inspect":
 			return migration.WithResults(s.DB, migration.Inspect(ctx, s.Legacy))
@@ -553,6 +576,18 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		return s.control(ctx, m, b)
 	case "check.stop":
 		return s.stopTest(b)
+	case "run.assist":
+		return s.letAssist(b)
+	case "assist.get":
+		return s.getAssistance(b)
+	case "assist.save":
+		return s.saveAssistance(b)
+	case "assist.take":
+		return s.takeOrder(b)
+	case "assist.release":
+		return s.actOnRelease(ctx, b)
+	case "assist.idea":
+		return s.actOnIdea(b)
 	case "run.configure":
 		return s.configure(ctx, b, s.inspectAccount)
 	case "run.checkouts.set":
@@ -691,6 +726,8 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		snap["indexed"] = s.indexStatus(st)
 		snap["savedEfforts"] = s.savedEfforts(st)
 		snap["memories"] = s.known(st)
+		// The window reads Assist again when this has changed.
+		snap["assist"] = s.pilot.version
 		var bindings []trackers.Binding
 		// The workspace opens without a name as well.
 		if _, err := s.DB.Get("bindings", &bindings); err == nil {
@@ -749,7 +786,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 		if r == nil {
 			return nil, denied
 		}
-		view := map[string]any{"run": r.summary, "noted": s.noted(r), "messages": s.recorded(st, r), "questions": r.open(time.Now()), "plan": r.Plan, "next": r.offers()}
+		view := map[string]any{"run": r.shown(), "noted": s.noted(r), "messages": s.recorded(st, r), "questions": r.open(time.Now()), "plan": r.Plan, "next": r.offers()}
 		if len(r.Requests) > 0 {
 			view["request"], view["decisions"] = r.request(), r.decisions()
 		}
@@ -857,6 +894,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			}
 		}
 		erased = projectBook(p.ID)
+		s.wakeAssist()
 	default:
 		return nil, invalid
 	}

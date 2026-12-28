@@ -124,7 +124,7 @@ In **Settings → Ticket systems**, expand **Task stages** under a Jira account 
 
 GateRook recognizes common statuses immediately. When it encounters unfamiliar active statuses on tickets or in their available transitions, it asks a connected AI app to classify the names together. It uses the ticket drafting app when connected, then a recently used or another connected app. The app receives only the unfamiliar names, without ticket content, project details, tools or tracker access. GateRook saves the answers in the encrypted profile for that Jira account and project. While the app is unavailable, GateRook uses familiar review and test terms and puts other active statuses in **In progress**. Manual choices always take priority.
 
-GateRook moves a ticket by itself only once: from To Do to **In Progress**, when an agent starts on it. You make every later move. A test, a pull request, a merge and new changes of the agent leave the ticket where it is.
+GateRook moves a ticket by itself only once: from To Do to **In Progress**, when an agent starts on it. You make every later move. A test, a pull request, a merge and new changes of the agent leave the ticket where it is. Only the ticket of a task in the mode [Assist](workspace-assist.md#follow-a-task-to-its-merge) goes along with the work until its release.
 
 The bar above the message box offers the status that the work suggests. One press moves the ticket:
 
@@ -240,6 +240,8 @@ No merge changes the ticket. The last button in the table does, and only when yo
 
 ### Merge on this computer
 
+In the mode [Assist](workspace-assist.md), GateRook tests finished work and has it merged by itself. Otherwise each merge begins with your press.
+
 The agent of the run merges its work. **Merge to main** asks it to, and so does a message in your own words, for example `merge to main`. One press is enough, and no window opens.
 
 The merge is a turn like any other, so the conversation shows its steps. Meanwhile you can write to the agent, open other tasks or choose **Stop**, and other runs go on. The agent has the same rules for every merge:
@@ -280,6 +282,8 @@ The tokens and costs of a deleted run leave **Usage & limits** as well.
 ### Let the agent test the work
 
 **Test on Dev** lets the agent of the run test finished work before the merge, and **Verify on Production** lets it check the work once GitHub has the merged commits. Both are in [the bar above the message box](#finish-the-work-of-a-run), and the agent begins only after your press. If the work needs no test, for example because you asked for one in your message and the agent has made it, the action is under **More**. A test leaves [the Jira ticket](#keep-a-task-and-its-jira-ticket-together) where it is.
+
+In the mode [Assist](workspace-assist.md#follow-a-task-to-its-merge), another AI app tests the work on its branch before that, without your press.
 
 The first check finds out whether the environment runs exactly this work. GateRook deploys nothing, so bring the branch to Dev yourself first. For a desktop application, Dev is a build that runs on this computer: start it, and allow it when the agent [asks for the app](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac). GateRook itself is tested on [a page of the GateRook that is running](#test-gaterook-in-gaterook). The other checks on Dev are the acceptance criteria of the ticket. A chat, a ticket without criteria and Production have a short general list. The tip of the button says how many checks there are.
 
@@ -449,7 +453,7 @@ For version 3.0.0 the local builder produces `GateRook-3.0.0-mac-arm64.dmg` and 
 
 ### Tests
 
-Only the tests of the most important functions are on by default. [`scripts/essential-tests.json`](../scripts/essential-tests.json) names them: approvals and closed folders, credentials, the start of the core, AI apps, chats and runs, reviews and merges, tickets, GRAI, the browser and the update package. A build or a merge needs no others:
+Only the tests of the most important functions are on by default. [`scripts/essential-tests.json`](../scripts/essential-tests.json) names them: approvals and closed folders, credentials, the start of the core, AI apps, chats and runs, reviews and merges, tickets, what Assist does by itself, GRAI, the browser and the update package. A build or a merge needs no others:
 
 ```sh
 npm test

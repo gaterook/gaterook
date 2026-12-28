@@ -4,6 +4,7 @@ import { folderIcon } from './folders';
 import { MemoryNotes } from './memory/memory-notes';
 import { memoryPath } from './memory/memory-store';
 import type { PlanStep, Run, Subagent } from './model';
+import { modeIcon } from './parts';
 import { RepoInstructions, type InstructionTarget } from './repo-instructions';
 import { RemedyButton, hasRemedy } from './remedy';
 import { RunChanges, type ReviewStep } from './run-review';
@@ -47,6 +48,7 @@ export class RunDetails {
   readonly known = input(0);
   readonly repositories = input<readonly RunRepository[]>([]);
   readonly mode = input('');
+  protected readonly modeIcon = modeIcon;
   /** The description of a new pull request. */
   readonly body = input<() => string>(() => '');
 

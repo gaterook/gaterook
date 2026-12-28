@@ -1,4 +1,4 @@
-import { Component, computed, effect, inject, input } from '@angular/core';
+import { Component, ElementRef, Injector, afterNextRender, computed, effect, inject, input } from '@angular/core';
 import { Announcer } from '../kit/announcer';
 import { GwIcon } from '../kit/icons';
 
@@ -15,6 +15,9 @@ export const runStates: Readonly<Record<string, readonly [icon: string, tone: st
   Interrupted: ['circle-pause', 'warning'],
   Merged: ['git-merge', 'success'],
 };
+
+/** The icon of a permission mode, by its name. */
+export const modeIcon = (mode: string) => ({ Bypass: 'shield-off', Assist: 'radar' })[mode] ?? 'shield-check';
 
 const agents = new Map([
   ['claude-desktop', 'Claude Desktop'],
@@ -117,6 +120,26 @@ export class BusyButton {
       if (this.gwBusy()) announcer.announce('Working…');
     });
   }
+}
+
+/**
+ * A pressed button can be gone as soon as its work begins. The keyboard then goes on from the first of these places that
+ * is there, or from the page, and not from the top of the window. The signal is about what changes the buttons.
+ */
+export function keepsFocus(news: () => unknown, places: string) {
+  const host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
+  const injector = inject(Injector);
+  effect(() => {
+    news();
+    if (!host.contains(document.activeElement)) return;
+    afterNextRender(
+      () => {
+        if (document.activeElement !== document.body) return;
+        (host.querySelector<HTMLElement>(places) ?? document.querySelector<HTMLElement>('#main'))?.focus({ preventScroll: true });
+      },
+      { injector },
+    );
+  });
 }
 
 /** A press sooner than this after a button has changed was meant for what it said before. */

@@ -76,6 +76,10 @@ type summary struct {
 	Branch     string     `json:"branch"`
 	Base       string     `json:"base"`
 	Repository string     `json:"repository"`
+	// Taken is true when Autopilot has begun it. Kind names a conversation of Assist itself,
+	// which no list shows.
+	Taken bool   `json:"taken,omitempty"`
+	Kind  string `json:"kind,omitempty"`
 	// When the agent last said what it used.
 	Used time.Time `json:"used,omitzero"`
 	// Another app that was picked during a turn. It gets the next message.
@@ -104,6 +108,8 @@ type message struct {
 	Aside bool `json:"aside,omitempty"`
 	// An entry that the agent made for later tasks of the project.
 	Kept *forLater `json:"kept,omitempty"`
+	// Assist wrote it in the place of the developer.
+	Assist bool `json:"assist,omitempty"`
 }
 
 // A longer list says no more, and every reader of the conversation loads it.
@@ -116,8 +122,17 @@ type run struct {
 	Grants []grant
 	summary
 	Session, Directory, Root, Folder, BaseSHA string
-	Messages                                  []message
-	Plan                                      []agents.PlanStep
+	// The agent of the run, while another one sits in for a test.
+	Lent *seat `json:",omitempty"`
+	// How far Assist has come.
+	Driven driven `json:",omitzero"`
+	// What the ticket said when the agent read it, and whether Autopilot has moved it to In Progress.
+	Read  string `json:",omitempty"`
+	Begun bool   `json:",omitempty"`
+	// Small is a fix that nobody has asked for, so it has to stay small.
+	Small    bool `json:",omitempty"`
+	Messages []message
+	Plan     []agents.PlanStep
 	// What the agent said last about what the developer can do next.
 	Offered   offered `json:",omitzero"`
 	Subagents []agents.Subagent
@@ -169,12 +184,30 @@ type turn struct {
 	pictures []agents.Picture
 	// The apps that the developer did not allow in this turn.
 	refused map[string]bool
+	// How many questions wait for the developer.
+	waits int
 	// How often the turn has changed the memory.
 	kept int
+	// The last picture that the agent has seen in the browser.
+	seen string
 	// How the window asks about a change that the agent begins on the page of GateRook.
 	job context.Context
 	ask asker
 }
+
+// working counts the turns that need a place. One that waits for the developer needs none.
+// The caller holds s.mu.
+func (s *Service) working() (n int) {
+	for _, t := range s.turns {
+		if t.waits == 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// full tells whether no more turn may begin. The caller holds s.mu.
+func (s *Service) full(limit int) bool { return s.working() >= limit || len(s.turns) >= 2*maxTurns }
 
 func (t *turn) nudge() {
 	select {
@@ -209,6 +242,12 @@ func (s *Service) live(job context.Context, own *run, t *turn) (*state, int64, *
 	return st, n, r
 }
 
+// inspectApp says who is signed in to an app, and runTurn carries out a turn. Tests have others.
+type (
+	inspectApp = func(context.Context, string, ...string) agents.App
+	runTurn    = func(context.Context, agents.Request, func(agents.Event)) error
+)
+
 type command struct {
 	Checkouts                                                                  []selection
 	DirectConfirmed                                                            bool
@@ -216,10 +255,18 @@ type command struct {
 	QueuedID, Action                                                           string
 	ID, Project, Ticket, Agent, Model, Effort, Mode, Text, Base, Head, DraftID string
 	Branch                                                                     string
-	Fast, Ultra                                                                bool
-	Revision, DraftRevision, ProjectRevision                                   int64
-	Files                                                                      []string
-	Answers                                                                    map[string]string
+	// Idea is what a run starts from in place of a ticket.
+	Idea                                     string
+	Fast, Ultra                              bool
+	Revision, DraftRevision, ProjectRevision int64
+	Files                                    []string
+	Answers                                  map[string]string
+	// Only the core sets these. No answer of the window reaches them.
+	kind, title, words string
+	small              bool
+	// still is asked at the moment when a turn of Assist begins. Until then the developer can have
+	// changed their mind, or begun with the same thing. An error keeps the turn from beginning.
+	still func(*state, assistance) error
 }
 
 const (
@@ -469,23 +516,32 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 			return changed, err
 		}
 	}
-	start := m == "run.start"
+	return s.carry(ctx, m, p, own, nil, inspect, begin)
+}
+
+// carry begins the turn of a command. own has the words of the core for it. sits names an agent
+// that takes the turn in the place of the one of the run.
+func (s *Service) carry(ctx context.Context, m string, p command, own errand, sits *lending, inspect inspectApp, begin runTurn) (any, error) {
+	assisted := strings.HasPrefix(m, "assist.")
+	start := m == "run.start" || m == "assist.start"
 	st, _, e := s.read()
 	if e != nil {
 		return nil, e
 	}
-	if own == nil && !validDraft(st, p, start) {
+	if own == nil && !assisted && !validDraft(st, p, start) {
 		return nil, stale
 	}
 	present := func(r *run) bool {
 		return r != nil && (r.Revision == p.Revision || (own != nil || p.Queue) && r.heard(p.Revision))
 	}
 	limit := maxTurns
-	if m == "run.merge" {
+	if m == "run.merge" || m == "assist.merge" {
 		limit += maxMerges
+	} else if assisted {
+		limit -= keptTurns
 	}
 	s.mu.Lock()
-	blocked := len(s.turns) >= limit || !start && (s.publishing[p.ID] || s.turns[p.ID] != nil)
+	blocked := s.full(limit) || !start && (s.publishing[p.ID] || s.turns[p.ID] != nil)
 	s.mu.Unlock()
 	if blocked {
 		return nil, busy
@@ -498,9 +554,12 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		p.Agent = r.Agent
 		p.Project = r.Project
 		p.Ticket = r.Ticket
+		if sits != nil {
+			p.Agent = sits.Agent
+		}
 	}
 	binding := st.Bindings[p.Agent]
-	if !st.Connected[p.Agent] || binding == "" {
+	if !st.Connected[p.Agent] || binding == "" || sits != nil && binding != sits.binding {
 		return nil, denied
 	}
 	if start && (p.ID != "" || p.Queue || p.Action != "" || !validMode(p.Mode) || len(p.Model) > 128 || len(p.Effort) > 24) {
@@ -510,7 +569,18 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 	if e != nil {
 		return nil, e
 	}
+	from, e := s.fromIdea(p, own == nil && start)
+	if e != nil {
+		return nil, e
+	}
+	if from != nil {
+		p.Text, p.title = strings.TrimSpace(from.request()+"\n\n"+p.Text), from.Title
+	}
 	prompt, title, first := opening(p.Text, issue)
+	if first.Assist = assisted; p.title != "" {
+		title = p.title
+	}
+	prompt += p.words
 	first.Context += enclosed.line()
 	if prompt == "" && own == nil || len(prompt) > 128000 {
 		return nil, invalid
@@ -519,7 +589,7 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 	checked, taken := st, false
 	if start {
 		// Git needs seconds for a large repository. Every other request goes on in the meantime.
-		r = &run{Binding: binding, summary: summary{ID: rand.Text(), Title: title, Ticket: p.Ticket, Project: p.Project, Agent: p.Agent, Mode: p.Mode, Model: p.Model, Effort: p.Effort, Fast: p.Fast, Ultra: p.Ultra}}
+		r = &run{Binding: binding, summary: summary{ID: rand.Text(), Title: title, Ticket: p.Ticket, Project: p.Project, Agent: p.Agent, Mode: p.Mode, Model: p.Model, Effort: p.Effort, Fast: p.Fast, Ultra: p.Ultra, Kind: p.kind, Taken: assisted && p.kind == ""}, Small: p.small}
 		if e := s.prepare(ctx, checked, r, p); e != nil {
 			return nil, e
 		}
@@ -532,26 +602,48 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 	var strays []checkout
 	if !start {
 		var release func()
-		if strays, release, e = s.look(ctx, p.ID, binding, present); e != nil {
+		holder := binding
+		if sits != nil {
+			holder = st.find(p.ID).Binding
+		}
+		if strays, release, e = s.look(ctx, p.ID, holder, present); e != nil {
 			return nil, e
 		}
 		defer release()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.turns) >= limit {
+	if s.full(limit) {
 		return nil, busy
 	}
 	st, n, e := s.read()
 	if e != nil {
 		return nil, e
 	}
-	if !st.Connected[p.Agent] || st.Bindings[p.Agent] != binding || own == nil && !validDraft(st, p, start) {
+	if !st.Connected[p.Agent] || st.Bindings[p.Agent] != binding || own == nil && !assisted && !validDraft(st, p, start) {
 		return nil, stale
+	}
+	// Somebody else can have begun with the same idea meanwhile.
+	if _, e := s.fromIdea(p, start); e != nil {
+		return nil, e
+	}
+	if p.still != nil {
+		a, _, e := s.assistance()
+		if e == nil {
+			e = p.still(st, a)
+		}
+		if e != nil {
+			return nil, e
+		}
 	}
 	files, e := s.attach(p.Files)
 	if e != nil {
 		return nil, e
+	}
+	if from != nil && from.Picture {
+		if shown, ok := s.ideaPicture(from.ID); ok {
+			files.show("Screenshot.jpg", from.ID, shown)
+		}
 	}
 	now := time.Now().UTC()
 	first.Files, first.Pictures, first.Time = files.names, files.shown, now
@@ -563,13 +655,25 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		if r.Ticket != "" && r.Project != "" {
 			st.Assignments[r.Ticket] = r.Project
 		}
+		if issue != nil {
+			r.Read = ticketText(*issue)
+		}
 	} else {
 		// The run is held here, so only the developer can have changed something about its folders.
 		r = st.find(p.ID)
-		if !present(r) || r.Binding != "" && r.Binding != binding || s.turns[p.ID] != nil {
+		if !present(r) || sits == nil && r.Binding != "" && r.Binding != binding || s.turns[p.ID] != nil {
 			return nil, stale
 		}
-		r.Binding, r.strays = binding, strays
+		if r.strays = strays; sits != nil {
+			r.lend(sits.choice, binding)
+		} else {
+			r.Binding = binding
+		}
+		if !assisted {
+			// New words of the developer begin the way of the task again. A conversation of Assist
+			// itself is one of theirs from then on.
+			r.Driven, r.Kind = driven{}, ""
+		}
 		if err := s.usable(st, r); err != nil {
 			return nil, err
 		}
@@ -583,7 +687,7 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 			r.reopen()
 		}
 		r.passOver(now)
-		if r.Session == "" {
+		if r.Session == "" && sits == nil && r.Kind == "" {
 			prompt = r.history() + prompt
 		}
 		prompt += r.tell()
@@ -616,6 +720,10 @@ func (s *Service) direct(ctx context.Context, m string, raw []byte, inspect func
 		return nil, e
 	}
 	taken = true
+	if from != nil {
+		// Somebody works on it now, so no list shows it any more.
+		_ = s.jotLocked(func(b *notebook) error { b.end(from.ID, goneBegun, now); return nil })
+	}
 	pictures := files.pictures
 	for i, id := range p.Files {
 		if i < len(files.shown) && files.shown[i] != "" {
@@ -658,7 +766,7 @@ func (r *run) said() int {
 // it. Messages of earlier versions have no time.
 func (r *run) asked() time.Time {
 	for _, m := range slices.Backward(r.Messages) {
-		if m.Role == "You" {
+		if m.Role == "You" && !m.Assist {
 			return m.Time
 		}
 	}
@@ -924,6 +1032,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		if !edit(func(entry *run) {
 			place = entry.mark()
 			entry.Questions, t.answer = questions, answers
+			t.waits++
 			entry.await(since)
 		}) {
 			return nil, stale
@@ -939,6 +1048,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			if ctx.Err() == nil {
 				edit(func(entry *run) {
 					entry.Questions, t.answer = nil, nil
+					t.waits--
 					entry.await(time.Now().UTC())
 					if text := provided[0].Unanswered; text != "" {
 						select {
@@ -956,6 +1066,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		if !edit(func(entry *run) {
 			now := time.Now().UTC()
 			entry.Questions = nil
+			t.waits--
 			entry.await(now)
 			entry.Messages = append(entry.Messages, entry.aside(answered(entry.Agent, questions, reply, kept, now))...)
 		}) {
@@ -986,7 +1097,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 	}
 	confirm := func(call context.Context, e agents.Edit) bool {
 		// No mode decides about a command, or about a folder that the run does not have.
-		if mode := s.mode(r.ID, t); e.Command == "" && !e.Outside && (mode == "auto" || mode == "bypass") {
+		if mode := s.mode(r.ID, t); e.Command == "" && !e.Outside && (mode == "auto" || free(mode)) {
 			return call.Err() == nil
 		}
 		if len(e.Before)+len(e.After) > 160000 {
@@ -1016,13 +1127,13 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 		req := agents.Request{Binding: r.Binding, Directories: r.directories(), Profile: agents.ProfileForBinding(s.agentProfile(), r.Binding), Agent: r.Agent, Directory: r.Directory, Session: r.Session, Model: r.Model, Effort: r.Effort, Fast: r.Fast, Ultra: r.Ultra, Prompt: prompt + s.repositoryGuidance(&r), Ask: func(call context.Context, questions []agents.Question) (map[string]string, error) {
 			return ask(call, questions, "")
-		}, Next: nextMessage, Confirm: confirm, Commands: func() bool { return s.mode(r.ID, t) == "bypass" }, Private: s.private(), Services: services, Pictures: t.pictures}
+		}, Next: nextMessage, Confirm: confirm, Commands: func() bool { return free(s.mode(r.ID, t)) }, Private: s.private(), Services: services, Pictures: t.pictures}
 		t.pictures = nil
 		if r.Agent == "codex" {
 			req.Browser = s.browser(ctx, r.ID, t)
 		}
 		page := ask
-		if test != nil && test.Environment == onProduction {
+		if r.Kind != "" || test != nil && test.Environment == onProduction {
 			page = nil
 		}
 		req.Sites = s.useSites(ctx, r, t, page)
@@ -1041,6 +1152,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 					return s.contact(call, peer, target, text)
 				}}
 			}
+			req.Finishes = r.Mode == assistMode
 			req.Suggest = func(next agents.Next) error {
 				edit(func(entry *run) {
 					entry.Offered = offered{Round: entry.rounds(), Steps: next.Steps, Actions: next.Actions}
@@ -1053,10 +1165,19 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			req.Found = func(f agents.Finding) (string, error) { return s.found(ctx, &own, t, id, f) }
 			test.limit(&req)
 		}
+		if r.Kind != "" {
+			s.confine(&req, &r, services, test == nil)
+		}
+		// Whoever tests a task or a release can see more than that.
+		beside := r.Kind == kindRelease && test == nil || r.Kind == "" && test != nil && test.Environment == onBranch
+		if r.Kind == kindRound && test == nil || beside && s.collects(r.Project) {
+			sees := r
+			req.Notice = func(i agents.Idea) (string, error) { return s.notice(&sees, t, i) }
+		}
 		before := r.spent()
 		var err error
-		if req.Session == "" && r.Agent != "codex" {
-			err = agents.LaunchDesktop(ctx, r.Agent)
+		if req.Session == "" && r.Agent != "codex" && !r.byAssist() {
+			err = openDesktop(ctx, r.Agent)
 		}
 		if err == nil {
 			err = start(ctx, req, func(ev agents.Event) {
@@ -1109,7 +1230,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		result := ""
 		if test == nil && err == nil && ctx.Err() == nil {
 			result = s.outcome(ctx, r.ID)
-		} else if test != nil && test.Environment == onDev {
+		} else if test != nil && test.Environment != onProduction {
 			// Also after a stop: somebody can have merged the work during the test.
 			result = s.outcome(s.Ctx, r.ID)
 		}
@@ -1143,11 +1264,13 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			}
 			entry.letGo(now)
 			s.change(entry)
+			entry.goesOn(t.stopped, err != nil && ctx.Err() == nil && (closed == nil || closed.State == blocked), now)
 			// What GRAI records from now on finds a run without a turn.
 			delete(s.turns, r.ID)
 		})
 		break
 	}
+	s.wakeAssist()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.turns[r.ID] == t {
@@ -1706,6 +1829,7 @@ func (s *Service) take(job context.Context, own *run, t *turn) string {
 	text := r.Queued[0].Text
 	r.Updated = time.Now().UTC()
 	r.Queued = r.Queued[1:]
+	r.Driven = driven{}
 	r.Messages = append(r.Messages, message{Role: "You", Text: text, Time: r.Updated})
 	text += r.tell()
 	r.Revision++
@@ -1759,6 +1883,7 @@ func (s *Service) advance(ctx context.Context, id string, t *turn) (*run, string
 		r.closeTest(r.Updated, false, false)
 		r.repaired()
 		s.change(r)
+		r.Driven = driven{}
 	} else if r.testing() != nil {
 		prompt = "Go on with the test."
 	}

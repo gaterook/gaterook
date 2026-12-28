@@ -139,7 +139,11 @@ function mergeWords({ checkouts = [] }: Run, targets: Readonly<Record<string, st
     ? `Merge these changes: ${rows.map(([name, target]) => `${name} into ${target}`).join(', ')}.`
     : `Merge these changes into ${first}.`;
 }
-const testWords = { Dev: 'Test these changes on Dev.', Production: 'Check the release on Production.' };
+const testWords = {
+  Branch: 'Test these changes.',
+  Dev: 'Test these changes on Dev.',
+  Production: 'Check the release on Production.',
+};
 
 /** Why the agent did not begin with a test, a repair or a merge. */
 function notStarted({ ticket }: Run, e: unknown) {
@@ -371,14 +375,19 @@ export class RunReviews {
     try {
       const input = { id: run.id, revision: run.revision };
       const [first, ...others] = test?.checks.filter(({ result }) => result === 'failed') ?? [];
+      const from = test?.environment === 'Branch' ? 'the test' : 'the Dev test';
       const words = others.length
-        ? ['Fix the problems from the Dev test:', ...[first, ...others].map((c) => `- ${c.title}: ${c.finding}`)].join('\n')
-        : `Fix the problem from the Dev test: ${first?.finding ?? ''}`;
+        ? [`Fix the problems from ${from}:`, ...[first, ...others].map((c) => `- ${c.title}: ${c.finding}`)].join('\n')
+        : `Fix the problem from ${from}: ${first?.finding ?? ''}`;
       const fix = () => request<Run>('check.fix', input);
       await this.outbox.during(run.id, words, fix, test && { ...test, fixing: true });
     } catch (e) {
       throw notStarted(run, e);
     }
+  }
+  /** Lets Assist go on with a run that it has left to the person, or test the same work once more. */
+  async letAssist({ id, revision }: Run, again = false) {
+    await request('run.assist', { id, revision, ...(again ? { again } : {}) });
   }
   /** Stops a test, and tells whether there was one. It can have ended by itself at that moment. */
   async stopTest({ id, revision }: Run) {

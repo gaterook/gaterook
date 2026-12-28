@@ -9,11 +9,11 @@
           <span
             class="gw-counter gw-tabular"
             role="status"
-            [attr.aria-label]="results().total + (results().total === 1 ? ' task' : ' tasks')"
-            >{{ results().total }}</span
+            [attr.aria-label]="total() + ' ' + nounOf(tab(), total())"
+            >{{ total() }}</span
           >
         </h1>
-        @if (store.bindings().length) {
+        @if (!showsIdeas()) {
           <div class="gw-toolbar__end">
             @let applied = view.matching();
             @let savedLabel =
@@ -48,8 +48,8 @@
                 #query
                 class="gw-search__input"
                 type="search"
-                aria-label="Search tasks"
-                placeholder="Search tasks…"
+                [attr.aria-label]="'Search ' + nounOf(tab(), 0)"
+                [placeholder]="'Search ' + nounOf(tab(), 0) + '…'"
                 aria-keyshortcuts="/"
                 [ngModel]="filter().query"
                 (ngModelChange)="view.update({ query: $event })"
@@ -63,6 +63,7 @@
                 <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg></button
               ><kbd class="gw-search__kbd">/</kbd>
             </div>
+            @if (!showsIdeas()) {
             <div class="task-assignees" role="group" aria-label="Filter by assignee">
               @for (person of quick().names; track person) {
                 @let label = person === 'You' ? 'Assigned to me' : person;
@@ -153,8 +154,9 @@
                 Clear all
               </button>
             }
+            }
           </div>
-          @if (visibleChips().length) {
+          @if (!showsIdeas() && visibleChips().length) {
             <div class="gw-tag-list" role="group" aria-label="Applied filters">
               @for (c of visibleChips(); track c.key + c.value) {
                 @let value = nameOf(names(), c.key, c.value);
@@ -165,7 +167,7 @@
                     class="gw-tag__remove"
                     [attr.aria-label]="'Remove ' + c.name + ' filter ' + value"
                     (mousedown)="$event.preventDefault()"
-                    (click)="toggleChoice(c.key, c.value); filters.focus()"
+                    (click)="toggleChoice(c.key, c.value); filters()?.nativeElement?.focus()"
                   >
                     <svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg>
                   </button>
@@ -195,32 +197,43 @@
         Connect a ticket system
       </button>
     </div>
+    @if (withIdeas()) {
+      <section aria-labelledby="ideas-title">
+        <div class="gw-toolbar">
+          <h2 class="gw-section__title" id="ideas-title">Ideas</h2>
+          <div class="gw-toolbar__end"><gw-look-around /></div>
+        </div>
+        <gw-idea-list [projects]="projects()" (take)="takeIdea.emit($event)" />
+      </section>
+    }
   } @else {
     <gw-source-notes />
     <section #work aria-label="Work" tabindex="-1">
       <div class="studio-filters studio-task-status">
         <div class="studio-tabs gw-tabs__list" role="tablist" aria-label="Stage">
-          @for (tab of tabs; track tab; let i = $index) {
+          @for (name of allTabs(); track name; let i = $index) {
             <button
               type="button"
               class="gw-tabs__tab"
               role="tab"
-              [attr.tabindex]="filter().tab === tab ? 0 : -1"
+              [attr.tabindex]="tab() === name ? 0 : -1"
               aria-controls="work-list"
-              [attr.aria-selected]="filter().tab === tab"
+              [attr.aria-selected]="tab() === name"
               (keydown)="navigate($event, i)"
-              (click)="view.update({ tab })"
+              (click)="choose(name)"
             >
-              {{ tab }}
-              @if (results().counts[tab]; as count) {
+              {{ name }}
+              @if (name === 'Ideas' ? assist.ideas().length : counts()[name]; as count) {
                 <span class="gw-tabs__count"
-                  >{{ count }}<span class="gw-sr-only"> {{ count === 1 ? 'task' : 'tasks' }}</span></span
+                  >{{ count }}<span class="gw-sr-only"> {{ nounOf(name, count) }}</span></span
                 >
               }
             </button>
           }
         </div>
-        @if (groups().length > 1) {
+        @if (showsIdeas()) {
+          <gw-look-around />
+        } @else if (groups().length > 1) {
           @let folded = collapsed().size === groups().length;
           @let foldLabel = folded ? 'Expand all' : 'Collapse all';
           <button
@@ -239,8 +252,13 @@
           </button>
         }
       </div>
-      <ng-container *ngTemplateOutlet="pager; context: { $implicit: false }" />
-      <div id="work-list" role="tabpanel" aria-label="Work items" [attr.aria-busy]="store.busy()">
+      @if (!showsIdeas()) {
+        <ng-container *ngTemplateOutlet="pager; context: { $implicit: false }" />
+      }
+      <div id="work-list" role="tabpanel" [attr.aria-label]="showsIdeas() ? 'Ideas' : 'Work items'" [attr.aria-busy]="store.busy()">
+        @if (showsIdeas()) {
+          <gw-idea-list [projects]="projects()" [query]="filter().query" (take)="takeIdea.emit($event)" />
+        } @else {
         @for (g of groups(); track g.id; let n = $index) {
           <section class="studio-sprint" [attr.aria-label]="g.title ? null : g.stage">
             @if (g.title) {
@@ -334,8 +352,9 @@
             }
           </div>
         }
+        }
       </div>
-      @if (groups().length) {
+      @if (groups().length && !showsIdeas()) {
         <ng-container *ngTemplateOutlet="pager; context: { $implicit: true }" />
       }
     </section>

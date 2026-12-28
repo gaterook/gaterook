@@ -1,0 +1,115 @@
+@if (view(); as view) {
+  <!-- Full Autopilot is named, so nobody forgets that it is on. -->
+  <button
+    type="button"
+    class="gw-btn gw-btn--ghost"
+    [class.gw-btn--sm]="takes()"
+    [class.gw-btn--icon]="!takes()"
+    aria-haspopup="dialog"
+    [attr.aria-label]="status()"
+    [title]="status()"
+    [gwMenuTrigger]="panel"
+    >@if (takes()) {<svg [class]="'gw-icon ' + (view.held ? 'gw-fg-warning' : 'gw-fg-brand')" lucideIcon="infinity"></svg
+      ><span>Autopilot</span>} @else {<svg [class]="'gw-icon ' + (view.on ? 'gw-fg-brand' : '')" lucideIcon="radar"></svg>}</button
+  >
+  <div
+    class="gw-popover gw-popover--right"
+    id="assist-panel"
+    role="dialog"
+    aria-labelledby="assist-title"
+    gwMenu
+    #panel="gwMenu"
+    hidden
+  >
+    <div class="gw-popover__header">
+      <p class="gw-popover__title" id="assist-title">Assist</p>
+      @if (view.ready) {
+        <label class="gw-switch"
+          ><input
+            #power
+            type="checkbox"
+            role="switch"
+            class="gw-switch__input"
+            id="assist-on"
+            aria-label="Assist"
+            [gwCounts]="view.on"
+            [saving]="saving"
+            (change)="toggle(power.checked)" /><span
+            class="gw-switch__control"
+            aria-hidden="true"
+          ></span
+        ></label>
+      }
+    </div>
+    @if (!view.ready) {
+      <div class="gw-popover__body">
+        <p>Takes tasks, builds, tests and merges them in the background. You release.</p>
+      </div>
+      <div class="gw-popover__footer">
+        <button
+          type="button"
+          class="gw-btn gw-btn--sm gw-btn--primary"
+          aria-haspopup="dialog"
+          data-gw-menu-close
+          (click)="setUp()"
+        >
+          Set up
+        </button>
+      </div>
+    } @else {
+      <div class="gw-popover__body">
+        @if (view.on) {
+          <p class="gw-text-caption gw-fg-muted" aria-hidden="true">Works by itself up to</p>
+          <fieldset class="gw-segmented gw-segmented--block" aria-describedby="assist-level-note">
+            <legend class="gw-sr-only">Assist works by itself up to</legend>
+            @for (name of levelNames; track name) {
+              <label class="gw-segmented__option"
+                ><input
+                  type="radio"
+                  class="gw-segmented__input"
+                  name="assist-level"
+                  [id]="'assist-level-' + name"
+                  [value]="name"
+                  [gwCounts]="name === view.level"
+                  [saving]="saving"
+                  (change)="pick(name)" /><span class="gw-segmented__label">{{ levels[name][0] }}</span></label
+              >
+            }
+          </fieldset>
+          <p class="gw-text-small gw-fg-secondary" id="assist-level-note">{{ levels[view.level][2] }}</p>
+          @if (takes() && view.held) {
+            <p class="studio-meta gw-fg-warning">
+              <svg class="gw-icon gw-icon--sm" lucideIcon="circle-pause"></svg>{{ view.held }}
+            </p>
+          }
+          @if (now().length) {
+            <ul class="gw-nav__list" aria-label="Now">
+              @for (row of now(); track row.href) {
+                <li>
+                  <a class="gw-nav__item" [href]="row.href" [title]="row.name" data-gw-menu-close
+                    >@if (row.icon) {<svg class="gw-icon gw-nav__icon" [lucideIcon]="row.icon"></svg>} @else {<span
+                        class="gw-spinner gw-spinner--sm gw-nav__icon"
+                        aria-hidden="true"
+                      ></span>}<span class="gw-nav__label">{{ row.name }}</span
+                    ><span class="gw-text-caption gw-fg-muted">{{ row.state }}</span></a
+                  >
+                </li>
+              }
+            </ul>
+          }
+        } @else {
+          <p>Nothing runs in the background.</p>
+        }
+        @if (saving.error()) {
+          <p class="gw-field__error" role="alert">{{ saving.error() }}</p>
+        }
+      </div>
+      <div class="gw-popover__footer studio-assist-foot">
+        <span></span>
+        <a class="gw-btn gw-btn--ghost gw-btn--sm" href="#settings/assist" data-gw-menu-close
+          ><svg class="gw-icon gw-icon--sm" lucideIcon="settings-2"></svg>Settings</a
+        >
+      </div>
+    }
+  </div>
+}

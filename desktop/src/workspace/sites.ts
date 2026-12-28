@@ -18,6 +18,7 @@ export type SiteCommand = {
   key?: string;
   option?: string;
   direction?: string;
+  size?: string;
 };
 export type SiteResult = { text?: string; jpeg?: string; error?: string; origins: string[] };
 type Settings = { version: number; blocked: string[] };

@@ -20,8 +20,9 @@
       {{ shown.facts.join(' · ') }}
     </span>
     <ng-container next>
+      <!-- Only Assist tests a branch, so nobody can do it again in a run with another mode. -->
       @if (broken(); as failure) {
-        <button
+        @if (failure.environment !== 'Branch' || run().mode === 'assist') {<button
           type="button"
           class="gw-btn gw-btn--sm"
           [gwBusy]="busy() === 'rerun'"
@@ -32,8 +33,8 @@
           @if (busy() !== 'rerun') {
             <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>
           }
-          {{ failure.environment === 'Dev' ? 'Rerun test' : 'Rerun check' }}
-        </button>
+          {{ failure.environment === 'Production' ? 'Rerun check' : 'Rerun test' }}
+        </button>}
       }
       @if (main(); as main) {
         <button
@@ -172,7 +173,17 @@
           }
         </div>
       }
-      @if (lead() === 'merged' && !broken() && !offers()?.length && following(); as next) {
+      @if (!broken() && noticed().length) {
+        <div class="gw-toolbar studio-offers" role="group" aria-label="Assist noticed">
+          <span class="gw-text-caption gw-fg-muted">Assist noticed</span>
+          @for (one of noticed(); track one.id) {
+            <button type="button" class="gw-btn gw-btn--sm studio-offer" [title]="one.fact" (click)="also.emit(one)">
+              <svg class="gw-icon gw-icon--sm" [lucideIcon]="kinds[one.kind][1]"></svg><span class="gw-truncate">{{ one.title }}</span>
+            </button>
+          }
+        </div>
+      }
+      @else if (lead() === 'merged' && !broken() && !offers()?.length && following(); as next) {
         <div class="gw-toolbar studio-offers" role="group" aria-label="Next up">
           <span class="gw-text-caption gw-fg-muted">Next up</span>
           <a class="gw-btn gw-btn--sm studio-offer" [href]="'#' + next.path"

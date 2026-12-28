@@ -32,7 +32,7 @@ export const nothing: Readonly<Record<string, string>> = {
 
 /** What the stage of a run depends on. */
 export type Worked = Pick<Run, 'status' | 'agent' | 'ticket'> &
-  Partial<Pick<Run, 'id' | 'test' | 'waits' | 'standing' | 'steps' | 'checkouts' | 'updated' | 'fits'>>;
+  Partial<Pick<Run, 'id' | 'test' | 'waits' | 'standing' | 'steps' | 'checkouts' | 'updated' | 'fits' | 'assist'>>;
 export type Tracked = Pick<Issue, 'source' | 'phase' | 'status' | 'moved' | 'workflow'>;
 
 export const atWork = (run?: Pick<Worked, 'status'>) => run?.status === 'Running';
@@ -68,9 +68,12 @@ const ended = ['Failed', 'Interrupted', 'Stopped'];
 const forgotten = ({ ticket, status, updated }: Worked) =>
   !ticket && ended.includes(status) && Date.now() - time(updated) > DAY;
 
-/** The run asks, it has ended without a result, or its test failed. */
-export const stuck = ({ status, standing }: Worked) =>
-  ['Needs you', 'Failed', 'Interrupted'].includes(status) || (status === 'In review' && !!standing?.failed);
+/** The run asks, it has ended without a result, its test failed, or Assist has left it to the person. */
+export const stuck = ({ status, standing, assist }: Worked) =>
+  status === 'Needs you' ||
+  // Assist goes on with it by itself.
+  (!assist?.going &&
+    (['Failed', 'Interrupted'].includes(status) || (status === 'In review' && !!(standing?.failed || assist?.held))));
 
 /**
  * The stage of a task. A ticket in Jira says it alone: what an agent does, a test, a pull request and a merge change nothing about it.
@@ -143,6 +146,7 @@ export interface Reason {
   readonly icon?: string;
   readonly badge?: string;
 }
+const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' });
 const warning = (text: string, icon: string, badge?: string): Reason => ({ text, tone: 'warning', icon, badge });
 const success = (text: string, icon: string, badge?: string): Reason => ({ text, tone: 'success', icon, badge });
 const branches = (names: readonly string[]) => new Intl.ListFormat('en').format(names);
@@ -155,8 +159,10 @@ export function reasonOf(run?: Worked, issue?: Tracked): Reason | undefined {
     const same = word.toLowerCase() === stage.toLowerCase();
     return !word || same || stage === 'To do' || stage === 'Done' ? undefined : { text: word };
   }
-  const { status, waits, standing, steps } = run;
+  const { status, waits, standing, steps, assist } = run;
   if (needsYou(run, issue)) {
+    if (assist?.held && status !== 'Needs you')
+      return assist.yours ? success(assist.held, 'circle-check', 'Tested') : warning(assist.held, 'circle-pause', 'Needs you');
     if (status === 'In review') return warning('Dev test failed', 'flask-conical');
     if (status !== 'Needs you') return warning(status, status === 'Failed' ? 'circle-alert' : 'circle-pause');
     const { question, request } = waits ?? {};
@@ -168,6 +174,7 @@ export function reasonOf(run?: Worked, issue?: Tracked): Reason | undefined {
     if (!steps?.now) return { text: agentName(run.agent) };
     return { text: `Step ${steps.done + 1} of ${steps.total}` };
   }
+  if (assist?.going && assist.after) return { text: 'Goes on at ' + clock.format(new Date(assist.after)) };
   if (status === 'Stopped') return stage === 'Done' ? undefined : warning('Stopped', 'circle-pause');
   if (status === 'Merged' && stage !== 'Done') {
     const into = standing?.into ?? [];

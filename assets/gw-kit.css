@@ -16281,6 +16281,102 @@ body:has(.gw-studio #web-pane) .gw-toast-region {
   }
 }
 
+.gw-shell.gw-studio .studio-ideas {
+  flex-wrap: nowrap;
+}
+.gw-shell.gw-studio .studio-ideas > .gw-btn {
+  min-width: 0;
+}
+.gw-shell.gw-studio .studio-ideas > a {
+  flex: none;
+}
+@container studio (width < 46rem) {
+  .gw-shell.gw-studio .studio-ideas > button:nth-of-type(3) {
+    display: none;
+  }
+}
+@container studio (width < 32rem) {
+  .gw-shell.gw-studio .studio-ideas > button:nth-of-type(2) {
+    display: none;
+  }
+}
+.gw-shell.gw-studio .studio-flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--gw-space-3);
+  padding: var(--gw-space-3) var(--gw-space-5);
+}
+.gw-shell.gw-studio .studio-flow > :is(a, span) {
+  display: grid;
+  gap: var(--gw-space-0-5);
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+  border-radius: var(--gw-radius-xs);
+}
+.gw-shell.gw-studio .studio-flow > :is(a, span):focus {
+  outline: none;
+}
+.gw-shell.gw-studio .studio-flow > :is(a, span):focus-visible {
+  outline: var(--gw-focus-width) solid var(--gw-color-border-focus);
+  outline-offset: var(--gw-focus-offset);
+}
+.gw-shell.gw-studio .studio-flow > a:hover .gw-text-ui {
+  text-decoration: underline;
+}
+@container studio (width < 46rem) {
+  .gw-shell.gw-studio .studio-flow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .gw-shell.gw-studio .studio-flow > .gw-icon {
+    display: none;
+  }
+}
+.gw-shell.gw-studio .studio-idea {
+  grid-template-columns: auto minmax(0, 1fr);
+  padding-inline-end: var(--gw-space-10);
+}
+@container studio (width < 46rem) {
+  .gw-shell.gw-studio .studio-idea + .gw-btn {
+    display: inline-flex;
+    opacity: 1;
+  }
+}
+@container studio (width < 50rem) {
+  .gw-shell.gw-studio .studio-task-status .studio-look span {
+    display: none;
+  }
+}
+.gw-shell.gw-studio .studio-assist-foot {
+  justify-content: space-between;
+}
+.gw-shell.gw-studio .studio-release label.studio-subject {
+  cursor: pointer;
+}
+.gw-shell.gw-studio .studio-release .gw-card__body > .studio-waiting {
+  margin-block: calc(-1 * var(--gw-space-3));
+}
+@container waiting (width < 22rem) {
+  .gw-shell.gw-studio .studio-release .studio-waiting > li > .gw-text-code-sm {
+    grid-column: 2;
+  }
+}
+.gw-shell.gw-studio .studio-steps {
+  margin: 0;
+  padding-inline-start: var(--gw-space-5);
+  list-style: decimal;
+}
+.gw-shell.gw-studio .studio-steps > li + li {
+  margin-block-start: var(--gw-space-1-5);
+}
+.gw-shell.gw-studio .studio-choices {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
 .gw-sidebar__cta {
   padding: 0 var(--gw-space-3) var(--gw-space-2);
   flex: none;

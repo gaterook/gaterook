@@ -326,7 +326,8 @@ func (r *run) merged() bool {
 func (s *Service) conclude(st *state, n int64, r *run, set reviewSet) bool {
 	news := r.note(set)
 	now := set.standing()
-	now.Failed = slices.Contains(set.current(r), onDev) && r.Tests[onDev].State == failed
+	t := r.broken()
+	now.Failed = t != nil && slices.Contains(set.current(r), t.Environment)
 	if r.finished() && (r.Work != set.digest || !now.same(r.Standing)) {
 		now.Since = r.since(now, set.digest)
 		r.Standing, r.Work, news = now, set.digest, true

@@ -14,6 +14,8 @@ import {
 import { FormsModule } from '@angular/forms';
 import { GwIcon } from '../../kit/icons';
 import type { Project } from '../model';
+import { AssistStore, type Idea } from '../assist/assist-store';
+import { IdeaList, LookAround } from '../assist/ideas';
 import { BusyButton } from '../parts';
 import { runPath } from '../run-view';
 import { placeOf } from '../work/work';
@@ -52,6 +54,8 @@ import {
     BusyButton,
     FormsModule,
     GwIcon,
+    IdeaList,
+    LookAround,
     NgTemplateOutlet,
     RowAction,
     SavedFilters,
@@ -94,8 +98,24 @@ export class Tasks {
   readonly settings = output<void>();
   readonly openTicket = output<string>();
   readonly openRun = output<string>();
+  /** The tab of the ideas is open. It is a page of its own, because no ticket system has them. */
+  readonly showsIdeas = input(false);
+  readonly openIdeas = output<boolean>();
+  readonly takeIdea = output<Idea>();
+  protected readonly assist = inject(AssistStore);
+  /** The tabs, with the ideas at the end while Assist looks for some. */
+  protected readonly allTabs = computed<readonly string[]>(() => (this.withIdeas() ? [...tabs, 'Ideas'] : tabs));
+  protected readonly withIdeas = computed(() => this.showsIdeas() || (this.assist.on() && !!this.assist.view()?.kinds.length));
+  /** Ideas have no sprint, no status and nobody who works on them, so the filters of the tasks step aside for them. */
+  protected readonly total = computed(() => (this.showsIdeas() ? this.assist.ideas().length : this.results().total));
+  protected readonly counts = computed<Readonly<Record<string, number>>>(() => this.results().counts);
+  protected nounOf(name: string, count: number) {
+    return (name === 'Ideas' ? 'idea' : 'task') + (count === 1 ? '' : 's');
+  }
+  protected readonly tab = computed<string>(() => (this.showsIdeas() ? 'Ideas' : this.filter().tab));
   readonly search = viewChild<ElementRef<HTMLInputElement>>('query');
   readonly work = viewChild<ElementRef<HTMLElement>>('work');
+  protected readonly filters = viewChild<ElementRef<HTMLButtonElement>>('filters');
   /** The window over the list. */
   readonly window = signal<'' | 'filter' | 'saved'>('');
   readonly providers = providers;
@@ -252,8 +272,14 @@ export class Tasks {
     e.preventDefault();
     this.search()?.nativeElement.focus();
   }
+  protected choose(name: string) {
+    if ((name === 'Ideas') !== this.showsIdeas()) this.openIdeas.emit(name === 'Ideas');
+    const tab = tabs.find((one) => one === name);
+    if (tab) this.view.update({ tab });
+  }
   navigate(e: KeyboardEvent, i: number) {
-    const n = tabs.length;
+    const all = this.allTabs();
+    const n = all.length;
     const target = (
       { ArrowRight: (i + 1) % n, ArrowLeft: (i + n - 1) % n, Home: 0, End: n - 1 } as Record<
         string,
@@ -262,7 +288,7 @@ export class Tasks {
     )[e.key];
     if (target === undefined) return;
     e.preventDefault();
-    this.view.update({ tab: tabs[target] });
+    this.choose(all[target]);
     (e.currentTarget as HTMLElement).parentElement
       ?.querySelectorAll<HTMLButtonElement>('[role=tab]')
       [target]?.focus();

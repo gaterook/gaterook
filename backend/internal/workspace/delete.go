@@ -47,6 +47,9 @@ func (r *run) records() []record {
 	for _, p := range r.Parts {
 		all = append(all, record{p.Agent, p.Binding, p.Session})
 	}
+	if r.Lent != nil {
+		all = append(all, record{r.Lent.Choice.Agent, r.Lent.Binding, r.Lent.Session})
+	}
 	var list []record
 	for _, v := range all {
 		if v.Session != "" && !slices.Contains(list, v) {

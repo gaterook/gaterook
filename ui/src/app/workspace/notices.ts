@@ -23,7 +23,7 @@ const desktop = window as Window & Desktop;
 export class Notices {
   private counted?: number;
 
-  show(run: Run, title: string, body: string) {
+  show(run: Pick<Run, 'id'>, title: string, body: string) {
     if (!document.hasFocus()) desktop.workspaceNotices?.('show', { run: run.id, title, body });
   }
   count(waiting: number) {
@@ -43,6 +43,10 @@ export class Notices {
 
 /** What has happened to a run that needs the person or that has ended without a result. Empty for anything else. */
 export function newsOf(before: Run, now: Run) {
+  // Assist says itself what came of its own conversations.
+  if (now.kind) return '';
+  // Assist goes on by itself, so nothing of it needs the person yet.
+  if (now.assist?.going) return '';
   const agent = agentName(now.agent);
   if (before.test?.state === 'running' && now.test && now.test.state !== 'running') return testEnd(now.test);
   if (now.status === before.status) return '';
@@ -54,9 +58,10 @@ export function newsOf(before: Run, now: Run) {
   return request ? `${agent} needs your decision about ${request.connection}` : `${agent} needs your answer`;
 }
 /** What an agent leaves behind that has finished. Git has just been asked about it. */
-export function resultOf({ agent, status, standing }: Run) {
+export function resultOf({ agent, status, standing, assist }: Run) {
   const { files = 0, into = [] } = standing ?? {};
   const name = agentName(agent);
+  if (status !== 'Merged' && assist?.held) return assist.held;
   if (status === 'Merged' && into.length) return `${name} has finished. The work is in ${into.join(' and ')}`;
   return `${name} has finished` + (files ? `. ${plural(files, 'file')} changed` : '');
 }

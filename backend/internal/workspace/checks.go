@@ -50,6 +50,8 @@ type check struct {
 const (
 	onDev        = "Dev"
 	onProduction = "Production"
+	// The work where it is, in the worktree of its run.
+	onBranch = "Branch"
 
 	running = "running"
 	passed  = "passed"
@@ -63,7 +65,7 @@ const (
 )
 
 // tests says what a run has to be before a test, and is again after it.
-var tests = map[string]string{onDev: "In review", onProduction: "Merged"}
+var tests = map[string]string{onBranch: "In review", onDev: "In review", onProduction: "Merged"}
 
 var (
 	testOver  = errors.New("This test is over. Nothing was recorded.")
@@ -108,7 +110,7 @@ func (t *test) take(f agents.Finding) (string, error) {
 	switch {
 	case i == len(t.Checks):
 		return "", testOther
-	case i > 0 && t.Checks[0].Result != passed:
+	case i > 0 && t.Checks[0].Result != passed && t.Environment != onBranch:
 		return "", testFirst
 	case t.Checks[i].Result == failed, t.Checks[i].Result == passed && f.Passed:
 		return "", testTwice
@@ -117,7 +119,7 @@ func (t *test) take(f agents.Finding) (string, error) {
 	if c.Result, c.Finding = failed, f.Text; f.Passed {
 		c.Result = passed
 	}
-	if i == 0 && !f.Passed {
+	if i == 0 && !f.Passed && t.Environment != onBranch {
 		return "Recorded. Stop here. The other checks would say nothing about this work.", nil
 	}
 	done, _ := t.count()
@@ -179,7 +181,7 @@ func (r *run) closeTest(now time.Time, halted, broken bool) *test {
 	r.passOver(now)
 	done, good := t.count()
 	switch {
-	case t.Checks[0].Result == failed:
+	case t.Checks[0].Result == failed && t.Environment != onBranch:
 		t.State, t.Why = blocked, t.Checks[0].Finding
 	case good < done:
 		t.State, t.Why = failed, ""
@@ -197,17 +199,25 @@ func (r *run) closeTest(now time.Time, halted, broken bool) *test {
 		t.State, t.Why = blocked, fmt.Sprintf("The agent did not report %d of %d checks.", len(t.Checks)-done, len(t.Checks))
 	}
 	t.Ended = now
+	r.giveBack()
 	// The next test replaces this one, and the conversation keeps how it ended.
 	ended := t.tested
 	ended.Checks = slices.Clone(t.Checks)
-	r.Messages = append(r.Messages, message{Role: "Status", Text: t.words(), Note: true, Time: now, Test: &ended})
+	text := t.words()
+	if r.Kind == kindRound && done > 0 {
+		// These are the findings of a look around, and no checks of a change.
+		text = fmt.Sprintf("Another agent has confirmed %d of %d findings.", good, len(t.Checks))
+	}
+	r.Messages = append(r.Messages, message{Role: "Status", Text: text, Note: true, Time: now, Test: &ended})
 	return t
 }
 
 // words tell how a test ended.
 func (t *tested) words() string {
 	name, nothing, all := "The Dev test", "Nothing was tested. ", "All checks worked as expected."
-	if t.Environment == onProduction {
+	if t.Environment == onBranch {
+		name = "The test"
+	} else if t.Environment == onProduction {
 		name, nothing, all = "The Production check", "Nothing was checked. ", "Nothing was changed."
 	}
 	done, good := t.count()
@@ -234,7 +244,7 @@ func (t *tested) problems() []check {
 
 // repaired notes that the agent no longer works on what the test on Dev has found.
 func (r *run) repaired() {
-	if t := r.Tests[onDev]; t != nil {
+	for _, t := range r.Tests {
 		t.Fixing = false
 	}
 }
@@ -329,7 +339,8 @@ func (s *Service) startTest(ctx context.Context, raw []byte) (command, errand, e
 	if ipc.Decode(raw, &p) == nil {
 		before = tests[p.Environment]
 	}
-	if before == "" || len(p.Checks) == 0 || len(p.Checks) >= maxChecks {
+	// Assist alone tests a branch, and picks who does it.
+	if p.Environment == onBranch || before == "" || len(p.Checks) == 0 || len(p.Checks) >= maxChecks {
 		return command{}, nil, invalid
 	}
 	t := &test{ID: rand.Text()}
@@ -399,22 +410,41 @@ func (s *Service) fixTest(raw []byte) (command, errand, error) {
 	if ipc.Decode(raw, &p) != nil || p.ID == "" {
 		return command{}, nil, invalid
 	}
-	return command{ID: p.ID, Revision: p.Revision}, func(r *run, now time.Time) (string, []message, error) {
-		t := r.Tests[onDev]
-		if t == nil || t.State != failed || r.Status == tests[onProduction] {
-			return "", nil, stale
+	return command{ID: p.ID, Revision: p.Revision}, repair, nil
+}
+
+// repair asks for the problems of the last test.
+func repair(r *run, now time.Time) (string, []message, error) {
+	t := r.broken()
+	if t == nil || r.Status == tests[onProduction] {
+		return "", nil, stale
+	}
+	t.Fixing = true
+	list, name := t.problems(), "the Dev test"
+	if t.Environment == onBranch {
+		name = "the test"
+	}
+	text := "Fix the problem from " + name + ": " + list[0].Finding
+	if len(list) > 1 {
+		text = "Fix the problems from " + name + ":"
+		for _, c := range list {
+			text += "\n- " + c.Title + ": " + c.Finding
 		}
-		t.Fixing = true
-		list := t.problems()
-		text := "Fix the problem from the Dev test: " + list[0].Finding
-		if len(list) > 1 {
-			text = "Fix the problems from the Dev test:"
-			for _, c := range list {
-				text += "\n- " + c.Title + ": " + c.Finding
-			}
+	}
+	return text, []message{{Role: "You", Text: text, Time: now}}, nil
+}
+
+// broken is the last test before a merge, if it has found a problem.
+func (r *run) broken() (last *test) {
+	for _, environment := range []string{onBranch, onDev} {
+		if t := r.Tests[environment]; t != nil && (last == nil || t.Started.After(last.Started)) {
+			last = t
 		}
-		return text, []message{{Role: "You", Text: text, Time: now}}, nil
-	}, nil
+	}
+	if last == nil || last.State != failed {
+		return nil
+	}
+	return last
 }
 
 // stopTest ends the test of a run. It loses nothing, so nobody is asked before it. A run
@@ -477,7 +507,7 @@ func (r *run) testViews() map[string]tested {
 // current names the environments whose last test was about exactly this work.
 func (set reviewSet) current(r *run) []string {
 	list := []string{}
-	for _, environment := range []string{onDev, onProduction} {
+	for _, environment := range []string{onBranch, onDev, onProduction} {
 		if t := r.Tests[environment]; t != nil && t.Digest == set.digest {
 			list = append(list, environment)
 		}

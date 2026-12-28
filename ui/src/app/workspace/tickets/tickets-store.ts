@@ -945,6 +945,16 @@ export class TicketsStore {
       }
     }
   }
+  /** Reads tickets again that the core has moved by itself. The next list has those that do not answer now. */
+  async follow(ids: readonly string[]) {
+    for (const id of ids) {
+      try {
+        this.keep(await this.load(id, true));
+      } catch {
+        return;
+      }
+    }
+  }
   /** The last full version of a ticket, while its connection still allows it, with a change that is on its way. */
   detail(id: string) {
     const issue = this.stored(id);
