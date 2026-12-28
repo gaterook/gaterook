@@ -233,7 +233,11 @@ final class Server: @unchecked Sendable {
             try job.pause(0.1)
         }
         // Some apps come to the front when they start, although they were asked not to. A copy of this one stays behind.
-        if !apps.own(URL(fileURLWithPath: grant.path)) {
+        if testBuild(grant.bundleId) {
+            guard !windows.isEmpty else {
+                throw Refusal("gone", "The test copy has no window yet. Check windows before continuing. Do not use a different build.")
+            }
+        } else if !apps.own(URL(fileURLWithPath: grant.path)) {
             let restore = { [apps, desk] in for app in apps.running(grant) { desk.restore(over: app.processIdentifier) } }
             restore()
             for delay in [0.5, 1.5] { DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: restore) }

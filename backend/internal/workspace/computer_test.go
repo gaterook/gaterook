@@ -246,7 +246,7 @@ func TestAppsWithOneNameAreToldApart(t *testing.T) {
 		}
 		// The developer is asked about an app only once it is clear which one the agent means.
 		want := `"GateRook" is the GateRook that you work in, and no agent can use its window. Other apps have this name too: /Applications/GateRook.app (running), /Users/example/build/GateRook.app (running). If you need one of them, ask again with its path.
-"org.example.own" is the GateRook that you work in, and no agent can use its window. No other copy of it is running. If you need one, ask the developer to start it.
+"org.example.own" is the GateRook that you work in, and no agent can use its window. No other copy of it is running. ` + testCopyGuide + `
 "Shop" can mean several apps: /Applications/GateRook.app (running), /Users/example/build/GateRook.app (not running). Ask again with the path of the one that you need.`
 		if got := request("GateRook", "org.example.own", "Shop"); got != want {
 			t.Error(got)
@@ -350,6 +350,51 @@ func TestAgentTestsGateRookInASecondCopy(t *testing.T) {
 		if (computerResult{BrowserResult: agents.BrowserResult{Text: "Done."}, names: []string{}, copy: place}).valid(&computerCommand{ComputerAction: agents.ComputerAction{Action: action}}) {
 			t.Error("accepted", action, place)
 		}
+	}
+}
+
+func TestGateRookChecksUseTheApprovedBuildWindow(t *testing.T) {
+	withApps(t)
+	for _, environment := range []string{onBranch, onDev} {
+		t.Run(environment, func(t *testing.T) {
+			trial := &test{ID: "check"}
+			trial.Environment, trial.State, trial.Checks = environment, running, make([]check, 2)
+			working(t, run{Tests: map[string]*test{environment: trial}}, func(ctx context.Context, s *Service, req agents.Request, _ func(agents.Event)) {
+				ownWindow(t, s, shop)
+				if a := <-browse(ctx, req, "open", "app://gw/"); !errors.Is(a.err, pageMissing) {
+					t.Fatal("a test reached the host page", a)
+				}
+				m := newMac(t, s)
+				m.copy = "/Users/example/GateRook.app"
+				if a, err := req.Computer(ctx, agents.ComputerAction{Action: "apps"}); err != nil ||
+					!strings.Contains(a.Text, "npm run build -- --computer") || strings.Contains(a.Text, m.copy) || strings.Contains(a.Text, "app://gw") {
+					t.Fatal(a.Text, err)
+				}
+				build := appFor("GateRook Test", agents.LevelFull, false)
+				build.BundleID, build.Path, build.Running = "ai.msrv.gaterook.desktop.dev.test.abcdef0123456789", "/Users/example/changes/GateRook Test.app", false
+				m.apps[build.Path] = computerFound{App: &build, Twin: true}
+				q, result := asks(t, ctx, s, req, build.Path)
+				if q.Apps[0].Path != build.Path || !q.Apps[0].Unsigned || slices.Contains(q.Options, allowAlways) {
+					t.Fatalf("%+v", q)
+				}
+				press(t, s, q, "run")
+				if a := <-result; a.err != nil {
+					t.Fatal(a.err)
+				}
+				for _, action := range []string{"open", "windows", "screenshot", "click"} {
+					if _, err := req.Computer(ctx, agents.ComputerAction{Action: action, App: build.Path}); err != nil {
+						t.Fatal(action, err)
+					}
+					sent := m.commands()
+					if c := sent[len(sent)-1]; c.Action != action || c.Grant == nil || c.Grant.Key != build.Key || c.Grant.Path != build.Path {
+						t.Fatalf("%+v", c)
+					}
+				}
+				if _, err := req.Computer(ctx, agents.ComputerAction{Action: "open", App: m.copy}); err == nil {
+					t.Fatal("the test could open the host build with the permission for the new build")
+				}
+			})
+		})
 	}
 }
 

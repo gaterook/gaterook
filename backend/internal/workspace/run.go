@@ -1132,11 +1132,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		if r.Agent == "codex" {
 			req.Browser = s.browser(ctx, r.ID, t)
 		}
-		page := ask
-		if r.Kind != "" || test != nil && test.Environment == onProduction {
-			page = nil
-		}
-		req.Sites = s.useSites(ctx, r, t, page)
+		req.Sites = s.useSites(ctx, r, t, ask)
 		if usesApps && s.appsOn() {
 			req.Computer = s.useComputer(ctx, r, t, ask)
 		}

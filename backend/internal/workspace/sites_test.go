@@ -337,6 +337,23 @@ func TestSiteAccessEndsDuringAnAction(t *testing.T) {
 	}
 }
 
+func TestGateRookTestClosesAnEarlierHostPage(t *testing.T) {
+	s := newSiteStand(t)
+	s.allowPage("run")
+	s.allowPage("quiet")
+	check := &test{}
+	check.State = running
+	s.own.Tests = map[string]*test{onDev: check}
+	news, waiting := s.ask(`{"action":"tabs"}`)
+	if !slices.Equal(news.Pages, []string{"quiet"}) {
+		t.Fatal("the test kept its host page or closed another run's page", news)
+	}
+	s.call("finish", map[string]any{"id": "run", "command": news.Commands[0].ID, "origins": []string{ownPage}, "text": "Tasks"})
+	if a := s.answer(waiting); !errors.Is(a.err, siteEnded) || a.Text != "" {
+		t.Fatal("the test received the host's tabs", a)
+	}
+}
+
 func TestThePageOfGateRookSurvivesTheEndOfATurn(t *testing.T) {
 	s := newSiteStand(t)
 	s.allowPage("run")

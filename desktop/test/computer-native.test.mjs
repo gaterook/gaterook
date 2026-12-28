@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { windowSources } from '../scripts/build-native-window.mjs';
+import { prepareComputerCopy } from '../scripts/dev-runtime.mjs';
 import { ComputerHelper } from '../src/main/computer-helper.ts';
 
 test('the helper keeps to the levels of apps and speaks the format of the desktop',
@@ -42,6 +43,25 @@ test('the helper keeps to the levels of apps and speaks the format of the deskto
     assert(apps.names.every(name => typeof name === 'string' && name));
     assert.equal(apps.copy, undefined);
     assert.equal((await helper.call('resolve', { names: ['TextEdit'], copy })).found[0].app.key, editor.app.key);
+
+    // A standalone copy opens without command line arguments. It has its own identity even beside other builds.
+    const { default: electron } = await import('electron');
+    const dist = join(realpathSync(dir), 'dist');
+    mkdirSync(join(dist, 'workspace'), { recursive: true });
+    writeFileSync(join(dist, 'workspace/main.cjs'), 'require("electron").app.quit();');
+    const bundle = prepareComputerCopy(electron, dist, 'abcdef0123456789');
+    const resources = join(bundle, 'Contents/Resources/app');
+    assert.equal(JSON.parse(readFileSync(join(resources, 'package.json'))).main, 'workspace/main.cjs');
+    const resolveBuild = async () => (await helper.call('resolve', { names: [bundle], copy })).found[0].app;
+    const build = await resolveBuild();
+    assert.equal(build?.bundleId, 'ai.msrv.gaterook.desktop.dev.test.abcdef0123456789');
+    assert.deepEqual([build.path, build.signed, build.running, build.level], [bundle, false, false, 'full']);
+    assert.equal((await resolveBuild()).key, build.key);
+    writeFileSync(join(resources, 'workspace/main.cjs'), 'require("electron").app.exit();');
+    assert.equal(await resolveBuild(), null, 'changed resources break the seal');
+    execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', '--identifier', build.bundleId, bundle]);
+    assert.notEqual((await resolveBuild()).key, build.key, 'a new seal needs new permission');
+    await assert.rejects(helper.call('launch', { app: build, copy }), error => ['gone', 'locked'].includes(error.code));
 
     // An app that has another signer than the allowed one is not running as far as the helper is concerned. While the
     // screen is locked, it says that first.

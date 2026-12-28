@@ -246,7 +246,7 @@ func (f computerFound) words(name string) string {
 	case f.Own && list != "":
 		return fmt.Sprintf("%q is the GateRook that you work in, and no agent can use its window. Other apps have this name too: %s. If you need one of them, ask again with its path.", name, list)
 	case f.Own:
-		return fmt.Sprintf("%q is the GateRook that you work in, and no agent can use its window. No other copy of it is running. If you need one, ask the developer to start it.", name)
+		return fmt.Sprintf("%q is the GateRook that you work in, and no agent can use its window. No other copy of it is running. %s", name, testCopyGuide)
 	case list != "":
 		return fmt.Sprintf("%q can mean several apps: %s. Ask again with the path of the one that you need.", name, list)
 	case f.Closed:
@@ -617,6 +617,11 @@ func (s *Service) useComputer(job context.Context, r run, t *turn, ask asker) fu
 	}
 }
 
+// Tests of GateRook need the exact build from this checkout, including uncommitted changes.
+const testCopyGuide = "When testing GateRook itself on macOS, build the changes with npm run build -- --computer. " +
+	"Use workspace_computer to request the exact .app path printed by the build, open it and check the copy ID and revision in its window title. " +
+	"Use that window for the test. The chat browser shows the host, which can run different code. If you cannot use the copy, report what is missing."
+
 // copyWords tell the agent what a second copy of GateRook is, so that it takes nothing there for a fault of the work.
 const copyWords = "It is a second copy of the GateRook that you work in, with data of its own. The title of its window ends with the commit that it was built from. " +
 	"Only the developer can connect accounts and AI apps there, choose and trust folders, or change which sites are blocked for agents. When you press such a button, access is denied, and that is no fault of the work. " +
@@ -647,8 +652,11 @@ func (s *Service) listApps(job, ctx context.Context, own *run, t *turn, action a
 	if len(result.names) > 0 {
 		text += "\nRunning on this computer: " + strings.Join(result.names, ", ") + "."
 	}
-	if words := s.selfTest(result.copy); words != "" {
-		text += "\n" + words
+	if result.copy != "" || s.sites.offers() {
+		text += "\n" + testCopyGuide
+	}
+	if result.copy != "" && r.testing() == nil {
+		text += fmt.Sprintf("\nFor the host build only, ask for a second copy of the one that you work in: %q.", result.copy)
 	}
 	return text + "\nAsk for another one with action request.", nil
 }
@@ -714,9 +722,6 @@ func (s *Service) sortApps(job context.Context, own *run, t *turn, names []strin
 		name := agents.OneLine(names[i], 80)
 		if found.App == nil {
 			lines = append(lines, found.words(name))
-			if found.Own && s.sites.offers() {
-				lines = append(lines, pageHint)
-			}
 			continue
 		}
 		app := *found.App

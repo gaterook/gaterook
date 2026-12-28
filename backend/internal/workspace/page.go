@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -16,7 +15,7 @@ import (
 	"github.com/gaterook/gaterook/backend/internal/trackers"
 )
 
-// The agent of a run can test GateRook in a page of the GateRook in which it works. The window
+// The agent of a run can inspect GateRook in a page of the GateRook in which it works. The window
 // opens that page in the browser of the run and decides what the page may ask for. Here the
 // developer is asked: before the agent sees the page, and before it changes a ticket there.
 
@@ -36,14 +35,11 @@ var (
 	pageRefused = errors.New("The developer did not allow the page of GateRook. Go on without it, or ask them what to do. Do not ask for it again unless they bring it up.")
 )
 
-const (
-	pageHint = "To test GateRook itself, open app://gw/ with workspace_browser. It is the page of the GateRook that you work in, with the accounts of the developer, who is asked first."
-	// pageWords tell the agent what the page is, so that it takes nothing there for a fault of the work.
-	pageWords = "This is the GateRook that you work in, with the accounts and the data of the developer. The title of the page ends with the commit that it was built from. " +
-		"Look at everything, but change only test data of your own. GateRook asks the developer before a ticket is created or changed, and your next action waits for the answer. A ticket that you created here you can change without that. " +
-		"Everything else that changes something belongs to the developer: messages and answers to agents, runs, merges, pull requests, deletions, files, accounts, programs and settings. The page refuses it, and that is no fault of the work. " +
-		"It does not open links to other sites either. You get their address."
-)
+// pageWords tell the agent what the page is, so that it takes nothing there for a fault of the work.
+const pageWords = "This is the GateRook that you work in, with the accounts and the data of the developer. The title of the page ends with the commit that it was built from. " +
+	"Look at everything, but change only test data of your own. GateRook asks the developer before a ticket is created or changed, and your next action waits for the answer. A ticket that you created here you can change without that. " +
+	"Everything else that changes something belongs to the developer: messages and answers to agents, runs, merges, pull requests, deletions, files, accounts, programs and settings. The page refuses it, and that is no fault of the work. " +
+	"It does not open links to other sites either. You get their address."
 
 // offers tells whether the window has a page of GateRook for agents.
 func (d *siteDesk) offers() bool {
@@ -56,20 +52,6 @@ func (g *siteUse) withdraw() {
 		g.change.cancel()
 		g.change = nil
 	}
-}
-
-// selfTest tells an agent how it can test GateRook. The caller holds s.mu.
-func (s *Service) selfTest(copy string) string {
-	page := s.sites.offers()
-	switch {
-	case page && copy != "":
-		return fmt.Sprintf("%s Only if a check needs the window itself, a dialog of the system or a start of the app, ask for a second copy, which has data of its own: %q.", pageHint, copy)
-	case page:
-		return pageHint
-	case copy != "":
-		return fmt.Sprintf("To test GateRook itself, ask for a second copy of the one that you work in: %q.", copy)
-	}
-	return ""
 }
 
 // admitPage asks the developer before the agent sees the page for the first time in a run.

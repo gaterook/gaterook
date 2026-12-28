@@ -121,6 +121,30 @@ private func storedSigner(_ bundle: URL, bundleId: String) -> String? {
     }
 }
 
+/// Each standalone test build has a new identifier. It still needs the normal permission for an unsigned app.
+func testBuild(_ id: String) -> Bool {
+    id.hasPrefix("ai.msrv.gaterook.desktop.dev.test.") &&
+        id.range(of: #"\Aai\.msrv\.gaterook\.desktop\.dev\.test\.[0-9a-f]{16}\z"#, options: .regularExpression) != nil
+}
+
+/// Bind the grant to the local signature, including the bundled workspace. A rebuild in place needs a new decision.
+private func testSeal(_ path: String, _ id: String, pid: pid_t?) -> String? {
+    var code: SecStaticCode?
+    if let pid {
+        var guest: SecCode?
+        guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid as String: pid] as CFDictionary, [], &guest) == errSecSuccess,
+              let guest, SecCodeCopyStaticCode(guest, [], &code) == errSecSuccess else { return nil }
+    } else {
+        guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess else { return nil }
+    }
+    var info: CFDictionary?
+    guard let code, SecStaticCodeCheckValidity(code, [], nil) == errSecSuccess,
+          SecCodeCopySigningInformation(code, [], &info) == errSecSuccess, let details = info as? [String: Any],
+          details[kSecCodeInfoIdentifier as String] as? String == id,
+          let seal = details[kSecCodeInfoUnique as String] as? Data else { return nil }
+    return seal.base64EncodedString()
+}
+
 /// An app as the person reads it in a question and as the desktop names it from then on.
 struct AppRecord: Encodable, Equatable {
     let name: String
@@ -134,15 +158,21 @@ struct AppRecord: Encodable, Equatable {
     let level: AccessLevel
     let kind: String?
 
-    init?(name: String, bundleId: String, path: String, signer: String?, running: Bool, copy: Bool = false) {
+    init?(name: String, bundleId: String, path: String, signer: String?, running: Bool, copy: Bool = false, pid: pid_t? = nil) {
         self.name = plainLine(name, limit: 80)
         guard !self.name.isEmpty, !path.isEmpty, let access = access(bundleId: bundleId, path: path) else { return nil }
         self.bundleId = bundleId
         self.path = path
         self.running = running
         self.copy = copy
-        signed = signer != nil
-        key = signer.map { digest("signed", bundleId, $0) } ?? digest("path", bundleId, path)
+        if testBuild(bundleId) {
+            guard let seal = testSeal(path, bundleId, pid: pid) else { return nil }
+            signed = false
+            key = digest("test", bundleId, path, seal)
+        } else {
+            signed = signer != nil
+            key = signer.map { digest("signed", bundleId, $0) } ?? digest("path", bundleId, path)
+        }
         (level, kind) = access
     }
 }
@@ -211,7 +241,7 @@ final class Apps {
         if let kept { return kept }
         let bundleId = app.bundleIdentifier ?? ""
         let record = AppRecord(name: app.localizedName ?? url.deletingPathExtension().lastPathComponent, bundleId: bundleId, path: url.path,
-                               signer: bundleId.isEmpty ? nil : runningSigner(pid, bundleId: bundleId), running: true, copy: own(url))
+                               signer: bundleId.isEmpty ? nil : runningSigner(pid, bundleId: bundleId), running: true, copy: own(url), pid: pid)
         lock.lock()
         known = known.filter { kill($0.key.pid, 0) == 0 }
         known[id] = record
@@ -355,7 +385,12 @@ final class Apps {
             throw Refusal("gone", "This app has changed or moved since the developer allowed it. Ask for it again with request.")
         }
         let options = NSWorkspace.OpenConfiguration()
-        if own(url) {
+        if testBuild(grant.bundleId) {
+            // The app contains its own entry point and profile selection. Never pass it the host's files.
+            guard running(grant).isEmpty else { return }
+            options.createsNewApplicationInstance = true
+            options.environment = ["GW_DEV_HOST": String(parent)]
+        } else if own(url) {
             // macOS would turn to the app that runs this helper instead of starting another copy.
             guard let copy else {
                 throw Refusal("unsupported", "Only the developer can start another copy of GateRook or open its window. Ask them.")
@@ -364,15 +399,17 @@ final class Apps {
             guard running(grant).isEmpty else { return }
             options.createsNewApplicationInstance = true
             options.arguments = copy.arguments
-            // Over this window it covers nothing that the person sees.
-            let last = ServerWindow.onScreen().last { $0.layer == 0 }
-            options.environment = copy.environment.merging(last.map { ["GW_DEV_ABOVE": String($0.id)] } ?? [:]) { $1 }
+            options.environment = copy.environment
+        }
+        if options.createsNewApplicationInstance, let last = ServerWindow.onScreen().last(where: { $0.layer == 0 }) {
+            options.environment["GW_DEV_ABOVE"] = String(last.id)
         }
         options.activates = false
         options.addsToRecentItems = false
         options.promptsUserIfNeeded = false
         let done = DispatchSemaphore(value: 0)
         var failed = false
+        try job.check()
         NSWorkspace.shared.openApplication(at: url, configuration: options) { _, error in
             failed = error != nil
             done.signal()

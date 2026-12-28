@@ -42,7 +42,17 @@ The first window opens maximized within the available work area. This developmen
 
 ### Test GateRook in GateRook
 
-An agent can test a development build in the GateRook in which it works. It gets a page of its own in the browser of the run, with your accounts, tasks and chats. Your window stays as it is, and nothing else has to start.
+On macOS, the agent tests the changes in a separate **GateRook Test** window. It needs [computer access](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac). Your own GateRook can keep running an earlier build.
+
+1. In the checkout with the changes, the agent runs `npm run build -- --computer`. The command prints the copy ID, the Git revision when available and the absolute path of the new app. Each build has its own folder under `desktop/.dev/test/copies/`, including a fresh profile beside the app. Its Keychain identity is **GateRook Test** followed by the copy ID.
+2. The agent requests that exact app with `workspace_computer`. Check the path and choose **Allow for run** only if you trust the code in this build. GateRook opens the copy in the background. The agent checks the ID and revision in the window title and uses that window for screenshots, clicks and typing.
+3. Follow the window in the conversation. Choose **Show window** to set up test data. The copy uses real services if you connect them. Close the window to quit the copy. You can remove its folder when you no longer need the build or its data.
+
+A new build needs its own permission. A test on Dev or a branch closes any page of the host that the run had open. If the app cannot start or computer access is unavailable, the agent reports what it could not check.
+
+### Inspect the running workspace
+
+Outside a test, you can still ask an agent to inspect the running development workspace in the browser of the run. This page shows your accounts, tasks and chats.
 
 1. The agent asks for the page in the conversation. Choose **Allow for run** if the agent and its model provider may see everything that this GateRook shows, also your other chats.
 2. Choose **Open browser** to watch. The title of the page ends with the commit that the build was made from, and with `-dirty` when files had changed since that commit. After a new build, restart GateRook first, because the page belongs to the GateRook that is running.
@@ -51,7 +61,7 @@ An agent can test a development build in the GateRook in which it works. It gets
 
 Apart from tickets, the page only reads. It refuses messages and answers to agents, runs, merges, pull requests, deletions, files, accounts, AI apps, programs and settings, also when you click there yourself. Use your own window for them. A filter that is chosen on the page and the text in a message box there stay on the page. A link to a ticket opens there. Any other link stays closed, and the agent reads its address.
 
-A check of Production does not get this page, and neither does the agent of an installed release.
+The page is unavailable during tests and in installed releases.
 
 ### Run a copy for tests
 
@@ -69,7 +79,7 @@ A run in the copy works on real tickets and folders, like everywhere else. Use a
 
 Two copies of a development build can run at the same time when each one has a profile of its own. Both run the last build and use the same GRAI. The title of a development window ends with the commit that it was built from, like that of the page above.
 
-**For an agent that tests GateRook.** The page above does not show the window itself, the dialogs of macOS or how the application starts. The window of the GateRook in which an agent works is [never offered to it](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac). For such a check a development build on macOS starts a second copy for the agent:
+**For the same build.** When you specifically want a second instance of the running development build on macOS, the agent can also request one through computer access. This starts the host version, so use [the separate test build](#test-gaterook-in-gaterook) for changes in a checkout.
 
 1. The agent asks for it in the conversation. Choose **Allow for run**. The second copy opens behind your windows, and the conversation shows what the agent does there.
 2. The first time, the second copy is empty. If the test needs tickets or a project, choose **Show window** in the conversation and add them there. The second copy keeps them for the next test in its own profile, which has the name of the first one with `-2` at the end, for example `desktop/.dev/workspace-dev-2`.
@@ -285,7 +295,7 @@ The tokens and costs of a deleted run leave **Usage & limits** as well.
 
 In the mode [Assist](workspace-assist.md#follow-a-task-to-its-merge), another AI app tests the work on its branch before that, without your press.
 
-The first check finds out whether the environment runs exactly this work. GateRook deploys nothing, so bring the branch to Dev yourself first. For a desktop application, Dev is a build that runs on this computer: start it, and allow it when the agent [asks for the app](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac). GateRook itself is tested on [a page of the GateRook that is running](#test-gaterook-in-gaterook). The other checks on Dev are the acceptance criteria of the ticket. A chat, a ticket without criteria and Production have a short general list. The tip of the button says how many checks there are.
+The first check finds out whether the environment runs exactly this work. GateRook deploys nothing, so bring the branch to Dev yourself first. For a desktop application, Dev is a build that runs on this computer: start it, and allow it when the agent [asks for the app](workspace-ai-apps.md#let-an-agent-use-an-app-of-your-mac). For GateRook itself, the agent can build and open [a separate test copy](#test-gaterook-in-gaterook) on macOS. The other checks on Dev are the acceptance criteria of the ticket. A chat, a ticket without criteria and Production have a short general list. The tip of the button says how many checks there are.
 
 From the start of the test on, a card at the end of the conversation lists the checks and shows each result as soon as the agent reports it. You can leave the page, and a notice then says how the test ended. While it runs you can read the changes in **Details** and queue a message. The bar with the next step comes back when it is over. **Stop test** ends it at once.
 
@@ -461,6 +471,8 @@ npm run build -w ui
 ```
 
 `npm test` also compiles the code of all other tests. It fails when a listed test did not run, for example because it has a new name.
+
+On macOS, a command running inside GateRook already has a sandbox. If macOS refuses a second sandbox, `npm test` prints **Limited macOS coverage**. The three isolation tests then check the tool host and command rules, the protected scratch directory and the refusal to run a command without its sandbox. Run `npm test` in a regular terminal to also check which programs start and which files and sockets they can reach. Direct Go test runs keep the full checks by default.
 
 The other tests are off until the code that they cover changes. Run them by hand then, for each package, file or spec that you changed and for the code that relies on it:
 

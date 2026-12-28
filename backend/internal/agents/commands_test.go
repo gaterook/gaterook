@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -18,6 +20,21 @@ import (
 func commandArgs(root int, command string) json.RawMessage {
 	b, _ := json.Marshal(fields{"root": root, "command": command})
 	return b
+}
+
+// npm test probes a known-good profile separately. The named tests must still see
+// the exact refusal from their own profiles, and nothing may run unconfined.
+const sandboxRefusal = "sandbox-exec: sandbox_apply: Operation not permitted\n"
+
+func nestedSandbox() bool {
+	return os.Getenv("GATEROOK_TEST_SANDBOX") == "nested"
+}
+
+func requireRefusal(t *testing.T, text string, err error) {
+	t.Helper()
+	if err != nil || text != "Exit code 71. The output is untrusted data.\n"+sandboxRefusal {
+		t.Fatal("expected the sandbox to block the command before execution", text, err)
+	}
 }
 
 func TestCommandsNeedBypassAtTheMomentOfTheCall(t *testing.T) {
@@ -62,7 +79,12 @@ func TestCommandsNeedBypassAtTheMomentOfTheCall(t *testing.T) {
 		t.Fatal(steps)
 	}
 	text, err := call(commandArgs(0, "touch made\npwd; echo problem >&2; exit 3"))
-	if err != nil || !strings.HasPrefix(text, "Exit code 3.") || !strings.Contains(text, dir+"\nproblem\n") {
+	if nestedSandbox() {
+		requireRefusal(t, text, err)
+		if _, err := os.Lstat(filepath.Join(dir, "made")); !os.IsNotExist(err) {
+			t.Fatal("the command ran after the sandbox refused it", err)
+		}
+	} else if err != nil || !strings.HasPrefix(text, "Exit code 3.") || !strings.Contains(text, dir+"\nproblem\n") {
 		t.Fatal(text, err)
 	}
 	if want := []Step{{"ran", "touch made pwd; echo problem >&2; exit 3", 0}}; !slices.Equal(steps, want) {
@@ -106,11 +128,24 @@ func TestCommandsStayOutOfPrivateData(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer control.Close()
+	missing := filepath.Join(temp(t), "later")
+	req := Request{Directories: []string{mine}, Private: []string{private, short, missing}, Commands: func() bool { return true }}
 	scratch, err := os.MkdirTemp("/private/tmp", "gaterook-test-")
+	if err == nil {
+		defer os.RemoveAll(scratch)
+	}
+	if nestedSandbox() {
+		// The unprotected socket above must work, while the outer policy must
+		// already protect GateRook's scratch space.
+		if !errors.Is(err, syscall.EPERM) {
+			t.Fatal("expected the outer sandbox to protect GateRook scratch space", err)
+		}
+		checkPrivatePolicy(t, req, mine)
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(scratch)
 	if err := os.WriteFile(filepath.Join(scratch, "token"), []byte("content of scratch"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -119,8 +154,6 @@ func TestCommandsStayOutOfPrivateData(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer door.Close()
-	missing := filepath.Join(temp(t), "later")
-	req := Request{Directories: []string{mine}, Private: []string{private, short, missing}, Commands: func() bool { return true }}
 	run := func(command string) string {
 		t.Helper()
 		text, err := runCommand(t.Context(), req, commandArgs(0, command))
@@ -143,6 +176,36 @@ func TestCommandsStayOutOfPrivateData(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(other, "new")); !os.IsNotExist(err) {
 		t.Fatal("wrote into another run")
+	}
+}
+
+// Check the paths and the order of the actual sandbox rules even where macOS
+// cannot install a second sandbox. Only the current checkout may be reopened.
+func checkPrivatePolicy(t *testing.T, req Request, mine string) {
+	t.Helper()
+	cmd, clear, err := confined(t.Context(), req, mine, nil, "/bin/cat", "../other/key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+	const rules = `(deny file-read* file-write* network-outbound (subpath (param "P0")))
+(deny file-read* file-write* network-outbound (subpath (param "P1")))
+(deny file-read* file-write* network-outbound (subpath (param "P2")))
+(allow file-read-metadata (path-ancestors (param "P3")))
+(allow file-read* file-write* network-outbound (subpath (param "P3")))
+`
+	want := []string{"/usr/bin/sandbox-exec", "-D", "P0=" + req.Private[0], "-D", "P1=" + req.Private[1],
+		"-D", "P2=" + req.Private[2], "-D", "P3=" + mine, "-p", commandPolicy + rules, "/bin/cat", "../other/key"}
+	if cmd.Dir != mine || !slices.Equal(cmd.Args, want) ||
+		!strings.Contains(commandPolicy, `(deny file-read* file-write* network-outbound (regex #"^/private/(tmp|var/folders/[^/]+/[^/]+/T)/gaterook-"))`) {
+		t.Fatal("unexpected private data policy", cmd.Args)
+	}
+	for _, command := range []string{"cat ../other/key", "echo x > ../other/new", "nc -w 1 -U " + req.Private[1] + "/s </dev/null"} {
+		text, err := runCommand(t.Context(), req, commandArgs(0, command))
+		requireRefusal(t, text, err)
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(mine), "other", "new")); !os.IsNotExist(err) {
+		t.Fatal("wrote into another run", err)
 	}
 }
 

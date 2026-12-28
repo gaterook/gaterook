@@ -46,6 +46,10 @@ test(
         cwd: join(root, 'backend'),
       });
       writeFileSync(join(dir, 'core.sha256'), createHash('sha256').update(readFileSync(exe)).digest('hex'));
+      // Folder trust checks the user's private GateRook and GRAI directories. Keep those inside the fixture.
+      const home = join(dir, 'home');
+      mkdirSync(home, { mode: 0o700 });
+      t.mock.property(process, 'env', { ...process.env, HOME: home, USERPROFILE: home });
       active = await launch(profile);
       assert.equal(((await active.call('workspace.snapshot', {})) as { started: boolean }).started, false);
       await t.test('review requests reach the core while background reads fill the queue', async () => {
