@@ -25,6 +25,10 @@ func Size(value any) int {
 
 var Invalid = errors.New("INVALID_INPUT")
 
+// Unfit is one message that cannot go through while the channel itself is in order: a request that
+// is none, or an answer that JSON cannot carry. Only this message is lost.
+var Unfit = errors.New("the message does not fit")
+
 // Decode refuses duplicate and case-aliased object keys before typed decoding.
 func Decode(data []byte, target any) error {
 	if len(data) == 0 || len(data) > Limit || !utf8.Valid(data) {
@@ -120,6 +124,8 @@ type Request struct {
 	Input     json.RawMessage `json:"input"`
 }
 
+// Receive returns the next request. One that comes from the window and cannot be read is Unfit, and
+// has at most its ID and its method. After any other error nothing can be read any more.
 func (c *Channel) Receive() (Request, error) {
 	var r Request
 	var p packet
@@ -128,11 +134,18 @@ func (c *Channel) Receive() (Request, error) {
 		return r, e
 	}
 	c.rx++
-	if Decode(frame, &p) != nil || !hmac.Equal(c.sign("main", c.rx, p.Data), p.MAC) || Decode(p.Data, &r) != nil || len(r.Input) < 2 || r.Input[0] != '{' {
+	if Decode(frame, &p) != nil || !hmac.Equal(c.sign("main", c.rx, p.Data), p.MAC) {
 		return r, Invalid
+	}
+	if Decode(p.Data, &r) != nil || len(r.Input) < 2 || r.Input[0] != '{' {
+		var named struct{ ID, Method string }
+		_ = json.Unmarshal(p.Data, &named)
+		return Request{ID: named.ID, Method: named.Method}, Unfit
 	}
 	return r, nil
 }
+
+// Send answers a request. After Unfit the window still waits for its answer, and another one can go out.
 func (c *Channel) Send(id string, result any, code string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -144,7 +157,7 @@ func (c *Channel) Send(id string, result any, code string) error {
 	}
 	data, e := json.Marshal(reply)
 	if e != nil {
-		return e
+		return fmt.Errorf("%w: %w", Unfit, e)
 	}
 	if len(data) > MaxReplyBytes {
 		data, _ = json.Marshal(map[string]string{"id": id, "error": "LIMIT"})
