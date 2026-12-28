@@ -20,8 +20,9 @@
       {{ shown.facts.join(' · ') }}
     </span>
     <ng-container next>
+      <!-- Only Assist tests a branch, so nobody can do it again in a run with another mode. -->
       @if (broken(); as failure) {
-        <button
+        @if (failure.environment !== 'Branch' || run().mode === 'assist') {<button
           type="button"
           class="gw-btn gw-btn--sm"
           [gwBusy]="busy() === 'rerun'"
@@ -33,7 +34,7 @@
             <svg class="gw-icon gw-icon--sm" lucideIcon="rotate-cw"></svg>
           }
           {{ failure.environment === 'Production' ? 'Rerun check' : 'Rerun test' }}
-        </button>
+        </button>}
       }
       @if (main(); as main) {
         <button

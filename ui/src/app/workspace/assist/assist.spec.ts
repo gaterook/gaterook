@@ -34,6 +34,8 @@ const release = (over: Partial<Release> = {}): Release => ({
   question: '',
   tasks: ['r1', 'r2'],
   tickets: ['j.1', 'j.2'],
+  next: [],
+  roots: ['shop'],
   seen: [],
   ...over,
 });
@@ -129,6 +131,30 @@ describe('Assist in the window', () => {
   }
 
   describe('the store', () => {
+    it('leaves out nothing that went wrong while Assist is off', async () => {
+      const { store } = await show(QueueBar, { ticket: '' });
+      const states = async (on: boolean) => {
+        now = view({ on, releases: (['ready', 'failing', 'stopped', 'asks'] as const).map((state) => release({ state, project: state, step: state === 'stopped' ? 2 : undefined })) });
+        await store.read();
+        return store.waiting().map(({ release: { state } }) => state);
+      };
+      expect(await states(true)).toEqual(['failing', 'ready', 'stopped', 'asks']);
+      expect(await states(false)).toEqual(['failing', 'stopped']);
+    });
+    it('merges only as far as the person has said, also while Assist is off', async () => {
+      const { store } = await show(QueueBar, { ticket: '' });
+      const merges = async (over: Partial<AssistView>, project = 'shop') => {
+        now = view(over);
+        await store.read();
+        return store.merges(project);
+      };
+      expect(await merges({ level: 'merge' })).toBe(true);
+      expect(await merges({ level: 'merge', on: false })).toBe(true);
+      expect(await merges({ level: 'review', on: false })).toBe(false);
+      expect(await merges({ projects: { shop: { level: 'review' } } })).toBe(false);
+      // Nobody has said anything yet, so the mode of a task does.
+      expect(await merges({ level: 'review', ready: false, on: false })).toBe(true);
+    });
     it('reads what is new once, and never sends back what only the core knows', async () => {
       const store = TestBed.inject(AssistStore);
       now = view({ held: 'Waits', queue: [waiting('1')], releases: [release()], since: 'x', raised: 'y', moved: [{ id: 'j.1', status: 'In Review' }] });
@@ -186,9 +212,11 @@ describe('Assist in the window', () => {
       await store.read();
       expect([store.releaseOf({ id: 'r1' })?.id, store.releaseOf({ id: 'r7' }), store.releaseOf()]).toEqual(['rel-1', undefined, undefined]);
       expect(['1', '2', '3', '4'].map((id) => store.turnOf(id))).toEqual([0, undefined, 1, undefined]);
-      now = view({ releases: [release({ state: 'out' })], level: 'merge', queue: [waiting('1')] });
+      now = view({ releases: [release({ state: 'out', next: ['r9'] })], level: 'merge', queue: [waiting('1')] });
       await store.read();
       expect([store.releaseOf({ id: 'r1' }), store.turnOf('1')]).toEqual([undefined, undefined]);
+      // What was merged since goes out with the next one, whose page is the same.
+      expect(store.releaseOf({ id: 'r9' })?.id).toBe('rel-1');
     });
   });
 
@@ -290,7 +318,7 @@ describe('Assist in the window', () => {
       await settled(() => expect(host.querySelector('dialog')!.open).toBe(false));
       expect(sent.mock.calls.at(-1)).toMatchObject(['assist.save', { ready: true, on: true, level: 'autopilot', source: 'label', kinds: ['broken', 'unfinished', 'coming', 'better'] }]);
     });
-    it('stay open after a refusal, and Autopilot counts for every project', async () => {
+    it('stay open after a refusal, and Autopilot leaves alone what the person holds back', async () => {
       now = view({ level: 'merge', projects: { shop: { level: 'review', tests: 'npm test' } } });
       const { store, host, settled, press, free } = await show(AssistWindow);
       store.asks.set('autopilot');
@@ -303,7 +331,7 @@ describe('Assist in the window', () => {
       refuse = '';
       press('Turn on Autopilot');
       await settled(() => expect(host.querySelector('dialog')!.open).toBe(false));
-      expect(sent.mock.calls.at(-1)).toMatchObject(['assist.save', { level: 'autopilot', on: true, projects: { shop: { tests: 'npm test' } } }]);
+      expect(sent.mock.calls.at(-1)).toMatchObject(['assist.save', { level: 'autopilot', on: true, projects: { shop: { level: 'review', tests: 'npm test' } } }]);
     });
   });
 
@@ -325,7 +353,7 @@ describe('Assist in the window', () => {
 
   it('says when the turn of a ticket comes, and who does it', async () => {
     now = view({ queue: [waiting('1'), waiting('2'), waiting('3', { kept: true })] });
-    const { host, fixture, press, settled } = await show(QueueBar, { ticket: '2' });
+    const { host, fixture, press, settled, free } = await show(QueueBar, { ticket: '2' });
     const says = () => [words(host.querySelector('[role="status"]')), ...[...host.querySelectorAll('button')].map(words)];
     expect(says()).toEqual(['Autopilot takes this after 1 other', 'Take it first', 'Keep it for me']);
     press('Take it first');
@@ -336,6 +364,15 @@ describe('Assist in the window', () => {
     fixture.componentRef.setInput('ticket', '3');
     fixture.detectChanges();
     expect(says()).toEqual(['Autopilot leaves this to you', 'Let Autopilot take it']);
+    // The pressed button is gone, and the keyboard goes on with the one that is there now.
+    fixture.componentRef.setInput('ticket', '1');
+    await free();
+    const keep = [...host.querySelectorAll('button')].at(-1)!;
+    keep.focus();
+    now = view({ queue: [waiting('1', { kept: true })] });
+    keep.click();
+    await settled(() => expect(says()).toEqual(['Autopilot leaves this to you', 'Let Autopilot take it']));
+    await settled(() => expect(words(document.activeElement)).toBe('Let Autopilot take it'));
     fixture.componentRef.setInput('ticket', '9');
     fixture.detectChanges();
     expect(host.querySelector('section')).toBeNull();
@@ -466,7 +503,7 @@ describe('Assist in the window', () => {
     it('stand in a list, where the person sends them away and brings them back', async () => {
       const report = vi.spyOn(TestBed.inject(Toasts), 'report');
       now = view({ ideas: [idea('1'), idea('2', { kind: 'broken', title: 'Repair the footer', project: 'docs' })] });
-      const { host, fixture, press, settled } = await show(IdeaList, { projects: [{ id: 'shop', name: 'Shop' }, { id: 'docs', name: 'Docs' }] });
+      const { host, fixture, press, button, settled } = await show(IdeaList, { projects: [{ id: 'shop', name: 'Shop' }, { id: 'docs', name: 'Docs' }] });
       const rows = () => [...host.querySelectorAll('.studio-idea')].map(words);
       expect(rows()).toEqual(['Slow Speed up page 1Shop · Opens in 2.8 s', 'Broken Repair the footerDocs · Opens in 2.8 s']);
       fixture.componentRef.setInput('query', 'docs');
@@ -478,8 +515,11 @@ describe('Assist in the window', () => {
       fixture.componentRef.setInput('query', '');
       fixture.detectChanges();
       now = { ...now, ideas: [idea('1')] };
+      button('Not useful: Repair the footer').focus();
       press('Not useful: Repair the footer');
       await settled(() => expect(rows()).toHaveLength(1));
+      // The keyboard goes on with the next one.
+      await settled(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('Not useful: Speed up page 1'));
       expect(sent.mock.calls).toEqual([['assist.idea', { action: 'drop', id: '2' }]]);
       const [title, , , link] = report.mock.calls[0];
       expect([title, link!.label]).toEqual(['Assist shows fewer ideas like this', 'Undo']);
@@ -603,6 +643,65 @@ describe('Assist in the window', () => {
       await settled(() => expect(button('Save and check again').disabled).toBe(false));
       press('Save and check again');
       await settled(() => expect(sent.mock.calls.at(-1)).toEqual(['assist.release', { project: 'shop', id: 'rel-1', action: 'answer', text: 'A tag starts it.' }]));
+    });
+    it('has a way on in every state, and no work for an agent while Assist is off', async () => {
+      const cases: [Partial<Release>, string[], string[]][] = [
+        [{ state: '' }, ['Prepare release'], []],
+        [{ state: 'preparing' }, [], []],
+        [{ state: 'ready' }, ['Check again', 'Release…'], ['Release…']],
+        [{ state: 'broken' }, ['Check again'], []],
+        [{ state: 'sending' }, ['Releasing…'], ['Releasing…']],
+        [{ state: 'stopped' }, ['Try again'], []],
+        // Nothing of it is out before the first step.
+        [{ state: 'stopped', step: 1 }, ['Check again', 'Go on with step 1…'], ['Go on with step 1…']],
+        [{ state: 'stopped', step: 2 }, ['Check again', 'Roll back…', 'Go on with step 2…'], ['Roll back…', 'Go on with step 2…']],
+        [{ state: 'stopped', step: 2, returning: true }, ['Check again', 'Go on with step 2…'], ['Go on with step 2…']],
+        [{ state: 'out', out: new Date().toISOString(), looks: 1, next: ['r9'] }, ['Roll back…'], ['Roll back…']],
+        [{ state: 'out', looks: 2, next: ['r9'] }, ['Prepare next release', 'Roll back…'], ['Roll back…']],
+        [{ state: 'out', looks: 2, back: [] }, [], []],
+        [{ state: 'failing', next: ['r9'] }, ['Prepare next release'], []],
+        [{ state: 'back' }, ['Prepare release'], []],
+      ];
+      const { host, store, fixture } = await show(ReleasePage, inputs);
+      for (const [over, on, off] of cases)
+        for (const [is, wanted] of [[true, on], [false, off]] as const) {
+          now = view({ on: is, releases: [release(over)] });
+          await store.read();
+          fixture.detectChanges();
+          const header = host.querySelector('.gw-page-header')!;
+          expect([...header.querySelectorAll('button')].map(words), JSON.stringify([over, is])).toEqual(wanted);
+          expect([...header.querySelectorAll('.gw-btn--primary')].length, JSON.stringify([over, is])).toBeLessThan(2);
+        }
+      now = view({ on: false, releases: [release({ state: 'asks' })] });
+      await store.read();
+      fixture.detectChanges();
+      expect(host.querySelector('textarea')).toBeNull();
+    });
+    it('keeps the keyboard on the page once a button has done its work', async () => {
+      const main = Object.assign(document.createElement('main'), { id: 'main', tabIndex: -1 });
+      document.body.append(main);
+      now = view({ releases: [release()] });
+      const { button, settled, store } = await show(ReleasePage, inputs);
+      const turns = async (over: Partial<Release>) => {
+        now = view({ releases: [release(over)] });
+        await store.read();
+      };
+      button('Check again').focus();
+      await turns({ state: 'preparing' });
+      // Nothing is left to press here, so it goes on from the page.
+      await settled(() => expect(document.activeElement).toBe(main));
+      await turns({ state: 'stopped', step: 2 });
+      await settled(() => expect(button('Check again')).toBeDefined());
+      button('Check again').focus();
+      await turns({ state: 'stopped' });
+      await settled(() => expect(words(document.activeElement)).toBe('Try again'));
+    });
+    it('names the repository of a step where there are several', async () => {
+      now = view({ releases: [release({ roots: ['shop-api', 'shop-web'], steps: [{ title: 'Publish', root: 0, command: 'npm publish' }, { title: 'Publish', root: 1, command: 'npm publish' }] })] });
+      const { host, press, settled } = await show(ReleasePage, inputs);
+      press('Release…');
+      await settled(() => expect(host.querySelector('dialog')!.open).toBe(true));
+      expect([...host.querySelectorAll('dialog ol li')].map(words).slice(0, 2)).toEqual(['Publish in shop-api npm publish', 'Publish in shop-web npm publish']);
     });
     it('says that there is nothing to release', async () => {
       const { host } = await show(ReleasePage, inputs);

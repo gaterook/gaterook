@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, output } from '@angular/core';
+import { Component, ElementRef, Injector, afterNextRender, computed, inject, input, output } from '@angular/core';
 import { GwIcon } from '../../kit/icons';
 import { Toasts } from '../../kit/toast';
 import type { Project } from '../model';
@@ -78,6 +78,8 @@ export class IdeaList {
   readonly take = output<Idea>();
   private readonly store = inject(AssistStore);
   private readonly toasts = inject(Toasts);
+  private readonly injector = inject(Injector);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   protected readonly kinds = kinds;
   protected readonly all = this.store.ideas;
   protected readonly looks = computed(() => this.store.rounds().length > 0);
@@ -89,15 +91,29 @@ export class IdeaList {
   });
 
   protected async drop({ id, kind }: Idea) {
+    const at = this.rows().findIndex(({ idea }) => idea.id === id);
     try {
       await this.store.actOnIdea('drop', id);
     } catch {
       return this.toasts.report('This idea is gone already');
     }
+    this.goOnFrom(at);
     const undo = () => void this.store.actOnIdea('undo', id).catch(() => undefined);
     const quiet = this.store.view()?.quiet.includes(kind);
     const title = quiet ? `No more ideas of the kind “${kinds[kind][0]}”` : 'Assist shows fewer ideas like this';
     this.toasts.report(title, '', 'success', { label: 'Undo', run: undo });
+  }
+  /** The keyboard goes on with the idea that has taken this place, or with the tab once none is left. */
+  private goOnFrom(at: number) {
+    afterNextRender(
+      () => {
+        if (document.activeElement !== document.body) return;
+        const rows = this.host.querySelectorAll<HTMLElement>('.studio-entry > .gw-btn');
+        const next = rows[Math.min(at, rows.length - 1)] ?? document.querySelector<HTMLElement>('#main [role=tab][aria-selected=true]');
+        next?.focus({ preventScroll: true });
+      },
+      { injector: this.injector },
+    );
   }
 }
 

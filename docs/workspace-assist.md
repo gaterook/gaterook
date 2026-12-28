@@ -2,7 +2,7 @@
 
 With Assist, GateRook goes on by itself: it tests finished work, has problems fixed, merges what passed, takes new tasks and looks for what could be better. It uses the [AI apps](workspace-ai-apps.md) that do your tasks, with the same accounts and the same limits. Nothing in it can release your software. That needs a press of yours.
 
-Assist is off until you set it up. Select its icon in the title bar and answer the questions, one at a time: how far it goes, which new tasks it may take, and what it looks for. The system then asks you once more and says what Assist will do without asking. The switch in the same panel turns Assist off. That ends everything that it has begun, and keeps all messages and changes.
+Assist is off until you set it up. Select its icon in the title bar and answer the questions, one at a time: how far it goes, which new tasks it may take, and what it looks for. The system then asks you once more and says what Assist will do without asking. The switch in the same panel turns Assist off. That ends everything that it has begun, and keeps all messages and changes. A turn that you have asked for goes on, with nothing after it.
 
 ## Choose how far it goes
 
@@ -15,7 +15,7 @@ Each level adds to the one before.
 | **Merge** | Merges what passed its test, and fixes up to two small things a day | Release |
 | **Autopilot** | Takes new tasks from **To do** and prepares the release | Release |
 
-Whatever lets Assist do more needs your answer to a question of the system. Less counts at once. A project can stop at a lower level than the others: choose it in **Settings → Assist**. **Tests and release** beside it takes what Assist cannot find in the repository, for example which test account to use, what never to open, or how the project is released.
+Whatever lets Assist do more needs your answer to a question of the system. Less counts at once. A project can stop at a lower level than the others: choose it in **Settings → Assist**. It stays there when you raise the level for all. **Tests and release** beside it takes what Assist cannot find in the repository, for example which test account to use, what never to open, or how the project is released.
 
 ## Follow a task to its merge
 
@@ -23,7 +23,7 @@ Whatever lets Assist do more needs your answer to a question of the system. Less
 
 1. Another connected AI app tests the work. It reads the instructions of the repository, runs its checks, starts the application, tries every acceptance criterion and reads the whole change. If no other app can work, the app of the task does it in a new session.
 2. If the test finds something, the agent of the task gets it and fixes it. Then the work is tested again.
-3. Work that passed is [merged](workspace.md#merge-on-this-computer) into the branch that the task started from, at the levels **Merge** and **Autopilot**. Assist merges one task at a time into each branch and pushes nothing.
+3. Work that passed is [merged](workspace.md#merge-on-this-computer) into the branch that the task started from, at the levels **Merge** and **Autopilot**. Assist merges one task at a time into each branch and pushes nothing. The level that you have chosen also counts for a single task in this mode while Assist is off.
 
 A message from Assist carries its name in the conversation. A question of an agent, a request in GRAI and the use of an app still wait for you. When you write to the agent or choose **Stop**, the task is yours again until its next turn ends.
 
@@ -33,7 +33,9 @@ Some work is always left to you, with the reason in the bar above the message bo
 - Work whose test still finds a problem after three fixes, whose last two steps changed nothing, or that could not be tested.
 - A task after 12 steps without a word from you.
 
-While Assist is on at **Review** or more, a new task begins in this mode until you start one in another mode. A task in a folder without a worktree is tested, and nothing is merged.
+**Test again** and **Rerun test** have the same work tested once more, however the last test ended.
+
+While Assist is on at **Review** or more, a new task begins in this mode until you start one in another mode. Once it is off, the mode from before counts again. A task in a folder without a worktree is tested, and nothing is merged.
 
 The ticket goes along: **In Progress** at the start, **In Review** once only you or a release is left, and **Done** with the release. A status that you have given it stays.
 
@@ -58,9 +60,9 @@ Once merged work rests, Assist checks it as a whole in a clean checkout and prep
 
 A check of the merged work that fails keeps the release back. Autopilot then takes nothing new and repairs it, once the tasks at work have ended. What was wrong before these changes as well keeps no release back. It becomes an [idea](#ideas).
 
-**Release** opens a question of the system with the exact commands. After your yes, GateRook runs them one after the other with your user rights, on the commits that were checked. If the base branch has moved since, the release is prepared again first. A command that fails stops the rest, and the page shows what it said.
+**Release** opens a question of the system with the exact commands. After your yes, GateRook runs them one after the other with your user rights, on the commits that were checked. If the base branch has moved since, the release is prepared again first. A command that fails stops the rest, and the page shows what it said. **Go on with step 2** then continues with the same commits, whatever was merged meanwhile. **Check again** has the release prepared anew, and **Roll back** takes back what is out already.
 
-After a release, Assist looks at Production twice, after 5 and after 30 minutes. It only reads there. The tickets move to **Done**. If something is worse than before, the release stands first under **Waiting for you**. **Roll back** shows the commands of the way back and needs the same question. The repair begins as a task of its own.
+After a release, Assist looks at Production twice, after 5 and after 30 minutes. It only reads there. The tickets move to **Done**. If something is worse than before, the release stands first under **Waiting for you**. **Roll back** shows the commands of the way back and needs the same question. **Fix it and release again** starts a chat for the repair. What was taken back waits for the next release again, which Autopilot prepares once something new is merged.
 
 No agent can start a release or a way back. The core takes the order only from the window, with the identifier of the release that you have seen. Agents are told never to push, tag or deploy for a test or a release. GateRook cannot hold back a shell command that does it all the same, so keep the credentials of Production out of your own shell, as with **Bypass**.
 
@@ -72,7 +74,7 @@ Assist looks around in your projects: after new work, at most every four hours, 
 
 - **Home** has up to three ideas on one line. The tab **Ideas** beside the stages of the tasks has all of them, ten at most.
 - A press puts an idea into the message box, with the reason, a picture and the acceptance criteria. Nothing starts until you send it. You can create a ticket for it first.
-- The browser shows a small number when there is an idea for the page that you see. The bar of a finished task shows what its test has noticed beside the work.
+- The browser shows a small number when there is an idea for the page that you see. The bar of a finished task shows what its test has noticed beside the work. Only one agent has seen that, so it never begins by itself.
 - The cross sends an idea away. A kind of ideas that you keep sending away goes quiet. Its switch in **Settings → Assist** brings it back.
 - An idea goes after two weeks, or when its fact is no longer true.
 
@@ -94,6 +96,8 @@ A hook only makes Assist look at this one matter, 20 seconds later and at most e
 ## Work in the background
 
 Assist opens no window of an AI app. It goes on when you close the window of GateRook. An icon in the menu bar then says what is at work. It opens GateRook again, turns Assist off or quits. While Assist works and the Mac has power, the computer stays awake. After a restart, Assist goes on from the last finished step.
+
+A look around and the check of a release have conversations of their own, which no list shows. **How this was checked** on the page of a release leads to one. Once you write there, it is yours and stands among your chats.
 
 A quarter of each plan stays yours: Assist waits as soon as less is left, until the limit renews. Choose another part under **Kept for you**. Two of the eight places for agents stay free for your own work. Everything that Assist does counts in [Usage & limits](workspace-ai-apps.md#check-usage-and-limits).
 

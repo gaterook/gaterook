@@ -264,6 +264,9 @@ type command struct {
 	// Only the core sets these. No answer of the window reaches them.
 	kind, title, words string
 	small              bool
+	// still is asked at the moment when a turn of Assist begins. Until then the developer can have
+	// changed their mind, or begun with the same thing. An error keeps the turn from beginning.
+	still func(*state, assistance) error
 }
 
 const (
@@ -624,6 +627,15 @@ func (s *Service) carry(ctx context.Context, m string, p command, own errand, si
 	if _, e := s.fromIdea(p, start); e != nil {
 		return nil, e
 	}
+	if p.still != nil {
+		a, _, e := s.assistance()
+		if e == nil {
+			e = p.still(st, a)
+		}
+		if e != nil {
+			return nil, e
+		}
+	}
 	files, e := s.attach(p.Files)
 	if e != nil {
 		return nil, e
@@ -658,8 +670,9 @@ func (s *Service) carry(ctx context.Context, m string, p command, own errand, si
 			r.Binding = binding
 		}
 		if !assisted {
-			// New words of the developer begin the way of the task again.
-			r.Driven = driven{}
+			// New words of the developer begin the way of the task again. A conversation of Assist
+			// itself is one of theirs from then on.
+			r.Driven, r.Kind = driven{}, ""
 		}
 		if err := s.usable(st, r); err != nil {
 			return nil, err
@@ -1120,7 +1133,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 			req.Browser = s.browser(ctx, r.ID, t)
 		}
 		page := ask
-		if test != nil && test.Environment == onProduction {
+		if r.Kind != "" || test != nil && test.Environment == onProduction {
 			page = nil
 		}
 		req.Sites = s.useSites(ctx, r, t, page)

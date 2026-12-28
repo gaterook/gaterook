@@ -385,9 +385,9 @@ export class RunReviews {
       throw notStarted(run, e);
     }
   }
-  /** Lets Assist go on with a run that it has left to the person. */
-  async letAssist({ id, revision }: Run) {
-    await request('run.assist', { id, revision });
+  /** Lets Assist go on with a run that it has left to the person, or test the same work once more. */
+  async letAssist({ id, revision }: Run, again = false) {
+    await request('run.assist', { id, revision, ...(again ? { again } : {}) });
   }
   /** Stops a test, and tells whether there was one. It can have ended by itself at that moment. */
   async stopTest({ id, revision }: Run) {

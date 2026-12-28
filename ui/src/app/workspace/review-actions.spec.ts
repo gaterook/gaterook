@@ -73,7 +73,7 @@ class Reviews {
   readonly readPulls = vi.fn(async (..._args: unknown[]) => undefined);
   readonly merge = vi.fn(async (..._args: unknown[]) => undefined);
   readonly test = vi.fn(async (_run: Run, _environment: string, _checks: string[]): Promise<void> => {});
-  readonly letAssist = vi.fn(async (_run: Run) => undefined);
+  readonly letAssist = vi.fn(async (_run: Run, _again?: boolean) => undefined);
   readonly repair = vi.fn(async (..._args: unknown[]) => undefined);
   readonly changePull = vi.fn(async (_run: Run, folder: string): Promise<Pull> => {
     this.pulls.update((all) => ({ ...all, [folder]: landed }));
@@ -911,6 +911,20 @@ describe('Next step in the conversation', () => {
       reviews.covered.set(false);
       block.fixture.detectChanges();
       expect(block.offered()).not.toContain('Rerun test');
+    });
+
+    it('has Assist test the same work again, and nobody else a branch', async () => {
+      reviews.rows.set([repo('api')]);
+      const checks = [{ title: 'The next order syncs', result: 'failed' as const, finding: 'Order 90212 stayed pending.' }];
+      const Branch = tested('failed', { environment: 'Branch', ended: '2026-01-02T10:05:00Z', checks });
+      const block = showWith({ Branch }, { mode: 'assist' });
+      const again = block.host.querySelector<HTMLButtonElement>('.studio-next-actions .gw-btn')!;
+      expect(again.textContent).toContain('Rerun test');
+      again.click();
+      await settled(block, () => expect(reviews.letAssist).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'r1' }), true));
+      expect(reviews.test).not.toHaveBeenCalled();
+      const other = showWith({ Branch }, { mode: 'bypass' });
+      expect(other.offered()).toEqual(['Ask Codex to fix it', 'More']);
     });
 
     it('begins the fix of merged work in a run of its own', () => {

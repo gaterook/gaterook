@@ -12,6 +12,7 @@ export function installBackground(win: BrowserWindow, core: Pick<Core, 'call'>, 
   let quitting = false;
   const open = () => {
     if (win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
   };
@@ -66,6 +67,8 @@ export function installBackground(win: BrowserWindow, core: Pick<Core, 'call'>, 
   app.on('activate', () => {
     if (!win.isDestroyed() && !win.isVisible()) open();
   });
+  // Somebody has started GateRook again, for example because they do not see its window.
+  app.on('second-instance', open);
   win.once('closed', () => background.settle(undefined));
   return background;
 }

@@ -9,41 +9,37 @@
           >
         }
         <div class="gw-toolbar__end">
-          @switch (release.state) {
-            @case ('sending') {
-              <button type="button" class="gw-btn gw-btn--primary" disabled>
-                <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>{{ release.returning ? 'Rolling back…' : 'Releasing…' }}
-              </button>
-            }
-            @case ('ready') {
-              <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" [attr.aria-disabled]="saving.busy() || null" (click)="act('prepare')">
-                Check again
-              </button>
-              <button type="button" class="gw-btn gw-btn--primary" aria-haspopup="dialog" (click)="ask(false)">
-                <svg class="gw-icon gw-icon--sm" lucideIcon="rocket"></svg>Release…
-              </button>
-            }
-            @case ('out') {
-              @if (release.back.length) {
-                <button type="button" class="gw-btn gw-btn--sm" aria-haspopup="dialog" (click)="ask(true)">
-                  <svg class="gw-icon gw-icon--sm" lucideIcon="undo-2"></svg>Roll back…
-                </button>
-              }
-            }
-            @case ('stopped') {
-              @if (release.step) {
-                <button type="button" class="gw-btn gw-btn--primary" aria-haspopup="dialog" (click)="ask(!!release.returning)">
-                  Go on with step {{ release.step }}…
-                </button>
-              } @else {
-                <button type="button" class="gw-btn gw-btn--primary" [gwBusy]="saving.busy()" (click)="act('prepare')">Try again</button>
-              }
-            }
-            @case ('') {
+          @if (again(); as again) {
+            @if (again.main) {
               <button type="button" class="gw-btn gw-btn--primary" [gwBusy]="saving.busy()" (click)="act('prepare')">
-                <svg class="gw-icon gw-icon--sm" lucideIcon="flask-conical"></svg>Prepare release
+                @if (!saving.busy()) {
+                  <svg class="gw-icon gw-icon--sm" lucideIcon="flask-conical"></svg>
+                }
+                {{ again.label }}
+              </button>
+            } @else {
+              <button type="button" class="gw-btn gw-btn--sm gw-btn--ghost" [attr.aria-disabled]="saving.busy() || null" (click)="act('prepare')">
+                {{ again.label }}
               </button>
             }
+          }
+          @if (returnable()) {
+            <button type="button" class="gw-btn gw-btn--sm" aria-haspopup="dialog" (click)="ask(true)">
+              <svg class="gw-icon gw-icon--sm" lucideIcon="undo-2"></svg>Roll back…
+            </button>
+          }
+          @if (release.state === 'sending') {
+            <button type="button" class="gw-btn gw-btn--primary" disabled>
+              <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>{{ release.returning ? 'Rolling back…' : 'Releasing…' }}
+            </button>
+          } @else if (release.state === 'ready') {
+            <button type="button" class="gw-btn gw-btn--primary" aria-haspopup="dialog" (click)="ask(false)">
+              <svg class="gw-icon gw-icon--sm" lucideIcon="rocket"></svg>Release…
+            </button>
+          } @else if (release.state === 'stopped' && release.step) {
+            <button type="button" class="gw-btn gw-btn--primary" aria-haspopup="dialog" (click)="ask(!!release.returning)">
+              Go on with step {{ release.step }}…
+            </button>
           }
         </div>
       </div>
@@ -84,7 +80,7 @@
         </div>
       </div>
     }
-    @if (release.state === 'asks') {
+    @if (release.state === 'asks' && store.on()) {
       <section class="gw-card" aria-labelledby="release-question">
         <header class="gw-card__header">
           <h2 class="gw-card__title" id="release-question">{{ release.question || 'How is ' + release.name + ' released?' }}</h2>
@@ -170,7 +166,7 @@
             </ul>
           } @else {
             <p class="gw-text-small gw-fg-secondary">
-              {{ release.state === 'back' ? 'The version before it runs again.' : watching() ? 'Nothing to report yet.' : 'Assist has not looked at Production.' }}
+              {{ release.state === 'back' ? 'The version before it runs again.' : watching() ? 'Nothing to report yet.' : 'Assist cannot say how Production is doing.' }}
             </p>
           }
           @if (release.state === 'out' && unclosed().length) {
@@ -315,6 +311,9 @@
         @for (step of steps(); track $index) {
           <li [class.gw-fg-muted]="$index + 1 < from()">
             {{ step.title }}
+            @if (release()!.roots.length > 1) {
+              <span [class.gw-fg-secondary]="$index + 1 >= from()">in {{ release()!.roots[step.root] }}</span>
+            }
             <div class="gw-mono gw-wrap-anywhere">{{ step.command }}</div>
           </li>
         }

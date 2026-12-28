@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { MessageBoxOptions } from 'electron';
-import { allowsTasks, confirmAssist, confirmRelease, decided, type AssistSettings, type KnownRelease } from '../src/workspace/assist.ts';
+import { allowsTasks, confirmAssist, confirmRelease, consentTo, decided, type AssistSettings, type KnownRelease } from '../src/workspace/assist.ts';
 
 const all = ['payments', 'access', 'migrations', 'deleting', 'delivery', 'large'];
 const settings = (change: object = {}) =>
-  ({ ready: true, on: true, level: 'review', source: 'mine', guards: all, projects: {}, ...change }) as unknown as AssistSettings;
+  ({ ready: true, on: true, level: 'review', source: 'mine', guards: all, projects: {}, kinds: ['broken'], times: 'work', ...change }) as unknown as AssistSettings;
 function setup(answer = 1) {
   const dialogs: MessageBoxOptions[] = [];
   const confirm = async (options: MessageBoxOptions) => {
@@ -26,6 +26,10 @@ test('whatever lets Assist do more by itself needs a yes to a question of the sy
     [settings({ level: 'autopilot' }), { level: 'autopilot', source: 'sprint' }, 'Let Assist take new tasks by itself?'],
     [settings({ level: 'autopilot', own: false }), { level: 'autopilot', own: true }, 'Let Assist take new tasks by itself?'],
     [settings({ level: 'merge', projects: { shop: { level: 'review' } } }), { level: 'merge' }, 'Let Assist merge by itself?'],
+    // The question is about what the project gets, however far Assist goes elsewhere.
+    [settings({ level: 'autopilot', projects: { shop: { level: 'ideas' } } }), { level: 'autopilot', projects: { shop: { level: 'review' } } }, 'Let Assist test by itself?'],
+    [settings({ kinds: [] }), {}, 'Let Assist look around by itself?'],
+    [settings({ times: 'asked' }), { times: 'daily' }, 'Let Assist look around by itself?'],
     [settings({ level: 'merge' }), { level: 'merge', guards: all.slice(1) }, 'Let Assist merge these changes as well?'],
     // Turning the level up while Assist is off is no way around the question.
     [settings({ on: false }), { on: false, level: 'autopilot' }, 'Let Assist take new tasks by itself?'],
@@ -47,16 +51,55 @@ test('the question says what Assist takes, what it merges and what waits', async
   await confirmAssist(confirm, () => true, settings(), input({ level: 'autopilot', source: 'label', guards: ['payments', 'migrations'] }));
   const { detail = '', buttons } = dialogs[0]!;
   assert.match(detail, /^From now on it also merges changes to sign-in and permissions, what deletes data, build and deployment, and more than 800 lines\.\nIt takes tickets in To do with the label autopilot/);
-  assert.match(detail, /wait for you: payments and refunds and the database schema\.\nIt prepares releases\. Only you release\.\nThe agent can edit text and run shell commands/);
+  assert.match(detail, /wait for you: payments and refunds and the database schema\.\nIt prepares releases\. Only you release\.\nAfter new work, it looks around/);
+  assert.match(detail, /reads from your services in GRAI, also on Production\. It changes nothing there\.\nThe agent can edit text and run shell commands/);
   assert.deepEqual(buttons, ['Cancel', 'Turn on']);
-  await confirmAssist(confirm, () => true, settings({ level: 'merge' }), input({ level: 'merge', guards: [] }));
+  await confirmAssist(confirm, () => true, settings({ level: 'merge' }), input({ level: 'merge', guards: [], kinds: [] }));
   assert.match(dialogs[1]!.detail!, /No kind of change waits for you\.$/);
   // Its own ideas are named only where it takes them.
   assert.doesNotMatch(detail, /its own ideas/);
   await confirmAssist(confirm, () => true, settings(), input({ level: 'autopilot', own: true }));
   assert.match(dialogs[2]!.detail!, /Once To do is empty, it takes its own ideas\.\nIt also fixes up to two small things a day/);
-  await confirmAssist(confirm, () => true, settings({ ready: false }), input({ level: 'ideas' }));
-  assert.match(dialogs[3]!.detail!, /^It reads your projects.* It changes no files of them\.\nIt reads from your services in GRAI, also on Production, and changes nothing there\.\n/);
+  await confirmAssist(confirm, () => true, settings({ ready: false }), input({ level: 'ideas', times: 'daily' }));
+  assert.match(dialogs[3]!.detail!, /^Once a day, it looks around in your projects: it starts their applications, runs their checks and reads/);
+});
+
+test('the question names the projects that Assist goes further in', async () => {
+  const { dialogs, confirm } = setup();
+  const names = async () => new Map([['shop', 'Shop'], ['pay', 'Pay "2"']]);
+  const held = { shop: { level: 'review' }, pay: { level: 'ideas' } };
+  // Autopilot for all of them also counts for those that the person had held back.
+  await confirmAssist(confirm, () => true, settings({ level: 'merge', projects: held }), input({ level: 'autopilot', projects: {} }), names);
+  assert.match(dialogs[0]!.detail!, /^It goes further in "Shop" and "Pay \\"2\\"" as well, where you had held it back\.\nIt takes tickets/);
+  await confirmAssist(confirm, () => true, settings({ level: 'merge', projects: held }), input({ level: 'merge', projects: { ...held, pay: {} } }), names);
+  assert.match(dialogs[1]!.detail!, /^This is about "Pay \\"2\\""\.\nIt tests every task/);
+  // One that is still held back is no news.
+  await confirmAssist(confirm, () => true, settings({ projects: { pay: { level: 'ideas' } } }), input({ level: 'merge', projects: { pay: { level: 'ideas' } } }), names);
+  assert.doesNotMatch(dialogs[2]!.detail!, /Pay/);
+});
+
+test('the core gets exactly what the question was about', async () => {
+  // Over the bridge of the page, an object can come along that turns into a word on its way to the core.
+  const before = settings({ level: 'autopilot', projects: { pay: { level: 'ideas' } } });
+  const boxed = structuredClone(input({ level: 'autopilot', projects: { pay: { level: new String('autopilot') } } }));
+  const asked = setup(0);
+  await assert.rejects(confirmAssist(asked.confirm, () => false, before, boxed), /DENIED/);
+  await assert.rejects(confirmAssist(asked.confirm, () => true, before, boxed), /CANCELLED/);
+  assert.equal(asked.dialogs.length, 1);
+  for (const change of [{ level: 'Autopilot' }, { level: ['autopilot'] }, { level: { a: 1 } }])
+    await assert.rejects(confirmAssist(asked.confirm, () => true, before, input({ projects: { pay: change } })), /INVALID_INPUT/);
+});
+
+test('the mode Assist does with a task what its settings say', () => {
+  const said = (change: object, project = 'shop') => consentTo(settings(change), project);
+  const merges = /tested work is merged into the branch that the task started from\.\nChanges to these wait for you: payments and refunds, sign-in/;
+  assert.match(said({ level: 'merge' }).detail.join('\n'), merges);
+  // Nobody has chosen a level yet, so the mode speaks for itself.
+  assert.match(said({ ready: false, on: false }).detail.join('\n'), merges);
+  for (const less of [{}, { on: false }, { level: 'merge', projects: { shop: { level: 'review' } } }])
+    assert.match(said(less).detail.join('\n'), /fixes what it finds\. You merge\.\nNothing is pushed or released\.\nThe agent can edit/);
+  assert.match(said({ level: 'autopilot', guards: [] }).detail.join('\n'), /No kind of change waits for you\./);
+  assert.deepEqual([said({}).agreed, said({ on: false }).agreed], [true, false]);
 });
 
 test('turning Assist off sends back only what the person has decided', () => {
@@ -84,9 +127,10 @@ test('less for Assist counts at once, also without a click', async () => {
     await confirmAssist(asked.confirm, () => false, before, input(next));
     assert.equal(asked.dialogs.length, 0);
   }
-  // It was on at this level before.
+  // It was on at this level before. Only the person turns it on again.
   const again = setup(0);
   await confirmAssist(again.confirm, () => true, settings({ on: false }), input());
+  await assert.rejects(confirmAssist(again.confirm, () => false, settings({ on: false }), input()), /DENIED/);
   assert.equal(again.dialogs.length, 0);
 });
 
@@ -100,6 +144,9 @@ test('a name that the core would read in another way gets nowhere', async () => 
     { projects: { shop: { Level: 'autopilot' } } },
     { projects: { shop: null } },
     { release: true },
+    { kinds: 'all' },
+    { times: 'always' },
+    { times: 'constructor' },
   ]) {
     const asked = setup();
     await assert.rejects(confirmAssist(asked.confirm, () => true, settings(), input(change)), /INVALID_INPUT/);
@@ -133,6 +180,11 @@ test('a release leaves only after the exact commands were confirmed', async () =
   await send(about('back'), { ...release, state: 'failing' });
   assert.equal(dialogs[1]!.message, 'Roll back Shop to 1.0.0?');
   assert.match(dialogs[1]!.detail!, /1\. gh workflow run deploy\.yml --ref v1\.0\.0\nWhat the release has changed in databases stays\./);
+  // Two repositories can have the same command.
+  const both = { ...release, roots: ['shop-api', 'shop-web'], steps: [{ title: 'Publish', root: 0, command: 'npm publish' }, { title: 'Publish', root: 1, command: 'npm publish' }] };
+  const two = setup();
+  await send(about('start'), both, two.confirm);
+  assert.match(two.dialogs[0]!.detail!, /:\n1\. In "shop-api": npm publish\n2\. In "shop-web": npm publish\n/);
   // After a step that did not go through, only the rest is left.
   await send(about('start'), { ...release, state: 'stopped', step: 2 });
   assert.match(dialogs[2]!.detail!, /checked:\n2\. gh workflow run/);

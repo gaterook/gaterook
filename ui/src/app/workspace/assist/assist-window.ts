@@ -84,8 +84,8 @@ export class AssistWindow {
     const source = this.source();
     const change =
       this.about() === 'autopilot'
-        ? // Autopilot counts for every project from now on. Settings can hold one back.
-          { level: 'autopilot' as const, source, on: true, projects: this.everywhere() }
+        ? // A project that the person holds back in Settings stays where it is.
+          { level: 'autopilot' as const, source, on: true }
         : {
             ready: true,
             on: true,
@@ -94,10 +94,6 @@ export class AssistWindow {
             kinds: kindNames.filter((kind) => this.chosen().has(kind)),
           };
     if (await this.saving.run(() => this.store.save(change))) this.dialog().close('saved');
-  }
-  private everywhere() {
-    const { projects = {} } = this.store.view() ?? {};
-    return Object.fromEntries(Object.entries(projects).map(([id, { level: _level, ...rest }]) => [id, rest]));
   }
   protected close() {
     this.dialog().close();

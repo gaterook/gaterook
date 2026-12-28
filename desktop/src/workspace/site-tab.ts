@@ -73,7 +73,9 @@ export function shown(address: string): string {
       value.length > 24 || (value.length > 3 && SECRET.test(name)) ? name + '=…' : pair,
     )
     .replace(/[^/?#&=]+/g, (part) => (random(part) ? '…' : part));
-  return (url.origin + rest).slice(0, 2000);
+  // Only the web has origins. A script can also come from an address of its bundler.
+  const from = url.origin !== 'null' ? url.origin : address.includes('://') ? `${url.protocol}//${url.host}` : url.protocol;
+  return (from + rest).slice(0, 2000);
 }
 
 /** Paints over parts of a picture of four bytes a pixel. A box is in pixels and can end outside. */
@@ -175,14 +177,20 @@ const SIZES: Readonly<Record<string, Size>> = {
 const [CONSOLE_LINES, REQUEST_LINES] = [60, 40];
 const seconds = (ms: number) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
 const size = (bytes: number) => (bytes < 1e6 ? `${Math.ceil(bytes / 1000)} kB` : `${(bytes / 1e6).toFixed(1)} MB`);
-/** One line of the console. An address in it can carry the key to a session, like any other. */
+/** One line of the console. An address in it can carry the key to a session, and so can a header that a page writes out. */
 const said = (text: string) =>
   text
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 1000)
-    .replace(/https?:\/\/[^\s"'<>)\]]+/g, (address) => shown(address) || '…')
+    .replace(/[a-z][a-z\d+.-]*:\/\/[^\s"'<>)\]]+/gi, (address) => shown(address) || '…')
+    .replace(/\b(bearer|basic)\s+[\w.~+/=-]{8,}/gi, '$1 …')
+    .replace(/\bey[\w-]{8,}\.[\w-]+(?:\.[\w-]*)?/g, '…')
     .slice(0, 500);
+/** Where a line of the console comes from, as the browser tells it. */
+interface Trace {
+  readonly callFrames?: readonly { readonly url?: string }[];
+}
 const FIELDS = ['input', 'select', 'textarea'];
 /** Page objects that an action uses. They go when it ends. */
 const objectGroup = 'gaterook-site';
@@ -631,31 +639,41 @@ export class SiteTab extends CdpTab {
       // Electron writes a warning of its own into every page of a development build.
       if (line && !line.startsWith('Electron Security Warning')) lines.push({ at: Number(at) || 0, level, text: line });
     };
-    // A frame of another site stays out here as well.
-    const own = (context: unknown) => {
+    const here = originOf(super.url());
+    // A frame of another site stays out here as well. Of one that is gone, only its scripts tell the site.
+    const own = (context: unknown, trace?: Trace) => {
       const frame = frames.get(Number(context));
-      return !frame || open.has(frame);
+      return frame ? open.has(frame) : !!here && originOf(trace?.callFrames?.[0]?.url ?? '') === here;
+    };
+    // The browser does not say which frame it means, so a site that is closed to agents stays out altogether.
+    const free = (address: string) => {
+      const site = originOf(address.replace(/^ws/i, 'http'));
+      return !site || this.site.allowed(site);
     };
     const listen = (_event: unknown, method: string, params: Record<string, unknown>, session?: string) => {
       if (session) return;
       if (method === 'Runtime.executionContextCreated') {
         const { id, auxData } = params['context'] as { id: number; auxData?: { frameId?: string } };
         frames.set(id, auxData?.frameId ?? '');
-      } else if (method === 'Runtime.consoleAPICalled' && own(params['executionContextId'])) {
+      } else if (method === 'Runtime.consoleAPICalled' && own(params['executionContextId'], params['stackTrace'] as Trace)) {
         const args = params['args'] as { value?: unknown; description?: string }[];
         const level = { error: 'error', assert: 'error', warning: 'warning' }[String(params['type'])] ?? 'info';
         const text = args.map(({ value, description }) => (typeof value === 'string' ? value : (description ?? JSON.stringify(value) ?? '')));
         add(params['timestamp'], level, text.join(' '));
       } else if (method === 'Runtime.exceptionThrown') {
-        const { text, exception, executionContextId } = params['exceptionDetails'] as {
+        const { text, url, exception, executionContextId, stackTrace } = params['exceptionDetails'] as {
           text: string;
+          url?: string;
           exception?: { description?: string };
           executionContextId?: number;
+          stackTrace?: Trace;
         };
-        if (own(executionContextId)) add(params['timestamp'], 'error', exception?.description ?? text);
+        const trace = stackTrace?.callFrames?.length ? stackTrace : { callFrames: [{ url }] };
+        if (own(executionContextId, trace as Trace)) add(params['timestamp'], 'error', exception?.description ?? text);
       } else if (method === 'Log.entryAdded') {
         const { level, text, url = '', timestamp } = params['entry'] as { level: string; text: string; url?: string; timestamp: number };
-        add(timestamp, level === 'verbose' ? 'info' : level, url && !text.includes(url) ? `${text} ${url}` : text);
+        const named = text.match(/[a-z][a-z\d+.-]*:\/\/[^\s"'<>)\]]+/gi) ?? [];
+        if ([url, ...named].every(free)) add(timestamp, level === 'verbose' ? 'info' : level, url && !text.includes(url) ? `${text} ${url}` : text);
       }
     };
     this.contents.debugger.on('message', listen);

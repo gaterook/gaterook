@@ -18,7 +18,7 @@ const issue = (key: string, over: Partial<Issue> = {}): Issue => ({
 });
 const release = (over: Partial<Release> = {}): Release => ({
   ...{ project: 'shop', name: 'Shop', id: 'rel', state: 'ready', run: 'helper', before: '', version: '1.1.0', changes: [], todo: [], ticked: [], checks: [], notes: [] },
-  ...{ steps: [], back: [], question: '', tasks: ['m1'], tickets: [], seen: [] },
+  ...{ steps: [], back: [], question: '', tasks: ['m1'], tickets: [], seen: [], next: [], roots: ['shop'] },
   ...over,
 });
 const view = (over: Partial<AssistView> = {}) =>
@@ -193,6 +193,86 @@ describe('The window while Assist works', () => {
     store.view.set(view({ level: 'review', raised: at(55) }));
     TestBed.tick();
     expect(root.draft.mode).toBe('manual');
+  });
+
+  it('goes back to the mode from before once Assist is off', async () => {
+    snapshot.runs.push(run('later', { mode: 'assist', asked: at(45) }));
+    assist = view({ level: 'review', raised: at(25), rested: at(5) });
+    const { root } = await open('#task/b.PAY-2/new');
+    await vi.waitFor(() => expect(root.draft.mode).toBe('assist'));
+    const store = TestBed.inject(AssistStore);
+    store.view.set(view({ level: 'review', on: false, raised: at(25), rested: at(50) }));
+    TestBed.tick();
+    // Nothing goes on by itself any more, and the person has worked in this mode before.
+    expect(root.draft.mode).toBe('auto');
+    // One who takes the mode of Assist for a single task all the same keeps it for the next one.
+    store.view.set(view({ level: 'review', on: false, raised: at(25), rested: at(40) }));
+    TestBed.tick();
+    expect(root.draft.mode).toBe('assist');
+    root.state!.runs = root.state!.runs.filter(({ mode }) => mode === 'assist');
+    store.view.set(view({ level: 'review', on: false, raised: at(25), rested: at(55) }));
+    TestBed.tick();
+    expect(root.draft.mode).toBe('manual');
+  });
+
+  it('asks before the repair of a release takes the place of unsent words', async () => {
+    assist = view({ level: 'review', kinds: ['slow'], releases: [release({ state: 'failing', why: '4% of requests fail' })] });
+    const { root, host, settled } = await open();
+    root.draft.text = 'An unsent thought';
+    root.idea = { id: 'i1', project: 'shop', kind: 'slow', title: 'Speed up', fact: '', why: '', done: [], found: '' } as Idea;
+    root.go('release/shop');
+    await settled(() => expect(host.querySelector('gw-release-page h1')).not.toBeNull());
+    root.repairRelease('Fix the problem');
+    expect([root.dialog, root.draft.text]).toEqual(['New chat', 'An unsent thought']);
+    root.close();
+    expect(root.draft.text).toBe('An unsent thought');
+    root.repairRelease('Fix the problem');
+    root.newChat(true);
+    await settled(() => expect(location.hash).toBe('#new'));
+    // The idea stays in its lists, and nobody sends it with the repair.
+    expect([root.draft.text, root.draft.project, root.draft.mode, root.idea, root.dialog]).toEqual(['Fix the problem', 'shop', 'assist', undefined, '']);
+    // A second press brings no question about its own words.
+    root.go('release/shop');
+    await settled(() => expect(host.querySelector('gw-release-page h1')).not.toBeNull());
+    root.repairRelease('Fix the problem');
+    await settled(() => expect([location.hash, root.dialog, root.draft.text]).toEqual(['#new', '', 'Fix the problem']));
+  });
+
+  it('gives the picture of an idea to its ticket, and nothing of it to another message', async () => {
+    const one = { id: 'i1', project: 'shop', kind: 'slow', title: 'Speed up the order page', fact: 'Opens in 2.8 s', why: 'Everybody waits.', done: ['It opens within a second.'], found: '', picture: true } as Idea;
+    const shot = { id: 'p1', name: 'Screenshot.jpg', size: 9, picture: true };
+    const asked = vi.fn(async (input: { action: string }) => ({ value: input.action === 'picture' ? shot : assist }));
+    window.workspace!['assist.idea'] = asked as never;
+    assist = view({ level: 'review', ideas: [one], kinds: ['slow'] });
+    const { root, settled } = await open();
+    root.takeIdea(one);
+    await settled(() => expect(root.aboutIdea?.id).toBe('i1'));
+    root.newTicket();
+    const origin = root.creating!;
+    expect(await origin.picture).toEqual(shot);
+    // The window that the person writes in stays the same one.
+    expect([root.creating, origin.files]).toEqual([origin, []]);
+    root.created({ issue: issue('PAY-9'), another: false, files: [shot] } as never, origin);
+    expect(root.files).toEqual([]);
+    // GitHub takes no files, so the agent gets it with the message.
+    root.takeIdea(one);
+    root.newTicket();
+    root.created({ issue: issue('acme/web#4', { source: 'github' }), another: false, files: [shot] } as never, root.creating);
+    expect(root.files).toEqual([shot]);
+  });
+
+  it('keeps the keyboard on the tabs of the tasks', async () => {
+    assist = view({ level: 'review', kinds: ['slow'] });
+    const { host, settled } = await open('#tasks');
+    const chosen = () => host.querySelector<HTMLElement>('.studio-catalog [role="tab"][aria-selected="true"]')!;
+    await settled(() => expect(chosen()).not.toBeNull());
+    chosen().focus();
+    chosen().dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+    await settled(() => expect(location.hash).toBe('#tasks/ideas'));
+    await settled(() => expect(document.activeElement).toBe(chosen()));
+    chosen().dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+    await settled(() => expect(location.hash).toBe('#tasks'));
+    await settled(() => expect(document.activeElement).toBe(chosen()));
   });
 
   it('begins with Assist in a workspace without any run', async () => {

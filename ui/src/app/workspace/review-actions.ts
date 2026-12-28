@@ -18,7 +18,7 @@ import { Announcer } from '../kit/announcer';
 import { GwIcon } from '../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../kit/menu';
 import { Toasts } from '../kit/toast';
-import { kinds, type Idea } from './assist/assist-store';
+import { AssistStore, kinds, type Idea } from './assist/assist-store';
 import { fitting, unpushed } from './fitting';
 import type { Environment, Fitting, Run, Thread } from './model';
 import { NextBar } from './next-bar';
@@ -147,6 +147,7 @@ export class ReviewActions {
   /** An action failed after the person had gone to another run. */
   readonly failed = output<string>();
   protected readonly reviews = inject(RunReviews);
+  private readonly assist = inject(AssistStore);
   protected readonly kinds = kinds;
   private readonly announcer = inject(Announcer);
   private readonly toasts = inject(Toasts);
@@ -259,7 +260,7 @@ export class ReviewActions {
     if (this.broken()) return [];
     // Assist has left the work to the person, who can send it on.
     const on: Quick[] = this.held() && !this.run().assist?.yours
-      ? [{ name: 'assist', label: 'Let Assist go on', icon: 'radar', hint: 'Tests the work again and merges it' }]
+      ? [{ name: 'assist', label: 'Let Assist go on', icon: 'radar', hint: this.assist.merges(this.run().project) ? 'Tests the work again and merges it' : 'Tests the work again' }]
       : [];
     if (this.followed()) return on;
     const { first, others } = this.fits();
@@ -512,7 +513,7 @@ export class ReviewActions {
     const run = this.run();
     const test = testOf(run, this.thread(), this.reviews);
     if (!this.meant() || test?.state !== 'failed' || !test.last) return;
-    if (test.environment === 'Branch') return void (await this.ask(run, () => this.reviews.letAssist(run), 'rerun'));
+    if (test.environment === 'Branch') return void (await this.ask(run, () => this.reviews.letAssist(run, true), 'rerun'));
     // The core adds the build check. Repeat the other checks even if the ticket has changed.
     const checks = test.last.checks.map((check) => check.title);
     await this.ask(run, () => this.start(run, test.environment, checks), 'rerun');

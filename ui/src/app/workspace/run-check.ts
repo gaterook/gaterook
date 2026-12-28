@@ -197,7 +197,7 @@ export class RunCheck {
     let stops = false;
     let refused = '';
     try {
-      if (action === 'start' && environment === 'Branch') await this.reviews.letAssist(run);
+      if (action === 'start' && environment === 'Branch') await this.reviews.letAssist(run, true);
       else if (action === 'start') {
         const [first, ...checks] = this.plan();
         await this.reviews.test(run, environment, checks, first);

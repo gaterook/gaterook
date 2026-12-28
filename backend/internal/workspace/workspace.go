@@ -894,6 +894,7 @@ func (s *Service) Handle(ctx context.Context, m string, b json.RawMessage) (any,
 			}
 		}
 		erased = projectBook(p.ID)
+		s.wakeAssist()
 	default:
 		return nil, invalid
 	}

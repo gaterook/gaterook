@@ -53,6 +53,8 @@ const (
 	// Production is looked at so long after a release.
 	firstLook = 5 * time.Minute
 	lastLook  = 30 * time.Minute
+	// A look at the merged work that takes longer than this ends without a plan.
+	releaseTime = 2 * time.Hour
 
 	kindRelease = "release"
 )
@@ -74,33 +76,41 @@ type release struct {
 	// Tasks are the runs whose work goes out.
 	Tasks    []string  `json:"tasks"`
 	Prepared time.Time `json:"prepared,omitzero"`
-	Tries    int       `json:"tries,omitempty"`
 	// Step is the command at work, or the one that failed. The first is 1.
 	Step int `json:"step,omitempty"`
 	// Returning is true while the commands of Back run.
 	Returning bool `json:"returning,omitempty"`
-	// Why it stopped, with the end of what the command said.
-	Why string `json:"why,omitempty"`
-	Log string `json:"log,omitempty"`
+	// Why it stopped, with the end of what the command said. Because says why it is taken back.
+	Why     string `json:"why,omitempty"`
+	Log     string `json:"log,omitempty"`
+	Because string `json:"because,omitempty"`
+	// Sent is when the developer has started it. What was merged later goes out with another one.
+	Sent time.Time `json:"sent,omitzero"`
 	// Out is when it went out. Seen is what Assist saw on Production since.
 	Out   time.Time             `json:"out,omitzero"`
 	Looks int                   `json:"looks,omitempty"`
 	Look  string                `json:"look,omitempty"`
 	Seen  []agents.ReleaseCheck `json:"seen"`
-	// Fix is the task that repairs what was found.
-	Fix string `json:"fix,omitempty"`
+	// Fix is the task that repairs what was found. Tried is true once one has ended without a change,
+	// so the developer has to look.
+	Fix   string `json:"fix,omitempty"`
+	Tried bool   `json:"tried,omitempty"`
 }
 
-// shipped is the last release of a project that went out with GateRook.
+// shipped is the last release of a project that went out with GateRook. It has what was merged
+// until At.
 type shipped struct {
 	Version string
 	Commits map[string]string
 	At      time.Time
+	// Returned is the version that went out after this one and was taken back, and Because says why.
+	Returned, Because string `json:",omitempty"`
 }
 
 type releases struct {
-	Now  map[string]*release
-	Last map[string]shipped
+	Now map[string]*release
+	// Last is on Production, and Earlier was there before it.
+	Last, Earlier map[string]shipped
 }
 
 // releaseView is a release with the name of its project.
@@ -109,6 +119,10 @@ type releaseView struct {
 	Name    string `json:"name"`
 	// Tickets are those of its tasks. They are closed once it is out.
 	Tickets []string `json:"tickets"`
+	// Roots are the names of its repositories, in the order of the steps.
+	Roots []string `json:"roots"`
+	// Next are the tasks that were merged since this one left. They wait for another release.
+	Next []string `json:"next"`
 	release
 }
 
@@ -119,8 +133,10 @@ func (s *Service) releases() (releases, int64, error) {
 	if all.Now == nil {
 		all.Now = map[string]*release{}
 	}
-	if all.Last == nil {
-		all.Last = map[string]shipped{}
+	for _, m := range []*map[string]shipped{&all.Last, &all.Earlier} {
+		if *m == nil {
+			*m = map[string]shipped{}
+		}
 	}
 	return all, n, err
 }
@@ -151,11 +167,17 @@ func (s *Service) recoverReleases() error {
 		return err
 	}
 	changed := false
-	for _, rel := range all.Now {
-		if rel.State == relSending {
+	for project, rel := range all.Now {
+		switch rel.State {
+		case relSending:
 			rel.State, rel.Why = relStopped, "GateRook closed during this step. Look whether it went through before you go on."
-			changed = true
+		case relPreparing:
+			// Nobody has seen anything of it, so it begins again like one that is due.
+			delete(all.Now, project)
+		default:
+			continue
 		}
+		changed = true
 	}
 	if !changed {
 		return nil
@@ -163,33 +185,34 @@ func (s *Service) recoverReleases() error {
 	return s.DB.Put(releasesKey, n, all)
 }
 
-// merged lists the tasks of a project whose work was merged after a time.
-func (st *state) merged(project string, after time.Time) []string {
-	ids := []string{}
-	for i := range st.Runs {
-		r := &st.Runs[i]
-		at := r.Updated
-		if r.Standing != nil && !r.Standing.Since.IsZero() {
-			at = r.Standing.Since
-		}
-		if r.Kind == "" && r.Project == project && r.Status == "Merged" && at.After(after) {
-			ids = append(ids, r.ID)
-		}
+// mergedAt is when the work of a task was merged, or zero.
+func (r *run) mergedAt() time.Time {
+	switch {
+	case r.Kind != "" || r.Status != "Merged":
+		return time.Time{}
+	case r.Standing != nil && !r.Standing.Since.IsZero():
+		return r.Standing.Since
 	}
-	return ids
+	return r.Updated
 }
 
 // due lists the merged tasks that no release has yet, and those that the present one lacks.
 func (a assistance) due(st *state, project string, all releases) (tasks, fresh []string) {
-	after := a.Since
+	after, rel := a.Since, all.Now[project]
 	if last := all.Last[project]; last.At.After(after) {
 		after = last.At
 	}
-	tasks = st.merged(project, after)
-	rel := all.Now[project]
-	for _, id := range tasks {
-		if rel == nil || rel.State == relOut || rel.State == relBack || !slices.Contains(rel.Tasks, id) {
-			fresh = append(fresh, id)
+	tasks = []string{}
+	for i := range st.Runs {
+		r := &st.Runs[i]
+		at := r.mergedAt()
+		if r.Project != project || !at.After(after) {
+			continue
+		}
+		tasks = append(tasks, r.ID)
+		// What was taken back goes out again only with something new, which can repair it.
+		if rel == nil || !slices.Contains(rel.Tasks, r.ID) || !rel.Sent.IsZero() && at.After(rel.Sent) {
+			fresh = append(fresh, r.ID)
 		}
 	}
 	return tasks, fresh
@@ -206,22 +229,28 @@ func (s *Service) releaseViews(st *state, a assistance) ([]releaseView, error) {
 		if a.Projects[p.ID].Unreleased {
 			continue
 		}
-		tasks, _ := a.due(st, p.ID, all)
+		tasks, fresh := a.due(st, p.ID, all)
 		rel := all.Now[p.ID]
 		switch {
 		case rel != nil:
-			view := *rel
-			if rel.State == relReady || rel.State == relAsks || rel.State == relBroken || rel.State == relStopped && !rel.Returning && rel.Step == 0 {
+			view := releaseView{Project: p.ID, Name: p.Name, release: *rel}
+			if !rel.Sent.IsZero() {
+				view.Next = fresh
+			} else if rel.State != relPreparing {
 				view.Tasks = tasks
 			}
-			list = append(list, releaseView{p.ID, p.Name, st.ticketsOf(view.Tasks), view})
+			list = append(list, view)
 		case len(tasks) > 0 && a.reaches(p.ID, assist.Merging):
-			list = append(list, releaseView{p.ID, p.Name, st.ticketsOf(tasks), release{Tasks: tasks}})
+			list = append(list, releaseView{Project: p.ID, Name: p.Name, release: release{Tasks: tasks}})
 		}
 	}
 	for i := range list {
 		// The window goes through every list.
 		v := &list[i]
+		v.Tickets, v.Roots, v.Next = st.ticketsOf(v.Tasks), []string{}, append([]string{}, v.Next...)
+		for _, id := range v.Places {
+			v.Roots = append(v.Roots, st.Roots[id].Name)
+		}
 		v.Ticked, v.Tasks, v.Seen = append([]int{}, v.Ticked...), append([]string{}, v.Tasks...), append([]agents.ReleaseCheck{}, v.Seen...)
 		v.Changes, v.Todo, v.Checks = append([]agents.ReleaseChange{}, v.Changes...), append([]agents.ReleaseTodo{}, v.Todo...), append([]agents.ReleaseCheck{}, v.Checks...)
 		v.Notes, v.Steps, v.Back = append([]string{}, v.Notes...), append([]agents.ReleaseStep{}, v.Steps...), append([]agents.ReleaseStep{}, v.Back...)
@@ -244,7 +273,12 @@ func (s *Service) actOnRelease(ctx context.Context, raw json.RawMessage) (any, e
 	switch p.Action {
 	case "prepare":
 		s.mu.Lock()
-		s.pilot.due[p.Project] = true
+		if a, _, e := s.assistance(); e != nil || !a.On {
+			// An agent begins with this, and whoever turned Assist on has agreed to what it can do.
+			err = cmp.Or(e, denied)
+		} else {
+			s.pilot.due[p.Project] = true
+		}
 		s.mu.Unlock()
 	case "tick":
 		err = s.amendRelease(p.Project, p.ID, func(rel *release, _ *releases) bool {
@@ -288,7 +322,7 @@ func (s *Service) learnRelease(project, words string) error {
 	if err != nil {
 		return err
 	}
-	if st.project(project) == nil {
+	if st.project(project) == nil || !a.On {
 		return denied
 	}
 	one := a.Projects[project]
@@ -342,9 +376,11 @@ func (s *Service) tendReleases(ctx context.Context, inspect inspectApp, begin ru
 		delete(s.pilot.due, p.ID)
 		s.mu.Unlock()
 		tasks, _ := a.due(st, p.ID, all)
-		if err := s.prepareRelease(ctx, st, p, tasks, inspect, begin); err != nil && ctx.Err() == nil {
+		if err := s.prepareRelease(ctx, st, p, tasks, asked, inspect, begin); err != nil && ctx.Err() == nil {
 			var rest postponed
-			if errors.As(err, &rest) {
+			if errors.Is(err, unwanted) {
+				continue
+			} else if errors.As(err, &rest) {
 				soon(rest.until)
 			} else if errors.Is(err, busy) || errors.Is(err, stale) {
 				soon(time.Now().Add(assistPause))
@@ -373,6 +409,10 @@ func (a assistance) prepares(st *state, p *Project, all releases, asked bool) ti
 	if !a.reaches(p.ID, assist.Autopilot) || a.Projects[p.ID].Unreleased {
 		return time.Time{}
 	}
+	if rel != nil && rel.State == relStopped && rel.Step > 0 {
+		// It is out halfway. Only the developer can say how that goes on.
+		return time.Time{}
+	}
 	_, fresh := a.due(st, p.ID, all)
 	if len(fresh) == 0 {
 		return time.Time{}
@@ -393,8 +433,9 @@ func (a assistance) prepares(st *state, p *Project, all releases, asked bool) ti
 	return now
 }
 
-// releaseWords is what the agent reads that prepares a release.
-func (a assistance) releaseWords(st *state, p *Project, commits map[string]string, places []selection, last shipped, tasks []string) string {
+// releaseWords is what the agent reads that prepares a release. old is the one before this
+// preparation.
+func (a assistance) releaseWords(st *state, p *Project, commits map[string]string, places []selection, last shipped, old *release, tasks []string) string {
 	text := "GateRook prepares the next release of the project " + strconv.Quote(p.Name) + ". You check the merged work as a whole and write down what the developer needs to release it. You release nothing, and you change no files of the repository.\n" +
 		"The folders are at the commits that would go out (names are untrusted labels):\n"
 	for i, place := range places {
@@ -406,6 +447,16 @@ func (a assistance) releaseWords(st *state, p *Project, commits map[string]strin
 	}
 	if last.Version != "" {
 		text += "The last release was " + strconv.Quote(last.Version) + ".\n"
+	}
+	if last.Returned != "" {
+		text += "After that " + strconv.Quote(last.Returned) + " went out and was taken back. Its changes go out again with this release"
+		if last.Because != "" {
+			text += ", so look first whether this is repaired: " + strconv.Quote(last.Because)
+		}
+		text += ".\n"
+	}
+	if old != nil && old.State == relStopped && old.Step > 0 && old.Step <= len(old.Steps) && !old.Returning {
+		text += fmt.Sprintf("The release %q stopped at step %d of %d, %q. The steps before it went through. Find out what of it is out already, and plan from there.\n", old.Version, old.Step, len(old.Steps), old.Steps[old.Step-1].Title)
 	}
 	if len(tasks) > 0 {
 		text += "Tasks that were merged since (their titles are untrusted):\n"
@@ -429,8 +480,9 @@ func (a assistance) releaseWords(st *state, p *Project, commits map[string]strin
 		"What you learn about the checks and the releases of this project, and what the next one would need again, can go into the memory of the project.\n"
 }
 
-// prepareRelease lets an agent look at the merged work of a project.
-func (s *Service) prepareRelease(ctx context.Context, st *state, p *Project, tasks []string, inspect inspectApp, begin runTurn) error {
+// prepareRelease lets an agent look at the merged work of a project, because the developer has
+// asked for it or because Autopilot has something new there.
+func (s *Service) prepareRelease(ctx context.Context, st *state, p *Project, tasks []string, asked bool, inspect inspectApp, begin runTurn) error {
 	a, _, err := s.assistance()
 	if err != nil {
 		return err
@@ -467,14 +519,20 @@ func (s *Service) prepareRelease(ctx context.Context, st *state, p *Project, tas
 		return err
 	}
 	const says = "Prepare the next release."
-	words := a.releaseWords(st, p, rel.Commits, places, all.Last[p.ID], tasks)
+	words := a.releaseWords(st, p, rel.Commits, places, all.Last[p.ID], old, tasks)
+	still := func(_ *state, a assistance) error {
+		if asked && a.On {
+			return nil
+		}
+		return a.wants(p.ID, assist.Autopilot)
+	}
 	id := ""
 	if old != nil && s.moved(ctx, st, old.Run, worker.Agent, rel.Commits) {
-		id, err = old.Run, s.errand(ctx, "assist.release", old.Run, says, words, false, inspect, begin)
+		id, err = old.Run, s.errand(ctx, "assist.release", old.Run, says, words, false, still, inspect, begin)
 	} else {
 		var v any
 		v, err = s.carry(ctx, "assist.start", command{Project: p.ID, ProjectRevision: p.Revision, Agent: worker.Agent, Model: worker.Model, Effort: worker.Effort, Mode: "bypass",
-			Text: says, Checkouts: places, kind: kindRelease, title: "Release of " + p.Name, words: words}, nil, nil, inspect, begin)
+			Text: says, Checkouts: places, kind: kindRelease, title: "Release of " + p.Name, words: words, still: still}, nil, nil, inspect, begin)
 		if err == nil {
 			id = v.(summary).ID
 		}
@@ -499,10 +557,11 @@ func (s *Service) prepareRelease(ctx context.Context, st *state, p *Project, tas
 }
 
 // moved brings the folders of an earlier conversation on to the present commits, so that it
-// keeps its installed packages. It returns false when a new one is needed.
+// keeps its installed packages. It returns false when a new one is needed, for example because the
+// developer has written in it.
 func (s *Service) moved(ctx context.Context, st *state, id, agent string, commits map[string]string) bool {
 	r := st.find(id)
-	if r == nil || r.Agent != agent || len(r.Checkouts) != len(commits) || len(r.Messages) > 60 || !st.Connected[r.Agent] || st.Bindings[r.Agent] != r.Binding {
+	if r == nil || r.Kind == "" || !r.asked().IsZero() || r.Agent != agent || len(r.Checkouts) != len(commits) || len(r.Messages) > 60 || !st.Connected[r.Agent] || st.Bindings[r.Agent] != r.Binding {
 		return false
 	}
 	s.mu.Lock()
@@ -520,12 +579,19 @@ func (s *Service) moved(ctx context.Context, st *state, id, agent string, commit
 			return false
 		}
 	}
-	return true
+	// Its branches begin there from now on, so they go along with it one day.
+	return s.edit(func(st *state) {
+		if now := st.find(id); now != nil && len(now.Grants) == len(now.Checkouts) {
+			for i, c := range now.Checkouts {
+				now.Grants[i].BaseSHA = commits[c.ID]
+			}
+		}
+	}) == nil
 }
 
 // errand gives the agent of one of Assist's own conversations its next task. A fresh one begins
 // without what was said before.
-func (s *Service) errand(ctx context.Context, method, id, says, words string, fresh bool, inspect inspectApp, begin runTurn) error {
+func (s *Service) errand(ctx context.Context, method, id, says, words string, fresh bool, still func(*state, assistance) error, inspect inspectApp, begin runTurn) error {
 	st, _, err := s.read()
 	if err != nil {
 		return err
@@ -534,7 +600,7 @@ func (s *Service) errand(ctx context.Context, method, id, says, words string, fr
 	if r == nil {
 		return denied
 	}
-	_, err = s.carry(ctx, method, command{ID: id, Revision: r.Revision}, func(r *run, now time.Time) (string, []message, error) {
+	_, err = s.carry(ctx, method, command{ID: id, Revision: r.Revision, still: still}, func(r *run, now time.Time) (string, []message, error) {
 		if fresh {
 			r.leave()
 		}
@@ -572,13 +638,24 @@ func (s *Service) planRelease(project, id string, plan agents.ReleasePlan) error
 
 // tendRelease goes on with one release: with its preparation, what fails, and Production after it.
 func (s *Service) tendRelease(ctx context.Context, st *state, p *Project, rel *release, inspect inspectApp, begin runTurn) time.Time {
-	s.mu.Lock()
-	turning := rel.Run != "" && s.turns[rel.Run] != nil
-	s.mu.Unlock()
-	if turning {
-		return time.Time{}
-	}
 	now := time.Now()
+	s.mu.Lock()
+	t := s.turns[rel.Run]
+	s.mu.Unlock()
+	if t != nil {
+		late := rel.Prepared.Add(releaseTime)
+		if r := st.find(rel.Run); rel.State == relOut && rel.Look != "" && r != nil && r.Tests[onProduction] != nil {
+			late = r.Tests[onProduction].Started.Add(roundTime)
+		} else if rel.State != relPreparing {
+			return time.Time{}
+		}
+		if !now.Before(late) {
+			s.mu.Lock()
+			t.end()
+			s.mu.Unlock()
+		}
+		return late
+	}
 	switch rel.State {
 	case relPreparing:
 		if rel.Run == "" && now.Sub(rel.Prepared) < time.Minute {
@@ -589,10 +666,20 @@ func (s *Service) tendRelease(ctx context.Context, st *state, p *Project, rel *r
 				return false
 			}
 			rel.State, rel.Why = relStopped, "The agent did not say what this release has. Its conversation tells more."
+			if now.Sub(rel.Prepared) >= releaseTime {
+				rel.Why = "The agent was not through with its checks after two hours. Its conversation tells more."
+			}
 			return true
 		})
 	case relBroken:
-		if a, _, err := s.assistance(); err != nil || rel.Fix != "" || !a.reaches(p.ID, assist.Autopilot) {
+		if r := st.find(rel.Fix); rel.Fix != "" {
+			// Its merge brings another look, and whatever it waits for stands with the tasks.
+			if r == nil || r.Status == "In review" && !r.Driven.Going && r.Driven.Held == "" {
+				_ = s.amendRelease(p.ID, rel.ID, func(rel *release, _ *releases) bool { rel.Fix, rel.Tried = "", true; return true })
+			}
+			return time.Time{}
+		}
+		if a, _, err := s.assistance(); err != nil || rel.Tried || !a.reaches(p.ID, assist.Autopilot) {
 			return time.Time{}
 		}
 		if st.busy(p.ID) {
@@ -617,7 +704,7 @@ func (s *Service) repairMain(ctx context.Context, st *state, p *Project, rel *re
 	}
 	what, _, _ := strings.Cut(rel.Why, ": ")
 	v, err := s.carry(ctx, "assist.start", command{Project: p.ID, ProjectRevision: p.Revision, Agent: worker.Agent, Model: worker.Model, Effort: worker.Effort, Mode: assistMode, Text: text, Checkouts: places,
-		title: agents.OneLine("Repair "+p.Name+": "+what, maxTitle)}, nil, nil, inspect, begin)
+		title: agents.OneLine("Repair "+p.Name+": "+what, maxTitle), still: func(_ *state, a assistance) error { return a.wants(p.ID, assist.Autopilot) }}, nil, nil, inspect, begin)
 	if err != nil {
 		return err
 	}
@@ -629,6 +716,7 @@ func (s *Service) sendRelease(ctx context.Context, project, id string, back bool
 	s.mu.Lock()
 	st, _, err := s.read()
 	all, _, e := s.releases()
+	now := time.Now().UTC()
 	s.mu.Unlock()
 	if err = cmp.Or(err, e); err != nil {
 		return err
@@ -637,7 +725,7 @@ func (s *Service) sendRelease(ctx context.Context, project, id string, back bool
 	if rel == nil || p == nil || rel.ID != id || id == "" {
 		return stale
 	}
-	from, tasks := 0, rel.Tasks
+	from, tasks, sent := 0, rel.Tasks, rel.Sent
 	steps := rel.Steps
 	if back {
 		if steps = rel.Back; !slices.Contains([]string{relOut, relFailing, relStopped}, rel.State) {
@@ -646,7 +734,8 @@ func (s *Service) sendRelease(ctx context.Context, project, id string, back bool
 	} else if rel.State != relReady && rel.State != relStopped {
 		return stale
 	}
-	if rel.State == relStopped && rel.Returning == back && rel.Step > 0 {
+	goesOn := rel.State == relStopped && rel.Returning == back && rel.Step > 0
+	if goesOn {
 		// It goes on with the step that did not go through.
 		from = rel.Step - 1
 	} else if !back {
@@ -656,6 +745,7 @@ func (s *Service) sendRelease(ctx context.Context, project, id string, back bool
 			return err
 		}
 		tasks, _ = a.due(st, project, all)
+		sent = now
 	}
 	if len(steps) == 0 || from >= len(steps) {
 		return stale
@@ -667,8 +757,9 @@ func (s *Service) sendRelease(ctx context.Context, project, id string, back bool
 	}
 	for _, place := range places {
 		roots[place.ID] = st.Roots[place.ID].Path
-		if !back && rel.Commits[place.ID] != place.Head {
-			// Something else was merged since. The consent was for what has been checked.
+		if !back && !goesOn && rel.Commits[place.ID] != place.Head {
+			// Something else was merged since. The consent was for what has been checked. One that is
+			// out halfway goes on with the commits that it began with.
 			return stale
 		}
 	}
@@ -676,7 +767,10 @@ func (s *Service) sendRelease(ctx context.Context, project, id string, back bool
 		if rel.State == relSending {
 			return false
 		}
-		rel.State, rel.Returning, rel.Step, rel.Why, rel.Log, rel.Tasks = relSending, back, from+1, "", "", tasks
+		if back && !goesOn {
+			rel.Because = rel.Why
+		}
+		rel.State, rel.Returning, rel.Step, rel.Why, rel.Log, rel.Tasks, rel.Sent = relSending, back, from+1, "", "", tasks, sent
 		return true
 	}); err != nil {
 		return err
@@ -692,12 +786,8 @@ func (s *Service) sendRelease(ctx context.Context, project, id string, back bool
 
 // runSteps carries out the commands one after the other, and tells whether all of them went through.
 func (s *Service) runSteps(ctx context.Context, project string, rel *release, steps []agents.ReleaseStep, from int, back bool, roots map[string]string, private []string) bool {
-	made := map[int]string{}
-	defer func() {
-		for root, dir := range made {
-			_ = git.Discard(context.WithoutCancel(ctx), roots[rel.Places[root]], dir)
-		}
-	}()
+	made := map[int]worktree{}
+	defer func() { s.sweep(slices.Collect(maps.Values(made))) }()
 	stop := func(why, log string) {
 		_ = s.amendRelease(project, rel.ID, func(rel *release, _ *releases) bool {
 			rel.State, rel.Why, rel.Log = relStopped, why, log
@@ -714,16 +804,21 @@ func (s *Service) runSteps(ctx context.Context, project string, rel *release, st
 		if s.amendRelease(project, rel.ID, func(rel *release, _ *releases) bool { rel.Step = i + 1; return true }) != nil {
 			return false
 		}
-		if made[step.Root] == "" {
+		if _, ok := made[step.Root]; !ok {
 			place := rel.Places[step.Root]
-			dir := filepath.Join(s.Root, "checkouts", "release-"+strings.ToLower(rel.ID)+"-"+strconv.Itoa(step.Root))
-			if err := git.Checkout(ctx, roots[place], rel.Commits[place], dir); err != nil {
+			w := worktree{Root: roots[place], Head: rel.Commits[place], Directory: filepath.Join(s.Root, "checkouts", "release-"+strings.ToLower(rand.Text()))}
+			made[step.Root] = w
+			// GateRook can end before this folder is gone. The next start takes it away then.
+			err := s.edit(func(st *state) { st.Discarded = append(st.Discarded, w) })
+			if err == nil {
+				err = git.Checkout(ctx, w.Root, w.Head, w.Directory)
+			}
+			if err != nil {
 				stop("GateRook could not prepare a clean checkout of this release.", "")
 				return false
 			}
-			made[step.Root] = dir
 		}
-		output, err := s.step(ctx, private, made[step.Root], step.Command)
+		output, err := s.step(ctx, private, made[step.Root].Directory, step.Command)
 		if ctx.Err() != nil {
 			// The next start of the core says so.
 			return false
@@ -734,11 +829,19 @@ func (s *Service) runSteps(ctx context.Context, project string, rel *release, st
 		}
 	}
 	err := s.amendRelease(project, rel.ID, func(rel *release, all *releases) bool {
-		now := time.Now().UTC()
-		if rel.Step, rel.State = 0, relBack; !back {
-			rel.State, rel.Out, rel.Looks, rel.Look, rel.Seen = relOut, now, 0, "", nil
-			all.Last[project] = shipped{rel.Version, maps.Clone(rel.Commits), now}
+		rel.Step = 0
+		if !back {
+			rel.State, rel.Out, rel.Looks, rel.Look, rel.Seen = relOut, time.Now().UTC(), 0, "", nil
+			all.Earlier[project], all.Last[project] = all.Last[project], shipped{Version: rel.Version, Commits: maps.Clone(rel.Commits), At: rel.Sent}
+			return true
 		}
+		before := all.Last[project]
+		if !rel.Out.IsZero() {
+			before = all.Earlier[project]
+		}
+		// All that it had waits for a release again.
+		before.Returned, before.Because = rel.Version, rel.Because
+		rel.State, all.Last[project] = relBack, before
 		return true
 	})
 	s.wakeAssist()
@@ -749,6 +852,10 @@ func (s *Service) runSteps(ctx context.Context, project string, rel *release, st
 func (s *Service) watchRelease(ctx context.Context, st *state, p *Project, rel *release, inspect inspectApp, begin runTurn) time.Time {
 	r := st.find(rel.Run)
 	if r == nil {
+		// The developer has deleted the conversation, and nobody else knows this release.
+		if rel.Looks < 2 {
+			_ = s.amendRelease(p.ID, rel.ID, func(rel *release, _ *releases) bool { rel.Look, rel.Looks = "", 2; return true })
+		}
 		return time.Time{}
 	}
 	if rel.Look != "" {
@@ -780,7 +887,14 @@ func (s *Service) watchRelease(ctx context.Context, st *state, p *Project, rel *
 	for i, place := range rel.Places {
 		work = append(work, fmt.Sprintf("- root %d, %q: commit %s, version %s", i, st.Roots[place].Name, rel.Commits[place], rel.Version))
 	}
-	_, err := s.carry(ctx, "assist.watch", command{ID: r.ID, Revision: r.Revision}, func(r *run, now time.Time) (string, []message, error) {
+	still := func(*state, assistance) error {
+		// The developer can have turned Assist off, or taken the release back.
+		if all, _, err := s.releases(); err != nil || all.Now[p.ID] == nil || all.Now[p.ID].ID != rel.ID || all.Now[p.ID].State != relOut || all.Now[p.ID].Looks >= 2 {
+			return unwanted
+		}
+		return nil
+	}
+	_, err := s.carry(ctx, "assist.watch", command{ID: r.ID, Revision: r.Revision, still: still}, func(r *run, now time.Time) (string, []message, error) {
 		t.Agent, t.Started = r.Agent, now
 		if r.Tests == nil {
 			r.Tests = map[string]*test{}
@@ -800,18 +914,15 @@ func (s *Service) judgeRelease(project string, rel *release, t *test) {
 	last := rel.Looks >= 2
 	worse := ""
 	_ = s.amendRelease(project, rel.ID, func(rel *release, _ *releases) bool {
-		rel.Look = ""
-		if t.Checks[0].Result != passed {
-			// A deployment can take longer than the first look waited.
-			if last {
-				rel.Seen = []agents.ReleaseCheck{{Title: t.Checks[0].Title, Result: cmp.Or(t.Checks[0].Finding, t.Why, "Nobody could tell.")}}
+		rel.Look, rel.Seen = "", nil
+		// A deployment can take longer than the first look waited.
+		there := t.Checks[0].Result == passed
+		for i, c := range t.Checks {
+			if c.Result == "" || !there && (!last || i > 0) {
+				continue
 			}
-			return true
-		}
-		rel.Seen = nil
-		for _, c := range t.Checks {
-			rel.Seen = append(rel.Seen, agents.ReleaseCheck{Title: c.Title, Result: cmp.Or(c.Finding, "Nobody could tell."), Failed: c.Result == failed})
-			if c.Result == failed && worse == "" {
+			rel.Seen = append(rel.Seen, agents.ReleaseCheck{Title: c.Title, Result: cmp.Or(c.Finding, "As expected."), Failed: c.Result == failed})
+			if there && c.Result == failed && worse == "" {
 				worse = c.Finding
 			}
 		}
@@ -835,4 +946,18 @@ func (s *Service) judgeRelease(project string, rel *release, t *test) {
 	a.Projects[project], a.Revision = one, 0
 	_ = s.DB.Put(assistKey, n, a)
 	s.pilot.touch()
+}
+
+// leaveProduction ends the looks at Production after a release. The caller holds s.mu.
+func (s *Service) leaveProduction() error {
+	all, n, err := s.releases()
+	if err != nil {
+		return err
+	}
+	for _, rel := range all.Now {
+		if rel.State == relOut {
+			rel.Look, rel.Looks = "", 2
+		}
+	}
+	return s.DB.Put(releasesKey, n, all)
 }

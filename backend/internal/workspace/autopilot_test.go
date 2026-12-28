@@ -458,6 +458,38 @@ func TestOffEndsWhatAssistHasBegun(t *testing.T) {
 	}
 }
 
+func TestOffEndsTheTasksOfAutopilotAndNotThoseOfTheDeveloper(t *testing.T) {
+	gittest.Full(t)
+	d := newPilotDesk(t, waitingTicket("j.1.1.1", "APP-1", "Pay twice", "High"))
+	allowed(t, d.s, func(a *assistance) { a.Level = assist.Autopilot })
+	waits := func(ctx context.Context, _ agents.Request, _ func(agents.Event)) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	d.takes(waits)
+	allowed(t, d.s, func(a *assistance) { a.On = false })
+	d.s.jobs.Wait()
+	one := d.tasks()[0]
+	if one.Status != "Stopped" || one.Driven.Going {
+		t.Fatalf("%s %+v", one.Status, one.Driven)
+	}
+	// They write in it, and turn Assist on and off again. Their own turn goes on.
+	allowed(t, d.s, func(*assistance) {})
+	ended := make(chan struct{})
+	if _, err := d.s.direct(t.Context(), "run.send", encodeRun(t, map[string]any{"id": one.ID, "revision": d.tasks()[0].Revision, "text": "Go on"}), accountOf, func(ctx context.Context, _ agents.Request, _ func(agents.Event)) error {
+		<-ended
+		return ctx.Err()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	allowed(t, d.s, func(a *assistance) { a.On = false })
+	close(ended)
+	d.s.jobs.Wait()
+	if one = d.tasks()[0]; one.Status == "Stopped" || one.Driven.Held != turnedOff {
+		t.Fatalf("%s %+v", one.Status, one.Driven)
+	}
+}
+
 func TestAssistMergesOnlyAsFarAsItsLevel(t *testing.T) {
 	gittest.Full(t)
 	d := assistedDesk(t)
@@ -467,5 +499,162 @@ func TestAssistMergesOnlyAsFarAsItsLevel(t *testing.T) {
 	}
 	if r := d.run(); r.Driven.Held != "The test passed. You merge in this project." || !r.Driven.Yours {
 		t.Fatalf("%+v", r.Driven)
+	}
+}
+
+func TestOffCountsAfterATurnOfTheDeveloper(t *testing.T) {
+	gittest.Full(t)
+	d := assistedDesk(t)
+	change(t, d.s, func(st *state) { st.find("safe123").Driven = driven{} })
+	allowed(t, d.s, func(a *assistance) { a.Level = assist.Review })
+	asks := func(switches ...bool) {
+		t.Helper()
+		if err := d.give("run.send", map[string]any{"text": "Go on with it"}, func(agents.Request) {
+			for _, on := range switches {
+				allowed(t, d.s, func(a *assistance) { a.On = on })
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	asks(false)
+	if r := d.run(); r.Status != "In review" || r.Driven.Going || r.Driven.Held != turnedOff || d.next(reports(t)) {
+		t.Fatalf("their turn has to end, and nothing comes after it: %s %+v", r.Status, r.Driven)
+	}
+	// Off and on again during one turn changes nothing.
+	asks(true, false, true)
+	if r := d.run(); !r.Driven.Going || r.Driven.Rests {
+		t.Fatalf("%+v", r.Driven)
+	}
+	allowed(t, d.s, func(a *assistance) { a.On = false })
+	// The developer can let it finish one task all the same. It goes as far there as they have said.
+	goes := func() {
+		t.Helper()
+		if _, err := d.s.letAssist(encodeRun(t, map[string]any{"id": "safe123", "revision": d.run().Revision, "again": true})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if goes(); !d.next(reports(t)) || d.next(reports(t)) {
+		t.Fatal("one test and nothing else was due")
+	}
+	if r := d.run(); r.Driven.Held != "The test passed. You merge in this project." {
+		t.Fatalf("%+v", r.Driven)
+	}
+	allowed(t, d.s, func(a *assistance) {
+		a.On, a.Level, a.Projects = false, assist.Merging, map[string]assistedProject{"project": {Level: assist.Review}}
+	})
+	if d.s.merges(d.run()) {
+		t.Error("the limit of a project ends with Assist")
+	}
+	// Another test looks at the same work once more, however the last one ended.
+	allowed(t, d.s, func(a *assistance) { a.On, a.Projects = false, nil })
+	if goes(); !d.next(reports(t)) || d.last().Found == nil {
+		t.Fatal("it was merged without the test that the developer has asked for")
+	}
+	if !d.next(func(agents.Request, func(agents.Event)) error { d.merges(); return nil }) || d.run().Status != "Merged" {
+		t.Fatal("not merged at the level Merge:", d.run().Status)
+	}
+}
+
+// Whatever Assist prepares takes a moment, and the developer can turn it off meanwhile.
+func TestNothingBeginsOnceAssistIsOff(t *testing.T) {
+	gittest.Full(t)
+	for name, begin := range map[string]func(*testing.T, *releaseDesk, inspectApp, runTurn){
+		"a ticket": func(t *testing.T, d *releaseDesk, inspect inspectApp, play runTurn) {
+			d.issues = append(d.issues, waitingTicket("j.1.1.1", "APP-1", "Pay twice", "High"))
+			d.s.takeTasks(t.Context(), inspect, play)
+		},
+		"its own idea": func(t *testing.T, d *releaseDesk, inspect inspectApp, play runTurn) {
+			allowed(t, d.s, func(a *assistance) { a.Own = true })
+			d.keeps(idea{ID: "a", Project: "shop", Kind: assist.Slow, Title: "Speed it up", Done: []string{"Fast"}, Found: time.Now()})
+			d.s.takeTasks(t.Context(), inspect, play)
+		},
+		"a small fix": func(t *testing.T, d *releaseDesk, inspect inspectApp, play runTurn) {
+			allowed(t, d.s, func(a *assistance) { a.Times = assist.Asked })
+			d.keeps(idea{ID: "a", Project: "shop", Kind: assist.Broken, Title: "Repair it", Done: []string{"It works"}, Small: true, Found: time.Now()})
+			d.s.tendRounds(t.Context(), inspect, play)
+		},
+		"a look around": func(t *testing.T, d *releaseDesk, inspect inspectApp, play runTurn) {
+			d.s.tendRounds(t.Context(), inspect, play)
+		},
+		"a release": func(t *testing.T, d *releaseDesk, inspect inspectApp, play runTurn) {
+			d.s.tendReleases(t.Context(), inspect, play)
+		},
+		"a repair": func(t *testing.T, d *releaseDesk, inspect inspectApp, play runTurn) {
+			d.plan.Checks[0].Failed = true
+			d.tend()
+			d.s.tendReleases(t.Context(), inspect, play)
+		},
+		"a look at Production": func(t *testing.T, d *releaseDesk, inspect inspectApp, play runTurn) {
+			d.tend()
+			if err := d.act(map[string]any{"action": "start", "id": d.view().ID}); err != nil {
+				t.Fatal(err)
+			}
+			d.edit(func(rel *release) { rel.Out = time.Now().Add(-firstLook) })
+			d.s.tendReleases(t.Context(), inspect, play)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, off := range []bool{false, true} {
+				d := newReleaseDesk(t)
+				begun, was := 0, 0
+				begin(t, d, func(ctx context.Context, id string, picked ...string) agents.App {
+					if off {
+						allowed(t, d.s, func(a *assistance) { a.On = false })
+					}
+					return accountOf(ctx, id, picked...)
+				}, func(context.Context, agents.Request, func(agents.Event)) error {
+					d.lock.Lock()
+					defer d.lock.Unlock()
+					begun++
+					return nil
+				})
+				d.s.jobs.Wait()
+				if was = 1; off {
+					was = 0
+				}
+				if begun != was || off && len(d.moved) != 0 {
+					t.Errorf("off %v: %d turns began, %q", off, begun, d.moved)
+				}
+			}
+		})
+	}
+}
+
+func TestATicketThatTheDeveloperHasBegunIsTheirs(t *testing.T) {
+	gittest.Full(t)
+	d := newPilotDesk(t, waitingTicket("j.1.1.1", "APP-1", "Pay twice", "High"))
+	allowed(t, d.s, func(a *assistance) { a.Level = assist.Autopilot })
+	a, _, _ := d.s.assistance()
+	d.s.readQueue(t.Context(), a)
+	// GitHub has no status for a ticket whose work has begun, and the queue is from a moment ago.
+	change(t, d.s, func(st *state) {
+		st.Runs = append(st.Runs, run{summary: summary{ID: "mine", Project: "shop", Ticket: "j.1.1.1", Agent: "codex", Status: "In review", Mode: "auto", Updated: time.Now()}})
+	})
+	d.s.takeTasks(t.Context(), accountOf, func(context.Context, agents.Request, func(agents.Event)) error {
+		t.Error("two agents work on one ticket")
+		return nil
+	})
+	d.s.jobs.Wait()
+	if len(d.tasks()) != 0 || len(d.s.pilot.queue) != 0 || len(d.moved) != 0 {
+		t.Errorf("%+v %+v %q", d.tasks(), d.s.pilot.queue, d.moved)
+	}
+}
+
+func TestATaskGoesOnOnceLessIsKept(t *testing.T) {
+	gittest.Full(t)
+	d := assistedDesk(t)
+	allowed(t, d.s, func(a *assistance) { a.Level, a.Keep = assist.Review, 25 })
+	d.s.mu.Lock()
+	st, _, _ := d.s.read()
+	for _, agent := range []string{"codex", "cursor"} {
+		d.s.noteLimits(st, agent, agent+" account", agents.Limits{FiveHour: &agents.Limit{Left: 20, Reset: time.Now().Add(4 * time.Hour)}}, time.Now())
+	}
+	d.s.mu.Unlock()
+	if d.next(reports(t)) || d.run().Driven.Waits == "" {
+		t.Fatalf("it took what is kept: %+v", d.run().Driven)
+	}
+	if allowed(t, d.s, func(a *assistance) { a.Keep = 10 }); !d.next(reports(t)) {
+		t.Fatalf("it still waits: %+v", d.run().Driven)
 	}
 }

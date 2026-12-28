@@ -9,6 +9,7 @@ export interface KnownRun {
   status?: string;
   /** A conversation of Assist itself. */
   kind?: string;
+  project?: string;
   revision: number;
   checkouts: { id: string; name: string; base: string; branch: string; direct: boolean }[] | null;
 }
@@ -20,6 +21,11 @@ interface Selection {
   direct: boolean;
 }
 type Confirm = (options: MessageBoxOptions) => Promise<{ response: number }>;
+/** What the mode Assist does with a task, and whether the person has agreed to that in the settings of Assist. */
+export interface Consent {
+  readonly agreed: boolean;
+  readonly detail: readonly string[];
+}
 
 /** The pull request as GitHub has it now. Its texts come from other people. */
 interface OpenedPull {
@@ -116,10 +122,11 @@ export function selections(value: unknown): Selection[] {
 /**
  * Whether the person has let an agent work in this mode before. No run gets the mode without the native question,
  * and the core names the runs, so the page has no say in this. Assist also merges, so Bypass does not stand for it.
+ * Nor do the conversations of Assist itself, which nobody was asked about one by one.
  */
 function allowedBefore(mode: unknown, known: ReadonlyMap<string, KnownRun>) {
   const enough: readonly unknown[] = mode === 'assist' ? ['assist'] : [mode, 'bypass', 'assist'];
-  return [...known.values()].some((run) => enough.includes(run.mode));
+  return [...known.values()].some((run) => !run.kind && enough.includes(run.mode));
 }
 
 /**
@@ -132,16 +139,15 @@ export async function confirmEdits(
   mode: unknown,
   path: (id: string) => Promise<unknown>,
   known: ReadonlyMap<string, KnownRun>,
-  /** The person has agreed to this mode in another place. */
-  agreed = false,
+  assist?: Consent,
 ) {
-  const first = mode !== 'manual' && !agreed && !allowedBefore(mode, known);
+  const first = mode !== 'manual' && !(mode === 'assist' && assist?.agreed) && !allowedBefore(mode, known);
   if (!direct.length && !first) return;
   const folders = await Promise.all(direct.map(async (c) => directFolder(await path(c.id), c.base)));
   if (first && runsCommands(mode)) {
     const originals = folders.map((folder) => 'Original folder: ' + folder);
     const { question, detail, label } = consents[mode];
-    return ask(confirm, question, [...originals, ...detail, askedOnce], label);
+    return ask(confirm, question, [...originals, ...detail(assist), askedOnce], label);
   }
   await ask(
     confirm,
@@ -173,15 +179,9 @@ export const bypassDetail = [
   'Commands run with your user rights, also outside the working folder and on the network. They can change or delete your files and read keys and sign-ins of other tools.',
   'The private data of GateRook and GRAI stays closed to them. Services still follow their approvals in GRAI.',
 ];
-/** What Assist does with a task without another question. */
-export const assistDetail = [
-  'After each turn another connected AI app tests the work. The agent fixes what it finds, and tested work is merged into the branch that the task started from.',
-  'Changes to payments, sign-in, permissions, the database schema or the delivery, deletions and large changes wait for you. Nothing is pushed or released.',
-  ...bypassDetail,
-];
 const consents = {
-  bypass: { question: 'Allow commands without approval?', detail: bypassDetail, label: 'Allow commands' },
-  assist: { question: 'Let Assist finish the work?', detail: assistDetail, label: 'Let it finish' },
+  bypass: { question: 'Allow commands without approval?', detail: () => bypassDetail, label: 'Allow commands' },
+  assist: { question: 'Let Assist finish the work?', detail: (assist?: Consent) => assist?.detail ?? bypassDetail, label: 'Let it finish' },
 } as const;
 
 /** A folder that an agent changes directly, for a native question. Without Git there is no way back. */
@@ -216,7 +216,7 @@ export async function confirmSettings(
   confirm: Confirm,
   input: Record<string, unknown>,
   known: ReadonlyMap<string, KnownRun>,
-  agreed = false,
+  assist?: Consent,
 ) {
   const run = described(input, known, settings);
   const mode = input['mode'];
@@ -224,7 +224,7 @@ export async function confirmSettings(
   if (mode === undefined || mode === 'manual') return;
   const consent = runsCommands(mode) ? consents[mode] : undefined;
   const originals = (run.checkouts ?? []).filter((c) => c.direct);
-  const first = !agreed && !allowedBefore(mode, known);
+  const first = !(mode === 'assist' && assist?.agreed) && !allowedBefore(mode, known);
   if (!originals.length && !first) return;
   await ask(
     confirm,
@@ -232,7 +232,7 @@ export async function confirmSettings(
     [
       run.title,
       ...originals.map((c) => 'Original folder: ' + directFolder(c.name, c.base)),
-      ...(consent?.detail ?? ['From now on the agent can edit text in this run without asking again.']),
+      ...(consent?.detail(assist) ?? ['From now on the agent can edit text in this run without asking again.']),
       ...(first ? [askedOnce] : []),
     ],
     consent?.label ?? 'Allow edits',

@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -45,8 +46,10 @@ type assistance struct {
 	Hooks []assistHook `json:"hooks"`
 	// Since is when the developer turned it on first. What was merged before is no news. Raised is
 	// when it began to build and test what they start, so an older choice of a mode does not count.
+	// Rested is when they turned it off last, for the same reason.
 	Since  time.Time `json:"since,omitzero"`
 	Raised time.Time `json:"raised,omitzero"`
+	Rested time.Time `json:"rested,omitzero"`
 }
 
 type assistedProject struct {
@@ -149,6 +152,9 @@ func (s *Service) saveAssistance(raw json.RawMessage) (any, error) {
 	if next.Raised = before.Raised; drives(next) && !drives(before) {
 		next.Raised = time.Now().UTC()
 	}
+	if next.Rested = before.Rested; before.On && !next.On {
+		next.Rested = time.Now().UTC()
+	}
 	if err := s.DB.Put(assistKey, n, next); err != nil {
 		return nil, err
 	}
@@ -156,9 +162,12 @@ func (s *Service) saveAssistance(raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	if before.On && !next.On {
-		if err := s.restAssist(); err != nil {
-			return nil, err
-		}
+		err = s.restAssist()
+	} else if !before.On && next.On || next.Keep < before.Keep {
+		err = s.rouseAssist()
+	}
+	if err != nil {
+		return nil, err
 	}
 	if before.Source != next.Source {
 		s.pilot.queue = nil
@@ -169,8 +178,22 @@ func (s *Service) saveAssistance(raw json.RawMessage) (any, error) {
 	return s.viewAssistance()
 }
 
-// restAssist ends everything that Assist has begun. The turns of the developer go on, and all
-// messages and changes stay. The caller holds s.mu.
+// turnedOff is why Assist does not go on with a task.
+const turnedOff = "You turned Assist off."
+
+// unwanted means that Assist may not begin this any more.
+var unwanted = errors.New("UNWANTED")
+
+// wants returns an error unless Assist still goes as far in a project.
+func (a assistance) wants(project string, level assist.Level) error {
+	if !a.reaches(project, level) {
+		return unwanted
+	}
+	return nil
+}
+
+// restAssist ends everything that Assist has begun. A turn that the developer has asked for goes
+// on, with nothing after it. All messages and changes stay. The caller holds s.mu.
 func (s *Service) restAssist() error {
 	st, n, err := s.read()
 	if err != nil {
@@ -178,13 +201,41 @@ func (s *Service) restAssist() error {
 	}
 	for i := range st.Runs {
 		r := &st.Runs[i]
-		begun := r.Driven.Step != "" || r.Taken || r.Kind != ""
-		if t := s.turns[r.ID]; t != nil && begun {
+		t := s.turns[r.ID]
+		switch {
+		case r.Driven.Going:
+			r.Driven = driven{Held: turnedOff}
+		case t == nil:
+			continue
+		case r.Driven.Step != "" || r.Kind != "" || r.byAssist():
 			t.end()
+			continue
+		case r.Mode != assistMode:
+			continue
+		default:
+			r.Driven.Rests = true
 		}
-		if r.Driven.Going {
-			r.Driven = driven{Held: "Assist is off."}
-			r.Revision++
+		r.Revision++
+	}
+	if err := s.DB.Put("state", n, st); err != nil {
+		return err
+	}
+	clear(s.pilot.wanted)
+	clear(s.pilot.heard)
+	return s.leaveProduction()
+}
+
+// rouseAssist looks again at once at what waits for a plan, and goes on after the turns that are
+// at work. The caller holds s.mu.
+func (s *Service) rouseAssist() error {
+	st, n, err := s.read()
+	if err != nil {
+		return err
+	}
+	for i := range st.Runs {
+		if d := &st.Runs[i].Driven; d.Rests || d.Waits != "" {
+			d.Rests, d.After, d.Waits = false, time.Time{}, ""
+			st.Runs[i].Revision++
 		}
 	}
 	return s.DB.Put("state", n, st)
@@ -248,11 +299,12 @@ func (s *Service) getAssistance(raw json.RawMessage) (any, error) {
 	return s.viewAssistance()
 }
 
-// merges tells whether Assist may merge the work of a run. A mode that the developer has chosen
-// for a single task says so itself. While Assist is on, its level decides.
+// merges tells whether Assist may merge the work of a run. Once the developer has chosen a level,
+// it decides, also about a single task while Assist is off. Before that, the mode of the task says
+// so itself.
 func (s *Service) merges(r *run) bool {
 	a, _, err := s.assistance()
-	return err == nil && (!a.On || a.reaches(r.Project, assist.Merging))
+	return err == nil && (!a.Ready || a.levelOf(r.Project).Reaches(assist.Merging))
 }
 
 // guards names the kinds of changes that the developer keeps to themselves.

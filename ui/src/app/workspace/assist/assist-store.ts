@@ -86,8 +86,9 @@ export interface AssistSettings {
   readonly hour: number;
   readonly hooks: readonly Hook[];
   readonly since?: string;
-  /** When it began to build and test what the person starts. */
+  /** When it began to build and test what the person starts, and when they turned it off last. */
   readonly raised?: string;
+  readonly rested?: string;
 }
 /** A ticket that waits for Autopilot. */
 export interface QueuedTicket {
@@ -145,6 +146,10 @@ export interface Release {
   readonly tasks: readonly string[];
   /** Their tickets, which are closed once it is out. */
   readonly tickets: readonly string[];
+  /** What was merged since it left, and waits for another one. */
+  readonly next: readonly string[];
+  /** The names of its repositories, which the steps point to. */
+  readonly roots: readonly string[];
   readonly prepared?: string;
   /** The command at work, or the one that failed. The first is 1. */
   readonly step?: number;
@@ -290,9 +295,14 @@ export class AssistStore {
   reaches(level: Level, project = '') {
     return this.on() && includes(this.levelOf(project), level);
   }
-  /** The releases that need the person. One that went wrong comes first. */
+  /** Whether tested work is merged by itself. Until the person has chosen a level, the mode of a task says so. */
+  merges(project = '') {
+    return !this.view()?.ready || includes(this.levelOf(project), 'merge');
+  }
+  /** The releases that need the person. One that went wrong comes first, and it needs them while Assist is off as well. */
   readonly waiting = computed(() => {
-    const rows = (this.on() ? this.view()!.releases : []).flatMap((release) => {
+    const urgent = ({ state, step }: Release) => state === 'failing' || (state === 'stopped' && !!step);
+    const rows = (this.view()?.releases ?? []).filter((release) => this.on() || urgent(release)).flatMap((release) => {
       const need = needOf(release);
       return need ? [{ release, ...need, failing: release.state === 'failing' }] : [];
     });
@@ -313,7 +323,9 @@ export class AssistStore {
   releaseOf(run?: { readonly id?: string }) {
     const id = run?.id;
     if (!id || !this.on()) return undefined;
-    return this.view()!.releases.find(({ state, tasks }) => !['out', 'failing', 'back'].includes(state) && tasks.includes(id));
+    return this.view()!.releases.find(
+      ({ state, tasks, next }) => next.includes(id) || (!['out', 'failing', 'back'].includes(state) && tasks.includes(id)),
+    );
   }
   /** How many tickets Autopilot takes before this one. Nothing for one that it does not take. */
   turnOf(ticket: string) {

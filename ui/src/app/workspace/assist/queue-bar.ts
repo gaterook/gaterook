@@ -1,5 +1,6 @@
 import { Component, computed, inject, input } from '@angular/core';
 import { GwIcon } from '../../kit/icons';
+import { keepsFocus } from '../parts';
 import { AssistStore } from './assist-store';
 import { Saving } from './saving';
 
@@ -64,6 +65,9 @@ export class QueueBar {
       ],
     };
   });
+  constructor() {
+    keepsFocus(this.shown, '.gw-btn');
+  }
   protected place(place: 'first' | 'keep' | 'let') {
     void this.saving.run(() => this.store.place(this.ticket(), place));
   }

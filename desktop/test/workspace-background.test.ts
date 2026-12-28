@@ -35,6 +35,18 @@ test('GateRook goes on without its window only while Assist is on', () => {
   }
 });
 
+test('an answer that is no news of Assist changes nothing', () => {
+  const { background, awake } = setup();
+  background.settle({ on: true, level: 'merge' });
+  background.follow([task]);
+  // The picture of an idea, for a new ticket.
+  background.settle({ id: 'x', name: 'Screenshot.jpg', size: 1200, picture: true });
+  assert.equal(background.stays, true);
+  assert.deepEqual(awake, [true]);
+  background.settle(undefined);
+  assert.equal(background.stays, false);
+});
+
 test('the computer stays awake while Assist works, and only on mains power', () => {
   const { background, awake, power } = setup();
   background.settle({ on: true, level: 'merge' });

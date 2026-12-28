@@ -3,7 +3,7 @@ import { Component, computed, effect, inject, input, output, signal, untracked, 
 import { GwDialog } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import type { Run } from '../model';
-import { BusyButton } from '../parts';
+import { BusyButton, keepsFocus } from '../parts';
 import { active, runPath, workTitle } from '../run-view';
 import { TicketsStore, type Issue } from '../tickets/tickets-store';
 import { AssistStore, releaseName, type Release, type ReleaseCheck } from './assist-store';
@@ -36,7 +36,7 @@ export class ReleasePage {
   readonly runs = input.required<readonly Run[]>();
   /** A fix of what got worse begins with this text in a new chat of the project. */
   readonly repair = output<string>();
-  private readonly store = inject(AssistStore);
+  protected readonly store = inject(AssistStore);
   private readonly tickets = inject(TicketsStore);
   private readonly dialog = viewChild.required(GwDialog);
   protected readonly saving = new Saving();
@@ -51,6 +51,32 @@ export class ReleasePage {
     return release ? releaseName(release) : 'Release';
   });
   protected readonly badge = computed(() => badges[this.release()?.state ?? '']);
+  /** Another look at the merged work. An agent does it, so Assist has to be on. It is the main button where nothing else can be done. */
+  protected readonly again = computed(() => {
+    const { state, step, next = [] } = this.release() ?? {};
+    if (!this.store.on()) return undefined;
+    switch (state) {
+      case '':
+      case 'back':
+        return { label: 'Prepare release', main: true };
+      case 'broken':
+        return { label: 'Check again', main: true };
+      case 'ready':
+        return { label: 'Check again', main: false };
+      case 'stopped':
+        return step ? { label: 'Check again', main: false } : { label: 'Try again', main: true };
+      case 'out':
+      case 'failing':
+        // The one that has just gone out comes first.
+        return next.length && !this.watching() ? { label: 'Prepare next release', main: state === 'out' } : undefined;
+    }
+    return undefined;
+  });
+  /** What is out can be taken back, also when it is out only halfway. The alert about errors has its own button. */
+  protected readonly returnable = computed(() => {
+    const { state, step = 0, returning, back = [] } = this.release() ?? {};
+    return back.length > 0 && (state === 'out' || (state === 'stopped' && step > 1 && !returning));
+  });
   /** It has been on Production. */
   protected readonly sent = computed(() => ['out', 'failing', 'back'].includes(this.release()?.state ?? ''));
   /** The tasks whose work goes out, as long as nobody has looked at it. */
@@ -108,6 +134,7 @@ export class ReleasePage {
   });
 
   constructor() {
+    keepsFocus(this.release, '.gw-page-header .gw-btn--primary:not([disabled]), .gw-page-header .gw-btn:not([disabled])');
     // The page is about another project from now on.
     effect(() => {
       this.project();

@@ -193,16 +193,32 @@ test('a mode needs consent once, and an original folder each time', async () => 
   await assert.rejects(start('bypass', [], false, 0), /CANCELLED/);
   await assert.rejects(start('assist', ['bypass'], false, 0), /CANCELLED/);
   const [finish] = await start('assist');
-  assert.match(finish!.detail!, /tested work is merged[^]*wait for you\. Nothing is pushed or released\.[^]*run shell commands without asking/);
+  assert.match(finish!.detail!, /run shell commands without asking/);
   assert.deepEqual(finish!.buttons, ['Cancel', 'Let it finish']);
   // Whoever has turned Assist on has agreed to the same already. An original folder is another matter.
   const known = new Map([['run-1', { ...run, id: 'run-1', mode: 'manual' }]]);
   const agreed = setup();
-  await confirmEdits(agreed.confirm, [], 'assist', path, known, true);
-  await confirmSettings(agreed.confirm, { id: 'run-1', revision: 4, mode: 'assist' }, known, true);
+  const consent = { agreed: true, detail: ['It tests the work.'] };
+  await confirmEdits(agreed.confirm, [], 'assist', path, known, consent);
+  await confirmSettings(agreed.confirm, { id: 'run-1', revision: 4, mode: 'assist' }, known, consent);
   assert.equal(agreed.dialogs.length, 0);
-  await confirmEdits(agreed.confirm, [folder], 'assist', path, known, true);
+  await confirmEdits(agreed.confirm, [folder], 'assist', path, known, consent);
   assert.deepEqual(agreed.dialogs.map((d) => d.message), ['Allow direct edits in the original folders?']);
+  // It says nothing about another mode, and without it the question says what the mode does.
+  await confirmEdits(agreed.confirm, [], 'bypass', path, known, consent);
+  await confirmEdits(agreed.confirm, [], 'assist', path, known, { ...consent, agreed: false });
+  await confirmSettings(agreed.confirm, { id: 'run-1', revision: 4, mode: 'assist' }, known, { ...consent, agreed: false });
+  assert.deepEqual(agreed.dialogs.slice(1).map((d) => d.message), ['Allow commands without approval?', 'Let Assist finish the work?', 'Let Assist finish the work?']);
+  assert.match(agreed.dialogs[2]!.detail!, /^It tests the work\.\nGateRook asks this once/);
+  // Nobody was asked about the conversations of Assist itself.
+  for (const mode of ['auto', 'bypass'])
+    for (const kind of ['round', 'release']) {
+      const own = setup();
+      const runs = new Map([['run-1', { ...run, id: 'run-1', mode: 'manual' }], ['look', { ...run, id: 'look', mode: 'bypass', kind }]]);
+      await confirmEdits(own.confirm, [], mode, path, runs);
+      await confirmSettings(own.confirm, { id: 'run-1', revision: 4, mode }, runs);
+      assert.equal(own.dialogs.length, 2, `${kind} stands for ${mode}`);
+    }
 
   const [first] = await start('bypass', [], true);
   assert.equal(first!.message, 'Allow commands without approval?');

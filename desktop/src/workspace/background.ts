@@ -37,10 +37,11 @@ export class Background {
   get stays() {
     return this.settings.on;
   }
-  /** What the core has answered about Assist. */
+  /** What the core has answered about Assist. Another answer, such as the picture of an idea, says nothing about it. */
   settle(view: unknown) {
-    const { on, level } = (view ?? {}) as { on?: unknown; level?: unknown };
-    this.settings = { on: on === true, level: typeof level === 'string' ? level : '' };
+    const { on, level } = (view ?? { on: false }) as { on?: unknown; level?: unknown };
+    if (typeof on !== 'boolean') return;
+    this.settings = { on, level: typeof level === 'string' ? level : '' };
     this.draw();
   }
   /** The runs as the core had them last. */

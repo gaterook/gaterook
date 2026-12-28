@@ -1,7 +1,7 @@
 // What the person agrees to before Assist does more by itself, and before a release leaves. The page asks for it, and the
 // question shows what the core has, never what the page says about it.
 import type { MessageBoxOptions } from 'electron';
-import { bypassDetail } from './review-actions.ts';
+import { bypassDetail, type Consent } from './review-actions.ts';
 
 type Confirm = (options: MessageBoxOptions) => Promise<{ response: number }>;
 
@@ -19,6 +19,9 @@ export interface AssistSettings {
   readonly own?: boolean;
   readonly guards: readonly string[];
   readonly projects: Readonly<Record<string, { readonly level?: Level }>>;
+  /** The kinds of ideas that it looks for, and when it does so. */
+  readonly kinds: readonly string[];
+  readonly times: string;
 }
 interface Step {
   readonly title: string;
@@ -36,6 +39,8 @@ export interface KnownRelease {
   readonly returning?: boolean;
   readonly steps: readonly Step[];
   readonly back: readonly Step[];
+  /** The names of its repositories, which the steps point to. */
+  readonly roots?: readonly string[];
   /** The tickets that are closed once it is out. */
   readonly tickets?: readonly string[];
 }
@@ -77,15 +82,17 @@ const guards: Readonly<Record<string, string>> = {
 };
 const list = (names: readonly string[]) => new Intl.ListFormat('en').format(names);
 
+const times: Readonly<Record<string, string>> = { work: 'After new work', daily: 'Once a day', asked: 'When you ask for it' };
+/** What it does at every level, as long as it looks for something. */
+const looks = ({ kinds, times: when }: AssistSettings) =>
+  kinds.length
+    ? [
+        `${times[when] ?? times['work']}, it looks around in your projects: it starts their applications, runs their checks and reads from your services in GRAI, also on Production. It changes nothing there.`,
+      ]
+    : [];
 const small = 'It also fixes up to two small things a day that it has found itself, such as a dead link.';
 const works: Readonly<Record<Level, readonly [question: string, detail: (next: AssistSettings) => readonly string[]]>> = {
-  ideas: [
-    'Let Assist look around by itself?',
-    () => [
-      'It reads your projects, starts their applications and runs their checks. It changes no files of them.',
-      'It reads from your services in GRAI, also on Production, and changes nothing there.',
-    ],
-  ],
+  ideas: ['Let Assist look around by itself?', () => []],
   review: [
     'Let Assist test by itself?',
     () => ['It tests every task in the mode Assist with another connected AI app and has problems fixed. You merge.'],
@@ -117,54 +124,95 @@ function waits({ guards: kept }: AssistSettings) {
 /** Whoever has turned Assist on at this level has agreed to all that it does with a task. */
 export const allowsTasks = ({ ready, on, level }: Pick<AssistSettings, 'ready' | 'on' | 'level'>) => ready && on && above(level, 'ideas');
 
+/** How far it goes in a project. */
+function levelIn({ level, projects }: AssistSettings, id: unknown) {
+  const own = projects[String(id)]?.level;
+  return own && above(level, own) ? own : level;
+}
+
+/** What the mode Assist does with a task of a project. Until the person has chosen a level, the mode itself says that it merges. */
+export function consentTo(settings: AssistSettings, project: unknown): Consent {
+  const merges = !settings.ready || !above('merge', levelIn(settings, project));
+  return {
+    agreed: allowsTasks(settings),
+    detail: [
+      `After each turn another connected AI app tests the work. The agent fixes what it finds${merges ? ', and tested work is merged into the branch that the task started from.' : '. You merge.'}`,
+      ...(merges ? waits(settings) : []),
+      'Nothing is pushed or released.',
+      ...bypassDetail,
+    ],
+  };
+}
+
 /** What Assist may do from now on that it could not do before. */
 function more(before: AssistSettings, next: AssistSettings) {
-  const own = (settings: AssistSettings, id: string) => {
-    const level = settings.projects[id]?.level;
-    return level && above(settings.level, level) ? level : settings.level;
-  };
-  const raised = Object.keys({ ...before.projects, ...next.projects }).some((id) => above(own(next, id), own(before, id)));
-  const less = before.guards.filter((name) => !next.guards.includes(name));
+  const everywhere = (next.ready && !before.ready) || above(next.level, before.level);
+  const raised = Object.keys({ ...before.projects, ...next.projects }).filter((id) => above(levelIn(next, id), levelIn(before, id)));
+  const first = raised.map((id) => levelIn(next, id)).reduce<Level>((one, other) => (above(other, one) ? other : one), 'ideas');
   return {
-    works: (next.ready && !before.ready) || above(next.level, before.level) || raised,
+    works: everywhere || raised.length > 0,
+    level: everywhere || !raised.length ? next.level : first,
+    // Those that the person had held back, or the only ones that it is about.
+    raised: raised.filter((id) => !everywhere || levelIn(before, id) !== before.level),
+    everywhere,
     takes: next.level === 'autopilot' && (next.source !== before.source || (!!next.own && !before.own)),
-    less,
+    looks: next.kinds.length > 0 && (!before.kinds.length || (before.times === 'asked' && next.times !== 'asked')),
+    less: before.guards.filter((name) => !next.guards.includes(name)),
   };
 }
 
 /**
  * Checks new settings of Assist. Whatever lets it do more needs a click of the person in the window, and their yes to a
- * question of the system. Anything else counts at once.
+ * question of the system. Turning it on again needs the click. Anything else counts at once.
  */
 export async function confirmAssist(
   confirm: Confirm,
   attended: () => boolean,
   before: AssistSettings,
-  input: Record<string, unknown>,
+  sent: Record<string, unknown>,
+  /** The names of the projects, by their ID. */
+  names: () => Promise<ReadonlyMap<string, string>> = async () => new Map(),
 ) {
+  // The core gets JSON. What the question is about has to be the same, and an object can turn into a word on the way.
+  const input = JSON.parse(JSON.stringify(sent)) as Record<string, unknown>;
   const projects = input['projects'];
   if (
     !Object.keys(input).every((name) => fields.has(name)) ||
     !levels.includes(input['level'] as Level) ||
     !Array.isArray(input['guards']) ||
+    !Array.isArray(input['kinds']) ||
+    !Object.hasOwn(times, String(input['times'])) ||
     !projects ||
     typeof projects !== 'object' ||
     Array.isArray(projects) ||
     !Object.values(projects).every(
-      (one) => one && typeof one === 'object' && Object.keys(one).every((name) => projectFields.has(name)),
+      (one) =>
+        one &&
+        typeof one === 'object' &&
+        Object.keys(one).every((name) => projectFields.has(name)) &&
+        (!one.level || levels.includes(one.level)),
     )
   )
     throw new Error('INVALID_INPUT');
   const next = input as unknown as AssistSettings;
-  const { works: asks, takes, less } = more(before, next);
-  if (!asks && !takes && !less.length) return input;
-  if (!attended()) throw new Error('DENIED');
-  const [question, detail] = works[next.level];
-  const removed = less.length ? [`From now on it also merges changes to ${list(less.map((name) => guards[name] ?? name))}.`] : [];
+  const { works: asks, level, raised, everywhere, takes, looks: sees, less } = more(before, next);
+  const news = asks || takes || sees || less.length > 0;
+  if ((news || (next.on && !before.on)) && !attended()) throw new Error('DENIED');
+  if (!news) return input;
+  const detail: string[] = less.length ? [`From now on it also merges changes to ${list(less.map((name) => guards[name] ?? name))}.`] : [];
+  if (raised.length) {
+    const known = await names();
+    const those = list(raised.map((id) => JSON.stringify(known.get(id) ?? id)));
+    detail.push(everywhere ? `It goes further in ${those} as well, where you had held it back.` : `This is about ${those}.`);
+  }
+  const [question, work] = works[asks || takes || less.length ? level : 'ideas'];
+  detail.push(...work(next), ...looks(next));
+  if (asks || sees) detail.push(...bypassDetail);
+  const turnsOn = asks || takes || sees;
   const { response } = await confirm({
-    message: asks || takes ? question : 'Let Assist merge these changes as well?',
-    detail: [...removed, ...detail(next), ...(asks ? bypassDetail : [])].join('\n'),
-    buttons: ['Cancel', asks || takes ? 'Turn on' : 'Allow'],
+    message: turnsOn ? question : 'Let Assist merge these changes as well?',
+    detail: detail.join('\n'),
+    buttons: ['Cancel', turnsOn ? 'Turn on' : 'Allow'],
     defaultId: 0,
     cancelId: 0,
   });
@@ -193,18 +241,20 @@ export async function confirmRelease(
   const release = (await releases()).find((one) => one.project === project && one.id === id && !!id);
   if (!release) throw new Error('STALE');
   const back = action === 'back';
-  const { name, version, before, state, step = 0, returning = false, tickets = [] } = release;
+  const { name, version, before, state, step = 0, returning = false, tickets = [], roots = [] } = release;
   const after = tickets.length
     ? 'Afterwards its tickets move to Done, and Assist looks at Production for 30 minutes and changes nothing there.'
     : 'Afterwards Assist looks at Production for 30 minutes and changes nothing there.';
   const from = state === 'stopped' && step && returning === back ? step - 1 : 0;
   const steps = (back ? release.back : release.steps).slice(from);
   if (!steps.length) throw new Error('STALE');
+  // The same command can stand there for two repositories.
+  const place = (root: number) => (roots.length > 1 ? `In ${JSON.stringify(roots[root] ?? '')}: ` : '');
   const { response } = await confirm({
     message: back ? `Roll back ${name}${before ? ' to ' + before : ''}?` : `Release ${name} ${version} to Production?`,
     detail: [
       'GateRook runs these commands with your user rights, one after the other, in a clean checkout of the commit that was checked:',
-      ...steps.map(({ command }, at) => `${from + at + 1}. ${command}`),
+      ...steps.map(({ command, root }, at) => `${from + at + 1}. ${place(root)}${command}`),
       back ? 'What the release has changed in databases stays.' : after,
     ].join('\n'),
     buttons: ['Cancel', back ? 'Roll back' : 'Release'],

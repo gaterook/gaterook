@@ -34,19 +34,10 @@ func Checkout(ctx context.Context, root, commit, destination string) error {
 	return nil
 }
 
-// Discard takes such a checkout away again. Nobody else has worked in it.
-func Discard(ctx context.Context, root, worktree string) error {
-	if err := wipe(worktree); err != nil {
-		return err
-	}
-	writers.Lock()
-	defer writers.Unlock()
-	_, err := command(ctx, root, "worktree", "prune")
-	return err
-}
-
-// Forward moves the branch of a checkout on to a later commit. A checkout with work of its own
-// stays as it is.
+// Forward moves the branch of one of GateRook's own checkouts on to a later commit, so that its
+// files are exactly those of this commit. Nobody else works there, so changes that somebody has
+// left behind go. What Git ignores stays, such as installed packages. A checkout with commits of
+// its own stays as it is.
 func Forward(ctx context.Context, worktree, commit string) error {
 	writers.Lock()
 	defer writers.Unlock()
@@ -57,12 +48,11 @@ func Forward(ctx context.Context, worktree, commit string) error {
 	if !object.MatchString(commit) {
 		return invalid
 	}
-	if r.Head == commit {
-		return nil
+	for _, step := range [][]string{{"merge-base", "--is-ancestor", r.Head, commit}, {"reset", "--quiet", "--hard", commit}, {"clean", "--quiet", "-ffd"}} {
+		if _, err := r.command(ctx, step...); err != nil {
+			return stale
+		}
 	}
-	if _, err := r.command(ctx, "merge", "--quiet", "--ff-only", commit); err != nil {
-		return stale
-	}
-	r.fill(ctx, r.Head, commit)
+	r.fill(ctx)
 	return nil
 }

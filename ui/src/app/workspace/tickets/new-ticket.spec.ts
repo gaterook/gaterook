@@ -1075,6 +1075,31 @@ describe('New ticket', () => {
       await t.press('#ticket-create');
       expect(t.created[0].files).toEqual([trace, shot]);
     });
+    it('takes the picture of an idea along, also when it comes a moment later', async () => {
+      let shows!: (file?: typeof shot) => void;
+      const picture = new Promise<typeof shot | undefined>((resolve) => (shows = resolve));
+      const about = { ...message, text: 'Speed up the page\n\nIt takes 2.8 s.', files: [], written: true, idea: 'i1' };
+      const t = await open({ ...about, picture });
+      await t.type('#summary', 'My own title');
+      shows(shot);
+      await t.settle();
+      // It comes to what the person has written by then, and they can remove it.
+      expect([t.form()[0], names(t)]).toEqual(['My own title', ['Screenshot.png']]);
+      t.window.another = true;
+      await t.press('#ticket-create');
+      expect(t.created[0].files).toEqual([shot]);
+      expect(t.sent[0].next).toMatchObject({ files: [], written: false });
+      expect([t.sent[0].next!.idea, t.sent[0].next!.picture]).toEqual([undefined, undefined]);
+      // A press that is faster waits for it. An idea can have lost its picture.
+      for (const file of [shot, undefined]) {
+        const quick = await open({ ...about, picture: new Promise((resolve) => (shows = resolve)) });
+        await quick.press('#ticket-create');
+        expect(quick.created).toHaveLength(0);
+        shows(file);
+        await vi.waitFor(() => expect(quick.created).toHaveLength(1));
+        expect(quick.created[0].files).toEqual(file ? [file] : []);
+      }
+    });
     it('begins the next ticket without the files of the last one', async () => {
       const t = await byHand();
       t.window.files.set([trace]);

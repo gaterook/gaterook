@@ -123,7 +123,8 @@ describe('Test of the finished work', () => {
     card.set(branch('blocked', { why: 'No port was free.' }), { mode: 'assist' });
     expect([card.title(), card.text(), card.offered()]).toEqual(['Couldn’t test the changes', 'No port was free.', ['Try again']]);
     await card.press();
-    expect(reviews.letAssist).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'r1' }));
+    // The same work is tested once more, however the last test ended.
+    expect(reviews.letAssist).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'r1' }), true);
     expect(reviews.test).not.toHaveBeenCalled();
     // Without its mode nobody tests the branch again.
     card.set(branch('passed'), { mode: 'bypass' });

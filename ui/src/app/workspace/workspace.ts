@@ -550,12 +550,13 @@ export class Workspace {
       this.outbox.all();
       untracked(() => this.showSent());
     });
-    let raised: string | undefined;
+    let turned: string | undefined;
     effect(() => {
       const view = this.assist.view();
-      if (!view || (view.raised ?? '') === raised) return;
-      const first = raised === undefined;
-      raised = view.raised ?? '';
+      const now = view && `${view.raised ?? ''} ${view.rested ?? ''}`;
+      if (now === undefined || now === turned) return;
+      const first = turned === undefined;
+      turned = now;
       untracked(() => this.adoptAssist(!first));
     });
     // The numbers beside the memory of a project come from the core.
@@ -1899,12 +1900,18 @@ export class Workspace {
     const { agent, model, effort, fast = false, ultra = false } = run.next ?? run;
     return { mode, ...(this.state?.connected[agent] ? { agent, model, effort, fast, ultra } : {}) };
   }
-  /** The mode of the next run. Assist builds and tests what the person starts, until they choose another mode again. */
+  /**
+   * The mode of the next run. Assist builds and tests what the person starts, until they choose another mode again. Once
+   * they have turned it off, the mode from before counts, until they take that of Assist themselves.
+   */
   private modeAfter(run?: Run) {
-    const chosen = Date.parse(run?.asked ?? '') > Date.parse(this.assist.view()?.raised ?? '');
-    return this.assist.reaches('review') && !chosen ? 'assist' : (run?.mode ?? '');
+    const { raised = '', rested = '', ready, on } = this.assist.view() ?? {};
+    const since = (moment: string) => Date.parse(run?.asked ?? '') > Date.parse(moment);
+    if (this.assist.reaches('review') && !since(raised)) return 'assist';
+    if (run?.mode !== 'assist' || !ready || on || !rested || since(rested)) return run?.mode ?? '';
+    return this.state?.runs.filter(({ taken, mode }) => !taken && mode !== 'assist').at(-1)?.mode ?? blank().mode;
   }
-  /** Assist has just been turned on, or its settings are here. A message that the person has set up themselves stays as it is. */
+  /** Assist has just been turned on or off, or its settings are here. A message that the person has set up themselves stays as it is. */
   private adoptAssist(now: boolean) {
     const mode = this.modeAfter(this.lastOwn);
     for (const [id, draft] of this.drafts) {
@@ -2063,7 +2070,7 @@ export class Workspace {
   /** The keyboard goes on from the page that has just opened, or from the tab chosen on it. */
   private land(within: boolean) {
     const target =
-      within && ['settings', 'usage'].includes(this.page) ? '#main [role=tab][aria-selected=true]' : '#main';
+      within && ['settings', 'usage', 'tasks'].includes(this.page) ? '#main [role=tab][aria-selected=true]' : '#main';
     afterNextRender(() => document.querySelector<HTMLElement>(target)?.focus({ preventScroll: true }), {
       injector: this.injector,
     });
@@ -2697,7 +2704,7 @@ export class Workspace {
   }
   /** On the page of a project the chat works there. An unsent chat from elsewhere gives way when the person agrees. */
   newChat(replace = false) {
-    if (replace && this.repair) return this.startOver(this.repair, true);
+    if (replace && this.repair) return this.run ? this.startOver(this.repair, true) : this.repairRelease(this.repair, true);
     const { project, draft } = this;
     if (project) {
       if (draft.project !== project.id || draft.ticket) {
@@ -2833,14 +2840,6 @@ export class Workspace {
     if (!idea) return this.createTicket('attach', command ?? draft.text, draft.project, setup);
     const words = [requestOf(idea), draft.text.trim()].filter(Boolean).join('\n\n');
     this.createTicket('attach', words, draft.project, setup, idea);
-    if (idea.picture) void this.withPicture(this.creating!, idea);
-  }
-  /** The picture of an idea goes to its ticket like one that the person has pasted there, and they can remove it. */
-  private async withPicture(origin: TicketOrigin, idea: Idea) {
-    const file = await this.assist.pictureOf(idea).catch(() => undefined);
-    if (!file || this.creating !== origin) return;
-    this.creating = { ...origin, files: [...origin.files, file] };
-    this.change.markForCheck();
   }
   /** Opens an empty window from anywhere. The person stays where they are, unless the work starts at once. */
   quickTicket(text = '') {
@@ -2863,6 +2862,7 @@ export class Workspace {
       drafted: !list && !!this.app && !idea,
       written: !!idea,
       idea: idea?.id,
+      picture: idea?.picture ? this.assist.pictureOf(idea).catch(() => undefined) : undefined,
       sources: this.state?.projects.find((p) => p.id === (project || this.run?.project))?.sources ?? [],
       setup,
       worker: worker && { agent: worker.id, model: agent === worker.id ? model : '', mode: this.modeName(mode) },
@@ -2958,10 +2958,12 @@ export class Workspace {
     this.making = undefined;
     if (origin?.idea) {
       this.beginIdea(origin.idea);
-      // Its picture goes to the agent like a file of the message.
-      const kept = this.attachments.get(id) ?? [];
-      kept.push(...origin.files.filter((file) => !kept.some((one) => one.id === file.id)));
-      this.attachments.set(id, kept);
+      // GitHub takes no files, so the picture goes to the agent with the message that gets the ticket.
+      if (issue.source !== 'jira' && !start && here) {
+        const kept = this.attachments.get(id) ?? [];
+        kept.push(...files.filter((file) => !kept.some((one) => one.id === file.id)));
+        this.attachments.set(id, kept);
+      }
     }
     const link = { href: '#' + TASK + encodeURIComponent(issue.id), label: 'Open' };
     if (start) {
@@ -3530,13 +3532,24 @@ export class Workspace {
     this.focus();
   }
   /** Pushing is a request to the agent like any other, and the person sends it. */
-  /** What a release has made worse gets a chat of its own, and Assist brings it to the next release. */
-  repairRelease(request: string) {
+  /** What a release has made worse gets a chat of its own. An unsent one gives way when the person agrees. */
+  repairRelease(request: string, replace = false) {
     const project = this.id;
+    const draft = this.draftOf('launch');
+    if (!replace && !draft.text.includes(request) && (draft.text.trim() || draft.ticket || this.attachments.get('launch')?.length)) {
+      this.open('New chat');
+      this.repair = request;
+      return;
+    }
+    this.close();
+    // An idea that nobody has started stays in its lists.
+    this.idea = undefined;
+    this.attachments.delete('launch');
+    this.setups.delete('launch');
     this.go('new');
-    Object.assign(this.draft, { project, ticket: '', text: request, mode: 'assist' });
-    this.chosen.add(this.draftID);
-    this.edited();
+    Object.assign(draft, { project, ticket: '', text: request, mode: 'assist' });
+    this.chosen.add('launch');
+    this.save('launch', draft);
     void this.loadBranches();
     this.focus();
   }

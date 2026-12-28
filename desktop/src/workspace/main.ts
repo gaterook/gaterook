@@ -17,7 +17,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFile
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { APP_URL, isAppPage, routeAppUrl, serveUi } from '../main/app-protocol.ts';
-import { allowsTasks, confirmAssist, confirmRelease, type AssistSettings, type KnownRelease } from './assist.ts';
+import { confirmAssist, confirmRelease, consentTo, type AssistSettings, type KnownRelease } from './assist.ts';
 import { installBackground } from './background-window.ts';
 import { rendererMethods } from './renderer-methods.ts';
 import { installBrowser } from './browser.ts';
@@ -234,8 +234,13 @@ async function launch() {
     }
     return value;
   };
+  const assistance = async () => (await core.call('assist.get', {})) as AssistSettings & { releases: KnownRelease[] };
   /** Turning Assist on asks for the same rights as its mode, so nobody gets the question twice. */
-  const agreed = async (mode: unknown) => mode === 'assist' && allowsTasks((await core.call('assist.get', {})) as AssistSettings);
+  const consent = async (mode: unknown, project: unknown) => (mode === 'assist' ? consentTo(await assistance(), project) : undefined);
+  const projectNames = async () => {
+    const { projects } = (await core.call('workspace.snapshot', {})) as { projects: { id: string; name: string }[] };
+    return new Map(projects.map(({ id, name }) => [id, name]));
+  };
   const learns = async (id: string) => {
     if (!known.has(id)) await snapshot({});
     return known.has(id);
@@ -493,17 +498,16 @@ async function launch() {
             throw new Error('INVALID_INPUT');
           const checkouts = selections(input['checkouts'] ?? []);
           const direct = checkouts.filter((c) => c.direct);
-          await confirmEdits(confirm, direct, input['mode'], path, known, await agreed(input['mode']));
+          await confirmEdits(confirm, direct, input['mode'], path, known, await consent(input['mode'], input['project']));
           data = { ...input, checkouts, directConfirmed: direct.length > 0 };
         }
         if (method === 'assist.save')
-          data = await confirmAssist(confirm, attended, (await core.call('assist.get', {})) as AssistSettings, input);
-        if (method === 'assist.release') {
-          const releases = async () => ((await core.call('assist.get', {})) as { releases: KnownRelease[] }).releases;
-          data = await confirmRelease(confirm, attended, releases, input);
-        }
+          data = await confirmAssist(confirm, attended, await assistance(), input, projectNames);
+        if (method === 'assist.release')
+          data = await confirmRelease(confirm, attended, async () => (await assistance()).releases, input);
         if (method === 'run.checkouts.set') data = await confirmRepositories(confirm, input, known, path);
-        if (method === 'run.configure') await confirmSettings(confirm, input, known, await agreed(input['mode']));
+        if (method === 'run.configure')
+          await confirmSettings(confirm, input, known, await consent(input['mode'], known.get(String(input['id']))?.project));
         if (method === 'run.delete')
           data = await confirmDeletion(confirm, input, known, pressed === true && used());
         if (method === 'pull.create') {

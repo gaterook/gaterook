@@ -13,9 +13,20 @@ type Guard struct {
 	paths, lines *regexp.Regexp
 }
 
-// part is a whole word in a path, so that "auth" is not found in "author".
+// part is a whole word in a path, so that "auth" is not found in "author". Names in camel case
+// have a hyphen between their words by then, see apart.
 func part(words string) *regexp.Regexp {
 	return regexp.MustCompile(`(?i)(^|[/._-])(` + words + `)s?([/._-]|$)`)
+}
+
+var (
+	lowerUpper = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+	upperWord  = regexp.MustCompile(`([A-Z]+)([A-Z][a-z])`)
+)
+
+// apart puts a hyphen between the words of a name: PaymentService.java has two of them.
+func apart(path string) string {
+	return upperWord.ReplaceAllString(lowerUpper.ReplaceAllString(path, "$1-$2"), "$1-$2")
 }
 
 // Large is the guard for big changes, which nobody can tell by a file.
@@ -29,10 +40,10 @@ const MaxLines = 800
 var Guards = []Guard{
 	{ID: "payments", Name: "payments", paths: part(`payment|refund|billing|invoice|checkout|stripe|paypal|payout|subscription`)},
 	{ID: "access", Name: "sign-in or permissions", paths: part(`auth|authn|authz|oauth|login|signin|sign-in|session|permission|credential|password|secret|token|acl|rbac|iam|policy|policies`)},
-	{ID: "migrations", Name: "the database schema", paths: regexp.MustCompile(`(?i)(^|/)(migrations?|flyway|liquibase|alembic|schema)(/|\.)|(^|/)V\d+(_\d+)*__[^/]*\.sql$`),
+	{ID: "migrations", Name: "the database schema", paths: regexp.MustCompile(`(?i)(^|/)(migrations?|migrate|flyway|liquibase|alembic|schema)(/|\.)|(^|/)V\d+(_\d+)*__[^/]*\.sql$`),
 		lines: regexp.MustCompile(`(?i)\b(alter|drop|create)\s+(table|index|column|database|schema)\b`)},
-	{ID: "deleting", Name: "what deletes data", lines: regexp.MustCompile(`(?i)\b(delete\s+from|truncate\s+(table\s+)?\w|drop\s+(table|column|database)|deleteMany|dropCollection|rm\s+-[a-z]*r[a-z]*f|FLUSHALL|FLUSHDB)\b`)},
-	{ID: "delivery", Name: "how the project is built and released", paths: regexp.MustCompile(`(?i)(^|/)(\.github/workflows|\.gitlab-ci|\.circleci|jenkinsfile|deploy(ment)?|terraform|helm|k8s|kubernetes|ansible)([/._-]|$)|\.tf$`)},
+	{ID: "deleting", Name: "what deletes data", lines: regexp.MustCompile(`(?i)\b(delete\s+from|truncate\s+(table\s+)?\w+|drop\s+(table|column|database|schema)|deleteMany|dropCollection|rm\s+(-\S+\s+)*(-[a-z]*r[a-z]*|--recursive)|FLUSHALL|FLUSHDB)\b`)},
+	{ID: "delivery", Name: "how the project is built and released", paths: regexp.MustCompile(`(?i)(^|/)(\.github/workflows|\.gitlab-ci|\.circleci|jenkinsfile|dockerfile|(docker-)?compose|deploy(ment)?|terraform|helm|k8s|kubernetes|ansible)([/._-]|$)|\.tf$`)},
 	{ID: Large, Name: "more than 800 lines"},
 }
 
@@ -49,19 +60,26 @@ func Usual() []string {
 // adds and removes.
 func changes(patch string) (paths []string, added string, lines int) {
 	var text strings.Builder
+	add := func(name string) {
+		if name != "" && !slices.Contains(paths, name) {
+			paths = append(paths, name)
+		}
+	}
 	for line := range strings.Lines(patch) {
 		line = strings.TrimRight(line, "\r\n")
 		switch {
-		case strings.HasPrefix(line, "+++ "), strings.HasPrefix(line, "--- "):
-			if name := clean(line[4:]); name != "" && !slices.Contains(paths, name) {
-				paths = append(paths, name)
+		case strings.HasPrefix(line, "diff --git "):
+			// A file without text, or with other rights alone, stands nowhere else. Its two names are
+			// equal, and those of a file that has moved follow.
+			if both := line[len("diff --git "):]; both != "" && both[len(both)/2] == ' ' {
+				add(clean(both[len(both)/2+1:]))
 			}
+		case strings.HasPrefix(line, "+++ "), strings.HasPrefix(line, "--- "):
+			add(clean(line[4:]))
 		case strings.HasPrefix(line, "rename to "), strings.HasPrefix(line, "rename from "):
 			_, name, _ := strings.Cut(line, " ")
 			_, name, _ = strings.Cut(name, " ")
-			if !slices.Contains(paths, name) {
-				paths = append(paths, name)
-			}
+			add(strings.Trim(name, `"`))
 		case strings.HasPrefix(line, "+"):
 			lines++
 			text.WriteString(line[1:] + "\n")
@@ -81,7 +99,7 @@ func Touched(patch string, cut bool, chosen []string) (names []string) {
 			continue
 		}
 		hit := cut || g.ID == Large && lines > MaxLines ||
-			g.paths != nil && slices.ContainsFunc(paths, g.paths.MatchString) ||
+			g.paths != nil && slices.ContainsFunc(paths, func(path string) bool { return g.paths.MatchString(path) || g.paths.MatchString(apart(path)) }) ||
 			g.lines != nil && g.lines.MatchString(added)
 		if hit {
 			names = append(names, g.Name)

@@ -44,6 +44,8 @@ type driven struct {
 	Yours bool   `json:",omitempty"`
 	// Told is true once the ticket says that the work is finished.
 	Told bool `json:",omitempty"`
+	// Rests is true when the developer has turned Assist off during a turn of theirs.
+	Rests bool `json:",omitempty"`
 }
 
 // assistLine is what the window sees of it.
@@ -100,11 +102,13 @@ func (r *run) byAssist() bool {
 	return false
 }
 
-// letAssist goes on with a run that Assist has left to the developer, or that they stopped.
+// letAssist goes on with a run that Assist has left to the developer, or that they stopped. With
+// again, another agent tests the same work once more, however the last test ended.
 func (s *Service) letAssist(raw []byte) (any, error) {
 	var p struct {
 		ID       string
 		Revision int64
+		Again    bool
 	}
 	if ipc.Decode(raw, &p) != nil || p.ID == "" {
 		return nil, invalid
@@ -120,8 +124,8 @@ func (s *Service) letAssist(raw []byte) (any, error) {
 		return nil, stale
 	}
 	r.Driven = driven{}
-	if t := r.Tests[onBranch]; t != nil && t.State == blocked {
-		// The reason can be gone.
+	if t := r.Tests[onBranch]; t != nil && (p.Again || t.State == blocked) {
+		// What was in the way of a test can be gone by now.
 		t.State = stopped
 	}
 	if r.goesOn(false, false, time.Now()); !r.Driven.Going {
@@ -171,8 +175,13 @@ func (s *Service) wakeAssist() {
 // goesOn leaves a run to Assist when a turn is over. After a stop, only the developer goes on.
 func (r *run) goesOn(stopped, broken bool, now time.Time) {
 	d := &r.Driven
-	d.Going, d.Broken, d.After, d.Waits, d.Held, d.Yours = false, false, time.Time{}, "", "", false
+	rests := d.Rests
+	d.Going, d.Broken, d.After, d.Waits, d.Held, d.Yours, d.Rests = false, false, time.Time{}, "", "", false, false
 	if r.Mode != assistMode || stopped || len(r.Checkouts) == 0 || r.Status == "Needs you" || r.Status == "Merged" {
+		return
+	}
+	if rests {
+		d.Held = turnedOff
 		return
 	}
 	if d.Going, d.Broken = true, broken; broken {
@@ -442,7 +451,7 @@ func (s *Service) begin(ctx context.Context, st *state, r *run, set reviewSet, f
 	}
 	revision := r.Revision
 	own := func(r *run, at time.Time) (string, []message, error) {
-		if r.Revision != revision || !r.Driven.Going {
+		if r.Revision != revision || !r.Driven.Going || step == assist.Merge && !s.merges(r) {
 			return "", nil, stale
 		}
 		prompt, said, err := words(r, at)

@@ -71,8 +71,9 @@ export interface TicketOrigin {
   readonly drafted?: boolean;
   /** The words are a whole ticket already, so no app has to write it. */
   readonly written?: boolean;
-  /** The idea that it is about. */
+  /** The idea that it is about, and its picture. The ticket gets it, and the person can remove it. */
   readonly idea?: string;
+  readonly picture?: Promise<Attachment | undefined>;
   /** Where the project in front takes its tickets from, as `tracker:scope`. */
   readonly sources: readonly string[];
   readonly setup?: StartSetup;
@@ -314,6 +315,8 @@ export class NewTicket {
   });
   private revision = 0;
   another = false;
+  /** Ends once the picture of an idea is among the files. */
+  private pictured?: Promise<void>;
 
   /** The fields of the project can still be on their way, because a press waits for them. */
   protected readonly ready = computed(
@@ -354,6 +357,11 @@ export class NewTicket {
     afterNextRender(() => {
       this.dialog().open();
       if (!this.store.ready()) void this.store.refresh();
+      const { picture } = this.origin();
+      if (picture)
+        this.pictured = picture.then((file) => {
+          if (file && !this.owner.destroyed) this.files.update((files) => [...files, file].slice(0, MOST_FILES));
+        });
     });
     this.owner.onDestroy(() => this.stop());
   }
@@ -701,6 +709,8 @@ export class NewTicket {
     this.draft.cancel();
     this.saving.set(how);
     this.error.set('');
+    // It is read from this computer, which takes no time that anybody notices.
+    if (this.pictured) await this.pictured;
     const [title, files, another] = [this.summary().trim(), this.files(), this.another && !start];
     const begin = start &&
       choice && { start: { project: start.project(), rows: start.rows(), ...choice } };
@@ -744,7 +754,7 @@ export class NewTicket {
     const fields = { ...this.fields(), ...(this.typed ? {} : { type: '' }) };
     return {
       ...origin(),
-      ...{ text: '', files: [], drafted: false },
+      ...{ text: '', files: [], drafted: false, written: false, idea: undefined, picture: undefined },
       ...(place ? { setup: { project: place.project(), picked: true, rows: place.rows() } } : {}),
       ...(app
         ? { worker: { agent: app.id, model: this.runModel(), mode: origin().worker?.mode ?? '' } }

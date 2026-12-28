@@ -62,6 +62,17 @@ func TestAPatchTellsWhatTheDeveloperKeeps(t *testing.T) {
 		"a removed query":     {patch("src/jobs/cleanup.ts", "-await db.query('DELETE FROM carts')"), nil},
 		"many lines":          {patch("src/a.ts", slices.Repeat([]string{"+x"}, MaxLines+1)...), []string{"more than 800 lines"}},
 		"a file that moved":   {"diff --git a/a.ts b/b.ts\nsimilarity index 100%\nrename from src/a.ts\nrename to src/billing/a.ts\n", []string{"payments"}},
+		"a name of a class":   {patch("src/main/java/com/acme/PaymentService.java", "+x"), []string{"payments"}},
+		"words in one name":   {patch("src/app/AuthGuard.ts", "+x"), []string{"sign-in or permissions"}},
+		"a long first word":   {patch("src/HTTPLoginFilter.kt", "+x"), []string{"sign-in or permissions"}},
+		"a page of authors":   {patch("src/app/AuthorList.ts", "+x"), nil},
+		"an emptied table":    {patch("src/jobs/cleanup.ts", "+await db.query('TRUNCATE TABLE carts')"), []string{"what deletes data"}},
+		"a removed folder":    {patch("scripts/clean.sh", "+rm -f -R /srv/files"), []string{"what deletes data"}},
+		"a removed file":      {patch("scripts/clean.sh", "+rm -f build.log"), nil},
+		"a script of Rails":   {patch("db/migrate/20270104_add_note.rb", "+add_column :orders, :note"), []string{"the database schema"}},
+		"a container":         {patch("services/api/Dockerfile", "+FROM scratch"), []string{"how the project is built and released"}},
+		"a file with no text": {"diff --git a/src/auth/prod.p12 b/src/auth/prod.p12\nindex 1..2 100644\nBinary files a/src/auth/prod.p12 and b/src/auth/prod.p12 differ\n", []string{"sign-in or permissions"}},
+		"a file that runs":    {"diff --git a/deploy/run.sh b/deploy/run.sh\nold mode 100644\nnew mode 100755\n", []string{"how the project is built and released"}},
 		"a deleted file":      {"diff --git a/src/oauth/x.ts b/src/oauth/x.ts\n--- a/src/oauth/x.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n", []string{"sign-in or permissions"}},
 	} {
 		if got := Touched(c.patch, false, all); !slices.Equal(got, c.want) {
@@ -70,6 +81,9 @@ func TestAPatchTellsWhatTheDeveloperKeeps(t *testing.T) {
 	}
 	if got := Touched(patch("src/refunds/a.ts", "+x"), false, []string{"access"}); got != nil {
 		t.Error("a kind that is off:", got)
+	}
+	if got := Touched("diff --git ", false, all); got != nil {
+		t.Error("the end of a patch that is cut off:", got)
 	}
 	if got := Touched("", true, []string{"access", "payments"}); len(got) != 2 {
 		t.Error("nobody can judge a patch that is cut off:", got)
