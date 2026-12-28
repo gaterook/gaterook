@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -288,4 +290,19 @@ func (s *Service) private() []string {
 		}
 	}
 	return dirs
+}
+
+// given lists the folders that the developer has added to a project, a run or their trusted ones.
+func (s *Service) given() []string {
+	st, _, err := s.read()
+	if err != nil {
+		return nil
+	}
+	list := []string{}
+	for _, id := range slices.Sorted(maps.Keys(st.Roots)) {
+		if f, ok := st.granted(id); ok {
+			list = append(list, f.Path)
+		}
+	}
+	return list
 }

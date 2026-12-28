@@ -38,6 +38,7 @@ const errors: Record<string, string> = {
   GIT_REQUIRED: 'This needs Git, and this computer has no recent version of it.',
   GITHUB_CLI_REQUIRED: 'GateRook opens pull requests with the GitHub CLI, and this computer has no recent version of it.',
   GITHUB_SIGN_IN: 'Sign in to GitHub to work with pull requests.',
+  NO_PLACE: 'GateRook cannot tell where the tickets of this project belong. Choose the place yourself.',
   FOLDER_PRIVATE: 'This folder holds private data of your account or your apps. Choose another folder.',
   FOLDER_CHANGED:
     'A folder of this run was moved or deleted, or an original folder is on another branch. Put it back, then try again.',

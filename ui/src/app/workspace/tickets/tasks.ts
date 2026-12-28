@@ -102,6 +102,7 @@ export class Tasks {
   readonly showsIdeas = input(false);
   readonly openIdeas = output<boolean>();
   readonly takeIdea = output<Idea>();
+  readonly startIdea = output<Idea>();
   protected readonly assist = inject(AssistStore);
   /** The tabs, with the ideas at the end while Assist looks for some. */
   protected readonly allTabs = computed<readonly string[]>(() => (this.withIdeas() ? [...tabs, 'Ideas'] : tabs));

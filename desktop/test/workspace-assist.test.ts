@@ -51,7 +51,7 @@ test('the question says what Assist takes, what it merges and what waits', async
   await confirmAssist(confirm, () => true, settings(), input({ level: 'autopilot', source: 'label', guards: ['main', 'payments', 'migrations'] }));
   const { detail = '', buttons } = dialogs[0]!;
   assert.match(detail, /^From now on it also merges changes to sign-in and permissions, what deletes data, build and deployment, and more than 800 lines\.\nIt takes tickets in To do with the label autopilot/);
-  assert.match(detail, /\nOnly you merge into main, master or production\.\nChanges to these wait for you as well: payments and refunds and the database schema\.\nIt prepares releases\. Only you release\.\nAfter new work, it looks around/);
+  assert.match(detail, /\nOnly you merge into main, master or production\.\nChanges to these wait for you as well: payments and refunds and the database schema\.\nIt prepares releases\. If merged work fails its checks, it creates a ticket and repairs it\. Only you release\.\nAfter new work, it looks around/);
   assert.match(detail, /reads from your services in GRAI, also on Production\. It changes nothing there\.\nThe agent can edit text and run shell commands/);
   assert.deepEqual(buttons, ['Cancel', 'Turn on']);
   await confirmAssist(confirm, () => true, settings({ level: 'merge' }), input({ level: 'merge', guards: [], kinds: [] }));
@@ -60,7 +60,7 @@ test('the question says what Assist takes, what it merges and what waits', async
   // Its own ideas are named only where it takes them.
   assert.doesNotMatch(detail, /its own ideas/);
   await confirmAssist(confirm, () => true, settings(), input({ level: 'autopilot', own: true }));
-  assert.match(dialogs[2]!.detail!, /Once To do is empty, it takes its own ideas\.\nIt also fixes up to two small things a day/);
+  assert.match(dialogs[2]!.detail!, /Once To do is empty, it creates tickets for its own ideas and works on them\./);
   await confirmAssist(confirm, () => true, settings({ ready: false }), input({ level: 'ideas', times: 'daily' }));
   assert.match(dialogs[3]!.detail!, /^Once a day, it looks around in your projects: it starts their applications, runs their checks and reads/);
 });

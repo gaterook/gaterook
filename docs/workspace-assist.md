@@ -12,7 +12,7 @@ Each level adds to the one before.
 | --- | --- | --- |
 | **Ideas** | Finds what to improve | Start the work |
 | **Review** | Tests what you have started and has problems fixed | Merge |
-| **Merge** | Merges what passed its test, and fixes up to two small things a day | Release |
+| **Merge** | Merges what passed its test | Release |
 | **Autopilot** | Takes new tasks from **To do** and prepares the release | Release |
 
 Whatever lets Assist do more needs your answer to a question of the system. Less counts at once. A project can stop at a lower level than the others: choose it in **Settings → Assist**. It stays there when you raise the level for all. **Tests and release** beside it takes what Assist cannot find in the repository, for example which test account to use, what never to open, or how the project is released.
@@ -74,7 +74,7 @@ An app that you have chosen has no stand-in. While it is not connected, the work
 
 Once merged work rests, Assist checks it as a whole in a clean checkout and prepares the release. Its page is under **Waiting for you**. It lists what only you can do, the changes with those first that deserve a look, for example because they touch payments or the database, the checks, and the commands that release the project. If nobody has written down how the project is released, the page asks you.
 
-A check of the merged work that fails keeps the release back. Autopilot then takes nothing new and repairs it, once the tasks at work have ended. What was wrong before these changes as well keeps no release back. It becomes an [idea](#ideas).
+A check of the merged work that fails keeps the release back. Autopilot then takes nothing new and repairs it with a ticket of its own, once the tasks at work have ended. What was wrong before these changes as well keeps no release back. It becomes an [idea](#ideas).
 
 **Release** opens a question of the system with the exact commands. After your yes, GateRook runs them one after the other with your user rights, on the commits that were checked. If the base branch has moved since, the release is prepared again first. A command that fails stops the rest, and the page shows what it said. **Go on with step 2** then continues with the same commits, whatever was merged meanwhile. **Check again** has the release prepared anew, and **Roll back** takes back what is out already.
 
@@ -89,12 +89,20 @@ If a merge into your base branch deploys to Production by itself, a merge is a r
 Assist looks around in your projects: after new work, at most every four hours, once a day, or only when you choose **Look around now**. One agent works in a clean checkout. It runs the checks, uses the application and reads errors and slow queries from your connections in GRAI, also on Production. It changes nothing. Another agent then argues against each finding, and only what both have seen becomes an idea.
 
 - **Home** has up to three ideas on one line. The tab **Ideas** beside the stages of the tasks has all of them, ten at most.
-- A press puts an idea into the message box, with the reason, a picture and the acceptance criteria. Nothing starts until you send it. You can create a ticket for it first.
+- A press puts an idea into the message box, with the reason, a picture and the acceptance criteria. There you can add your own words. **Create ticket and start** says yes to it. In the tab **Ideas**, **Start** does the same at once.
 - The browser shows a small number when there is an idea for the page that you see. The bar of a finished task shows what its test has noticed beside the work. Only one agent has seen that, so it never begins by itself.
 - The cross sends an idea away. A kind of ideas that you keep sending away goes quiet. Its switch in **Settings → Assist** brings it back.
 - An idea goes after two weeks, or when its fact is no longer true.
 
-At the levels **Merge** and **Autopilot**, Assist fixes up to two small things a day by itself, such as a dead link. A fix of more than 60 lines waits for you. On **Autopilot** it can also take its own ideas once **To do** is empty. This is off until you allow it in **Settings → Assist**.
+Nothing that Assist finds begins without your yes. On **Autopilot** you can let it take its own ideas once **To do** is empty. This is off until you allow it in **Settings → Assist**.
+
+The work on an idea always has a ticket, whoever begins it. The AI app that [drafts your tickets](workspace-ai-apps.md#draft-a-ticket) writes it from the idea and from what you have added. GateRook then creates it, assigned to you, and starts on it. The ticket goes to
+
+1. the [task sources](workspace.md#organize-projects) of the project,
+2. or else where the earlier tickets of the project are,
+3. or else the GitHub repository that its folder comes from.
+
+If there are several places, the app picks the one that fits. If nothing leads to a place, GateRook asks you where the ticket belongs. Without a connected ticket system the work starts in a chat.
 
 ### Let a script ask for a look
 

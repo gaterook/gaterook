@@ -137,8 +137,8 @@ type run struct {
 	// What the ticket said when the agent read it, and whether Autopilot has moved it to In Progress.
 	Read  string `json:",omitempty"`
 	Begun bool   `json:",omitempty"`
-	// Small is a fix that nobody has asked for, so it has to stay small.
-	Small bool `json:",omitempty"`
+	// Found is true when the task comes from what an agent has found.
+	Found bool `json:",omitempty"`
 	// Kinds are what the work that Assist has merged changes of all that a person may want to see.
 	Kinds    []string `json:",omitempty"`
 	Messages []message
@@ -273,7 +273,7 @@ type command struct {
 	Answers                                  map[string]string
 	// Only the core sets these. No answer of the window reaches them.
 	kind, title, words string
-	small              bool
+	found              bool
 	// waiting is the queued message that goes out.
 	waiting string
 	// still is asked at the moment when a turn of Assist begins. Until then the developer can have
@@ -546,6 +546,19 @@ func (s *Service) carry(ctx context.Context, m string, p command, own errand, si
 	present := func(r *run) bool {
 		return r != nil && (r.Revision == p.Revision || (own != nil || p.Queue) && r.heard(p.Revision))
 	}
+	if start && p.Ticket != "" {
+		// Autopilot leaves a ticket alone that the developer is starting on.
+		s.mu.Lock()
+		s.pilot.starting[p.Ticket]++
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.pilot.starting[p.Ticket]--; s.pilot.starting[p.Ticket] <= 0 {
+				delete(s.pilot.starting, p.Ticket)
+			}
+		}()
+	}
 	limit := maxTurns
 	if m == "run.merge" || m == "assist.merge" {
 		limit += maxMerges
@@ -585,7 +598,7 @@ func (s *Service) carry(ctx context.Context, m string, p command, own errand, si
 	if e != nil {
 		return nil, e
 	}
-	if from != nil {
+	if from != nil && p.Ticket == "" {
 		p.Text, p.title = strings.TrimSpace(from.request()+"\n\n"+p.Text), from.Title
 	}
 	prompt, title, first := opening(p.Text, issue)
@@ -601,7 +614,7 @@ func (s *Service) carry(ctx context.Context, m string, p command, own errand, si
 	checked, taken := st, false
 	if start {
 		// Git needs seconds for a large repository. Every other request goes on in the meantime.
-		r = &run{Binding: binding, summary: summary{ID: rand.Text(), Title: title, Ticket: p.Ticket, Project: p.Project, Agent: p.Agent, Mode: p.Mode, Model: p.Model, Effort: p.Effort, Fast: p.Fast, Ultra: p.Ultra, Kind: p.kind, Taken: assisted && p.kind == ""}, Small: p.small}
+		r = &run{Binding: binding, summary: summary{ID: rand.Text(), Title: title, Ticket: p.Ticket, Project: p.Project, Agent: p.Agent, Mode: p.Mode, Model: p.Model, Effort: p.Effort, Fast: p.Fast, Ultra: p.Ultra, Kind: p.kind, Taken: assisted && p.kind == ""}, Found: p.found || from != nil}
 		if e := s.prepare(ctx, checked, r, p); e != nil {
 			return nil, e
 		}
@@ -657,9 +670,9 @@ func (s *Service) carry(ctx context.Context, m string, p command, own errand, si
 	if e != nil {
 		return nil, e
 	}
-	if from != nil && from.Picture {
+	if from != nil && from.Picture && !slices.Contains(enclosed.names, ideaPicture) {
 		if shown, ok := s.keptPicture(from.ID); ok {
-			files.show("Screenshot.jpg", from.ID, shown)
+			files.show(ideaPicture, from.ID, shown)
 		}
 	}
 	now := time.Now().UTC()
@@ -740,6 +753,9 @@ func (s *Service) carry(ctx context.Context, m string, p command, own errand, si
 	if from != nil {
 		// Somebody works on it now, so no list shows it any more.
 		_ = s.jotLocked(func(b *notebook) error { b.end(from.ID, goneBegun, now); return nil })
+		if from.Picture && !slices.Contains(files.shown, from.ID) {
+			s.dropPicture(from.ID)
+		}
 	}
 	pictures := files.pictures
 	for i, id := range p.Files {
@@ -1148,7 +1164,7 @@ func (s *Service) work(ctx context.Context, r run, t *turn, prompt string, start
 		}
 		req := agents.Request{Binding: r.Binding, Directories: r.directories(), Profile: agents.ProfileForBinding(s.agentProfile(), r.Binding), Agent: r.Agent, Directory: r.Directory, Session: r.Session, Model: r.Model, Effort: r.Effort, Fast: r.Fast, Ultra: r.Ultra, Prompt: prompt + s.repositoryGuidance(&r), Ask: func(call context.Context, questions []agents.Question) (map[string]string, error) {
 			return ask(call, questions, "")
-		}, Next: nextMessage, Confirm: confirm, Commands: func() bool { return free(s.mode(r.ID, t)) }, Private: s.private(), Services: services, Pictures: t.pictures}
+		}, Next: nextMessage, Confirm: confirm, Commands: func() bool { return free(s.mode(r.ID, t)) }, Private: s.private(), Given: s.given(), Services: services, Pictures: t.pictures}
 		t.pictures = nil
 		if r.Agent == "codex" {
 			req.Browser = s.browser(ctx, r.ID, t)

@@ -93,7 +93,6 @@ const looks = ({ kinds, times: when }: AssistSettings) =>
       ]
     : [];
 const builds = 'It opens the apps that a task has built, and uses their windows without asking.';
-const small = 'It also fixes up to two small things a day that it has found itself, such as a dead link.';
 const works: Readonly<Record<Level, readonly [question: string, detail: (next: AssistSettings) => readonly string[]]>> = {
   ideas: ['Let Assist look around by itself?', () => []],
   review: [
@@ -105,7 +104,6 @@ const works: Readonly<Record<Level, readonly [question: string, detail: (next: A
     (next) => [
       'It tests every task in the mode Assist and has problems fixed. What passed is merged into the branch that the task started from.',
       builds,
-      small,
       ...waits(next),
     ],
   ],
@@ -114,10 +112,9 @@ const works: Readonly<Record<Level, readonly [question: string, detail: (next: A
     (next) => [
       `It takes ${sources[next.source] ?? 'tickets in To do'} and moves them to In Progress. It builds and tests them, and what passed is merged into the base branch of the project.`,
       builds,
-      ...(next.own ? ['Once To do is empty, it takes its own ideas.'] : []),
-      small,
+      ...(next.own ? ['Once To do is empty, it creates tickets for its own ideas and works on them.'] : []),
       ...waits(next),
-      'It prepares releases. Only you release.',
+      'It prepares releases. If merged work fails its checks, it creates a ticket and repairs it. Only you release.',
     ],
   ],
 };

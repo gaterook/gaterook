@@ -421,9 +421,6 @@ func (s *Service) facts(ctx context.Context, st *state, r *run) (assist.Facts, r
 		slices.Sort(*list)
 		*list = slices.Compact(*list)
 	}
-	if r.Small && lines > assist.SmallLines {
-		f.Touches = append(f.Touches, fmt.Sprintf("%d lines, although nobody has asked for it", lines))
-	}
 	return f, set, nil
 }
 

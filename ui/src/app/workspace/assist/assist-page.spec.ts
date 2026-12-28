@@ -126,10 +126,8 @@ describe('The window while Assist works', () => {
     await settled(() => expect(host.querySelector('.studio-idea')).not.toBeNull());
     host.querySelector<HTMLElement>('.studio-idea')!.click();
     await settled(() => expect(text('gw-idea-context summary')).toBe('Speed up the order page Opens in 2.8 s'));
-    expect([location.hash, root.draft.project, root.sendLabel, host.querySelector('[gwIdeaLine], .studio-ideas')]).toEqual(['#home', 'shop', 'Start agent', null]);
-    // The question before a new chat stays, and the ticket needs no other words.
-    await root.send();
-    await settled(() => expect(root.choosing).toBe(true));
+    expect([location.hash, root.draft.project, root.sendLabel, host.querySelector('[gwIdeaLine], .studio-ideas')]).toEqual(['#home', 'shop', 'Create ticket and start', null]);
+    // The person can also write the ticket themselves. It has its words already.
     root.newTicket();
     expect(root.creating).toMatchObject({ purpose: 'attach', written: true, drafted: false, idea: 'i1', text: expect.stringContaining('Speed up the order page\n\nOpens in 2.8 s. Everybody waits.') });
     root.creating = undefined;
@@ -138,7 +136,94 @@ describe('The window while Assist works', () => {
     expect(root.draft.text).toBe('');
   });
 
-  it('starts from an idea, and gives it back after a refusal', async () => {
+  describe('a yes to an idea', () => {
+    const one = { id: 'i1', project: 'shop', kind: 'slow', title: 'Speed up the order page', fact: 'Opens in 2.8 s', why: 'Everybody waits.', done: ['It opens within a second.'], found: '' } as Idea;
+    const file = vi.fn();
+    const start = vi.fn();
+    let answer: { value?: unknown; error?: string };
+    beforeEach(() => {
+      file.mockReset();
+      start.mockReset();
+      answer = { value: issue('PAY-9', { title: 'The order page opens within a second' }) };
+      snapshot.folders = { f1: 'shop' };
+      snapshot.projects[0].folders = ['f1'];
+      Object.assign(window.workspace!, {
+        'repository.branches': async () => ({ value: { branch: 'main', head: 'a', heads: { main: 'a' }, branches: ['main'], dirty: false } }),
+        'assist.file': async (input: object) => {
+          file(input);
+          // The core has no idea left once there is a ticket.
+          if (answer.value) assist = view({ ...assist, ideas: [] });
+          return answer;
+        },
+        'run.start': async (input: object) => {
+          start(input);
+          return { value: run('new', { ticket: 'b.PAY-9', status: 'Running' }) };
+        },
+      });
+      assist = view({ level: 'review', ideas: [one], kinds: ['slow'] });
+    });
+
+    it('creates its ticket and starts on that, with what the person has added', async () => {
+      const { root, host, settled, text } = await open();
+      root.takeIdea(one);
+      await settled(() => expect(text('#send')).toBe('Create ticket and start'));
+      root.draft.text = 'Only for large customers';
+      const sent = root.send();
+      // The page of the run is there at once, with the words of the idea.
+      await settled(() => expect(host.textContent).toContain('Creating the ticket…'));
+      expect(root.departure!.thread.messages[0].text).toMatch(/^Speed up the order page\n\nOpens in 2\.8 s\. Everybody waits\.[^]*Only for large customers$/);
+      await sent;
+      expect(file).toHaveBeenCalledExactlyOnceWith({ id: 'i1', agent: 'cursor', text: 'Only for large customers' });
+      await settled(() => expect(start).toHaveBeenCalledOnce());
+      expect(start.mock.calls[0][0]).toMatchObject({ ticket: 'b.PAY-9', project: 'shop', agent: 'cursor', text: 'Only for large customers', checkouts: [{ id: 'f1', base: 'main', direct: false, head: 'a' }] });
+      expect(start.mock.calls[0][0]).not.toHaveProperty('idea');
+      await settled(() => expect([root.idea, root.choosing, root.assist.ideas().length]).toEqual([undefined, false, 0]));
+      // Nothing of it is left in the message box of Home.
+      root.go('home');
+      root.route();
+      expect(root.draft.text).toBe('');
+    });
+
+    it('asks where the ticket belongs when nobody can tell', async () => {
+      answer = { error: 'NO_PLACE' };
+      const { root, settled } = await open();
+      root.takeIdea(one);
+      root.draft.text = 'Only for large customers';
+      await root.send();
+      await settled(() => expect([root.choosing, root.idea?.id, root.draft.text]).toEqual([true, 'i1', 'Only for large customers']));
+      expect(start).not.toHaveBeenCalled();
+      // Another reason stands at the message, and a press tries it again.
+      answer = { error: 'REFUSED' };
+      root.reconsider();
+      await root.send();
+      await settled(() => expect(root.error).toMatch(/^The provider refused this change/));
+      expect([root.choosing, root.idea?.id, root.assist.ideas().length]).toEqual([false, 'i1', 1]);
+    });
+
+    it('starts from the list, where the person stays', async () => {
+      const { host, settled } = await open('#tasks/ideas');
+      const button = () => host.querySelector<HTMLButtonElement>('[aria-label="Create a ticket and start: Speed up the order page"]');
+      await settled(() => expect(button()?.textContent?.trim()).toBe('Start'));
+      button()!.click();
+      // The idea is decided, so it leaves the list with the press.
+      await settled(() => expect(host.querySelector('.studio-idea')).toBeNull());
+      await settled(() => expect(start).toHaveBeenCalledOnce());
+      expect(file).toHaveBeenCalledExactlyOnceWith({ id: 'i1', agent: 'cursor', text: '' });
+      expect(start.mock.calls[0][0]).toMatchObject({ ticket: 'b.PAY-9', project: 'shop', agent: 'cursor', text: '', checkouts: [{ id: 'f1' }] });
+      expect(location.hash).toBe('#tasks/ideas');
+    });
+
+    it('is asked for on Home, also by Autopilot, unless that takes its own ideas', async () => {
+      assist = view({ ideas: [one], kinds: ['slow'] });
+      const { root, host, settled, text } = await open();
+      await settled(() => expect(text('.studio-ideas')).toBe('Speed up the order page'));
+      expect(host.querySelector('[gwAssistFlow], .studio-flow, nav[aria-label*="Autopilot"]')).not.toBeNull();
+      root.assist.view.set(view({ ideas: [one], kinds: ['slow'], own: true }));
+      await settled(() => expect(host.querySelector('.studio-ideas')).toBeNull());
+    });
+  });
+
+  it('starts a chat from an idea without a ticket, and gives it back after a refusal', async () => {
     const one = { id: 'i1', project: '', kind: 'slow', title: 'Speed up the order page', fact: 'Opens in 2.8 s', why: 'Everybody waits.', done: ['It opens within a second.'], found: '' } as Idea;
     assist = view({ level: 'review', ideas: [one] });
     const { root, settled } = await open();

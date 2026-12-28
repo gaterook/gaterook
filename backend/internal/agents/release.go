@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -178,7 +179,12 @@ func RunStep(ctx context.Context, private []string, dir, command string) (output
 	}
 	limited, cancel := context.WithTimeout(ctx, stepTime)
 	defer cancel()
-	cmd, clear, err := confined(limited, Request{Directories: []string{dir}, Private: private}, dir, nil, "/bin/zsh", "-lc", command)
+	// The developer has agreed to this very command, so it opens whatever it names.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", commandUnknown
+	}
+	cmd, clear, err := confined(limited, Request{Directories: []string{dir}, Private: private, Given: []string{home}}, dir, nil, "/bin/zsh", "-lc", command)
 	if err != nil {
 		return "", commandUnknown
 	}
