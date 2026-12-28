@@ -147,6 +147,9 @@ func (s *Service) deleteRun(ctx context.Context, raw json.RawMessage) (any, erro
 		return nil, err
 	}
 	s.burn(st.orphaned(r)...)
+	for _, q := range r.Queued {
+		s.dropFiles(q)
+	}
 	s.sites.drop(p.ID)
 	s.computer.drop(p.ID)
 	s.jobs.Go(func() { s.sweep(made) })

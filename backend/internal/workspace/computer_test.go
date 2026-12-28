@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -395,6 +397,84 @@ func TestGateRookChecksUseTheApprovedBuildWindow(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// Nobody sits in front of the window while Assist works, so a build of the task needs no answer.
+func TestAssistUsesWhatItsTaskHasBuilt(t *testing.T) {
+	withApps(t)
+	dir, elsewhere := t.TempDir(), t.TempDir()
+	at := func(name, folder string, signed bool) computerApp {
+		a := appFor(name, agents.LevelFull, signed)
+		a.Path, a.Running = filepath.Join(folder, "build", name+".app"), false
+		if err := os.MkdirAll(a.Path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	shop, second, other, copied := at("Shop", dir, false), appFor("GateRook", agents.LevelFull, false), at("Other", elsewhere, false), at("Mail", dir, true)
+	second.Copy = true
+	// The agent can put a link to any app into its folder.
+	linked := appFor("Linked", agents.LevelFull, false)
+	linked.Path = filepath.Join(dir, "Linked.app")
+	if err := os.Symlink(other.Path, linked.Path); err != nil {
+		t.Fatal(err)
+	}
+	set := func(s *Service, change func(*run)) { alterState(t, s, func(st *state) { change(&st.Runs[0]) }) }
+	ask := func(ctx context.Context, req agents.Request, names ...string) (string, error) {
+		short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		defer cancel()
+		a, err := req.Computer(short, agents.ComputerAction{Action: "request", Apps: names, Reason: "Try it"})
+		return a.Text, err
+	}
+	done := working(t, run{Grants: []grant{{Directory: dir}}}, func(ctx context.Context, s *Service, req agents.Request, _ func(agents.Event)) {
+		m := newMac(t, s, shop, second, other, copied, linked)
+		for _, mode := range []string{"manual", "auto", "bypass"} {
+			set(s, func(r *run) { r.Mode = mode })
+			if text, err := ask(ctx, req, "Shop"); err == nil {
+				t.Error(mode, text)
+			}
+		}
+		set(s, func(r *run) { r.Mode = assistMode })
+		text, err := ask(ctx, req, "Shop", "GateRook")
+		if err != nil || !strings.HasPrefix(text, "Shop is allowed now: everything. It is not running yet. Start it with open.\nGateRook is allowed now: everything.") {
+			t.Fatal(text, err)
+		}
+		if _, err := req.Computer(ctx, agents.ComputerAction{Action: "open", App: "Shop"}); err != nil {
+			t.Error(err)
+		}
+		if c := m.commands()[len(m.commands())-1]; c.Action != "open" || c.Grant == nil || c.Grant.Key != shop.Key {
+			t.Errorf("%+v", c)
+		}
+		// Whatever is not of this task waits for the developer: another build, a link to it, and an app of a known
+		// developer that somebody has copied into the folder.
+		for _, name := range []string{"Other", "Linked", "Mail"} {
+			if text, err := ask(ctx, req, name); err == nil {
+				t.Error(name, text)
+			}
+		}
+		// The question is only about those.
+		q, got := asks(t, ctx, s, req, "Shop", "Mail")
+		if len(q.Apps) != 1 || q.Apps[0].Name != "Mail" {
+			t.Errorf("%+v", q.Apps)
+		}
+		if err := m.decide(q.ID, "deny"); err != nil {
+			t.Fatal(err)
+		}
+		<-got
+		// Once the developer has taken the apps back, they decide about a new build as well.
+		if _, err := s.Handle(t.Context(), "private.computer.revoke", []byte(`{"id":"run"}`)); err != nil {
+			t.Fatal(err)
+		}
+		again := at("Shop", filepath.Join(dir, "two"), false)
+		again.Key = strings.Repeat("f", 64)
+		m.apps["Shop"] = computerFound{App: &again}
+		if text, err := ask(ctx, req, "Shop"); err == nil {
+			t.Error("the agent took it again", text)
+		}
+	})
+	if got := words(done); !slices.Contains(got, "Status: Assist lets the agent use Shop, which this task has built and a second copy of GateRook.") {
+		t.Errorf("%q", got)
 	}
 }
 
@@ -808,7 +888,7 @@ func TestQuestionsAboutAppsFollowEachOther(t *testing.T) {
 		err := s.DB.Put("state", n, st)
 		now := s.turns["run"]
 		s.mu.Unlock()
-		if err != nil || s.take(ctx, &run{summary: own.summary, Binding: own.Binding}, now) == "" {
+		if text, _ := s.take(ctx, &run{summary: own.summary, Binding: own.Binding}, now); err != nil || text == "" {
 			t.Fatal("the message did not reach the turn", err)
 		}
 		if text := allowApp(t, ctx, m, req, "run", "Notes"); text != "Notes is allowed now: everything." {

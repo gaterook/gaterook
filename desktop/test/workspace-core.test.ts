@@ -52,17 +52,16 @@ test(
       t.mock.property(process, 'env', { ...process.env, HOME: home, USERPROFILE: home });
       active = await launch(profile);
       assert.equal(((await active.call('workspace.snapshot', {})) as { started: boolean }).started, false);
-      await t.test('review requests reach the core while background reads fill the queue', async () => {
-        const reads = Promise.allSettled(
-          Array.from({ length: 32 }, () => active!.call('workspace.snapshot', {})),
-        );
+      await t.test('review requests reach the core while background reads fill the queue, and each read has its turn', async () => {
+        const reads = Promise.all(Array.from({ length: 100 }, () => active!.call('workspace.snapshot', {})));
+        assert.throws(() => active!.call('workspace.snapshot', {}), /BUSY/);
         await Promise.all([
           ...(['review.diff', 'review.commit'] as const).map((method) =>
             assert.rejects(active!.call(method, { id: 'unknown' }), /DENIED/),
           ),
           assert.rejects(active!.call('run.merge', { id: 'unknown', targets: { folder: 'main' } }), /STALE/),
         ]);
-        await reads;
+        assert.equal((await reads).length, 100);
       });
       await active.call('workspace.welcome', {});
       const update = { id: 'launch', draft: { text: 'Local persistence test', revision: 0, mode: 'manual' } };

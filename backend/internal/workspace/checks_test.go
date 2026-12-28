@@ -250,7 +250,7 @@ func TestATestNeedsFinishedWorkThatThePageShowed(t *testing.T) {
 				try(now, stale, func(map[string]any) {})
 			}
 			change(d.T, d.s, func(st *state) { st.find("run").Status = status })
-			change(d.T, d.s, func(st *state) { st.find("run").Queued = []queued{{"q", "And then"}} })
+			change(d.T, d.s, func(st *state) { st.find("run").Queued = []queued{{ID: "q", Text: "And then"}} })
 			try("a message that waits", stale, func(map[string]any) {})
 			change(d.T, d.s, func(st *state) { st.find("run").Queued = nil })
 			input := valid()

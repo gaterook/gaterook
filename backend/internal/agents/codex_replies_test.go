@@ -28,7 +28,7 @@ func codexAsking(t *testing.T, log *report, req Request) (*wire, chan error) {
 }
 
 // steers waits until GateRook puts words into the turn, and returns the ID to answer with.
-func (w *wire) steers(turn, text string) string {
+func (w *wire) steers(turn, text string, pictures ...string) string {
 	w.t.Helper()
 	select {
 	case line := <-w.sent:
@@ -36,11 +36,16 @@ func (w *wire) steers(turn, text string) string {
 			ID, Method string
 			Params     struct {
 				ThreadID, ExpectedTurnID string
-				Input                    []struct{ Type, Text string }
+				Input                    []struct{ Type, Text, URL string }
 			}
 		}
-		if json.Unmarshal([]byte(line), &f) != nil || f.Method != "turn/steer" || f.Params.ThreadID != "main" || f.Params.ExpectedTurnID != turn || len(f.Params.Input) != 1 || f.Params.Input[0].Type != "text" || f.Params.Input[0].Text != text {
+		if json.Unmarshal([]byte(line), &f) != nil || f.Method != "turn/steer" || f.Params.ThreadID != "main" || f.Params.ExpectedTurnID != turn || len(f.Params.Input) != 1+len(pictures) || f.Params.Input[0].Type != "text" || f.Params.Input[0].Text != text {
 			w.t.Fatal(line)
+		}
+		for i, url := range pictures {
+			if p := f.Params.Input[i+1]; p.Type != "image" || p.URL != url {
+				w.t.Fatal(line)
+			}
 		}
 		return f.ID
 	case <-time.After(5 * time.Second):
@@ -142,14 +147,14 @@ func TestCodexGoesOnWithoutAnAnswer(t *testing.T) {
 func TestCodexHearsMessagesThroughoutTheTurn(t *testing.T) {
 	queue, waits, left := make(chan string), make(chan bool, 9), make(chan bool, 9)
 	var log report
-	w, turn := codexAsking(t, &log, Request{Next: func(ctx context.Context) (string, error) {
+	w, turn := codexAsking(t, &log, Request{Next: func(ctx context.Context) (string, []Picture, error) {
 		waits <- true
 		select {
 		case text := <-queue:
-			return text, nil
+			return text, nil, nil
 		case <-ctx.Done():
 			left <- true
-			return "", ctx.Err()
+			return "", nil, ctx.Err()
 		}
 	}})
 	wait := func() {
@@ -184,20 +189,22 @@ func TestCodexCarriesRejectedMessageIntoNextTurn(t *testing.T) {
 	queue := make(chan string, 2)
 	queue <- "First"
 	queue <- "Second"
+	pictured := map[string][]Picture{"First": {{Type: "image/png", Data: []byte("one")}}, "Second": {{Type: "image/jpeg", Data: []byte("two")}}}
 	var log report
-	w, turn := codexAsking(t, &log, Request{Next: func(ctx context.Context) (string, error) {
+	w, turn := codexAsking(t, &log, Request{Next: func(ctx context.Context) (string, []Picture, error) {
 		select {
 		case text := <-queue:
-			return text, nil
+			return text, pictured[text], nil
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", nil, ctx.Err()
 		}
 	}})
-	id := w.steers("m", "First")
+	const png, jpeg = "data:image/png;base64,b25l", "data:image/jpeg;base64,dHdv"
+	id := w.steers("m", "First", png)
 	w.says(fmt.Sprintf(codexDone, "m"), fmt.Sprintf(`{"id":%q,"error":{"code":-32600,"message":"no active turn to steer"}}`, id))
-	w.hears(`"method":"turn/start"`, `"text":"First"`)
+	w.hears(`"method":"turn/start"`, `"text":"First"`, `{"type":"image","url":"`+png+`"}`)
 	w.says(`{"id":1,"result":{"turn":{"id":"m2"}}}`)
-	w.says(fmt.Sprintf(`{"id":%q,"result":{"turnId":"m2"}}`, w.steers("m2", "Second")), fmt.Sprintf(codexDone, "m2"))
+	w.says(fmt.Sprintf(`{"id":%q,"result":{"turnId":"m2"}}`, w.steers("m2", "Second", jpeg)), fmt.Sprintf(codexDone, "m2"))
 	if err := ends(t, turn); err != nil {
 		t.Fatal(err)
 	}

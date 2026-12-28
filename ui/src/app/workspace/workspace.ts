@@ -3169,10 +3169,6 @@ export class Workspace {
       }
       return;
     }
-    if (this.queues && this.files.length) {
-      this.error = 'Wait for this turn to finish before sending files.';
-      return;
-    }
     if (this.departure) return this.sendAfterStart(d);
     const asked = plain || d.text === this.declined;
     const wanted = r?.ticket || r?.linked || d.ticket || asked || idea ? undefined : ticketCommand(d.text);
@@ -3283,7 +3279,7 @@ export class Workspace {
   /** The next message waits until the run is there. */
   private sendAfterStart(d: Draft) {
     if (!d.text.trim()) return;
-    this.outbox.add(this.draftID, d.text, { typed: d.text, queued: true });
+    this.outbox.add(this.draftID, d.text, { typed: d.text, files: this.files, queued: true });
     this.emptied(this.draftID, d);
   }
 
@@ -3435,9 +3431,10 @@ export class Workspace {
         await request('run.stop', { id: run.id, revision: started.revision });
         await this.poll();
       });
-    for (const { text } of next) {
-      const ask = ({ id, revision }: Run) => request<Run>('run.send', { id, revision, text, queue: !stopped });
-      void this.say(started, this.outbox.add(run.id, text, { typed: text, queued: true }), ask);
+    for (const { text, files } of next) {
+      const ask = ({ id, revision }: Run) =>
+        request<Run>('run.send', { id, revision, text, files: files.map((f) => f.id), queue: !stopped });
+      void this.say(started, this.outbox.add(run.id, text, { typed: text, files, queued: true }), ask);
     }
     // The core takes no other message while it has a draft, so the unsent words come after them.
     if (mine) this.save(run.id, mine);
@@ -3742,6 +3739,7 @@ export class Workspace {
     const id = this.run?.id ?? this.draftID;
     return this.outbox.of(id).filter(({ queued, taken }) => queued && !(taken && (this.run?.revision ?? 0) >= taken));
   }
+  protected readonly namesOf = (files: readonly Attachment[]) => files.map(({ name }) => name);
   get sendLabel() {
     if (this.queues) return 'Queue message';
     if (this.answering) return this.question ? 'Send answer' : 'Go to the question';

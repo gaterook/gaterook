@@ -107,7 +107,8 @@ export interface Run extends Choice, Share {
   checkouts?: Checkout[];
   /** The repositories that left the run. They can come back. */
   removed?: Checkout[];
-  queued?: { id: string; text: string }[];
+  /** The messages that wait for the end of the turn, with the names of their files. */
+  queued?: { id: string; text: string; files?: string[] }[];
   /** When the agent last reported its usage. Other changes of the run move only `updated`. */
   used?: string;
   /** The last context reading that the agent reported for this model. */
